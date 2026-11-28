@@ -625,7 +625,7 @@ fn child_alive(pid: u32) -> Option<bool> {
 }
 
 /// Whether process `pid` is still running, by signal 0 (the tests' view; `alive` reads the process).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn pid_alive(pid: u32) -> bool {
     child_alive(pid).unwrap_or_else(|| {
         Process::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
