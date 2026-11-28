@@ -27,12 +27,12 @@ pub struct WindowState {
 }
 
 impl WindowState {
-    /// Reads `dumpsys window displays`' text. Only the first display counts (the default display
-    /// is dumped first), and of it only its `DisplayRotation` block (the whole section on a guest
+    /// Reads `dumpsys window displays`' text. Only display 0 counts (the section whose header says
+    /// `mDisplayId=0`, wherever it is dumped, else the first), and of it only its `DisplayRotation` block (the whole section on a guest
     /// that doesn't print one): activity configurations dumped beside it carry their own,
     /// possibly stale, `mRotation=ROTATION_n`, which is why only the number form is read.
     pub fn parse(text: &str) -> WindowState {
-        let display = first_display(text);
+        let display = display_zero(text);
         let mut s = WindowState::default();
         let (mut rotation, mut locked) = (None, None);
         for field in rotation_block(display).split_whitespace() {
@@ -85,10 +85,26 @@ impl WindowState {
     }
 }
 
-/// The text up to the second `Display:` section (the first display's, and the header before it).
-fn first_display(text: &str) -> &str {
-    let first = text.find("Display: ").map_or(0, |at| at + 1);
-    text[first..].find("Display: ").map_or(text, |end| &text[..first + end])
+/// The `Display:` section whose header says `mDisplayId=0` (AOSP dumps a display added later
+/// first), else the first section (a guest whose header carries no id), else the whole text.
+/// A section runs to the next `Display:` header; the text before the first is left out once
+/// there is one, so another display's lines never stand in for display 0's.
+fn display_zero(text: &str) -> &str {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("Display: ") {
+            starts.push((offset, line));
+        }
+        offset += line.len();
+    }
+    let section = |i: usize| &text[starts[i].0..starts.get(i + 1).map_or(text.len(), |next| next.0)];
+    let zero = starts.iter().position(|(_, header)| header.split_whitespace().any(|w| w == "mDisplayId=0"));
+    match (zero, starts.is_empty()) {
+        (Some(i), _) => section(i),
+        (None, false) => &text[..starts.get(1).map_or(text.len(), |next| next.0)],
+        (None, true) => text,
+    }
 }
 
 /// The lines under the first `DisplayRotation` header, as deep as they are indented below it;
@@ -277,6 +293,42 @@ mod tests {
     }
 
     #[test]
+    fn reads_display_zero_by_id_when_another_display_is_dumped_first() {
+        // The real launcher dump, with a second display (turned, locked, Settings in front)
+        // dumped ahead of display 0, as AOSP does for a display added later.
+        let at = REAL_LAUNCHER.find("  Display: mDisplayId=0").expect("display 0");
+        let (head, zero) = REAL_LAUNCHER.split_at(at);
+        let second = "  Display: mDisplayId=2 (organized)
+    init=1920x1080 280dpi cur=1920x1080 app=1920x1080
+  mCurrentFocus=Window{1a2b3c4 u0 com.android.settings/com.android.settings.Settings}
+  mFocusedApp=ActivityRecord{5d6e7f8 u0 com.android.settings/.Settings t9}
+  DisplayRotation
+    mCurrentAppOrientation=SCREEN_ORIENTATION_PORTRAIT
+    mLastOrientation=1
+    mRotation=1 mDeferredRotationPauseCount=0
+    mUserRotationMode=USER_ROTATION_LOCKED mUserRotation=ROTATION_90
+";
+        let both = format!("{head}{second}{zero}");
+        assert_eq!(WindowState::parse(&both), WindowState::parse(REAL_LAUNCHER), "the second display changes nothing");
+        let s = WindowState::parse(&both);
+        assert_eq!(
+            (s.rotation, s.package.as_deref(), s.orientation, s.user_locked),
+            (Some(Rotation::Deg0), Some("com.google.android.apps.nexuslauncher"), Some(5), false)
+        );
+        // Display 0 turned: its number is read, not display 2's.
+        let turned = both.replacen("    mRotation=0 mDeferredRotationPauseCount=0", "    mRotation=3 mDeferredRotationPauseCount=0", 1);
+        assert_eq!(WindowState::parse(&turned).rotation, Some(Rotation::Deg90));
+        // No section names id 0: the first one, as before.
+        let anonymous =
+            "  Display: rootTasks=1\n  DisplayRotation\n    mRotation=1\n  Display: mDisplayId=2\n  DisplayRotation\n    mRotation=2\n";
+        assert_eq!(WindowState::parse(anonymous).rotation, Some(Rotation::Deg270));
+        // `mDisplayId=10` is not display 0.
+        let ten =
+            "  Display: mDisplayId=10\n  DisplayRotation\n    mRotation=1\n  Display: mDisplayId=0\n  DisplayRotation\n    mRotation=2\n";
+        assert_eq!(WindowState::parse(ten).rotation, Some(Rotation::Deg180));
+    }
+
+    #[test]
     fn an_activity_config_ahead_of_the_display_block_doesnt_stand_in_for_it() {
         // The real dump's configuration before the block says ROTATION_0 (then `}`): a release
         // that prints another field after it, or another number, must not win over the block.
@@ -298,8 +350,9 @@ mod tests {
         for o in [0, 1, 5, 8, 9, 14] {
             assert!(state(Some(o), false).app_fixed() && state(Some(o), false).wont_turn(), "{o}");
         }
-        // These follow it with auto-rotate on, and sensor, sensor landscape and portrait and full
-        // sensor with it off too.
+        // These follow it with auto-rotate on: unset (-2), unspecified (-1), user (2), behind (3),
+        // sensor (4), the sensor and user axes and full user. With auto-rotate off only sensor,
+        // sensor landscape and portrait and full sensor still do; the rest stay put.
         for o in [-2, -1, 2, 3, 4, 6, 7, 10, 11, 12, 13] {
             assert!(!state(Some(o), false).app_fixed() && !state(Some(o), false).wont_turn(), "{o} unlocked");
             assert_eq!(state(Some(o), true).wont_turn(), !matches!(o, 4 | 6 | 7 | 10), "{o} locked");

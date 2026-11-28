@@ -2117,6 +2117,11 @@ mod tests {
     /// A fake `adb` whose `dumpsys window displays` answers `reads` in turn, the last from then
     /// on, with auto-rotate off when `locked`.
     fn fake_dumpsys_reads(f: &Fixture, locked: bool, reads: &[(&str, &str, i32, u32)]) {
+        fake_dumpsys_reads_slow_first(f, locked, reads, "0");
+    }
+
+    /// [`fake_dumpsys_reads`] whose first read, the one before the turn, takes `delay` seconds.
+    fn fake_dumpsys_reads_slow_first(f: &Fixture, locked: bool, reads: &[(&str, &str, i32, u32)], delay: &str) {
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         let mode = if locked { "USER_ROTATION_LOCKED" } else { "USER_ROTATION_FREE" };
@@ -2131,11 +2136,13 @@ mod tests {
 case "$*" in
   *"shell dumpsys window displays")
     n=$(( $(cat "$d/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/reads"
+    if [ "$n" = 1 ]; then sleep {delay}; fi
     if [ -e "$d/read-$n.txt" ]; then cat "$d/read-$n.txt"; else cat "$d/read-{}.txt"; fi;;
   *) echo 1;;
 esac
 "#,
-            reads.len()
+            reads.len(),
+            delay = delay
         );
         crate::testing::write_script(&dir.join("adb"), &script);
     }
@@ -2235,17 +2242,18 @@ esac
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         let _fake = fake_emulator(&f.android, "phone");
         let settings = ("com.android.settings", ".Settings", -1, 0);
-        fake_dumpsys(&f, settings, settings);
+        // The read before the turn takes 0.4 s, so the guest had 1.1 s from the turn, not the 1.5 s
+        // from before that read.
+        fake_dumpsys_reads_slow_first(&f, false, &[settings, settings], "0.4");
         let d = f.android.device("phone").expect("phone");
         let note = d.rotate_within(&f.android, Duration::from_millis(1500)).expect("rotate").note.expect("note");
-        // The guest had the wait less the read before the turn and the turn itself.
         let waited: f64 = note
             .split("didn't turn within ")
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .and_then(|n| n.parse().ok())
             .unwrap_or_else(|| panic!("{note}"));
-        assert!(waited > 0.0 && waited <= 1.5, "{note}");
+        assert!((0.5..=1.2).contains(&waited), "counted from the turn, after the slow read: {note}");
     }
 
     /// Adds an installed system image under the fixture's SDK.

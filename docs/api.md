@@ -253,7 +253,9 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 - **When it returns.** Once the guest has turned, or at most 3 s after the turn when it hasn't.
   When the guest can't turn at all, it returns after one read: the app in front pins its
   orientation (portrait, landscape, nosensor, their reverses, locked), or auto-rotate is off and
-  the app doesn't ask for the sensor (sensor, full sensor, sensor landscape or portrait).
+  the app doesn't ask for the sensor (sensor, full sensor, sensor landscape or portrait). A locked
+  guest whose app's orientation can't be read counts as one that may turn, and polls the full 3 s.
+  The guest's rotation is display 0's (`mDisplayId=0`), not another display's.
 - **`rotation`** is the degrees the display is at. It is `null` without adb, or when the guest's
   window manager doesn't answer in time.
 - **`note`** says why the guest stayed, or that it may only have been slow.
