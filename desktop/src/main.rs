@@ -197,9 +197,12 @@ pub struct State {
     outbox: work::Outbox,
     waker: Option<Waker>,
     sized_for: Option<(u32, u32)>,
-    /// Whether the fitted window budgeted the 3D view's margin ([`fit_window`]); turning 3D on or
-    /// off refits it, as the popout's split does.
-    fitted_3d: bool,
+    /// The bleed the last fit budgeted ([`scene::bleed`]: zero with 3D off or no body), and the
+    /// content size it asked the window for (points; none when the window kept its saved frame).
+    /// A change of bleed refits the window only while it is still at that size: a window the user
+    /// sized is left alone.
+    fitted_bleed: [f32; 2],
+    fitted_to: Option<(f32, f32)>,
     /// Whether the window shows (not minimised, hidden, or covered where the system says so).
     visible: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
@@ -520,7 +523,8 @@ fn init() -> State {
         outbox: work::Outbox::default(),
         waker: None,
         sized_for: None,
-        fitted_3d: false,
+        fitted_bleed: [0.0; 2],
+        fitted_to: None,
         visible: true,
         stylus: false,
         pen: None,
@@ -1223,24 +1227,45 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed |= s.apply_scan(scan);
     }
     // Fit the window to the device once its screen size is known.
-    let live_size = s.live.as_ref().and_then(|l| l.shared.size()).or_else(|| s.screen.as_ref().and_then(android::Screen::device_size));
-    let in_3d = s.view3d.on && s.showing_screen();
-    // Turning the 3D view on or off refits the window (the popout's split does the same): the flat
-    // view keeps its size with 3D off, and 3D face on shows the screen at that size.
-    let refit_3d = s.sized_for.is_some() && s.fitted_3d != in_3d;
+    let live_size = s
+        .live
+        .as_ref()
+        .and_then(|l| l.shared.size())
+        .or_else(|| s.screen.as_ref().and_then(android::Screen::device_size))
+        .or_else(|| offline_fit_size(s));
+    // The flat view keeps its size with 3D off, and 3D face on shows the screen at that size: a
+    // change of what the body adds (the 3D view on or off, a device with a body) refits the
+    // window, but only one still at the size it was last fitted to. A window the user sized or
+    // moved to another size is left alone: the 3D margin shrinks the screen there.
+    let bleed = scene::bleed(s);
+    let refit_3d = s.sized_for.is_some() && s.fitted_bleed != bleed;
     if let Some(size) = live_size
         && (s.sized_for != Some(size) || refit_3d)
     {
         let first = s.sized_for != Some(size);
+        let placement = panes::window_placement();
+        // A window that can't be read (headless) counts as fitted.
+        let at_fit = placement.as_ref().is_none_or(|p| s.fitted_to.is_some_and(|to| at_size(p, to)));
         s.sized_for = Some(size);
-        s.fitted_3d = in_3d;
+        s.fitted_bleed = bleed;
         let form_factor = s.selected_info().and_then(|i| i.form_factor);
         let bezel = s.selected_info().and_then(controls::bezel).is_some();
         // The window opened at its saved size for this device keeps it; resized or hidden panes
         // widen or narrow the fit.
-        if !first || s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-            let (w, h) = fit_window(size, form_factor, bezel, scene::bleed(s));
-            tx.resize_window((w + panes::chrome_delta(&s.prefs.current, true), h));
+        if first {
+            if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
+                let (w, h) = fit_window(size, form_factor, bezel, bleed);
+                let to = (w + panes::chrome_delta(&s.prefs.current, true), h);
+                s.fitted_to = Some(to);
+                tx.resize_window(to);
+            } else {
+                s.fitted_to = None;
+            }
+        } else if at_fit {
+            let (w, h) = fit_window(size, form_factor, bezel, bleed);
+            let to = fit_on_display((w + panes::chrome_delta(&s.prefs.current, true), h), placement.as_ref());
+            s.fitted_to = Some(to);
+            tx.resize_window(to);
         }
         changed = true;
     }
@@ -1471,6 +1496,43 @@ fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bl
     let screen_h = screen_w / aspect;
     let (pad_x, pad_y) = (band.max(screen_w * bleed[0]), band.max(screen_h * bleed[1]));
     (CHROME_W + (screen_w + 2.0 * pad_x).max(420.0), screen_h + 2.0 * pad_y + FIT_CHROME_H)
+}
+
+// Headless scenes have no live device to size the window by; tests that poll the fit set this to
+// size it by the scene's offline size.
+#[cfg(test)]
+thread_local! {
+    static FIT_OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn offline_fit_size(s: &State) -> Option<(u32, u32)> {
+    FIT_OFFLINE.with(std::cell::Cell::get).then(|| s.screen_size())
+}
+
+#[cfg(not(test))]
+fn offline_fit_size(_: &State) -> Option<(u32, u32)> {
+    None
+}
+
+/// Whether the window's content is `to` points (within a point) in `p`.
+fn at_size(p: &rune::WindowPlacement, to: (f32, f32)) -> bool {
+    if p.scale <= 0.0 {
+        return true;
+    }
+    let now = (f64::from(p.content_size.0) / p.scale, f64::from(p.content_size.1) / p.scale);
+    (now.0 - f64::from(to.0)).abs() <= 1.0 && (now.1 - f64::from(to.1)).abs() <= 1.0
+}
+
+/// `size` held to its display, less room for the menu bar, the title bar and the dock: a fit
+/// grown by the 3D margin can't pass the screen's edge (Rune keeps a frame on its display but
+/// not its size). Rune reports the display's full size, not its visible frame, hence the room.
+fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -> (f32, f32) {
+    const ROOM: f64 = 120.0;
+    let Some(p) = placement.filter(|p| p.scale > 0.0) else { return size };
+    let Some((_, (dw, dh))) = p.display else { return size };
+    let max = |px: u32| ((f64::from(px) / p.scale - ROOM) as f32).max(420.0);
+    (size.0.min(max(dw)), size.1.min(max(dh)))
 }
 
 /// Sends one touch or keystroke input to the device on screen.
@@ -3103,7 +3165,10 @@ mod tests {
         let tablet = Some(FormFactor::Tablet);
         let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2]);
         assert_eq!(phone.1, android::SCREEN_POINTS + FIT_CHROME_H);
-        assert!(fit_window((1600, 2560), tablet, false, [0.0; 2]).1 == phone.1 && fit_window((1600, 2560), tablet, false, [0.0; 2]).0 < MAX_WINDOW_W);
+        assert!(
+            fit_window((1600, 2560), tablet, false, [0.0; 2]).1 == phone.1
+                && fit_window((1600, 2560), tablet, false, [0.0; 2]).0 < MAX_WINDOW_W
+        );
         // A Pixel Tablet in landscape would be 1828 points wide at full height: it is shorter.
         let (w, h) = fit_window((2560, 1600), tablet, false, [0.0; 2]);
         assert_eq!(w, MAX_WINDOW_W);
@@ -3230,6 +3295,16 @@ mod tests {
         let (face_on, window) = fitted_screen(tablet_scene, true, true, false);
         assert_eq!((flat_window.0, window.0), (MAX_WINDOW_W, MAX_WINDOW_W));
         assert!(face_on[2] < flat[2] && face_on[2] > flat[2] * 0.95, "flat {flat:?}, 3D {face_on:?}");
+        // The budget, not the cap alone: the 3D screen is the room over the body's reach, and it
+        // keeps its aspect. A fit blind to the bleed would leave the stage's margin to eat more.
+        let mut s = init();
+        tablet_scene(&mut s);
+        s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
+        let bleed = scene::bleed(&s);
+        assert!(bleed[0] > 0.0, "a tablet has a body: {bleed:?}");
+        let budget = (MAX_WINDOW_W - 612.0) / (1.0 + 2.0 * bleed[0]);
+        assert!((face_on[2] - budget).abs() < 1.0, "3D screen {face_on:?} is the room over the bleed {budget}");
+        assert!((face_on[2] / face_on[3] - 1.6).abs() < 1e-2, "{face_on:?}");
     }
 
     /// With the stage split open the fit is what it was (the window is sized for the device
@@ -3241,9 +3316,103 @@ mod tests {
         let (flat, window) = fitted_screen(turned_scene, true, false, true);
         let (face_on, same) = fitted_screen(turned_scene, true, true, true);
         assert_eq!(window, same);
-        let (alone, _) = fitted_screen(turned_scene, true, true, false);
+        let (alone, alone_window) = fitted_screen(turned_scene, true, true, false);
+        assert_eq!(window, alone_window, "the split doesn't change the fit");
         assert!(face_on[2] < alone[2] && flat[2] < alone[2], "the half is smaller than the stage: {alone:?} {flat:?} {face_on:?}");
         assert!(face_on[2] <= flat[2] && face_on[2] > flat[2] * 0.93, "flat {flat:?}, 3D {face_on:?}");
+    }
+
+    /// The window a polled runtime asked for, after its first fit (the placement is read as that
+    /// size, so the window counts as fitted until a test says otherwise).
+    fn fitted_runtime(scene: fn(&mut State)) -> (Runtime<State>, (f32, f32)) {
+        FIT_OFFLINE.with(|c| c.set(true));
+        let mut rt = polled_runtime(scene);
+        rt.state.view3d = scene::Toggle { supported: true, ..Default::default() };
+        rt.frame(1.0 / 60.0);
+        let to = rt.state.fitted_to.expect("the first fit sized the window");
+        (rt, to)
+    }
+
+    const DISPLAY: (u32, u32) = (6016, 3384);
+
+    fn toggle_3d(rt: &mut Runtime<State>) {
+        rt.state.view3d.on = !rt.state.view3d.on;
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// #634: a window still at its fitted size is refit when 3D comes on (the body's bezel needs
+    /// more room) and when it goes off.
+    #[test]
+    fn a_fitted_window_refits_when_3d_toggles() {
+        let (mut rt, flat) = fitted_runtime(turned_scene);
+        panes::set_test_placement(Some(flat), DISPLAY);
+        toggle_3d(&mut rt);
+        let grown = rt.state.fitted_to.expect("refit");
+        assert!(grown.1 > flat.1, "3D budgets the bezel: {flat:?} -> {grown:?}");
+        panes::set_test_placement(Some(grown), DISPLAY);
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, Some(flat), "back to the flat fit");
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// A window the user sized is left alone, either way: the 3D margin shrinks the screen.
+    #[test]
+    fn a_window_the_user_sized_is_not_refit_when_3d_toggles() {
+        let (mut rt, flat) = fitted_runtime(turned_scene);
+        panes::set_test_placement(Some((flat.0 + 80.0, flat.1 - 40.0)), DISPLAY);
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, Some(flat), "not resized on");
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, Some(flat), "not resized off");
+        // Even if the user later drags it back to the fitted size, it was never refit: it is
+        // fitted again from there.
+        panes::set_test_placement(Some(flat), DISPLAY);
+        toggle_3d(&mut rt);
+        assert!(rt.state.fitted_to.is_some_and(|to| to.1 > flat.1), "fitted again once at its fit");
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// A device with no body has nothing for 3D to budget: toggling it never resizes.
+    #[test]
+    fn a_device_with_no_body_is_not_refit_when_3d_toggles() {
+        fn bodyless(s: &mut State) {
+            select_running(s, "no_such_device", (360, 800), Shape::Rounded);
+        }
+        let (mut rt, flat) = fitted_runtime(bodyless);
+        panes::set_test_placement(Some(flat), DISPLAY);
+        toggle_3d(&mut rt);
+        assert_eq!(scene::bleed(&rt.state), [0.0; 2], "no body, no bleed");
+        assert_eq!(rt.state.fitted_to, Some(flat));
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// The saved frame the window reopened at survives the first 3D toggle.
+    #[test]
+    fn the_saved_frame_is_kept_through_a_3d_toggle() {
+        FIT_OFFLINE.with(|c| c.set(true));
+        let mut rt = polled_runtime(turned_scene);
+        rt.state.view3d = scene::Toggle { supported: true, ..Default::default() };
+        rt.state.panes.keep_window = rt.state.selected.clone();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.fitted_to, None, "the saved frame is kept");
+        panes::set_test_placement(Some((1000.0, 700.0)), DISPLAY);
+        toggle_3d(&mut rt);
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, None, "and never replaced by a fit");
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// A refit window stays within its display (less the menu bar and dock) where it can.
+    #[test]
+    fn a_grown_window_is_held_to_its_display() {
+        let (mut rt, flat) = fitted_runtime(turned_scene);
+        // A display 900 points tall: the 3D fit can't pass it.
+        let small = (2880, 1800);
+        panes::set_test_placement(Some(flat), small);
+        toggle_3d(&mut rt);
+        let to = rt.state.fitted_to.expect("refit");
+        assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
+        panes::set_test_placement(None, DISPLAY);
     }
 
     #[test]
