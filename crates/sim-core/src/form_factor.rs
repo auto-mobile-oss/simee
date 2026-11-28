@@ -468,6 +468,51 @@ pub fn runtime_fits(platform: Platform, form_factor: FormFactor, runtime: &str) 
     }
 }
 
+/// The hardware profile (the SDK's `ai_glasses_device`) that only an `ai-glasses` image boots.
+pub const ANDROID_GLASSES_DEVICE: &str = "ai_glasses_device";
+
+/// [`runtime_fits`] for a chosen hardware profile too: Android XR has two (the headset and the
+/// display glasses) whose images differ by tag, so the glasses profile takes only `ai-glasses`
+/// images and the headset anything else XR. Every other profile fits what its form factor does.
+pub fn runtime_fits_profile(platform: Platform, form_factor: FormFactor, profile: &str, runtime: &str) -> bool {
+    if !runtime_fits(platform, form_factor, runtime) {
+        return false;
+    }
+    if platform == Platform::Android && form_factor == FormFactor::Vision {
+        let tag = runtime.split(';').nth(2).unwrap_or_default();
+        return (profile == ANDROID_GLASSES_DEVICE) == is_glasses_tag(tag);
+    }
+    true
+}
+
+/// The ABI the host's own system images use (`arm64-v8a` on Apple silicon and arm64 Linux).
+pub fn host_abi() -> &'static str {
+    if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" }
+}
+
+/// Orders runtimes oldest to newest, so the last is the one to prefer. An Android image ranks by
+/// whether its ABI is `host_abi` first (an image the host can't run natively is last resort),
+/// then its API level, then its tag; an Apple runtime by its version. Numbers compare as numbers
+/// (`iOS-9-0` before `iOS-26-5`, `android-9` before `android-36`); a codename such as
+/// `android-Baklava` is newer than any number.
+pub fn runtime_order(platform: Platform, a: &str, b: &str, host_abi: &str) -> std::cmp::Ordering {
+    fn numbers(s: &str) -> Vec<u64> {
+        s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).map(|p| p.parse().unwrap_or(u64::MAX)).collect()
+    }
+    let key = |r: &str| -> (bool, Vec<u64>, String) {
+        match platform {
+            Platform::Android => {
+                let mut parts = r.split(';');
+                let api = parts.nth(1).unwrap_or_default().trim_start_matches("android-");
+                let (tag, abi) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+                (abi == host_abi, numbers(api), tag.to_owned())
+            }
+            Platform::Ios => (true, numbers(r.rsplit('.').next().unwrap_or(r).split_once('-').map_or("", |(_, v)| v)), String::new()),
+        }
+    };
+    key(a).cmp(&key(b)).then_with(|| a.cmp(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,5 +725,35 @@ mod tests {
         }
         assert!(runtime_fits(Platform::Android, FormFactor::Watch, wear) && !runtime_fits(Platform::Android, FormFactor::Watch, apis));
         assert!(runtime_fits(Platform::Android, FormFactor::Tv, tv));
+    }
+
+    #[test]
+    fn the_xr_profile_picks_its_images() {
+        let headset = "system-images;android-36;android-xr;arm64-v8a";
+        let glasses = "system-images;android-36;ai-glasses;arm64-v8a";
+        let apis = "system-images;android-36;google_apis;arm64-v8a";
+        let fits = |profile, image| runtime_fits_profile(Platform::Android, FormFactor::Vision, profile, image);
+        assert!(fits("xr_headset_device", headset) && !fits("xr_headset_device", glasses));
+        assert!(fits(ANDROID_GLASSES_DEVICE, glasses) && !fits(ANDROID_GLASSES_DEVICE, headset));
+        assert!(!fits("xr_headset_device", apis), "the form factor still decides first");
+        // Neighbours: other profiles follow their form factor.
+        assert!(runtime_fits_profile(Platform::Android, FormFactor::Foldable, "pixel_fold", apis));
+        assert!(!runtime_fits_profile(Platform::Android, FormFactor::Foldable, "pixel_fold", glasses));
+    }
+
+    #[test]
+    fn newest_prefers_the_host_abi_then_the_api_then_the_tag() {
+        use std::cmp::Ordering::Less;
+        let img = |api: &str, tag: &str, abi: &str| format!("system-images;android-{api};{tag};{abi}");
+        let order = |a: &str, b: &str| runtime_order(Platform::Android, a, b, "arm64-v8a");
+        // x86_64 sorts after arm64-v8a alphabetically, but isn't the host's.
+        assert_eq!(order(&img("36", "google_apis", "x86_64"), &img("34", "google_apis", "arm64-v8a")), Less);
+        assert_eq!(order(&img("9", "google_apis", "arm64-v8a"), &img("36", "google_apis", "arm64-v8a")), Less, "9 < 36");
+        assert_eq!(order(&img("35", "google_apis", "arm64-v8a"), &img("36", "aosp", "arm64-v8a")), Less);
+        assert_eq!(order(&img("36", "aosp", "arm64-v8a"), &img("36", "google_apis", "arm64-v8a")), Less, "then the tag");
+        assert_eq!(order(&img("36", "google_apis", "arm64-v8a"), &img("Baklava", "google_apis", "arm64-v8a")), Less);
+        let ios = |v: &str| format!("com.apple.CoreSimulator.SimRuntime.iOS-{v}");
+        assert_eq!(runtime_order(Platform::Ios, &ios("9-0"), &ios("26-5"), "x86_64"), Less);
+        assert_eq!(runtime_order(Platform::Ios, &ios("26-5"), &ios("27-0"), "x86_64"), Less);
     }
 }
