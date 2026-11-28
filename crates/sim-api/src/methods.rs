@@ -69,16 +69,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished (iOS: env is the device launchd's environment, shaped injects the network shaper; settle also waits \
-         up to settle_timeout_s (600) until the device's processes use under settle_cpu_pct (10) % of a core for settle_window_s (10) s \
-         (settle_foreground, the default: counting only foreground-QoS CPU) and returns the timings with cpu_pct, foreground_cpu_pct, \
-         background_cpu_pct and cpu_s (CPU-seconds the tree used since the boot; for a device already booted, since the first sample), settled false if it ran out of time; profile turns off a named set \
-         of daemons (written before the boot of a shut-down device, so they never start); Android: starts emu and \
-         waits for sys.boot_completed, silent unless audio, which plays the device on the host's default output; camera_back and \
-         camera_front link a camera source first, as camera_link does, saved for later boots too). Returns `admission`, \
-         what the device would do to the host (as `admission_check`; nothing for one already booted): admission ignore, the default, \
-         only reports it; refuse fails fast unless the verdict is admit; wait waits until it is (at most admission_timeout_s, 600) \
-         and returns `pacing`",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output; camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -214,14 +205,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?",
-        "Screen size in pixels, the space tap, swipe and touch take (a folded Android foldable: the size its guest lays out for, a Pixel Fold's 1080x2092, as uiautomator's bounds). \
-         display (iOS): main is the screen in use (an unfolded iPhone Duo's inner one), outer and inner an iPhone Duo's two, carplay an iPhone's CarPlay screen; car: Android Auto's head unit (car_start)",
+        "Screen size in pixels, the space tap, swipe and touch take; display car is Android Auto's head unit (car_start)",
     ),
     (
         "screenshot",
         "device, path?, display?(main|outer|inner|carplay|car); iOS: set?",
-        "PNG to path, else base64 in `png` (a folded Android foldable: its outer screen as the scanout shows it, a Pixel Fold's 949x1840; \
-         an iPhone Duo's inner screen as its framebuffer holds it, 2007x2853; display car: Android Auto's head unit, see car_start)",
+        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start",
     ),
     (
         "wait_idle",
@@ -263,16 +252,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tap",
         "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?",
-        "Tap at pixels, held hold_ms (default: iOS 10, Android 60) (display, iOS only: an iPhone Duo's outer or inner screen, an \
-         iPhone's CarPlay screen; car: Android Auto's head unit, see car_start)",
+        "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
     ),
     (
         "swipe",
         "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?",
-        "Swipe between pixels over duration_ms (default 300; iOS sends its samples on schedule, so a busy host doesn't stretch \
-         it); with edge (iOS) the touch comes in from that screen edge, as a drag from Simulator.app's bezel: \
-         home and the app switcher from the bottom, Notification Center and Control Center from the top (Android's edge \
-         gestures need only the start point)",
+        "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center",
     ),
     (
         "touch",
@@ -282,9 +267,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "button",
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?",
-        "Press a hardware button, as the device's form factor has it: the Siri Remote on Apple TV (menu/back, home, select, \
-         play-pause, arrows) and the D-pad on Android TV; on Apple Watch home is the crown's press. Held hold_ms (default: 10 \
-         for home and lock on an iPhone or iPad, else 80)",
+        "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80)",
     ),
     ("type", "device, text; iOS: set?", "Type on the hardware keyboard (iOS: a key report every 3 ms)"),
     ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
@@ -298,10 +281,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "launch",
         "device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, set?",
-        "Launch (iOS: with arguments and environment, shaped injecting the network shaper, malloc_stack_logging setting \
-         MallocStackLogging=1 for mem_leaks' stacks and mem_history; Android: the package's launcher activity); \
-         restart: terminate a running instance first, default true (Android: `am start -S`); false brings a running app to the \
-         front; returns pid (Android: and the activity it started)",
+        "Launch an app (iOS: args, env, shaped, malloc_stack_logging); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity)",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: the third-party packages, with all the system's too)"),
@@ -383,11 +363,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, predicate?, stream?(false), set?",
-        "Unified log lines (default last 1m), as `log show --style compact` prints them. stream: the first call starts one in-device \
-         `log stream` for the device's boot, and later calls answer the window from it without spawning (log show answers a window \
-         reaching back before the stream started, a predicate, and a `last` other than <n>s|m|h|d); the stream stops after 5 idle \
-         minutes or a reboot. It omits launchd_sim's lines, signpost state dumps and `Last log repeated` lines (iOS 27.2: 12% of a \
-         settled device's lines, 1% of a just-booted one's), and its timestamps are often 1 ms later",
+        "Unified log lines (default last 1m), as `log show --style compact` prints them. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show",
     ),
     (
         "processes",

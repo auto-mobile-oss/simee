@@ -60,8 +60,8 @@ pub fn confirm_sentence(tool: &str) -> String {
         _ => "every time",
     };
     format!(
-        "Needs the user's confirmation {when}: a client that supports elicitation asks the user; any other must pass `confirm: true`, \
-         which only a person's agreement allows."
+        "Needs the user's confirmation {when}: a client that supports elicitation asks the user; any other passes `confirm: true`, \
+         only on a person's agreement."
     )
 }
 

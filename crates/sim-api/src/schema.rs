@@ -312,7 +312,7 @@ const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer"];
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
     if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
-        return Some("device pixels (the space `screen` reports), not points");
+        return Some("device pixels, not points");
     }
     Some(match name {
         _ if name.ends_with("_ms") => "milliseconds",

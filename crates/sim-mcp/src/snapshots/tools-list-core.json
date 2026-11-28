@@ -6,7 +6,7 @@
         "readOnlyHint": true,
         "title": "devices"
       },
-      "description": "List devices with their platform, form factor and sub-platform. Read-only: changes nothing on the device or the host.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "List devices with their platform, form factor and sub-platform. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "booted": {
@@ -96,7 +96,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished (iOS: env is the device launchd's environment, shaped injects the network shaper; settle also waits up to settle_timeout_s (600) until the device's processes use under settle_cpu_pct (10) % of a core for settle_window_s (10) s (settle_foreground, the default: counting only foreground-QoS CPU) and returns the timings with cpu_pct, foreground_cpu_pct, background_cpu_pct and cpu_s (CPU-seconds the tree used since the boot; for a device already booted, since the first sample), settled false if it ran out of time; profile turns off a named set of daemons (written before the boot of a shut-down device, so they never start); Android: starts emu and waits for sys.boot_completed, silent unless audio, which plays the device on the host's default output; camera_back and camera_front link a camera source first, as camera_link does, saved for later boots too). Returns `admission`, what the device would do to the host (as `admission_check`; nothing for one already booted): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait waits until it is (at most admission_timeout_s, 600) and returns `pacing`. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output; camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -364,11 +364,11 @@
         "readOnlyHint": false,
         "title": "shutdown"
       },
-      "description": "Shut down. Destructive: deletes, stops or overwrites something; deleted or overwritten data is not recovered, and a stopped device or app can be started again. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other must pass `confirm: true`, which only a person's agreement allows.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "Shut down. Destructive: deletes, stops or overwrites something; deleted data is not recovered. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "confirm": {
-            "description": "Only after the user has agreed, for a client that can't be asked itself: true confirms this call. A client that can be asked is asked, and this is ignored",
+            "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise",
             "type": "boolean"
           },
           "device": {
@@ -399,7 +399,7 @@
         "readOnlyHint": true,
         "title": "screen"
       },
-      "description": "Screen size in pixels, the space tap, swipe and touch take (a folded Android foldable: the size its guest lays out for, a Pixel Fold's 1080x2092, as uiautomator's bounds). display (iOS): main is the screen in use (an unfolded iPhone Duo's inner one), outer and inner an iPhone Duo's two, carplay an iPhone's CarPlay screen; car: Android Auto's head unit (car_start). Read-only: changes nothing on the device or the host.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
+      "description": "Screen size in pixels, the space tap, swipe and touch take; display car is Android Auto's head unit (car_start). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -450,7 +450,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The device's screen as a PNG image, returned in the result. Read-only: changes nothing on the device or the host.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
+      "description": "The device's screen as a PNG image, returned in the result. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -503,7 +503,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60) (display, iOS only: an iPhone Duo's outer or inner screen, an iPhone's CarPlay screen; car: Android Auto's head unit, see car_start). Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -529,11 +529,11 @@
             "type": "string"
           },
           "x": {
-            "description": "device pixels (the space `screen` reports), not points",
+            "description": "device pixels, not points",
             "type": "number"
           },
           "y": {
-            "description": "device pixels (the space `screen` reports), not points",
+            "description": "device pixels, not points",
             "type": "number"
           }
         },
@@ -560,7 +560,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300; iOS sends its samples on schedule, so a busy host doesn't stretch it); with edge (iOS) the touch comes in from that screen edge, as a drag from Simulator.app's bezel: home and the app switcher from the bottom, Notification Center and Control Center from the top (Android's edge gestures need only the start point). Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -598,19 +598,19 @@
             "type": "boolean"
           },
           "x1": {
-            "description": "device pixels (the space `screen` reports), not points",
+            "description": "device pixels, not points",
             "type": "number"
           },
           "x2": {
-            "description": "device pixels (the space `screen` reports), not points",
+            "description": "device pixels, not points",
             "type": "number"
           },
           "y1": {
-            "description": "device pixels (the space `screen` reports), not points",
+            "description": "device pixels, not points",
             "type": "number"
           },
           "y2": {
-            "description": "device pixels (the space `screen` reports), not points",
+            "description": "device pixels, not points",
             "type": "number"
           }
         },
@@ -639,7 +639,7 @@
         "readOnlyHint": false,
         "title": "button"
       },
-      "description": "Press a hardware button, as the device's form factor has it: the Siri Remote on Apple TV (menu/back, home, select, play-pause, arrows) and the D-pad on Android TV; on Apple Watch home is the crown's press. Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "button": {
@@ -847,14 +847,14 @@
         "readOnlyHint": false,
         "title": "uninstall"
       },
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes, stops or overwrites something; deleted or overwritten data is not recovered, and a stopped device or app can be started again. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other must pass `confirm: true`, which only a person's agreement allows.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; iOS: set?. Toolsets: core, apps.",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
             "type": "string"
           },
           "confirm": {
-            "description": "Only after the user has agreed, for a client that can't be asked itself: true confirms this call. A client that can be asked is asked, and this is ignored",
+            "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise",
             "type": "boolean"
           },
           "device": {
@@ -888,7 +888,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch (iOS: with arguments and environment, shaped injecting the network shaper, malloc_stack_logging setting MallocStackLogging=1 for mem_leaks' stacks and mem_history; Android: the package's launcher activity); restart: terminate a running instance first, default true (Android: `am start -S`); false brings a running app to the front; returns pid (Android: and the activity it started). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, set?. Toolsets: core, apps.",
+      "description": "Launch an app (iOS: args, env, shaped, malloc_stack_logging); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "args": {
@@ -962,7 +962,7 @@
         "readOnlyHint": false,
         "title": "terminate"
       },
-      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes, stops or overwrites something; deleted or overwritten data is not recovered, and a stopped device or app can be started again.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; iOS: set?. Toolsets: core, apps.",
+      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes, stops or overwrites something; deleted data is not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -997,7 +997,7 @@
         "readOnlyHint": true,
         "title": "apps"
       },
-      "description": "Installed bundle ids (Android: the third-party packages, with all the system's too). Read-only: changes nothing on the device or the host.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (Android: the third-party packages, with all the system's too). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
@@ -1035,7 +1035,7 @@
         "readOnlyHint": false,
         "title": "appearance"
       },
-      "description": "Light or dark UI. Sets a value on the device; repeating it changes nothing more.\n\nPlatforms: iOS. Parameters: device, mode(light|dark), set?. Toolsets: core, settings.",
+      "description": "Light or dark UI. Sets a value; repeating it changes nothing more.\n\nPlatforms: iOS. Parameters: device, mode(light|dark), set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1075,7 +1075,7 @@
         "readOnlyHint": false,
         "title": "location"
       },
-      "description": "Simulated location. Sets a value on the device; repeating it changes nothing more.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
+      "description": "Simulated location. Sets a value; repeating it changes nothing more.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1114,7 +1114,7 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Unified log lines (default last 1m), as `log show --style compact` prints them. stream: the first call starts one in-device `log stream` for the device's boot, and later calls answer the window from it without spawning (log show answers a window reaching back before the stream started, a predicate, and a `last` other than <n>s|m|h|d); the stream stops after 5 idle minutes or a reboot. It omits launchd_sim's lines, signpost state dumps and `Last log repeated` lines (iOS 27.2: 12% of a settled device's lines, 1% of a just-booted one's), and its timestamps are often 1 ms later. Read-only: changes nothing on the device or the host. A long list pages: give `limit` (at most 1000) and pass back `next_cursor` as `cursor` for the next page; without either, the whole list.\n\nPlatforms: iOS. Parameters: device, last?, predicate?, stream?(false), set?. Toolsets: core, observe.",
+      "description": "Unified log lines (default last 1m), as `log show --style compact` prints them. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: iOS. Parameters: device, last?, predicate?, stream?(false), set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -1194,7 +1194,7 @@
         "readOnlyHint": true,
         "title": "info"
       },
-      "description": "Paths and identity. Read-only: changes nothing on the device or the host.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "Paths and identity. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1455,7 +1455,7 @@
         "readOnlyHint": true,
         "title": "Device view"
       },
-      "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; a client without app support gets the screen size). Read-only: changes nothing on the device or the host.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
+      "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; a client without app support gets the screen size). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
