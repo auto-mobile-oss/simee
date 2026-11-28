@@ -32,9 +32,8 @@ from a live pipe (CI's Windows job runs it).
 Why a pipe, not loopback TCP with a token file: the kernel checks a pipe's caller against its
 access list, so the server keeps no secret and no port, and no other account can even open
 the endpoint. A TCP port is open to every local user and rests on a token file's permissions
-(and on a handshake line the protocol doesn't have). Docker's engine and OpenSSH's agent made the
-same choice on Windows. What a pipe does not give: a read or write deadline (the CLI's handshake
-bounds its own wait with a thread) or a half-close.
+(and on a handshake line the protocol doesn't have). What a pipe does not give: a read or write
+deadline (the CLI's handshake bounds its own wait with a thread) or a half-close.
 
 Not covered on Windows yet: the server cannot drain on Ctrl-C (#245's console events), so Ctrl-C
 ends it at once; and a local user who creates `\\.\pipe\simee-<you>` before your server starts can
