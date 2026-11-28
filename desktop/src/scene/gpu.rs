@@ -133,6 +133,31 @@ impl Job {
     }
 }
 
+/// What [`bleed`] adds to each side's reach, as a share of the screen: so float rounding between
+/// the layout's margin and the camera's fit never backs face on off by a hair.
+const BLEED_SLACK: f32 = 0.001;
+
+/// How far `body`, placed by `placement` and not turned, reaches past its live screen on the
+/// widest side, across and up, face on at 1:1, as shares of the screen's width and height
+/// (`super::bleed`). The box's face nearest the eye can stand in front of the screen's plane,
+/// and perspective draws it larger: by as much as it can at 1:1, where the eye is nearest (the
+/// screen filling the slot's height), so the margin made from this always holds the body.
+pub fn bleed(body: Arc<Body>, placement: Placement) -> [f32; 2] {
+    let mesh = sim_core::body::cached_mesh(&body);
+    let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default() };
+    let root = job.root();
+    let (center, half) = job.bounds(&root);
+    let (screen, face) = job.screen_box(&root);
+    let toward = if job.back { -1.0 } else { 1.0 };
+    let ahead = (toward * (center[2] - screen[2]) + half[2]).max(0.0);
+    let nearest = face[1] / (camera::FOVY / 2.0).tan();
+    let grow = nearest / (nearest - ahead).max(1e-3);
+    std::array::from_fn(|k| {
+        let reach = (screen[k] - (center[k] - half[k])).max(center[k] + half[k] - screen[k]) * grow;
+        ((reach - face[k]) / (2.0 * face[k].max(1e-3))).max(0.0) + BLEED_SLACK
+    })
+}
+
 /// Whether the screen `placement` shows faces -z with the hinge where it puts it: its face's
 /// normal turned by its panel's transform.
 pub fn facing_back(body: &Body, placement: &Placement) -> bool {
@@ -716,10 +741,55 @@ mod tests {
     }
 
     /// A 1700x1500 px slot (850x750 points at 2x) whose flat screen is the one the view lays out
-    /// there: 1404 px high (the stage's 48-point bezel band each side), centred.
+    /// there: 1404 px high (the stage's 24-point bezel band each side), centred.
     const SLOT: (u32, u32) = (1700, 1500);
     fn flat_rect() -> [f32; 4] {
-        super::super::screen_rect([0.0, 0.0, SLOT.0 as f32, SLOT.1 as f32], 2.0, [24.0, 1206.0 / 2622.0, 0.0, 0.0])
+        super::super::screen_rect([0.0, 0.0, SLOT.0 as f32, SLOT.1 as f32], 2.0, [crate::bezel::BAND, 1206.0 / 2622.0, 0.0, 0.0])
+    }
+
+    /// The slots (device pixels at 2x) of the stage in a window of 1240x870 points (the default),
+    /// 2000x760 (wide and short: a landscape screen fills its height, #625) and 1000x560 (the
+    /// smallest), as the view lays them out: 628x770, 1388x660 and 388x460 points.
+    const DEFAULT_SLOT: (u32, u32) = (1256, 1540);
+    const WIDE_SLOT: (u32, u32) = (2776, 1320);
+    const SMALL_SLOT: (u32, u32) = (776, 920);
+
+    /// The flat screen the stage lays out for `job` showing a frame `shown` pixels in `slot`
+    /// (centre offset and height, device pixels at 2x): its margin the band or, with `margin`
+    /// (the 3D view's stage), the body's bleed where that is wider.
+    fn laid_out(job: &Job, shown: (u32, u32), slot: (u32, u32), margin: bool) -> [f32; 3] {
+        let [kx, ky] = if margin { bleed(job.body.clone(), job.placement) } else { [0.0; 2] };
+        let aspect = shown.0 as f32 / shown.1 as f32;
+        let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [crate::bezel::BAND, aspect, kx, ky]);
+        [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h]
+    }
+
+    /// Face on, the drawn screen's corners against the flat screen `flat` of a frame `shown`
+    /// pixels in `slot`: whether it is that screen to a hundredth of a pixel (one backdrop pixel
+    /// per window pixel), seen from the front or the back.
+    fn one_to_one(job: &Job, shown: (u32, u32), slot: (u32, u32), flat: [f32; 3]) -> Result<(), String> {
+        let q = job.solve(slot, flat).screen.ok_or("face on, the screen faces the camera")?;
+        let h = flat[2];
+        let w = h * shown.0 as f32 / shown.1 as f32;
+        let (x, y) = (slot.0 as f32 / 2.0 + flat[0] - w / 2.0, slot.1 as f32 / 2.0 + flat[1] - h / 2.0);
+        let want = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+        let all = want.iter().all(|w| q.iter().any(|c| near(*c, *w))) && q.iter().all(|c| want.iter().any(|w| near(*c, *w)));
+        if all { Ok(()) } else { Err(format!("drawn at {q:?}, the flat screen is {want:?}")) }
+    }
+
+    /// The farthest any corner of the solved body's box lands from the slot's centre, in clip
+    /// space (1 is the slot's edge).
+    fn reach(job: &Job, slot: (u32, u32), flat: [f32; 3]) -> f32 {
+        let solved = job.solve(slot, flat);
+        let (center, half) = solved.body;
+        (0..8)
+            .map(|i| {
+                let c = [0, 1, 2].map(|k| center[k] + if i >> k & 1 == 1 { half[k] } else { -half[k] });
+                let [x, y, _] = camera::apply(&solved.view_proj, c);
+                x.abs().max(y.abs())
+            })
+            .fold(0.0, f32::max)
     }
 
     #[test]
@@ -735,6 +805,7 @@ mod tests {
 
     #[test]
     fn face_on_draws_the_real_screen_over_the_flat_one_pixel_for_pixel() {
+        // At the stage's band, as the flat view lays it out: a portrait iPhone's bezel is inside it.
         let [x, y, w, h] = flat_rect();
         let job = phone(Camera::preset(super::super::Preset::Face), Turn::default());
         let flat = [x + w / 2.0 - SLOT.0 as f32 / 2.0, y + h / 2.0 - SLOT.1 as f32 / 2.0, h];
@@ -767,16 +838,16 @@ mod tests {
         assert!(q[0][0] > SLOT.0 as f32 / 2.0 && q[1][0] > SLOT.0 as f32 / 2.0, "{q:?}");
     }
 
-    /// `id`'s body showing a `shown` frame turned `turn`, and the flat screen the view lays out
-    /// for it in `slot` (centre offset and height, device pixels).
+    /// `id`'s body showing a `shown` frame turned `turn`, face on, and the flat screen the 3D
+    /// view's stage lays out for it in `slot` (centre offset and height, device pixels).
     fn shown(id: &str, shown: (u32, u32), turn: sim_core::rotation::Rotation, slot: (u32, u32)) -> (Job, [f32; 3]) {
         let body = sim_core::body::get(id).unwrap();
         let placement = super::super::place(&body, shown, turn).unwrap();
         let mesh = sim_core::body::cached_mesh(&body);
-        let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default() };
-        let aspect = shown.0 as f32 / shown.1 as f32;
-        let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [24.0, aspect, 0.0, 0.0]);
-        (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
+        let camera = Camera::preset(super::super::Preset::Face);
+        let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn: Turn::default() };
+        let flat = laid_out(&job, shown, slot, true);
+        (job, flat)
     }
 
     #[test]
@@ -833,41 +904,104 @@ mod tests {
 
     #[test]
     fn face_on_is_one_to_one_for_every_screen_of_every_body_in_the_table() {
-        // Every row's every screen showing a frame of its own pixels, face on, in a tall and a
-        // wide slot: its corners are the flat screen's to a hundredth of a pixel. A row a form
+        // Every row's every screen showing a frame of its own pixels, face on, in the default,
+        // a tall, a wide and the smallest slot, laid out as the 3D view's stage does: its corners
+        // are the flat screen's to a hundredth of a pixel, never backed off. A row a form
         // factor's module adds is covered here as it lands.
         let mut checked = 0;
         for body in sim_core::body::all() {
             for s in &body.screens {
-                for slot in [(1700, 1500), (3200, 1500)] {
-                    let (mut job, flat) = shown(&body.id, s.px, sim_core::rotation::Rotation::Deg0, slot);
+                for slot in [DEFAULT_SLOT, (1700, 1500), (3200, 1500), WIDE_SLOT, SMALL_SLOT] {
+                    let (job, flat) = shown(&body.id, s.px, sim_core::rotation::Rotation::Deg0, slot);
                     let what = format!("{} {:?} in {slot:?}", body.id, s.display);
                     assert_eq!(job.placement.display, s.display, "{what}: the frame goes on its screen");
-                    job.camera = Camera::preset(super::super::Preset::Face);
-                    let q = job.solve(slot, flat).screen.unwrap_or_else(|| panic!("{what}: face on, the screen faces the camera"));
-                    let h = flat[2];
-                    let w = h * s.px.0 as f32 / s.px.1 as f32;
-                    let (x, y) = (slot.0 as f32 / 2.0 + flat[0] - w / 2.0, slot.1 as f32 / 2.0 + flat[1] - h / 2.0);
-                    let want = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-                    // Seen from the front or the back, each corner lands on one of the flat screen's.
-                    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
-                    assert!(want.iter().all(|w| q.iter().any(|c| near(*c, *w))), "{what}: {q:?} vs {want:?}");
-                    assert!(q.iter().all(|c| want.iter().any(|w| near(*c, *w))), "{what}: {q:?} vs {want:?}");
+                    one_to_one(&job, s.px, slot, flat).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert!(reach(&job, slot, flat) <= 1.0 + 1e-4, "{what}: the body is inside the slot");
                     checked += 1;
                 }
             }
         }
-        assert!(checked >= 2 * sim_core::body::all().len(), "every row has a screen");
+        assert!(checked >= 5 * sim_core::body::all().len(), "every row has a screen");
     }
 
     #[test]
-    fn face_on_at_zoom_zero_is_still_one_to_one_on_a_landscape_phone() {
-        // The pin beside the clamp: the eye is outside the body already, so 1:1 is untouched.
-        let slot = (3200, 1500);
-        let (mut job, flat) = shown("iPhone-17", (2622, 1206), sim_core::rotation::Rotation::Deg90, slot);
-        job.camera = Camera::preset(super::super::Preset::Face);
-        let q = job.solve(slot, flat).screen.expect("face on, the screen faces the camera");
-        let h = (q[3][1] - q[0][1]).abs().max((q[1][1] - q[0][1]).abs());
-        assert!((h - flat[2]).abs() < 0.05, "{q:?} vs {flat:?}");
+    fn face_on_is_one_to_one_in_the_default_window_portrait_and_landscape() {
+        use sim_core::rotation::Rotation;
+        // The scenes' devices in the window the app opens at (and a wide and the smallest one),
+        // the screen laid out with the 3D view's margin: a portrait iPhone 17 and Pixel 9, the
+        // two turned to landscape, the Pixel Tablet in landscape and the Pixel Fold open.
+        let fold = sim_core::body::get("pixel_fold").unwrap().screen(sim_core::body::Display::Inner).unwrap().px;
+        let cases = [
+            ("iPhone-17", (1206, 2622), Rotation::Deg0),
+            ("pixel_9", (1080, 2424), Rotation::Deg0),
+            ("iPhone-17", (2622, 1206), Rotation::Deg90),
+            ("pixel_9", (2424, 1080), Rotation::Deg90),
+            ("pixel_tablet", (2560, 1600), Rotation::Deg0),
+            ("pixel_fold", fold, Rotation::Deg0),
+        ];
+        for (id, px, turn) in cases {
+            for slot in [DEFAULT_SLOT, WIDE_SLOT, SMALL_SLOT] {
+                let (job, flat) = shown(id, px, turn, slot);
+                one_to_one(&job, px, slot, flat).unwrap_or_else(|e| panic!("{id} {px:?} in {slot:?}: {e}"));
+                // The body fits with its margin: the widest corner is inside the slot, and, with
+                // no slack beyond what the margin leaves, not far inside.
+                let r = reach(&job, slot, flat);
+                assert!(r <= 1.0 + 1e-4, "{id} {px:?} in {slot:?}: a corner at {r}");
+            }
+            // In the default window a portrait phone's bezel is inside the band: 3D keeps the
+            // flat view's size, not only 1:1 with it.
+            if turn == Rotation::Deg0 && px.1 > px.0 {
+                let (job, flat) = shown(id, px, turn, DEFAULT_SLOT);
+                assert_eq!(flat, laid_out(&job, px, DEFAULT_SLOT, false), "{id}: the margin is the band");
+            }
+        }
+    }
+
+    #[test]
+    fn face_on_backs_off_only_where_the_margin_is_short_and_only_to_the_edge() {
+        use sim_core::rotation::Rotation;
+        // The same bodies laid out with the band alone, as a slot without the 3D view's margin
+        // (a body spun across it, a frame whose layout is behind) is. Where the bezel fits the
+        // band the view stays 1:1; where it doesn't, the camera backs off just far enough that the
+        // body's farthest corner touches the slot's edge (#625): measured from where it looks,
+        // not from the box's centre, so never early. A watch's crown and a foldable's hinge
+        // stand off one side only.
+        let fold = sim_core::body::get("pixel_fold").unwrap();
+        let outer = fold.screen(sim_core::body::Display::Outer).unwrap().px;
+        let ultra = sim_core::body::get("Apple-Watch-Ultra-3-49mm").unwrap().screens[0].px;
+        let cases = [
+            ("iPhone-17", (2622, 1206), Rotation::Deg90),
+            ("iPhone-17", (1206, 2622), Rotation::Deg0),
+            ("pixel_9", (2424, 1080), Rotation::Deg90),
+            ("pixel_tablet", (2560, 1600), Rotation::Deg0),
+            ("pixel_tablet", (1600, 2560), Rotation::Deg90),
+            ("pixel_fold", outer, Rotation::Deg0),
+            ("pixel_fold", (outer.1, outer.0), Rotation::Deg90),
+            ("Apple-Watch-Ultra-3-49mm", ultra, Rotation::Deg0),
+        ];
+        let mut backed_off = 0;
+        for (id, px, turn) in cases {
+            for slot in [(1740, 820), (1000, 1400), DEFAULT_SLOT] {
+                let (job, _) = shown(id, px, turn, slot);
+                let what = format!("{id} {px:?} in {slot:?}");
+                let flat = laid_out(&job, px, slot, false);
+                let r = reach(&job, slot, flat);
+                assert!(r <= 1.0 + 1e-4, "{what}: a corner at {r}, past the slot's edge");
+                if one_to_one(&job, px, slot, flat).is_err() {
+                    assert!(r >= 1.0 - 1e-4, "{what}: backed off to {r}, further than the body needs");
+                    backed_off += 1;
+                }
+                // The fitted front view stays inside too.
+                let front = Job { camera: Camera::preset(super::super::Preset::Front), ..job };
+                assert!(reach(&front, slot, flat) < 1.0, "{what}: fitted");
+            }
+        }
+        assert!(backed_off >= 4, "the band alone is short for a landscape phone in a short slot: {backed_off}");
+        // A portrait Pixel 9 in its fitted window (760 points of screen and the band, at 2x): its
+        // bezel just fits the band, so 1:1 holds there with the band alone.
+        let slot = (((760.0 * 1080.0 / 2424.0 + 48.0) * 2.0) as u32, 1616);
+        let (job, _) = shown("pixel_9", (1080, 2424), Rotation::Deg0, slot);
+        let flat = laid_out(&job, (1080, 2424), slot, false);
+        one_to_one(&job, (1080, 2424), slot, flat).unwrap_or_else(|e| panic!("portrait Pixel 9, fitted: {e}"));
     }
 }

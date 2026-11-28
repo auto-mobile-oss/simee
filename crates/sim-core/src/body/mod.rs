@@ -470,6 +470,15 @@ impl Body {
         self.screens.iter().any(|s| s.px == px || s.px == (px.1, px.0))
     }
 
+    /// Whether one of the body's screens has the aspect of `px` (either orientation) to 0.3%: the
+    /// same panel run at a smaller resolution (a farm AVD of a Pixel 9 Pro at 720x1606 for its
+    /// 1280x2856), whose body is still the row's.
+    pub fn shows_scaled(&self, px: (u32, u32)) -> bool {
+        let aspect = |(w, h): (u32, u32)| w.min(h) as f32 / w.max(h).max(1) as f32;
+        let want = aspect(px);
+        self.shows(px) || self.screens.iter().any(|s| want > 0.0 && (aspect(s.px) / want - 1.0).abs() < 0.003)
+    }
+
     fn answers_to(&self, id: &str) -> bool {
         self.id == id || self.aliases.contains(&id)
     }
@@ -529,7 +538,8 @@ pub fn for_apple_type(info: &DeviceTypeInfo) -> Option<Arc<Body>> {
 }
 
 /// The body for an Android virtual device: the table's row for its hardware definition
-/// (`hw.device.name`) when the AVD's screen is that row's, else [`for_profile`].
+/// (`hw.device.name`) when the AVD's screen is that row's (or the same panel at a smaller
+/// resolution), else [`for_profile`].
 pub fn for_android(device_name: &str, profile: &Profile) -> Option<Arc<Body>> {
     for_android_hinge(device_name, profile, None)
 }
@@ -545,7 +555,12 @@ pub fn for_android_hinge(device_name: &str, profile: &Profile, hinge: Option<&Hi
 /// TV, head unit or headset body is keyed by it (a phone, tablet, foldable or watch ignores it).
 pub fn for_android_image(device_name: &str, profile: &Profile, hinge: Option<&Hinge>, image_tag: &str) -> Option<Arc<Body>> {
     let known = get(device_name).filter(|b| {
-        b.platform == Platform::Android && b.form_factor == profile.kind.form_factor && b.shows((profile.width, profile.height))
+        b.platform == Platform::Android && b.form_factor == profile.kind.form_factor && {
+            let px = (profile.width, profile.height);
+            // A phone or tablet AVD may run a smaller screen of its panel; a TV, a watch or a
+            // foldable's row is its exact screen (a fold's regions are in its pixels).
+            b.shows(px) || (matches!(b.form_factor, FormFactor::Phone | FormFactor::Tablet) && b.shows_scaled(px))
+        }
     });
     known.or_else(|| generic_for(profile, hinge, image_tag))
 }

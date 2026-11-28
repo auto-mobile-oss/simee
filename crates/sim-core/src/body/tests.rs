@@ -861,6 +861,68 @@ fn pixel_phones_and_the_tablet_are_rows_with_googles_dimensions() {
     assert!(close(tablet.screens[0].diagonal_inches(), 10.95, PUBLISHED));
 }
 
+/// The `config.ini` keys an AVD made for the SDK's hardware definition `id` has (devices.xml's
+/// resolution, density bucketed as avdmanager writes it), the screen scaled to a width of `scale`
+/// when the AVD runs a smaller one (a farm AVD: `hw.lcd.width` 720 of 1280).
+fn avd_config(id: &str, (w, h): (u32, u32), density: u32, scale: Option<u32>) -> impl Fn(&str) -> Option<String> {
+    let (w, h) = scale.map_or((w, h), |nw| (nw, (u64::from(h) * u64::from(nw) / u64::from(w)) as u32));
+    let keys = [
+        ("hw.device.name", id.to_owned()),
+        ("hw.device.manufacturer", "Google".to_owned()),
+        ("hw.lcd.width", w.to_string()),
+        ("hw.lcd.height", h.to_string()),
+        ("hw.lcd.density", density.to_string()),
+        ("tag.id", "google_apis".to_owned()),
+        ("hw.keyboard", "yes".to_owned()),
+    ];
+    move |k| keys.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+}
+
+#[test]
+fn a_live_pixel_avd_gets_its_own_row_at_any_resolution() {
+    // (hardware definition, devices.xml pixels, avdmanager's density, rear lenses): a phone AVD
+    // as the desktop resolves its body, running the definition's own screen or a smaller one of
+    // the same panel (the 720-wide screen a lane's AVD runs). #625: a live pixel_9_pro had a
+    // generic body with two lenses, not the row's three.
+    let phones = [
+        ("pixel_9", (1080, 2424), 420, 2),
+        ("pixel_9_pro", (1280, 2856), 480, 3),
+        ("pixel_9_pro_xl", (1344, 2992), 480, 3),
+        ("pixel_8", (1080, 2400), 420, 2),
+        ("pixel_8_pro", (1344, 2992), 480, 3),
+    ];
+    for (id, px, density, lenses) in phones {
+        for scale in [None, Some(720), Some(540)] {
+            let config = avd_config(id, px, density, scale);
+            let profile = crate::form_factor::android_profile(&config);
+            assert_eq!(profile.kind.form_factor, FormFactor::Phone, "{id}");
+            let b = for_android_image(id, &profile, None, "google_apis").expect("body");
+            assert_eq!(b.id, id, "{id} at {scale:?}: the row, not a generic body");
+            let cameras = b.extras.iter().filter(|x| x.role == Role::Camera).count();
+            assert_eq!(cameras, lenses, "{id} at {scale:?}");
+        }
+        // Another panel under the same name (a different aspect) is not the row.
+        let odd = crate::form_factor::android_profile(avd_config(id, (1080, 1920), 420, None));
+        assert!(matches!(for_android(id, &odd).expect("generic").source, Source::Generic(_)), "{id}");
+    }
+}
+
+#[test]
+fn every_apple_row_resolves_from_what_a_live_device_reports() {
+    // CoreSimulator reports a device type's identifier, name and screen in pixels: an iPhone or a
+    // watch is its row, never a generic body. Coverage beside #625's Android fix, not a test of
+    // it: an Apple row resolves by its identifier, a path `shows_scaled` doesn't touch.
+    let mut checked = 0;
+    for row in all().iter().filter(|b| b.platform == Platform::Ios && matches!(b.form_factor, FormFactor::Phone | FormFactor::Watch)) {
+        let family = if row.form_factor == FormFactor::Phone { "iPhone" } else { "Apple Watch" };
+        let ty = apple_type(&row.id, &row.name, family, row.screens[0].px, 3);
+        let b = for_apple_type(&ty).unwrap_or_else(|| panic!("{}: a body", row.id));
+        assert_eq!(b.id, row.id, "{}: resolves to its own row", row.id);
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked} iPhone and watch rows");
+}
+
 #[test]
 fn modern_phones_have_thin_even_bezels() {
     // From the body's edge to the screen: the band's rounded-over edge, then black under the cover

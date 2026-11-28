@@ -1982,6 +1982,23 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.ctx()?.clone_device(&template, need_str(p, "name")?).map_err(err)?;
             serde_json::to_value(d.info()).map_err(err)
         }
+        "rename" => {
+            // One rename at a time in this process, so two to one name can't both pass the check.
+            // Other processes can still race it: CoreSimulator itself allows duplicate names.
+            static RENAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = RENAMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let d = s.device(p)?;
+            let info = d.info();
+            let all: Vec<_> = s.ctx()?.devices().map_err(err)?.iter().map(|d| d.info()).collect();
+            let name = sim_core::device::checked_name(
+                need_str(p, "name")?,
+                &info.udid,
+                all.iter().map(|d| (d.udid.as_str(), d.name.as_str())),
+                [],
+            )?;
+            s.ctx()?.rename(&d, &name).map_err(err)?;
+            Ok(json!({"device": info.udid, "name": name, "previous": info.name}))
+        }
         "export" => {
             let udid = s.device(p)?.info().udid;
             let to = need_str(p, "to")?;
@@ -3040,6 +3057,64 @@ mod tests {
         s.use_set(Ok(None));
         assert!(s.ctx().is_err());
         assert_eq!(*seen.lock().expect("seen"), [Some("/a".to_owned()), None]);
+    }
+
+    /// `rename` on a real simulator, in a temporary device set of its own (never the default
+    /// set, so no existing device is touched): renames, lists the new name, refuses a duplicate,
+    /// a reserved word and another device's UDID, then deletes the set.
+    /// `SIMEE_E2E_CREATE=1 cargo test -p simee-api rename_in_a_temporary_set -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "creates and renames simulators in a temporary device set (SIMEE_E2E_CREATE=1)"]
+    fn rename_in_a_temporary_set() {
+        if std::env::var_os("SIMEE_E2E_CREATE").is_none() {
+            return;
+        }
+        let set = std::env::temp_dir().join(format!("simee-608-set-{}", std::process::id()));
+        /// Removes the set's directory however the test ends (its devices go with it).
+        struct Spare(std::path::PathBuf);
+        impl Drop for Spare {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _spare = Spare(set.clone());
+        let set_path = set.display().to_string();
+        let mut s = crate::methods::Session::default();
+        let ctx = s.ios.ctx().expect("service");
+        let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
+        let runtime = ctx.runtimes().expect("runtimes").into_iter().rfind(|r| r.available && r.identifier.contains(".iOS-")).expect("iOS");
+        let make = |s: &mut crate::methods::Session, name: &str| {
+            let p = json!({"name": name, "device_type": ty.identifier, "runtime": runtime.identifier, "platform": "ios", "set": set_path});
+            crate::methods::call(s, "create", &p).expect("create")["udid"].as_str().expect("udid").to_owned()
+        };
+        let (a, b) = (make(&mut s, "rename-a"), make(&mut s, "rename-b"));
+        let rename = |s: &mut crate::methods::Session, udid: &str, name: &str| {
+            crate::methods::call(s, "rename", &json!({"device": udid, "name": name, "platform": "ios", "set": set_path}))
+        };
+        let listed = |s: &mut crate::methods::Session| -> Vec<(String, String)> {
+            let all = crate::methods::call(s, "devices", &json!({"platform": "ios", "set": set_path})).expect("devices");
+            all.as_array()
+                .expect("list")
+                .iter()
+                .map(|d| (d["udid"].as_str().expect("udid").to_owned(), d["name"].as_str().expect("name").to_owned()))
+                .collect()
+        };
+        let r = rename(&mut s, &a, "  Renamed A ").expect("rename");
+        assert_eq!((&r["device"], &r["name"], &r["previous"]), (&json!(a), &json!("Renamed A"), &json!("rename-a")), "{r}");
+        let now = listed(&mut s);
+        assert!(now.contains(&(a.clone(), "Renamed A".into())) && now.contains(&(b.clone(), "rename-b".into())), "{now:?}");
+        // The duplicate (ignoring case), the reserved word, another device's UDID: each refused, with the reason.
+        for (bad, why) in [("RENAMED a", "already named"), ("booted", "reserved"), (b.as_str(), "UDID"), ("a\u{200b}b", "invisible")] {
+            let e = rename(&mut s, &b, bad).expect_err(bad);
+            assert!(e.contains(why), "{bad:?} should fail with `{why}`: {e}");
+        }
+        assert_eq!(listed(&mut s).into_iter().find(|(u, _)| *u == b).map(|(_, n)| n), Some("rename-b".into()), "refusals change nothing");
+        // Its own name in another case is its own business.
+        assert_eq!(rename(&mut s, &a, "renamed a").expect("own name")["name"], "renamed a");
+        for udid in [&a, &b] {
+            crate::methods::call(&mut s, "delete", &json!({"device": udid, "platform": "ios", "set": set_path})).expect("delete");
+        }
+        assert!(listed(&mut s).is_empty(), "the set is empty again");
     }
 
     /// A session that stays open (as `simee serve`'s does) finds a device by UDID and name, then

@@ -31,7 +31,7 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 # device. Rune doesn't re-export wgpu: this is the version and features Rune already builds, so
 # it adds no crate (its backends come from Rune's per-target features). Bump it with Rune's.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).
@@ -44,14 +44,14 @@ tooling = ["rune/tooling"]
 # Rune doesn't propagate its patches; apps must repeat them at the same rev. Bump all of these
 # together with `rune` above.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
 
 # `deny`, not `forbid`: only `src/surface.rs` (the zero-copy IOSurface bridge) opts back in.
 [lints.rust]

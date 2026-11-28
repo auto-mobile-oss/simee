@@ -1202,6 +1202,43 @@ default pace (`SIMEE_MCP_SCREEN_FPS` raises or lowers it), and each is the call 
 device is [not yet measured](#not-yet-measured). A resource nobody subscribed to costs nothing:
 the server has no thread and makes no read (a test counts the backend's calls).
 
+## Desktop: Android frame hand-off
+
+Linux VM (4 vCPU, 3.8 GiB, Mesa lavapipe Vulkan), not the Mac the other sections use, 2026-11-28.
+[research/frame-bench](research/frame-bench) streams 1080x2400 RGBA frames through Rune's `Pixels`
+exactly as `desktop/src/android.rs` does: each frame is read into the spare buffer that
+`Pixels::replace` handed back, then the window's frame (layout, upload, draw, submit, wait into a
+108x240 target). Rune `e08594ce` is main's pin and `e9233e38` the new one (Rune #2688, which drops
+the CPU page buffers from the image atlas and uploads rows straight from the `Pixels` frame). Both
+columns were built and run for this table. 300 frames after 20 warm-up, three interleaved runs each.
+
+| Per changed frame | Rune `e08594ce` | Rune `e9233e38` |
+|---|---|---|
+| Atlas page copy (`rt.frame`), median | 3.0 / 3.2 / 3.0 ms | **0.12 / 0.11 / 0.11 ms** |
+| Whole frame, median | 19.0 / 19.2 / 19.0 ms | **16.3 / 16.1 / 15.9 ms** |
+| Process CPU | 37.7 / 36.9 / 37.2 ms | **34.9 / 34.4 / 34.1 ms** |
+| Peak RSS | 191 / 191 / 191 MB | **181 / 181 / 181 MB** |
+| Frames that needed a fresh 10 MB buffer | 0 of 300 | 0 of 300 |
+
+Only the atlas-copy row is Rune #2688's doing; the other rows also include whatever else changed in
+`render/upload.rs` between the two revs.
+
+**Buffer recycling under contention.** At the new rev the atlas holds a frame's buffer until its
+upload finishes, so a frame that arrives in that window gets no spare back and `android.rs` allocates
+a fresh one (`newest_frame_into` with an empty `spare`). `frame-bench contend 600` runs a producer at
+60 fps against back-to-back window frames, the app's two threads: it needed a fresh buffer 2, 2 and 2
+times at `e08594ce` and 3, 3 and 3 times at `e9233e38` (the first frames, which start with an empty
+spare, count in both). That is one extra allocation per run of 312 to 324 frames, so recycling still
+holds and the app is unchanged. `Pixels::replace` stayed under 0.05 ms at both revs.
+
+```bash
+cd docs/research/frame-bench && cargo run --release -- render 300   # per-phase times
+cd docs/research/frame-bench && cargo run --release -- contend 600  # producer against the window
+```
+
+The upload (13 ms) is unchanged and lavapipe always stages it; a Mac's Metal backend may take the
+in-place path and is not measured here.
+
 ## Build times (local)
 
 Apple silicon Mac, 16 CPUs, macOS 26.6, 2026-11-26. The host was heavily loaded by other builds

@@ -1,14 +1,15 @@
-//! The resource panel (#276): what the host has left and what each running device costs, in the
-//! inspector. Host gauges (busy CPU, load per core, memory pressure, swap, disk, thermal state and
+//! The resource view (#276): what the host has left and what each running device costs, in the
+//! stage split beside the device (#603). Host gauges (busy CPU, load per core, memory pressure, swap, disk, thermal state and
 //! the admission verdict) come from the API's `host`; the device list, with a sparkline of the
 //! last minute per device, from `devices_usage`; a device's running stream from `streams`. Each
 //! row has quick actions: show the device in the window, stop its stream, shut it down.
 //!
 //! ⌘⌥R, View > Resources or the Resources toggle pinned at the bottom of the device list (#602)
-//! shows and hides it in place of the platform panel. Its visibility and sort persist in [`crate::settings`].
+//! opens and closes it as a tab of the stage split ([`crate::split`]); it used to take the platform
+//! panel's place. Its sort persists in [`crate::settings`], and whether it's open with the split's.
 //!
-//! Idle cost is near zero: the panel samples at most once every [`INTERVAL`] and only while it
-//! shows (the inspector visible, the window on screen); hidden, it asks for no sample and no
+//! Idle cost is near zero: the view samples at most once every [`INTERVAL`] and only while it
+//! shows (in front in the split, the window on screen); hidden, it asks for no sample and no
 //! wake. The API reads the host sampler the window's API server already runs (`sim_host::global`),
 //! on a worker thread of its own, so the UI never waits. A sample that changes nothing on screen
 //! (values are rounded to what the panel shows) draws no frame.
@@ -19,12 +20,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, ScrollSpec, Shape, Tx, canvas, col, el, row, text};
+use rune::{Color, El, Shape, Tx, canvas, col, el, row, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim_api::Session;
 
-use crate::panes::{Cause, Side, Target};
+use crate::panes::{Cause, Target};
 use crate::{Action, State, icons};
 
 /// Seconds between samples while the panel shows.
@@ -511,7 +512,7 @@ impl Resources {
     }
 }
 
-/// Whether the panel is on screen: chosen, in a visible inspector, in a visible window.
+/// Whether the view is on screen: in front in the split, in a visible window.
 pub fn showing(s: &State) -> bool {
     s.visible && crate::panes::ViewItem::Resources.on(s)
 }
@@ -539,16 +540,13 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// ⌘⌥R, the View menu's Resources and the device list's Resources toggle: shows the panel (and the
-/// inspector, if hidden), or swaps it back for the platform panel when it's on screen. It
+/// ⌘⌥R, the View menu's Resources and the device list's Resources toggle: opens the view beside
+/// the device (or brings it to the front of the split), or closes it while it's in front. It
 /// changes nothing else, and nothing else changes it (#561): a scan, a boot or a selection
 /// leaves it as it is.
 pub fn toggle(s: &mut State, cause: Cause) {
     let on_screen = crate::panes::ViewItem::Resources.on(s);
     crate::panes::set(s, Target::Resources, !on_screen, cause);
-    if !on_screen {
-        crate::panes::show(s, Side::Inspector, cause);
-    }
 }
 
 // ----- view -------------------------------------------------------------------------------------
@@ -842,14 +840,15 @@ fn section(title: &str, t: Theme) -> El {
     text(title.to_string()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
 }
 
-/// The panel, in the inspector's place.
-pub fn panel(s: &State, t: Theme) -> El {
+/// The resource view, in the stage split beside the device (#603): its title and verdict, the host
+/// gauges, and the device rows.
+pub fn body(s: &State, t: Theme) -> El {
     let sort = s.prefs.current.resources.sort;
     let mut title = row().w_full().gap(8.0).center_y().child(text("RESOURCES").font(type_::SECTION).color(t.text_secondary));
     if let Some(v) = s.resources.reading.as_ref().and_then(|r| r.host.verdict.as_deref()) {
         title = title.child(chip("resources-verdict", v, t));
     }
-    let mut body = col().w_full().gap(10.0);
+    let mut body = col().key("resources-panel").w_full().gap(10.0).child(title);
     match &s.resources.reading {
         None => {
             let line = s.resources.error.clone().unwrap_or_else(|| "Sampling…".into());
@@ -879,25 +878,14 @@ pub fn panel(s: &State, t: Theme) -> El {
             }
         }
     }
-    col()
-        .key("resources-panel")
-        .w(340.0)
-        .min_w(340.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .fill(crate::panes::pane_fill(t))
-        .child(title)
-        .child(col().w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+    body
 }
 
-/// The inspector: the resource panel while chosen (with or without a device on screen),
-/// otherwise the platform panel. Either way it runs to the window's top edge, with its top area
-/// (the panel's toggle at the top-right, #601) over the panel's first [`crate::panes::TITLE_H`]
-/// points.
+/// The inspector: the platform panel, running to the window's top edge, with its top area (the
+/// panel's toggle at the top-right, #601) over the panel's first [`crate::panes::TITLE_H`] points.
+/// The resource view that used to take its place opens beside the device now (#603).
 pub fn inspector(s: &State, t: Theme, platform: El) -> El {
-    let panel = if s.prefs.current.resources.visible { panel(s, t) } else { platform };
-    panel.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar(s, t).pin(Some(0.0), Some(0.0), Some(0.0), None))
+    platform.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar(s, t).pin(Some(0.0), Some(0.0), Some(0.0), None))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -972,7 +960,7 @@ pub fn demo_reading() -> Reading {
 /// The headless `resources` scene: the demo with the panel showing made-up samples.
 pub fn scene(s: &mut State) {
     crate::demo(s);
-    s.prefs.current.resources.visible = true;
+    s.prefs.current.split.open(crate::split::View::Resources);
     let r = demo_reading();
     for (i, row) in r.rows.iter().enumerate() {
         let cpu = row.cpu_pct.unwrap_or(0.0) as f32;
@@ -1274,7 +1262,8 @@ mod tests {
         #[test]
         fn the_panel_shows_gauges_and_rows_by_the_chosen_sort() {
             let mut rt = runtime(scene);
-            assert!(rt.find("resources-panel").is_some() && rt.find("debug-panel").is_none(), "in the inspector's place");
+            assert!(rt.find("resources-panel").is_some() && rt.find("split-pane").is_some(), "beside the device (#603)");
+            assert!(rt.find("debug-panel").is_some(), "the platform panel stays");
             for key in ["gauge-cpu", "gauge-load", "gauge-memory", "gauge-swap", "gauge-disk", "gauge-thermal", "resources-verdict"] {
                 assert!(rt.find(key).is_some(), "{key}");
             }
@@ -1321,22 +1310,25 @@ mod tests {
             let mut rt = runtime(crate::demo);
             assert!(rt.find("debug-panel").is_some() && rt.find("resources-panel").is_none());
             press(&mut rt, "resources-toggle");
-            assert!(rt.state.prefs.current.resources.visible);
+            assert!(crate::panes::ViewItem::Resources.on(&rt.state));
             assert!(rt.find("resources-panel").is_some());
             assert!(rt.find("resources-empty").is_some(), "no sample yet");
             let cmd_alt_r = KeyEvent { key: Key::Command('r'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
             rt.key(cmd_alt_r.clone());
             rt.frame(1.0 / 60.0);
-            assert!(!rt.state.prefs.current.resources.visible);
-            assert!(rt.find("debug-panel").is_some());
-            // With the inspector hidden, ⌘⌥R brings it back with the panel in it.
+            assert!(!crate::panes::ViewItem::Resources.on(&rt.state) && !rt.state.prefs.current.split.is_open());
+            assert!(rt.find("debug-panel").is_some() && rt.find("resources-panel").is_none());
+            // With the inspector hidden, ⌘⌥R opens it beside the device and leaves the panel hidden.
             rt.state.prefs.current.inspector.visible = false;
             rt.key(cmd_alt_r);
             rt.frame(1.0 / 60.0);
-            assert!(rt.state.prefs.current.inspector.visible && rt.find("resources-panel").is_some());
+            assert!(!rt.state.prefs.current.inspector.visible && rt.find("resources-panel").is_some());
             let mut s = crate::init();
-            s.prefs.current.resources.visible = true;
+            s.prefs.current.split.open(crate::split::View::Resources);
             assert!(showing(&s));
+            s.prefs.current.split.open(crate::split::View::Logs);
+            assert!(!showing(&s), "behind another tab it samples nothing");
+            s.prefs.current.split.open(crate::split::View::Resources);
             s.visible = false;
             assert!(!showing(&s), "a hidden window samples nothing");
         }
