@@ -462,6 +462,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let info = android.clone_avd(&d.info.udid, need_str(p, "name")?)?;
             serde_json::to_value(info).map_err(|e| e.to_string())
         }
+        "rename" => {
+            let (info, previous) = android.rename_avd(&d, need_str(p, "name")?)?;
+            let mut r = json!({"device": info.udid, "name": info.name, "previous": previous});
+            if d.running.is_some() {
+                r["note"] = json!("renamed while running: the display name changes at once; the guest keeps what it booted with");
+            }
+            Ok(r)
+        }
         "export" => {
             let to = need_str(p, "to")?;
             let ex = android.export_avd(&d, std::path::Path::new(to))?;
@@ -682,6 +690,39 @@ mod tests {
                 "shell pm uninstall com.example.app",
             ]
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn rename_changes_the_display_name_and_keeps_the_id() {
+        let (mut s, root, _adb, _emulator) = session("rename");
+        s.android.backend().create("tablet", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let config = root.join("avd/phone.avd/config.ini");
+        let before = std::fs::read_to_string(&config).expect("config");
+        let r = run(&mut s, "rename", json!({"name": "  Work Phone "})).expect("rename");
+        assert_eq!((&r["device"], &r["name"], &r["previous"]), (&json!("phone"), &json!("Work Phone"), &json!("phone")));
+        assert!(r["note"].as_str().is_some_and(|n| n.contains("running")), "a running AVD says so: {r}");
+        // The id, the folder and the pointer stay; only the display name line differs.
+        let after = std::fs::read_to_string(&config).expect("config");
+        assert!(after.contains("AvdId=phone\n") && after.contains("avd.ini.displayname=Work Phone\n"), "{after}");
+        assert_eq!(before.lines().count(), after.lines().count());
+        assert!(root.join("avd/phone.ini").is_file() && root.join("avd/phone.avd").is_dir());
+        // A rescan (a fresh backend over the same home) reads the new name under the same id.
+        let fresh = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let phone = fresh.devices().into_iter().find(|d| d.udid == "phone").expect("phone");
+        assert_eq!(phone.name, "Work Phone");
+        // Another name, ignoring case, is refused naming the device that has it.
+        let mut p = json!({"device": "tablet", "name": "work PHONE", "platform": "android"});
+        let err = call(&mut s, "rename", &p).expect_err("duplicate");
+        assert!(err.contains("Work Phone") && err.contains("phone"), "{err}");
+        // Renaming a device to its own name in another case is its own business.
+        p["device"] = json!("phone");
+        assert_eq!(call(&mut s, "rename", &p).expect("own name")["name"], "work PHONE");
+        for bad in ["", "   ", "two\nlines", "tab\there", &"x".repeat(101)] {
+            let e = run(&mut s, "rename", json!({"name": bad})).expect_err(bad);
+            assert!(!e.is_empty(), "{bad:?}");
+        }
+        assert_eq!(run(&mut s, "rename", json!({})).map_err(|e| e.contains("name")), Err(true), "name is required");
         std::fs::remove_dir_all(root).ok();
     }
 

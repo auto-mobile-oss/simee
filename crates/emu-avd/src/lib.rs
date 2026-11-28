@@ -754,6 +754,40 @@ impl Env {
         Ok(dir)
     }
 
+    /// Sets AVD `name`'s display name (`avd.ini.displayname` in its `config.ini`, what Android
+    /// Studio and the stock tools show), adding the line when the config has none. Its id
+    /// (`AvdId`, the `<name>.ini` pointer and the `<name>.avd` directory) stays as it is. Allowed
+    /// while the AVD runs: the display name is read at boot and nothing else depends on it.
+    /// Returns the previous display name (the id when there was none).
+    pub fn set_display_name(&self, name: &str, display: &str) -> Result<String> {
+        if display.is_empty() || display.chars().any(char::is_control) {
+            return Err(Error::Config("a display name is non-empty and has no control characters".into()));
+        }
+        let path = self.content_dir(name)?.join("config.ini");
+        let text = read(&path)?;
+        let mut previous = None;
+        let mut out = String::with_capacity(text.len() + display.len() + 32);
+        for line in text.lines() {
+            if line.split_once('=').map(|(k, _)| k.trim()) == Some("avd.ini.displayname") {
+                if previous.is_none() {
+                    previous = line.split_once('=').map(|(_, v)| v.trim().to_owned());
+                    out.push_str(&format!("avd.ini.displayname={display}\n"));
+                }
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        if previous.is_none() {
+            out.push_str(&format!("avd.ini.displayname={display}\n"));
+        }
+        // A new file renamed over the config: a reader sees the old or the new, never half.
+        let tmp = path.with_extension("ini.rename");
+        std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e))?;
+        std::fs::rename(&tmp, &path).map_err(|e| Error::Io(path.clone(), e))?;
+        Ok(previous.unwrap_or_else(|| name.to_owned()))
+    }
+
     /// Deletes AVD `name`: its directory (where its `<name>.ini` points, as [`Env::load`] finds
     /// it) and that pointer, nothing else. Refused while any emulator runs it, simee or stock:
     /// one advertised in [`running_dir`] for it, or a lock file in its directory that is held
@@ -1397,6 +1431,35 @@ mod tests {
         }
         let err = NewAvd::for_image("x", "system-images/android-36/default/x86_64").with_profile("fast").expect_err("unknown");
         assert!(err.to_string().contains("software-lite"), "the error lists the profiles: {err}");
+    }
+
+    #[test]
+    fn a_display_name_is_set_without_touching_the_id_or_the_layout() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-display-{}", std::process::id()));
+        let sdk = tmp.join("sdk");
+        let sys = sdk.join("system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&sys).expect("mkdir");
+        std::fs::write(sys.join("kernel-ranchu"), b"k").expect("write");
+        let env = Env { sdk_root: Some(sdk), avd_home: tmp.join("avd") };
+        env.create_avd(&NewAvd::new("pixel", "system-images/android-36/google_apis/arm64-v8a")).expect("create");
+        assert_eq!(env.set_display_name("pixel", "Work phone").expect("set"), "pixel");
+        let avd = env.load("pixel").expect("load");
+        assert_eq!((avd.get("AvdId"), avd.get("avd.ini.displayname")), (Some("pixel"), Some("Work phone")));
+        assert_eq!(env.set_display_name("pixel", "Home").expect("again"), "Work phone");
+        // A config without the line gets one.
+        let cfg = env.content_dir("pixel").expect("dir").join("config.ini");
+        let text: String = std::fs::read_to_string(&cfg)
+            .expect("read")
+            .lines()
+            .filter(|l| !l.starts_with("avd.ini.displayname"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&cfg, text).expect("write");
+        assert_eq!(env.set_display_name("pixel", "Back").expect("added"), "pixel");
+        assert_eq!(env.load("pixel").expect("load").get("avd.ini.displayname"), Some("Back"));
+        assert!(env.set_display_name("pixel", "a\nb").is_err() && env.set_display_name("pixel", "").is_err());
+        assert!(env.avd_home.join("pixel.ini").is_file() && env.avd_home.join("pixel.avd").is_dir());
+        std::fs::remove_dir_all(tmp).ok();
     }
 
     #[test]

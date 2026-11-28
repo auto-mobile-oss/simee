@@ -413,6 +413,17 @@ impl Android {
         Ok(self.describe(name, &[]).info)
     }
 
+    /// Renames `device`: its display name becomes `name` (trimmed and checked by
+    /// [`sim_core::device::checked_name`] against every other AVD's display name). The AVD's id,
+    /// folder and `.ini` stay. Works on a running AVD too. Returns the device as it now lists and
+    /// the display name it had.
+    pub fn rename_avd(&self, device: &Device, name: &str) -> Result<(DeviceInfo, String), String> {
+        let all = self.devices();
+        let name = sim_core::device::checked_name(name, &device.info.udid, all.iter().map(|d| (d.udid.as_str(), d.name.as_str())))?;
+        self.env.set_display_name(&device.info.udid, &name).map_err(|e| e.to_string())?;
+        Ok((self.describe(&device.info.udid, &[]).info, device.info.name.clone()))
+    }
+
     /// Exports `device`, which must be shut down, to a bundle at `to` (`emu_avd::Env::export_avd`):
     /// a `.tar` file, else a new directory.
     pub fn export_avd(&self, device: &Device, to: &Path) -> Result<emu_avd::bundle::Exported, String> {

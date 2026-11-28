@@ -173,6 +173,31 @@ pub fn is_udid(query: &str) -> bool {
     groups.len() == 5 && groups.iter().zip([8, 4, 4, 4, 12]).all(|(g, len)| g.len() == len && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// The longest device name `rename` accepts, in characters.
+pub const NAME_MAX: usize = 100;
+
+/// The name `rename` gives a device: `name` trimmed, once it is checked. Refused when it is empty,
+/// longer than [`NAME_MAX`], holds a control character, or another of `peers` (the devices of the
+/// same platform and set, as `(udid, name)`; the renamed device's own entry, `this`, never
+/// conflicts) already has it, ignoring case: the error names that device.
+pub fn checked_name<'a>(name: &str, this: &str, peers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("the name is empty".into());
+    }
+    if name.chars().count() > NAME_MAX {
+        return Err(format!("the name is longer than {NAME_MAX} characters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("the name has a control character (a newline, tab or escape)".into());
+    }
+    let lower = name.to_lowercase();
+    if let Some((udid, other)) = peers.into_iter().find(|(udid, other)| !udid.eq_ignore_ascii_case(this) && other.to_lowercase() == lower) {
+        return Err(format!("a device is already named `{other}` ({udid}); names are unique per platform, ignoring case"));
+    }
+    Ok(name.to_owned())
+}
+
 /// The environment variable that names the iOS device set a call uses when it names none (#409).
 pub const DEVICE_SET_ENV: &str = "SIMEE_IOS_DEVICE_SET";
 
@@ -213,6 +238,20 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_name_is_trimmed_and_checked() {
+        let peers = [("A", "Pixel 9"), ("B", "iPhone")];
+        assert_eq!(checked_name("  Work  ", "A", peers), Ok("Work".into()));
+        assert_eq!(checked_name("pixel 9", "A", peers), Ok("pixel 9".into()), "its own name, in another case");
+        let dup = checked_name("PIXEL 9", "B", peers).expect_err("duplicate");
+        assert!(dup.contains("Pixel 9") && dup.contains('A'), "{dup}");
+        for bad in ["", "   ", "a\nb", "a\tb", "\u{1b}[0m"] {
+            assert!(checked_name(bad, "A", peers).is_err(), "{bad:?}");
+        }
+        assert!(checked_name(&"x".repeat(NAME_MAX), "A", peers).is_ok());
+        assert!(checked_name(&"x".repeat(NAME_MAX + 1), "A", peers).is_err());
+    }
+
     use super::*;
 
     #[test]

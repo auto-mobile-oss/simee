@@ -1982,6 +1982,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.ctx()?.clone_device(&template, need_str(p, "name")?).map_err(err)?;
             serde_json::to_value(d.info()).map_err(err)
         }
+        "rename" => {
+            let d = s.device(p)?;
+            let info = d.info();
+            let all: Vec<_> = s.ctx()?.devices().map_err(err)?.iter().map(|d| d.info()).collect();
+            let name =
+                sim_core::device::checked_name(need_str(p, "name")?, &info.udid, all.iter().map(|d| (d.udid.as_str(), d.name.as_str())))?;
+            s.ctx()?.rename(&d, &name).map_err(err)?;
+            Ok(json!({"device": info.udid, "name": name, "previous": info.name}))
+        }
         "export" => {
             let udid = s.device(p)?.info().udid;
             let to = need_str(p, "to")?;
