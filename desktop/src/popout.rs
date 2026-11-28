@@ -67,6 +67,17 @@ pub fn fit(size: (u32, u32)) -> (f32, f32) {
     ((screen_w + CHROME_W).max(MIN_W), screen_h + CHROME_H)
 }
 
+/// What a pop-out's stage split adds to its fitted width while open (#603): the view's points and
+/// the divider, beside the screen.
+pub const SPLIT_VIEW_W: f32 = 420.0;
+
+/// The window that fits a device screen of `size` with its split `open` or not: [`fit`], wider by
+/// [`SPLIT_VIEW_W`] while the split shows (never past [`MAX_W`]).
+pub fn fit_split(size: (u32, u32), open: bool) -> (f32, f32) {
+    let (w, h) = fit(size);
+    if open { ((w + SPLIT_VIEW_W + crate::split::DIVIDER).min(MAX_W).max(w), h) } else { (w, h) }
+}
+
 /// What the main window and its pop-outs share (on the UI thread, where they take turns).
 #[derive(Default)]
 pub struct Hub {
@@ -74,6 +85,8 @@ pub struct Hub {
     open: Vec<Open>,
     /// Devices handed back, for the main window's next poll.
     returned: Vec<Returned>,
+    /// Pop-outs' splits as they changed, by device, for the main window's settings.
+    splits: Vec<(String, crate::split::Prefs)>,
     /// Wakes the main window for what's returned.
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
@@ -229,11 +242,59 @@ pub struct Window {
     /// with its size, so its first fit keeps it.
     sized_for: Option<(u32, u32)>,
     keep_size: bool,
+    /// Whether the last fit made room for the split's view.
+    fitted_split: bool,
     titled: bool,
     /// The screen element's size in points.
     screen_view: (f32, f32),
     /// Where the window opened: its saved frame's place, on a connected display.
     placed: Option<(i32, i32)>,
+    /// The window's own stage split (#603), its layout, the listings its views show (on API
+    /// lanes of its own), and the split as the hub last heard it.
+    pub split: crate::split::Prefs,
+    split_live: crate::split::Live,
+    pub debug: crate::debug::Debug,
+    synced: Option<crate::split::Prefs>,
+}
+
+impl crate::debug::Queue for Window {
+    fn queue(&mut self, a: Action) {
+        self.actions.push(a);
+    }
+}
+
+impl crate::split::Host for Window {
+    fn split(&mut self) -> &mut crate::split::Prefs {
+        &mut self.split
+    }
+
+    fn split_live(&self) -> crate::split::Live {
+        self.split_live
+    }
+
+    fn set_split_live(&mut self, live: crate::split::Live) {
+        self.split_live = live;
+    }
+
+    fn device_aspect(&self) -> f32 {
+        let (w, h) = self.device.as_ref().map_or((1206, 2622), Popped::screen_size);
+        w.max(1) as f32 / h.max(1) as f32
+    }
+
+    /// A pop-out has no resource view: that's the main window's.
+    fn offers(&self) -> &'static [crate::split::View] {
+        &crate::split::View::DEVICE
+    }
+
+    fn showing(&mut self, view: Option<crate::split::View>) {
+        let tab = view.and_then(crate::split::View::tab).unwrap_or_default();
+        match self.device.as_ref().map(|d| d.info.udid.clone()) {
+            Some(udid) => {
+                self.debug.perform(&udid, crate::debug::DebugAction::Tab(tab));
+            }
+            None => self.debug.tab = tab,
+        }
+    }
 }
 
 impl Window {
@@ -345,13 +406,21 @@ fn move_out(s: &mut State) -> bool {
     s.sized_for = None;
     let udid = device.info.udid.clone();
     let frame = s.prefs.current.popouts.get(&udid).copied().filter(|f| f.width > 0.0 && f.height > 0.0);
+    // Its own split, as it was the last time this device was out (#603).
+    let mut split = s.prefs.current.popout_splits.get(&udid).cloned().unwrap_or_default();
+    split.sanitize(&crate::split::View::DEVICE);
     let mut w = Window {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
+        synced: Some(split.clone()),
+        split,
         ..Window::default()
     };
-    let fitted = fit(device.screen_size());
+    w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
+    w.debug.tab = w.split.shown().and_then(crate::split::View::tab).unwrap_or_default();
+    w.fitted_split = w.split.is_open();
+    let fitted = fit_split(device.screen_size(), w.fitted_split);
     w.device = Some(device);
     let n = {
         let mut hub = s.popouts.hub.borrow_mut();
@@ -445,6 +514,10 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let returned = std::mem::take(&mut s.popouts.hub.borrow_mut().returned);
     let mut changed = !returned.is_empty();
+    // Each pop-out's split goes to the settings by device, as its frame does.
+    for (udid, split) in std::mem::take(&mut s.popouts.hub.borrow_mut().splits) {
+        s.prefs.current.popout_splits.insert(udid, split);
+    }
     for r in returned {
         move_in(s, r);
     }
@@ -521,6 +594,10 @@ fn move_in(s: &mut State, r: Returned) {
         }
         if let Some(live) = &p.live {
             s.debug.data_path = Some(live.data_path());
+            s.debug.aim(&udid, false);
+            s.debug.reload(&udid);
+        } else if p.screen.is_some() {
+            s.debug.aim(&udid, true);
             s.debug.reload(&udid);
         }
         s.console_log.clear();
@@ -645,6 +722,14 @@ pub fn placeholder(udid: &str, t: Theme) -> El {
 
 fn setup(w: &mut Window, waker: Waker) {
     w.outbox = work::Outbox::new(Some(waker.clone()));
+    // The split's listings, on API lanes of the window's own: for a live device only (a test's
+    // or a headless scene's has nothing to list).
+    if let Some(udid) = w.device.as_ref().filter(|d| !d.offline()).map(|d| d.info.udid.clone()) {
+        w.debug.start(waker.clone());
+        if w.split.is_open() {
+            w.debug.reload(&udid);
+        }
+    }
     let Some(d) = &mut w.device else { return };
     d.native.set_waker(waker.clone());
     d.live.iter().for_each(|l| l.shared.set_waker(waker.clone()));
@@ -678,9 +763,18 @@ fn on_visibility(w: &mut Window, visible: bool, _: &mut Tx) {
 /// ⌘⇧O pops the device back in; ⌘S saves a screenshot wherever the focus is. The panes'
 /// shortcuts are the main window's: here they only say so, and change nothing there (#560).
 fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
-    if crate::panes::ViewItem::for_key(k).is_some() {
-        w.status = Some("The device list and the panel are in the main window".into());
-        return true;
+    match crate::panes::ViewItem::for_key(k) {
+        // The device's data views open in this window's own split (#603).
+        Some(crate::panes::ViewItem::Data(view)) => {
+            crate::split::toggle(w, view);
+            tx.request_poll();
+            return true;
+        }
+        Some(_) => {
+            w.status = Some("The device list, the panel and Resources are in the main window".into());
+            return true;
+        }
+        None => {}
     }
     let action = if is_toggle(k) {
         Action::PopIn(w.udid().unwrap_or_default().to_owned())
@@ -743,6 +837,12 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         for c in controls(&d.info) {
             bar = bar.child(button(c.key, c.icon, c.label, c.action, t));
         }
+        // The device's log beside it, in this window's own split (#603).
+        let logs = crate::split::View::Logs;
+        bar = bar.child(
+            crate::view::toggle_button("split-button", logs.icon(), &logs.help(), w.split.shown() == Some(logs), None, t)
+                .on_press(move |w: &mut Window| crate::split::toggle(w, logs)),
+        );
         // The 3D toggle is there, dimmed with the reason, so the view stays discoverable: the
         // scene's compositor draws only in the main window.
         bar = bar.child(crate::view::toggle_button("view3d-button", &crate::view::CUBE, crate::view::VIEW3D_LABEL, false, Some(FLAT), t));
@@ -753,11 +853,49 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     } else {
         screen(d)
     };
-    let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(body);
+    let body = if w.split.is_open() {
+        use crate::split::Host;
+        let aspect = w.device_aspect();
+        let axis = crate::split::axis(w.split.orientation, w.split_live.area, aspect, w.split.ratio());
+        let (trailing, view) = split_view(w, d, t);
+        let pane = crate::split::pane::<Window>(&w.split, axis, trailing, view, t);
+        crate::split::stage::<Window>(&w.split, w.split_live, aspect, body, pane, t)
+    } else {
+        body
+    };
+    let mut below = col()
+        .key("popout-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(16.0)
+        .pt(4.0)
+        .pb(16.0)
+        .gap(12.0)
+        .on_layout(|w: &mut Window, r: [f32; 4]| crate::split::note_area(w, r, (32.0, 20.0)))
+        .child(body);
     if let Some(msg) = &w.status {
         below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
     root.child(bar).child(below)
+}
+
+/// The pop-out split's view in front (#603), for its own device: its tab bar's extras and its body.
+fn split_view(w: &Window, d: &Popped, t: Theme) -> (Vec<El>, El) {
+    use crate::split::View;
+    let Some(view) = w.split.shown() else { return (Vec::new(), el()) };
+    if d.stopped() {
+        return (Vec::new(), crate::split::no_device(view, "The device stopped", t));
+    }
+    match view.tab() {
+        // The guest's console and logcat are read by the main window's scan, for its device.
+        Some(crate::debug::Tab::Logs) if d.info.platform == sim_core::platform::Platform::Android => (
+            Vec::new(),
+            crate::split::no_device(View::Logs, "An Android device's log shows in the main window: pop it back in (⌘⇧O) to read it", t),
+        ),
+        Some(tab) => (crate::debug::view_trailing::<Window>(&w.debug, t), crate::debug::view_body::<Window>(&w.debug, tab, t)),
+        None => (Vec::new(), el()),
+    }
 }
 
 /// Keys on the focused screen go to the device; what maps to nothing is left to the window.
@@ -829,12 +967,39 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     }
     for action in std::mem::take(&mut w.actions) {
         changed = true;
-        if let Action::PopIn(_) = action {
-            w.give_back();
-            tx.close_window();
-            return true;
+        match action {
+            Action::PopIn(_) => {
+                w.give_back();
+                tx.close_window();
+                return true;
+            }
+            Action::Split(view) => crate::split::toggle(w, view),
+            // The split's views, on this window's own device.
+            Action::Debug(a) => {
+                if let Some(udid) = w.udid().map(str::to_owned)
+                    && let Some(msg) = w.debug.perform(&udid, a)
+                {
+                    w.status = Some(msg);
+                }
+            }
+            action => perform_action(w, action, t, tx),
         }
-        perform_action(w, action, t, tx);
+    }
+    let (debug_changed, debug_status) = w.debug.drain();
+    changed |= debug_changed;
+    if let Some(msg) = debug_status {
+        w.status = Some(msg);
+    }
+    // Its split goes to the settings, by device, through the main window.
+    if w.synced.as_ref() != Some(&w.split)
+        && let Some(udid) = w.udid().map(str::to_owned)
+    {
+        w.synced = Some(w.split.clone());
+        let mut hub = w.hub.borrow_mut();
+        hub.splits.push((udid, w.split.clone()));
+        if let Some(wake) = &hub.main_waker {
+            wake();
+        }
     }
     for input in crate::coalesce_moves(std::mem::take(&mut w.inputs)) {
         perform_input(w, input, t, tx);
@@ -843,13 +1008,15 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         w.status = Some(line);
         changed = true;
     }
+    let open = w.split.is_open();
     if let Some(size) = w.device.as_ref().map(Popped::screen_size)
-        && w.sized_for != Some(size)
+        && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_split != open))
     {
         if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
-            tx.resize_window(fit(size));
+            tx.resize_window(fit_split(size, open));
         }
         w.sized_for = Some(size);
+        w.fitted_split = open;
         changed = true;
     }
     changed
@@ -1133,6 +1300,74 @@ mod tests {
         assert_eq!(main.state.selected.as_deref(), Some("A1"), "back as the main window's device");
         assert!(main.find("device-popped:A1").is_none());
         assert!(main.find("device-screen").is_some());
+    }
+
+    /// #603: a pop-out has a split of its own. Its keys and Logs button open its device's views
+    /// there and leave the main window's split alone (and the other way round); Resources stays
+    /// the main window's. Its split is saved by device and comes back when the device pops out
+    /// again.
+    #[test]
+    fn a_pop_out_has_its_own_split() {
+        use crate::split::{Orientation, View};
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let mut main = main_window(two_running);
+        main.update(|s, _| crate::split::open(s, View::Logs));
+        settle(&mut main);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        assert!(!win.state.split.is_open() && win.find("split").is_none(), "a new pop-out starts with the device alone");
+        win.key(cmd_alt('n'));
+        win.key(cmd_alt('p'));
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.split.tabs, [View::Network, View::Processes]);
+        assert!(win.find("split-pane").is_some() && win.find("popout-screen").is_some(), "the device beside its views");
+        assert_eq!(win.state.debug.tab, crate::debug::Tab::Processes, "its own listing");
+        // Resources is the main window's.
+        win.key(cmd_alt('r'));
+        win.frame(1.0 / 60.0);
+        assert!(!win.state.split.tabs.contains(&View::Resources) && win.find("popout-status").is_some());
+        // Its Logs button and closes.
+        let press = |win: &mut Runtime<Window>, key: &str| {
+            let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
+            win.pointer_down(x, y);
+            win.pointer_up(x, y);
+            // Until the tabs have moved where they go.
+            for _ in 0..60 {
+                win.frame(1.0 / 60.0);
+            }
+        };
+        press(&mut win, "split-button");
+        assert_eq!(win.state.split.shown(), Some(View::Logs));
+        // The window widens to make room for the view beside the screen, and narrows again.
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        assert_eq!(fit_split(size, true).0, fit(size).0 + SPLIT_VIEW_W + crate::split::DIVIDER);
+        assert_eq!(fit_split(size, false), fit(size));
+        assert!(win.state.fitted_split);
+        press(&mut win, "split-close-processes");
+        press(&mut win, "split-orientation");
+        settle(&mut main);
+        assert_eq!(main.state.prefs.current.split.tabs, [View::Logs], "the main window's split is its own");
+        let saved = main.state.prefs.current.popout_splits.get("A1").cloned().expect("saved by device");
+        assert_eq!(saved, win.state.split);
+        assert_eq!(saved.tabs, [View::Network, View::Logs]);
+        // The main window's changes don't reach the pop-out.
+        main.update(|s, _| crate::split::close(s, View::Logs));
+        settle(&mut main);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.split.tabs, [View::Network, View::Logs]);
+        // Back in and out again: the pop-out's split as it was.
+        press(&mut win, "popin-button");
+        settle(&mut main);
+        assert!(!main.state.popouts.is_open("A1") && !main.state.prefs.current.split.is_open());
+        act(&mut main, Action::PopOut("A1".into()));
+        let again = take_window(&mut main, "A1");
+        assert_eq!(again.state.split, saved);
+        assert_ne!(again.state.split.orientation, Orientation::Auto, "the orientation it was given");
+        assert!(again.find("split-pane").is_some());
+        // Another device's pop-out has its own.
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let pixel = take_window(&mut main, "pixel_9");
+        assert!(!pixel.state.split.is_open());
     }
 
     /// #560: popping a device out and back in leaves the main window's panes as they were (the
