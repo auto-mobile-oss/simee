@@ -476,10 +476,16 @@ pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &s
     let r = all[i].rect;
     assert_eq!((r[1], r[3]), (0.0, TITLE_H), "{bar}: from the window's top edge, a top area tall: {r:?}");
     let y = TITLE_H / 2.0;
-    let controls: Vec<[f32; 4]> = all.iter().filter(|e| e.parent == Some(i) && !e.role.is_empty()).map(|e| e.rect).collect();
+    // Anything with a role that sits within the bar (its controls, however deep) is not blank.
+    let within = |c: [f32; 4]| c[0] >= r[0] - 0.5 && c[0] + c[2] <= r[0] + r[2] + 0.5 && c[1] + c[3] <= r[1] + r[3] + 0.5;
+    let controls: Vec<[f32; 4]> =
+        all.iter().enumerate().filter(|(j, e)| *j != i && !e.role.is_empty() && within(e.rect)).map(|(_, e)| e.rect).collect();
+    // The blank point nearest the middle: a pane's resize handle takes the strip on its edge.
+    let middle = r[0] + r[2] / 2.0;
     let x = (r[0] as i32..(r[0] + r[2]) as i32)
         .map(|x| x as f32 + 0.5)
-        .find(|&x| controls.iter().all(|c| x < c[0] - 4.0 || x > c[0] + c[2] + 4.0))
+        .filter(|&x| controls.iter().all(|c| x < c[0] - 4.0 || x > c[0] + c[2] + 4.0))
+        .min_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()))
         .unwrap_or_else(|| panic!("{bar} has a blank part"));
     #[cfg(target_os = "macos")]
     {
