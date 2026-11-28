@@ -11,7 +11,7 @@ for both is to match the stock tools exactly and then exceed them.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
-  `crates/emu-hvf` (Hypervisor.framework and guest RAM), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer),
+  `crates/emu-hvf` (Hypervisor.framework and guest RAM), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture) and `v4l2.rs` (Linux V4L2
@@ -149,7 +149,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
   `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
-  std's on unix, stand-ins on Windows), `pipe.rs` (Windows named-pipe names, the owner-only SDDL and the `whoami` SID parse: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
+  std's on unix, stand-ins on Windows), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
   `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
@@ -226,10 +226,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
 - `crates/emu-ext4` — the native ext4 formatter for first-boot userdata. `crates/emu-fdt` — the
   device tree writer.
+- `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid` and `server_user_sid` (the account behind a token and behind a pipe's server), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the iOS backend's methods (`ios.rs`; on
   non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`), server
-  and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows; docs/api.md "Transport"). The CLI, the socket and the
+  and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
   FFI; its one optional dependency set is the off-by-default `tls` feature: rustls on the ring

@@ -7,7 +7,7 @@
 //!
 //! A pipe's default access control lets Everyone read it, so the server gives its pipe a
 //! descriptor of its own: [`owner_only_sddl`], the one account that started it and nobody else,
-//! not even the administrators.
+//! not even the administrators. The SIDs come from `sim-winpipe`, which asks the OS.
 
 use std::ffi::OsStr;
 
@@ -35,10 +35,17 @@ pub fn resolve(endpoint: &OsStr) -> Result<String, String> {
     Ok(format!("{PREFIX}{name}"))
 }
 
-/// The default pipe: `\\.\pipe\simee-<user>`, one per account, so two users of a machine each
-/// have a server and neither takes the other's name. Characters a pipe name or a shell would
-/// trip on become `_`; no user name (no `USERNAME`) is `user`.
-pub fn default_endpoint(user: Option<&str>) -> String {
+/// The default pipe, one per account so two users of a machine each have a server and neither
+/// takes the other's name: `\\.\pipe\simee-<sid>`, from the account's SID, which is unique where
+/// a user name is not (two domains can both have an `ann`; names in other scripts have no ASCII
+/// letters to keep). With no SID (the OS wouldn't say), the user name with the characters a pipe
+/// name or a shell would trip on turned to `_`, or `user` when there is none: a name that two
+/// accounts can share, which costs one of them its server and nothing else, since the pipe is
+/// private to whoever creates it.
+pub fn default_endpoint(sid: Option<&str>, user: Option<&str>) -> String {
+    if let Some(sid) = sid.filter(|sid| is_sid(sid)) {
+        return format!("{PREFIX}simee-{sid}");
+    }
     let user: String = user
         .unwrap_or_default()
         .chars()
@@ -70,13 +77,6 @@ fn is_sid(text: &str) -> bool {
         && parts.all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The SID in what `whoami /user` prints with its CSV format and no header: `"<domain>\<user>","S-1-5-21-…"`. `None`
-/// when no field of the last line is a SID.
-pub fn sid_from_whoami(output: &str) -> Option<String> {
-    let line = output.lines().rev().find(|l| !l.trim().is_empty())?;
-    line.split(',').map(|field| field.trim().trim_matches('"')).rfind(|field| is_sid(field)).map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,16 +104,28 @@ mod tests {
     }
 
     #[test]
-    fn the_default_pipe_is_one_per_user() {
-        assert_eq!(default_endpoint(Some("ann")), r"\\.\pipe\simee-ann");
-        assert_eq!(default_endpoint(Some("Ann Lee")), r"\\.\pipe\simee-Ann_Lee");
-        assert_eq!(default_endpoint(Some(r"..\bob")), r"\\.\pipe\simee-.._bob");
-        assert_eq!(default_endpoint(Some("")), r"\\.\pipe\simee-user");
-        assert_eq!(default_endpoint(None), r"\\.\pipe\simee-user");
-        assert_eq!(default_endpoint(Some(&"é".repeat(100))).len(), PREFIX.len() + "simee-".len() + 64);
+    fn the_default_pipe_is_named_for_the_sid() {
+        let ann = "S-1-5-21-1004336348-1177238915-682003330-1001";
+        let other = "S-1-5-21-1004336348-1177238915-682003330-1002";
+        assert_eq!(default_endpoint(Some(ann), Some("ann")), format!(r"\\.\pipe\simee-{ann}"));
+        // Two accounts with the same user name, or none that survive sanitizing, differ by SID.
+        assert_ne!(default_endpoint(Some(ann), Some("ann")), default_endpoint(Some(other), Some("ann")));
+        assert_ne!(default_endpoint(Some(ann), Some("张三")), default_endpoint(Some(other), Some("李四")));
+        // Not a SID: ignored, never put in a pipe name.
+        assert_eq!(default_endpoint(Some(r"..\x"), Some("ann")), r"\\.\pipe\simee-ann");
+    }
+
+    #[test]
+    fn without_a_sid_the_default_pipe_is_named_for_the_user() {
+        assert_eq!(default_endpoint(None, Some("ann")), r"\\.\pipe\simee-ann");
+        assert_eq!(default_endpoint(None, Some("Ann Lee")), r"\\.\pipe\simee-Ann_Lee");
+        assert_eq!(default_endpoint(None, Some(r"..\bob")), r"\\.\pipe\simee-.._bob");
+        assert_eq!(default_endpoint(None, Some("")), r"\\.\pipe\simee-user");
+        assert_eq!(default_endpoint(None, None), r"\\.\pipe\simee-user");
+        assert_eq!(default_endpoint(None, Some(&"é".repeat(100))).len(), PREFIX.len() + "simee-".len() + 64);
         // What it makes is a pipe `resolve` accepts as written.
-        for user in [Some("ann"), Some("a b"), None] {
-            let path = default_endpoint(user);
+        for (sid, user) in [(Some("S-1-5-18"), None), (None, Some("a b")), (None, None)] {
+            let path = default_endpoint(sid, user);
             assert_eq!(resolved(&path).as_deref(), Ok(path.as_str()));
         }
     }
@@ -126,16 +138,5 @@ mod tests {
             assert!(owner_only_sddl(bad).is_err(), "{bad:?}");
         }
         assert!(owner_only_sddl("S-1-5-18").is_ok(), "a well-known SID is short");
-    }
-
-    #[test]
-    fn the_sid_is_read_from_whoami() {
-        // `whoami /user` as CSV with no header: one line, the account then its SID, both quoted.
-        let line = "\"runner\\ann\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n";
-        assert_eq!(sid_from_whoami(line).as_deref(), Some("S-1-5-21-1004336348-1177238915-682003330-1001"));
-        assert_eq!(sid_from_whoami("\"NT AUTHORITY\\SYSTEM\",\"S-1-5-18\"\n\n").as_deref(), Some("S-1-5-18"));
-        for none in ["", "\n", "ERROR: Access is denied.\n", "\"a\\b\",\"not a sid\"\n"] {
-            assert_eq!(sid_from_whoami(none), None, "{none:?}");
-        }
     }
 }

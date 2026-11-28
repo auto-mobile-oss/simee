@@ -2062,6 +2062,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-host",
  "simee-mcp",
+ "simee-winpipe",
  "toml_edit",
 ]
 
@@ -2098,6 +2099,7 @@ dependencies = [
  "simee-host",
  "simee-netshape",
  "simee-rtc",
+ "simee-winpipe",
  "widestring",
 ]
 
@@ -2334,6 +2336,13 @@ name = "simee-rtc"
 version = "0.2.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-winpipe"
+version = "0.2.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

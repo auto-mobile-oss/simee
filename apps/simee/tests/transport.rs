@@ -161,34 +161,21 @@ fn mcp_over_stdio_answers_initialize_and_lists_tools() {
 
 /// Another user can't connect: the pipe's access list has one entry, an allow for the account that
 /// runs the server, protected from inheritance, and none for Everyone, the administrators or the
-/// system. Read back from the live pipe by PowerShell's pipe client, so it is what the kernel checks
-/// against, not what the code meant to ask for.
+/// system. Read back with `GetSecurityInfo` from the handle of a client connected to the live pipe,
+/// so it is what the kernel checks against, not what the code meant to ask for.
 #[cfg(windows)]
 #[test]
 fn the_pipe_is_open_to_its_owner_and_nobody_else() {
+    use std::os::windows::io::AsHandle as _;
+
     let at = Endpoint::new("acl");
     let _server = serve(&at);
-    let whoami = Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().expect("whoami");
-    let sid = sim_core::pipe::sid_from_whoami(&String::from_utf8_lossy(&whoami.stdout)).expect("whoami prints a SID");
-    // `Get-Acl` says a pipe isn't a path; the .NET pipe client opens it and reads the access
-    // list from its handle, which is the live object's.
-    let name = at.arg().strip_prefix(r"\\.\pipe\").expect("a pipe path");
-    // One line for the protected flag and one per entry, each by SID (SDDL's own text uses aliases:
-    // the built-in administrator's SID prints as `LA`).
-    let script = format!(
-        "$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', '{name}', [System.IO.Pipes.PipeDirection]::InOut); \
-         $p.Connect(10000); $acl = $p.GetAccessControl(); 'protected=' + $acl.AreAccessRulesProtected; \
-         $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object {{ \
-         'entry=' + $_.IdentityReference.Value + ' ' + $_.AccessControlType + ' inherited=' + $_.IsInherited }}"
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        // Inherited from the runner's PowerShell 7, this path left Windows PowerShell unable to load its security module.
-        .env_remove("PSModulePath")
-        .output()
-        .expect("powershell");
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(out.status.success(), "{text} {}", String::from_utf8_lossy(&out.stderr));
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    assert_eq!(lines, ["protected=True".to_owned(), format!("entry={sid} Allow inherited=False")], "{text}");
+    let pipe = sim_winpipe::connect(at.arg(), Duration::from_secs(10)).expect("connect");
+    let dacl = sim_winpipe::dacl(pipe.as_handle()).expect("the pipe's access list");
+    let me = sim_winpipe::current_user_sid().expect("this account's SID");
+    let entries = dacl.entries.expect("a list, not a null one that allows everyone");
+    assert!(dacl.protected, "nothing is inherited into the list: {entries:?}");
+    assert_eq!(entries.len(), 1, "one entry: {entries:?}");
+    assert_eq!((entries[0].sid.as_str(), entries[0].allow, entries[0].inherited), (me.as_str(), true, false), "{entries:?}");
+    assert_ne!(entries[0].mask, 0);
 }

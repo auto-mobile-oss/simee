@@ -1,0 +1,27 @@
+[package]
+name = "simee-winpipe"
+description = "The Win32 calls behind simee's named-pipe API transport: who the account and the pipe's server are, a client open that can't be impersonated, a pipe's access list. The only unsafe code on Windows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["windows", "named-pipe", "security"]
+categories = ["os::windows-apis"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"

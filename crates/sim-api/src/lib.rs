@@ -76,13 +76,16 @@ pub use sim_core::frame::encode_png;
 
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
-/// `\\.\pipe\simee-<user>` ([`sim_core::pipe`]).
+/// `\\.\pipe\simee-<sid>`, named for the account's SID ([`sim_core::pipe`]).
 pub fn default_socket() -> PathBuf {
     if let Some(p) = std::env::var_os("SIMEE_SOCKET") {
         return PathBuf::from(p);
     }
     #[cfg(windows)]
-    return PathBuf::from(sim_core::pipe::default_endpoint(std::env::var("USERNAME").ok().as_deref()));
+    return PathBuf::from(sim_core::pipe::default_endpoint(
+        sim_winpipe::current_user_sid().ok().as_deref(),
+        std::env::var("USERNAME").ok().as_deref(),
+    ));
     #[cfg(not(windows))]
     std::env::temp_dir().join("simee.sock")
 }
@@ -317,7 +320,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
-/// Listens on the named pipe `path` names ([`transport`]) and serves connections until the
+/// Listens on the named pipe `path` names (`transport.rs`) and serves connections until the
 /// process is stopped. Windows has no signals, and its console events aren't watched yet (#245),
 /// so there is no orderly shutdown here: a Ctrl-C ends the process, the pipe goes with it, and a
 /// call in flight is cut off.
@@ -325,11 +328,17 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
+    let mut said = false;
     loop {
         match listener.accept() {
             Ok((stream, _)) => threads.serve(stream)?,
-            // Out of handles, say: keep serving, without spinning.
-            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            // Out of handles, say: keep serving, without spinning, and say so once.
+            Err(e) => {
+                if !std::mem::replace(&mut said, true) {
+                    eprintln!("simee: accepting a connection failed ({e}); still serving");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }
@@ -583,10 +592,22 @@ mod tests {
     /// A server answering every request with `result` (or `error` for method `fail`), with the
     /// old or the new response path.
     fn fixed_server(tag: &str, result: Value, old: bool) -> PathBuf {
+        fixed_server_stoppable(tag, result, old).0
+    }
+
+    /// [`fixed_server`], and a function that stops it: the accept loop ends and its listener is
+    /// dropped, so the endpoint serves no more (a socket file stays behind; a pipe goes). It
+    /// returns once the loop has ended; connections already open are theirs to close.
+    fn fixed_server_stoppable(tag: &str, result: Value, old: bool) -> (PathBuf, impl FnOnce()) {
         let path = transport::test_endpoint(&format!("simee-api-{tag}-{}.sock", std::process::id()));
         let listener = bind(&path).expect("bind");
-        std::thread::spawn(move || {
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stopped.clone();
+        let accepting = std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
                 let result = result.clone();
                 std::thread::spawn(move || {
                     let mut writer = stream.try_clone().expect("clone");
@@ -607,7 +628,14 @@ mod tests {
                 });
             }
         });
-        path
+        let at = path.clone();
+        let stop = move || {
+            stopped.store(true, Ordering::SeqCst);
+            // The loop is waiting for a connection: this is the one that ends it.
+            drop(Stream::connect(&at));
+            accepting.join().expect("the accept loop ends");
+        };
+        (path, stop)
     }
 
     /// The client as it was: a new connection, `read_line`, then the result cloned out.
@@ -625,19 +653,28 @@ mod tests {
     #[test]
     fn a_client_keeps_its_connection_across_calls() {
         let shot = json!({"width": 2, "height": 1, "png": "x".repeat(200_000)});
-        let path = fixed_server("client", shot.clone(), false);
+        let (path, stop) = fixed_server_stoppable("client", shot.clone(), false);
         let mut client = Client::connect(&path).expect("connect");
         for _ in 0..3 {
             assert_eq!(client.call("screenshot", &json!({"device": "booted"})), Ok(shot.clone()));
             assert_eq!(client.call("fail", &Value::Null), Err("it failed".to_owned()));
         }
         assert_eq!(call(&path, "screenshot", Value::Null), old_call(&path, "screenshot", Value::Null));
-        // A path nobody ever served (a pipe can't be removed while its server runs): refused at
-        // once, as `NotFound`.
-        let gone = transport::test_endpoint(&format!("simee-api-gone-{}.sock", std::process::id()));
-        let gone = Client::connect(&gone).err().expect("nothing listening");
-        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+        // Stop the server: nothing listens any more. A socket file is left behind (and removed, as
+        // a server's shutdown does); a pipe is gone once the last connection to it has closed, so
+        // that one is waited for.
+        drop(client);
+        stop();
         std::fs::remove_file(&path).ok();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let gone = loop {
+            let gone = Client::connect(&path).err().expect("nothing listening");
+            if gone.kind() == std::io::ErrorKind::NotFound || std::time::Instant::now() > until {
+                break gone;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -709,6 +746,14 @@ mod tests {
         std::io::Read::read_exact(&mut ours, &mut wire).expect("read");
         assert_eq!(String::from_utf8_lossy(&wire), String::from_utf8_lossy(&expected));
         assert_eq!(wire, expected);
+        // And nothing after them, where the stream can say where it ends.
+        #[cfg(unix)]
+        {
+            ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut ours, &mut rest).expect("read");
+            assert!(rest.is_empty(), "stray bytes after the last reply: {rest:?}");
+        }
     }
 
     /// Everything the serve loop sends back for `input`, once the client stops writing (a socket

@@ -15,6 +15,12 @@
 //! `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a second server on a name in use fails to bind. A server
 //! leaves nothing behind when it exits, where a socket file would be stale.
 //!
+//! Pipe names are global, so a local account could create a pipe named like yours before your
+//! server starts. A client therefore opens its end at `SECURITY_IDENTIFICATION` (the server can
+//! see who connected but can't act as it) and, before it sends a byte, checks that the process
+//! serving the pipe runs as the same account (`sim-winpipe`). Both are in [`Stream::connect`], so
+//! every client has them, `simee call` included.
+//!
 //! What a pipe can't do that a socket can: wait with a deadline (so [`set_timeouts`] does nothing
 //! there, and the handshake bounds its own wait), or close one direction.
 
@@ -43,8 +49,8 @@ pub fn set_timeouts(stream: &Stream, timeout: Option<std::time::Duration>) -> st
 #[cfg(windows)]
 mod pipe {
     use std::io::{self, Read, Write};
+    use std::os::windows::io::AsHandle as _;
     use std::path::Path;
-    use std::process::Command;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -64,16 +70,31 @@ mod pipe {
     pub struct Stream(Arc<Pipe>);
 
     impl Stream {
-        /// Opens the pipe `path` names ([`sim_core::pipe::resolve`]). A pipe nobody serves is
-        /// `NotFound` at once; one whose server is busy waits for it, briefly.
+        /// Opens the pipe `path` names ([`sim_core::pipe::resolve`]) and checks its server. A pipe
+        /// nobody serves is `NotFound` at once; one whose server is busy waits for it, briefly; one
+        /// served by another account is `PermissionDenied`.
         pub fn connect(path: impl AsRef<Path>) -> io::Result<Stream> {
             let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
-            let pipe = Pipe::connect_by_path_with_wait_mode(name, interprocess::ConnectWaitMode::Timeout(Duration::from_secs(5)))?;
+            let handle = sim_winpipe::connect(&name, Duration::from_secs(5))?;
+            let pipe = Pipe::try_from(handle).map_err(io::Error::from)?;
+            let (server, ours) = (sim_winpipe::server_user_sid(pipe.as_handle())?, sim_winpipe::current_user_sid()?);
+            if server != ours {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("the server on {name} runs as {server}, not as this account ({ours}): nothing was sent"),
+                ));
+            }
             Ok(Stream(Arc::new(pipe)))
         }
 
         pub fn try_clone(&self) -> io::Result<Stream> {
             Ok(self.clone())
+        }
+
+        /// The pipe, for the test that has its server impersonate the client.
+        #[cfg(test)]
+        pub(super) fn pipe(&self) -> &Pipe {
+            &self.0
         }
     }
 
@@ -111,7 +132,7 @@ mod pipe {
         /// else. `AddrInUse` when a server already has the name.
         pub fn bind(path: impl AsRef<Path>) -> io::Result<Listener> {
             let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
-            let sddl = sim_core::pipe::owner_only_sddl(&current_sid()?).map_err(io::Error::other)?;
+            let sddl = sim_core::pipe::owner_only_sddl(&sim_winpipe::current_user_sid()?).map_err(io::Error::other)?;
             let sddl = U16CString::from_str(&sddl).map_err(|e| io::Error::other(e.to_string()))?;
             let listener = PipeListenerOptions::new()
                 .path(name)
@@ -142,22 +163,6 @@ mod pipe {
 
         fn next(&mut self) -> Option<Self::Item> {
             Some(self.0.accept().map(|(stream, ())| stream))
-        }
-    }
-
-    /// The SID of the account this process runs as, from `whoami` (System32's, by its full path:
-    /// not whatever the search path finds first). Binding a pipe without it is an error, never a
-    /// pipe with a looser access list.
-    fn current_sid() -> io::Result<String> {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        let out = Command::new(Path::new(&root).join("System32").join("whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).output()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        match sim_core::pipe::sid_from_whoami(&text) {
-            Some(sid) if out.status.success() => Ok(sid),
-            _ => Err(io::Error::other(format!(
-                "can't tell which account this is, to make its pipe private: `whoami /user` gave {}",
-                text.trim()
-            ))),
         }
     }
 }
@@ -195,5 +200,64 @@ pub(crate) fn pair() -> (Stream, Stream) {
         let listener = Listener::bind(&path).expect("bind");
         let ours = Stream::connect(&path).expect("connect");
         (ours, listener.accept().expect("accept").0)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::path::PathBuf;
+    use std::sync::mpsc::channel;
+
+    use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
+
+    use super::*;
+
+    /// `ERROR_BAD_IMPERSONATION_LEVEL`: what a token that only identifies its owner answers when
+    /// something is opened with it.
+    const BAD_LEVEL: i32 = 1346;
+
+    /// Serves one client that connects with `connect`, has the server impersonate it, and has the
+    /// server open this test's own executable (which the account can read) while it does. The
+    /// result is that open's.
+    fn server_opens_a_file_as(
+        tag: &str,
+        connect: fn(&std::path::Path) -> Box<dyn std::io::Write + Send>,
+    ) -> std::io::Result<std::fs::File> {
+        let path = PathBuf::from(format!(r"\\.\pipe\simee-test-impersonation-{tag}-{}", std::process::id()));
+        let listener = Listener::bind(&path)?;
+        let (done, wait) = channel::<()>();
+        let client = std::thread::spawn(move || {
+            let mut client = connect(&path);
+            client.write_all(b"x").expect("write");
+            client.flush().expect("flush");
+            // Held open while the server impersonates it.
+            let _ = wait.recv();
+        });
+        let (server, _) = listener.accept()?;
+        // A server may only impersonate a client it has read from.
+        let mut byte = [0u8; 1];
+        let mut pipe = server.pipe();
+        pipe.read_exact(&mut byte)?;
+        let opened = {
+            let _impersonating = server.pipe().impersonate_client()?;
+            std::fs::File::open(std::env::current_exe()?)
+        };
+        drop(done);
+        client.join().expect("the client ends");
+        opened
+    }
+
+    #[test]
+    fn a_server_that_impersonates_a_client_gets_a_token_that_only_identifies_it() {
+        // The control: a pipe opened the default way (what `CreateFile` does when asked for nothing
+        // else) lets its server act as the client, so this test can tell the difference.
+        let default = server_opens_a_file_as("default", |path| {
+            Box::new(DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(path).expect("connect"))
+        });
+        assert!(default.is_ok(), "an impersonating server opens the file as the client: {default:?}");
+        let ours = server_opens_a_file_as("identification", |path| Box::new(Stream::connect(path).expect("connect")));
+        let error = ours.expect_err("an identification-level token can't open a file");
+        assert_eq!(error.raw_os_error(), Some(BAD_LEVEL), "{error}");
     }
 }

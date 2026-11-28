@@ -161,7 +161,7 @@ Everything above is a method in `sim-api`'s table, served as JSON lines on a uni
 and the desktop window call the same table.
 
 ```bash
-simee serve                                   # $SIMEE_SOCKET or $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<user>)
+simee serve                                   # $SIMEE_SOCKET or $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
 simee call help                               # every method, with the platforms it supports
 simee call devices '{"platform":"android"}'
 simee call fold '{"device":"Fold","posture":"half-opened"}'
