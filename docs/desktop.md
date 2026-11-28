@@ -26,7 +26,7 @@ window looks and behaves the same on both, but wgpu costs a little more:
 
 ## 3D device view
 
-⌘3 switches the screen to a 3D view: the device's body (`sim_core::body`: phones, tablets,
+⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_core::body`: phones, tablets,
 foldables, watches, TVs, car head units and XR headsets and glasses) in perspective, with its live
 screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the window with it on. It draws on both
 backends: Rune's native Metal backend, the default, has had depth attachments and MSAA resolves
@@ -112,6 +112,10 @@ screen, emu has folded it, so the body is shown shut. The desktop doesn't know a
 angle (#154). The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets, and the
 camera is where you left it when it comes back on.
+
+The toolbar's cube does what ⌘3 does and is pressed while 3D is on. For a device with no body, or
+with no compositor, it is dimmed and its tooltip says why. In a pop-out it is dimmed: pop back in
+for 3D.
 
 The live screen on the body is the flat view's own picture, with no CPU copy. The flat screen
 stays laid out under an effect slot that asks Rune for a backdrop copy, and the compositor
@@ -206,9 +210,30 @@ right-hand panel has five debug tabs (Device, Network, Storage, Processes, Logs)
 stream from the emulator's display socket, and the panel shows the device and its live guest
 console.
 
+## Window layout
+
+The window is seamless, as Claude desktop is (`desktop/src/panes.rs`, #607). There is no title
+bar across it: the device list on the left, the stage in the middle and the panel on the right
+each run from the window's top edge to its bottom. On macOS the content fills the window under a
+transparent titlebar, and the traffic lights sit centred in a 40-point top area that every column
+has. The columns are told apart by their tone (the panes a step lighter than the stage in the
+dark theme) and a hairline on each pane's inner edge, never by a horizontal line.
+
+The stage's toolbar (the device's name and state, Boot, the device's buttons, pop out, the 3D
+cube) floats in the stage's top area on the stage's own background, with no border under it, and
+the device is centred in the space below it, so the toolbar never covers it. Device buttons that
+don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
+
+The empty parts of every column's top area move the window, and a double-click there zooms it as
+the system's titlebar setting says; the buttons in those areas still take clicks. That holds with
+the admission sheet or the New device sheet up too: each has a top band of its own that moves the
+window. On Linux and Windows the window keeps its native frame, and the top areas are plain rows
+under it.
+
 ## Device list
 
-Booted devices come first, under a "Booted" header above the platform and runtime groups.
+Booted devices come first, under a "Booted" header. The rest follow under "Not running", grouped
+by platform and runtime as before.
 Devices that are booting are listed there too, whether the service says so or a boot started
 from this window is still running (`desktop/src/list.rs`, #565).
 
@@ -230,16 +255,39 @@ without booting. Boot on a device that is already booting (started elsewhere) sa
 status line. Rows are keyed `device-row:<udid or AVD name>` (their parts `device-mark:`,
 `device-bar:`, `device-platform:`, `device-popped:`), so no AVD name gives a row a fixed key.
 
+The list is simee's navigation column (#602). From the top: its top area (the list's toggle
+beside the traffic lights, and Refresh), the search field, Booted, Not running, and a **New
+device** button, with simee-wide toggles pinned at the bottom. The list scrolls between the
+search field and the button, so the button and the toggles stay in sight however many devices
+there are. The bottom toggles are what isn't about one device:
+
+- **Resources** (⌘⌥R): opens and closes the [resource panel](#resource-panel) in the panel, and is
+  pressed while it shows. It moved here from the panel's gauge button.
+- **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
+  It is a status, not a switch: the window starts the server and can't stop it.
+
+**New device** opens a sheet (`desktop/src/new_device.rs`) for the platform, the device type
+(iOS) or hardware profile (Android), the runtime or system image, and a name, filled from the
+API's `device_types` and `runtimes`. Only the runtimes that fit the device type are offered: an
+iPhone's are iOS's, a watch's watchOS's, an Android phone's the mobile images (not Wear OS, TV or
+Automotive ones). Create calls the API's `create`: an iOS device in the default device set, or an
+AVD from the installed image (a foldable profile passes its hardware). An AVD's suggested name is
+the profile's with the API level (`pixel_fold_36`), unique in the list. The new device is listed
+under Not running; booting it goes through [admission](#admission-before-a-boot) as any boot does.
+A create the API refuses keeps the sheet open with its reason. The calls run on a thread of their
+own, so the window never waits.
+
 Boots and other long jobs (shutting down, a Duo fold, CarPlay) belong to their device
 (`desktop/src/jobs.rs`, #558). The stage's "Waiting for the device to finish booting…" and the
 indicator at the top right show only the selected device's job, and each row's mark turns
 while its device has one. Work for the whole window ("Refreshing…") and a count of the other
-devices' jobs ("1 device booting") are shown beside Refresh. Two boots at once each finish, and
+devices' jobs ("1 device booting") are shown on a line under the list's top area, below Refresh. Two boots at once each finish, and
 each reports its own failure, named by its device. A device runs one job at a time: a second
 waits, and the status line says so.
 
 The headless scenes `list-booted` (a device booting from here, selected, at the top) and
-`list-search` ("17 26.5" typed, the second match highlighted) show the list.
+`list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` and
+`new-device-android` show the sheet with a stand-in API's lists.
 
 ## Panes and settings
 
@@ -247,8 +295,11 @@ The device list (left) and the panel (right) each have a drag handle on their in
 drag it to resize (180–420 points for the list, 280–600 for the panel, always leaving the
 screen at least 420), double-click it for the default width. To hide and show them:
 
-- the stage toolbar's sidebar buttons: the list's leads the toolbar and stays at the window's
-  left edge while the list is hidden, the panel's ends it;
+- their toggles (#601): while a pane is open its toggle is in that pane's top area, the list's
+  beside the traffic lights and the panel's at its top-right; while it is closed (by hand or for
+  room) the toggle docks to the stage's top edge at the same place. They stay there whatever the
+  stage shows and however crowded its toolbar is (the toolbar gives way, never them), are pressed
+  while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I) and Resources
   (⌘⌥R, the [resource panel](#resource-panel));
 - the shortcuts alone, ⌘⌥S, ⌘⌥I and ⌘⌥R, on every platform.
@@ -256,8 +307,8 @@ screen at least 420), double-click it for the default width. To hide and show th
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
 they are; with no device on screen the panel stays and says so. A pop-out window has no panes of
-its own: its menu bar holds its own items, so ⌘⌥S, ⌘⌥I and ⌘⌥R pressed there change nothing in
-the main window. A window too narrow for the panes beside the screen's 420 points first draws
+its own, so it has no pane toggles: its menu bar holds its own items, so ⌘⌥S, ⌘⌥I and ⌘⌥R
+pressed there change nothing in the main window. A window too narrow for the panes beside the screen's 420 points first draws
 them narrower (down to their minimums, saving nothing), then collapses the panel, then the
 list, with a note on the stage, and brings each back once there's room again. A pane hidden by
 hand stays hidden.
@@ -267,7 +318,10 @@ Each change goes to stderr with its cause, for example `simee-desktop: panes: pa
 `narrow`, `room` and `admission` (the admission sheet's "Why?"). The headless scenes
 `sidebar-hidden`, `inspector-hidden`, `panes-hidden`, `panes-wide`, `toggled-list`,
 `toggled-panel` and `panel-empty` show them; `--size 800x870` with any of them shows a
-collapsed panel.
+collapsed panel. The live window is always dark; `light` and `light-panes-hidden` draw the layout
+in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
+stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
+traffic lights.
 
 The window keeps its layout in a small versioned JSON file (`desktop/src/settings.rs`):
 `~/Library/Application Support/simee/desktop.json` on macOS, `$XDG_CONFIG_HOME/simee/` (or
@@ -285,7 +339,7 @@ stderr as it starts (`simee-desktop: settings: <path>`).
 
 ## Resource panel
 
-⌘⌥R, View > Resources, or the gauge button in the panel's top-right corner swaps the panel for
+⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list swaps the panel for
 the resource panel (`desktop/src/resources.rs`, #276), and shows the panel first if it was
 hidden; again, it swaps the platform panel back. Nothing else changes it. It shows what the
 host has left and what each running device costs. Host gauges come from the API's `host`: busy
@@ -317,7 +371,8 @@ the default button when offered, otherwise Cancel. "Why? See the resource panel"
 again for Android phone devices this session" skips the check for that platform and form
 factor on the next boots, until the window quits; it is remembered only when the sheet boots,
 not when it is cancelled. A check never blocks silently: one that fails or can't start boots
-anyway and says so in the status bar. The window boots one device at a time (the toolbar's
+anyway and says so in the status bar. While the check runs, the status line says "Checking
+whether the host can take X…". The window boots one device at a time (the toolbar's
 Boot), so Boot N shows only for a request of several devices; it creates and clones no devices
 yet. The headless scenes `admission` and `admission-many` show the sheet with fixed data.
 
@@ -360,7 +415,8 @@ the main window last showed, and it keeps drawing while the main window is hidde
 owns the device it shows, so its touches and keys can only reach that device. A pop-out has the
 device's toolbar (the form factor's controls, without the tablet stylus) and ⌘S; its console
 results and errors show on its own status line. It is flat: the 3D device view stays in the main
-window.
+window. It is seamless like the main window: its toolbar floats in the window's top area beside
+the traffic lights, with no bar or line of its own, and its empty parts move the window.
 
 A popped device that stops, shut down from the resource panel, the CLI or a script, or an
 emulator that went away, lets go of its connection at once: the pop-out says the device stopped
