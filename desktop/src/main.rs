@@ -45,6 +45,7 @@ mod popout;
 mod resources;
 mod scan;
 mod scene;
+mod scope;
 mod settings;
 mod shot_preview;
 mod signals;
@@ -283,12 +284,9 @@ impl State {
         if std::mem::take(&mut self.resolve_pending) {
             // The refresh asked for this scan.
             self.window_busy = None;
-            if self.selected.as_deref() == Some("booted") {
-                self.selected = self.devices.iter().find(|d| d.state == DeviceState::Booted).map(|d| d.udid.clone());
-            } else if let Some(q) = self.selected.clone()
-                && !self.devices.iter().any(|d| d.udid == q)
-            {
-                self.selected = self.devices.iter().find(|d| d.name == q).map(|d| d.udid.clone());
+            // A query that matches nothing (a device outside the scope, say) selects nothing.
+            if let Some(q) = self.selected.clone() {
+                self.selected = scope::resolve_selection(&self.devices, &q);
             }
             changed = true;
         }
@@ -367,7 +365,7 @@ impl State {
             Platform::Ios => {
                 self.screen = None;
                 if self.ctx.is_none() {
-                    self.ctx = Some(Context::new().map_err(|e| e.to_string()));
+                    self.ctx = Some(device::open_context());
                 }
                 let (Some(Ok(ctx)), Some(waker)) = (&self.ctx, self.waker.clone()) else { return };
                 if self.live.as_ref().is_some_and(|l| l.udid == info.udid) {
@@ -489,7 +487,8 @@ fn init() -> State {
         scanner: None,
         android: None,
         android_for: None,
-        resolve_pending: false,
+        // A `SIMEE_DEVICE` that is a name or `booted` resolves against the first scan.
+        resolve_pending: std::env::var_os("SIMEE_DEVICE").is_some(),
         connect_pending: false,
         outbox: work::Outbox::default(),
         waker: None,
@@ -2687,6 +2686,27 @@ mod tests {
         assert_eq!(s.status.as_deref(), Some("pixel_fold: config unreadable"));
         assert!(!s.connect_pending && s.screen.is_none(), "no retry loop for an AVD that can't resolve");
         assert!(!s.apply_scan(scan::Scan { devices, ..scan::Scan::default() }), "same list: nothing changed");
+    }
+
+    /// A `SIMEE_DEVICE` naming no listed device selects nothing (the empty stage), not a booted
+    /// one; a listed name or UDID still resolves (#554).
+    #[test]
+    fn an_unknown_device_selects_nothing() {
+        let mut s = init();
+        demo(&mut s);
+        s.offline = false;
+        let devices = s.devices.clone();
+        assert!(devices.iter().any(|d| d.state == DeviceState::Booted), "the demo has a booted device to fall back to");
+        for (query, expected) in [("no-such-device", None), ("iPhone 17", Some("A1")), ("pixel_9", Some("pixel_9"))] {
+            s.selected = Some(query.into());
+            s.resolve_pending = true;
+            s.apply_scan(scan::Scan { devices: devices.clone(), ..scan::Scan::default() });
+            assert_eq!(s.selected.as_deref(), expected, "{query}");
+        }
+        s.selected = Some("no-such-device".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices, ..scan::Scan::default() });
+        assert!(s.selected_info().is_none(), "the empty stage");
     }
 
     fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {

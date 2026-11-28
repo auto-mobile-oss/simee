@@ -285,6 +285,23 @@ devices' jobs ("1 device booting") are shown on a line under the list's top area
 each reports its own failure, named by its device. A device runs one job at a time: a second
 waits, and the status line says so.
 
+### Scoping the list for automated runs
+
+By default the window lists every simulator in the default set and every AVD, and `SIMEE_DEVICE`
+preselects one. An automated run (a smoke lane, a farm, a test) scopes the list so it never lists,
+selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
+
+| Variable | Effect |
+| --- | --- |
+| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. Boots and connections use the same set. |
+| `SIMEE_ANDROID_SERIALS=a,b` | Lists only the running emulators with those adb serials (`emulator-5700,emulator-5702`). A shut-down AVD has no serial, so it isn't listed; set it empty to list no Android device. |
+| `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
+| `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. |
+
+A scope that can't be used (a relative or missing set) shows its reason on the status line and
+lists no iOS device; it never falls back to the default set. The iOS part is checked by tests
+only off macOS.
+
 The headless scenes `list-booted` (a device booting from here, selected, at the top) and
 `list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` and
 `new-device-android` show the sheet with a stand-in API's lists.

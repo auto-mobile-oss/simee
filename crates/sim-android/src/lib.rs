@@ -236,6 +236,12 @@ impl Android {
         }
     }
 
+    /// Each running emulator's AVD name (a device's UDID) and adb serial, for a caller that scopes
+    /// a list to the serials it names.
+    pub fn running_serials(&self) -> Vec<(String, String)> {
+        self.running().iter().map(|r| (r.avd_name.clone(), r.serial())).collect()
+    }
+
     /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let avds = self.listed();
