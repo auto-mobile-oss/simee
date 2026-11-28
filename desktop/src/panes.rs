@@ -460,6 +460,42 @@ pub fn drag_band(band: El) -> El {
     if cfg!(target_os = "macos") { band.window_drag() } else { band }
 }
 
+/// Test support (#627): a top area `bar` of `rt` spans the window's top, from y = 0, [`TITLE_H`]
+/// tall; on macOS a press on its blank part (no control of its own there) drags the window, and
+/// a second one zooms it. Elsewhere the native frame's caption does both and the bar is a plain row.
+#[cfg(test)]
+pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &str) {
+    let all = rt.elements();
+    let i = all.iter().position(|e| e.key.as_deref() == Some(bar)).unwrap_or_else(|| panic!("{bar} is on screen"));
+    let r = all[i].rect;
+    assert_eq!((r[1], r[3]), (0.0, TITLE_H), "{bar}: from the window's top edge, a top area tall: {r:?}");
+    let y = TITLE_H / 2.0;
+    // Anything with a role that sits within the bar (its controls, however deep) is not blank.
+    let within = |c: [f32; 4]| c[0] >= r[0] - 0.5 && c[0] + c[2] <= r[0] + r[2] + 0.5 && c[1] + c[3] <= r[1] + r[3] + 0.5;
+    let controls: Vec<[f32; 4]> =
+        all.iter().enumerate().filter(|(j, e)| *j != i && !e.role.is_empty() && within(e.rect)).map(|(_, e)| e.rect).collect();
+    // The blank point nearest the middle: a pane's resize handle takes the strip on its edge.
+    let middle = r[0] + r[2] / 2.0;
+    let x = (r[0] as i32..(r[0] + r[2]) as i32)
+        .map(|x| x as f32 + 0.5)
+        .filter(|&x| controls.iter().all(|c| x < c[0] - 4.0 || x > c[0] + c[2] + 4.0))
+        .min_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()))
+        .unwrap_or_else(|| panic!("{bar} has a blank part"));
+    #[cfg(target_os = "macos")]
+    {
+        use rune::TitlebarAction;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag), "{bar}: a press drags");
+        rt.pointer_up(x, y);
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::DoubleClick), "{bar}: a double press zooms");
+        rt.pointer_up(x, y);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (rt, x, y);
+}
+
 /// A pane's drag handle: a strip on its inner edge. Dragging sets the width (cancelling puts it
 /// back); a double-click puts the default back.
 /// Its middle is the hairline between the pane and the stage (#607): the only line between
@@ -1306,6 +1342,18 @@ mod tests {
             assert!((right[0] + right[2] - (size.0 - TOGGLE_INSET)).abs() < 0.5, "{name}: at the top-right: {right:?}");
             for r in [left, right] {
                 assert!(r[1] + r[3] <= TITLE_H + 0.5, "{name}: in the top area: {r:?}");
+            }
+        }
+    }
+
+    /// #627: every column's top area moves and zooms the main window from its blank part: the
+    /// list's, the stage's and the panel's; with a device popped out too.
+    #[test]
+    fn the_columns_top_areas_drag_and_zoom_the_window() {
+        for scene in [crate::demo as fn(&mut State), crate::popout::scene] {
+            let mut rt = mac_runtime(scene, (1240.0, 870.0));
+            for bar in ["sidebar-bar", "stage-bar", "inspector-bar"] {
+                assert_top_area_moves_window(&mut rt, bar);
             }
         }
     }

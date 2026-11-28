@@ -6,9 +6,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[cfg(target_os = "macos")]
-pub use crate::ios::{Context, Live, boot, list};
+pub use crate::ios::{Context, Live, boot, list, open_context};
 #[cfg(not(target_os = "macos"))]
-pub use unavailable::{Context, Live, boot, list};
+pub use unavailable::{Context, Live, boot, list, open_context};
 
 /// Shared between the UI and the capture thread.
 #[derive(Default)]
@@ -134,6 +134,10 @@ mod unavailable {
         pub fn shutdown(&self) -> Result<(), String> {
             match self.never {}
         }
+    }
+
+    pub fn open_context() -> Result<Context, String> {
+        Context::new()
     }
 
     pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {

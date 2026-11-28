@@ -1301,6 +1301,8 @@ mod tests {
         assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::TITLE_H), "{:?}", bar.rect);
         assert!(bar.border_color.is_none() && bar.fill.a == 0.0, "no bar of its own");
         assert!(screen.rect[1] >= bar.rect[3], "the screen is below the toolbar: {:?}", screen.rect);
+        // #627: its top area moves and zooms the window from its blank part, as the main window's do.
+        crate::panes::assert_top_area_moves_window(&mut win, "popout-controls");
         // Selecting it in the list focuses its window rather than showing it twice.
         act(&mut main, Action::Select("A1".into()));
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));
