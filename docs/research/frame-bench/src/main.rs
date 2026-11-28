@@ -1,9 +1,9 @@
 //! Streams 1080x2400 RGBA frames through Rune's `Pixels` the way simee's Android screen does
-//! (`desktop/src/android.rs`): a fresh Vec per frame filled from the frame source, `Pixels::set`,
+//! (`desktop/src/android.rs`): a frame read into the spare buffer `Pixels::replace` handed back,
 //! then the window's frame: layout (`ImageAtlas::place` copies into the page), `upload_images`
 //! (staging), draw, submit, wait.
 //!   frame-bench render  — one thread, per-phase times, page faults and RSS per frame
-//!   frame-bench contend — a producer thread sets frames while the render loop runs; set() latency
+//!   frame-bench contend — a producer thread replaces frames while the render loop runs; replace() latency, fresh buffers
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -37,11 +37,13 @@ fn peak_rss_mb() -> f64 {
     l.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0
 }
 
-/// A new frame as `Frames::next_frame` makes one: a fresh buffer filled from the source.
-fn next_frame(src: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(LEN);
-    v.extend_from_slice(src);
-    v
+/// Reads a frame into `spare` as `Frames::newest_frame_into` does: the buffer is reused, and only
+/// grows (a fresh 10 MB allocation) when `spare` is empty. Returns whether it had to allocate.
+fn fill(spare: &mut Vec<u8>, src: &[u8]) -> bool {
+    let fresh = spare.capacity() < LEN;
+    spare.clear();
+    spare.extend_from_slice(src);
+    fresh
 }
 
 struct Window {
@@ -93,9 +95,12 @@ fn render(n: usize) {
     let frames: Vec<Vec<u8>> = (0..2u8).map(|i| vec![i.wrapping_mul(97); LEN]).collect();
     let pixels = Pixels::new();
     let mut win = Window::new(&pixels);
+    let mut spare = Vec::new();
+    let mut fresh = 0usize;
     // Warm up: first-use pipelines, page textures, staging pools.
     for i in 0..20 {
-        pixels.set(W, H, next_frame(&frames[i % 2]));
+        fill(&mut spare, &frames[i % 2]);
+        spare = pixels.replace(W, H, std::mem::take(&mut spare));
         win.frame();
     }
     let (mut set, mut layout, mut gpu, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -103,7 +108,8 @@ fn render(n: usize) {
     let t0 = Instant::now();
     for i in 0..n {
         let a = Instant::now();
-        pixels.set(W, H, next_frame(&frames[i % 2]));
+        fresh += fill(&mut spare, &frames[i % 2]) as usize;
+        spare = pixels.replace(W, H, std::mem::take(&mut spare));
         let s = a.elapsed();
         let (l, g) = win.frame();
         set.push(ms(s));
@@ -119,7 +125,8 @@ fn render(n: usize) {
         still.push(ms(win.frame().1));
     }
     println!("{n} frames of {W}x{H}");
-    summary("alloc+fill+Pixels::set", set);
+    summary("fill+Pixels::replace", set);
+    println!("frames that needed a fresh 10 MB buffer: {fresh} of {n}");
     summary("rt.frame (atlas copy)", layout);
     summary("upload+draw+submit+wait", gpu);
     summary("whole frame", total);
@@ -134,18 +141,18 @@ fn contend(n: usize) {
     let (p, st) = (pixels.clone(), stop.clone());
     let producer = std::thread::spawn(move || {
         let frames: Vec<Vec<u8>> = (0..2u8).map(|i| vec![i.wrapping_mul(97); LEN]).collect();
-        let mut lat = Vec::new();
+        let (mut lat, mut spare, mut fresh) = (Vec::new(), Vec::new(), 0usize);
         let mut i = 0;
         while !st.load(Ordering::Relaxed) {
-            let rgba = next_frame(&frames[i % 2]);
+            fresh += fill(&mut spare, &frames[i % 2]) as usize;
             let a = Instant::now();
-            p.set(W, H, rgba);
+            spare = p.replace(W, H, std::mem::take(&mut spare));
             lat.push(ms(a.elapsed()));
             i += 1;
             // The emulator's frame interval (60 fps).
             std::thread::sleep(Duration::from_millis(16));
         }
-        lat
+        (lat, fresh)
     });
     for _ in 0..20 {
         win.frame();
@@ -157,10 +164,11 @@ fn contend(n: usize) {
         frame.push(ms(a.elapsed()));
     }
     stop.store(true, Ordering::Relaxed);
-    let lat = producer.join().unwrap();
-    println!("{} producer sets at 60 fps against {n} back-to-back window frames", lat.len());
+    let (lat, fresh) = producer.join().unwrap();
+    println!("{} producer replaces at 60 fps against {n} back-to-back window frames", lat.len());
     let waited = lat.iter().filter(|&&l| l > 0.5).count();
-    summary("Pixels::set (producer)", lat);
+    println!("producer frames that needed a fresh 10 MB buffer: {fresh}");
+    summary("Pixels::replace (producer)", lat);
     println!("sets that waited over 0.5 ms: {waited}");
     summary("window frame", frame);
 }
