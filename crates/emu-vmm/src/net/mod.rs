@@ -115,7 +115,7 @@ const RESERVED_FDS: u64 = 128;
 impl Limits {
     /// The caps for a process allowed `fds` descriptors: at most 1024 TCP (256 connecting),
     /// 512 UDP and 64 ICMP flows, fewer when the limit leaves less than that after
-    /// [`RESERVED_FDS`].
+    /// `RESERVED_FDS`.
     pub fn for_fds(fds: u64) -> Limits {
         let budget = usize::try_from(fds.saturating_sub(RESERVED_FDS)).unwrap_or(usize::MAX);
         let udp = (budget / 4).min(512);

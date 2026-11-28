@@ -997,7 +997,7 @@ fn pipe_gles(avd: &Avd) -> bool {
 ///   the load forever under ANGLE's global lock, and every render thread stops behind it (#94).
 ///   Stock renders a headless first boot with ANGLE on SwiftShader too. Later boots (user data
 ///   exists) and API 30 run on Metal.
-/// - when the renderer runs without GL (`without_gl`, [`emu_vmm::runs_without_gl`]): nothing
+/// - when the renderer runs without GL (`without_gl`, `emu_vmm::runs_without_gl`): nothing
 ///   draws with the host's GLES then, but gfxstream still opens ANGLE's display at init and makes
 ///   one context, and on Metal that context waits for ANGLE's built-in shader library to compile:
 ///   about 4.3 s whenever Metal's shader cache misses (a new emu path, a macOS update, an evicted
@@ -1058,7 +1058,7 @@ fn checked_host_icd(
 }
 
 /// The guest draws with ANGLE on its Vulkan (an image that boots on bootconfig, its GLES ANGLE),
-/// so the renderer can run without GL ([`emu_vmm::GpuSpec::vulkan_only`]). Images without
+/// so the renderer can run without GL (`emu_vmm::GpuSpec::vulkan_only`). Images without
 /// bootconfig have no ANGLE: their GLES is the encoder, on the host's GL.
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 fn guest_on_angle(avd: &Avd) -> bool {
@@ -1141,7 +1141,7 @@ const PROP_VALUE_MAX: usize = 91;
 
 /// The guest's GLES driver: `EMU_GUEST_EGL` if set, else [`default_egl`]. Under ANGLE no guest
 /// process uses the host's GL, so the renderer runs without it
-/// ([`emu_vmm::GpuSpec::vulkan_only`]).
+/// (`emu_vmm::GpuSpec::vulkan_only`).
 fn guest_egl(avd: &Avd) -> String {
     std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| default_egl(avd.api_level()).into())
 }
@@ -1214,7 +1214,7 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
 }
 
 /// Whether the renderer offers a graphics queue family with more than one queue
-/// (`VulkanVirtualQueue`, [`emu_vmm::GpuSpec::virtual_queue`]), which HWUI on Vulkan needs: only
+/// (`VulkanVirtualQueue`, `emu_vmm::GpuSpec::virtual_queue`), which HWUI on Vulkan needs: only
 /// when the guest is on ANGLE (so [`guest_graphics`] gives it `skiavk`) and its image
 /// advertises the feature.
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]

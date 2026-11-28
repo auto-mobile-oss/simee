@@ -404,8 +404,8 @@ const WATCH_FEATURES: [Feature; 3] = [Feature::ReverseForward, Feature::RefreshC
 const PHONE_FEATURES: [Feature; 2] = [Feature::MultiWatch, Feature::PairingStatus];
 
 /// Every reason `phone` and `watch` can't be paired, each with its fix; empty when they can.
-/// Checks the images and Play services against every feature the pairing uses ([`WATCH_FEATURES`]
-/// and [`PHONE_FEATURES`]; the companion app is [`companion_check`]).
+/// Checks the images and Play services against every feature the pairing uses (`WATCH_FEATURES`
+/// and `PHONE_FEATURES`; the companion app is [`companion_check`]).
 pub fn preflight(phone: &Member<'_>, watch: &Member<'_>) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !matches!(phone.form_factor, FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable) {

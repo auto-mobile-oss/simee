@@ -46,7 +46,7 @@ pub enum Target {
     Screen(String),
     /// `simee://devices/{device}/screenshot`: the screen at the device's own size.
     Screenshot(String),
-    /// `simee://devices/{device}/logs`: the newest [`LOG_TAIL_LINES`] lines of the last [`LOG_WINDOW`].
+    /// `simee://devices/{device}/logs`: the newest [`LOG_TAIL_LINES`] lines of the last `LOG_WINDOW`.
     Logs(String),
     /// `simee://devices/{device}/apps`
     Apps(String),

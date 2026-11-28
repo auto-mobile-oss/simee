@@ -1,9 +1,9 @@
 //! Safe API over the host simulator service.
 //!
 //! The service's frameworks are private and loaded at runtime; every call goes through the
-//! Objective-C runtime by selector, so a missing class or method surfaces as [`Error::Unavailable`]
+//! Objective-C runtime by selector, so a missing class or method surfaces as `Error::Unavailable`
 //! instead of a link failure. All types here are main-thread-agnostic but not `Send`: keep a
-//! [`Context`] and everything derived from it on one thread.
+//! `Context` and everything derived from it on one thread.
 //!
 //! The service exists only on macOS, so elsewhere this crate is empty (like `emu-hvf`): callers
 //! gate their iOS backend on `target_os = "macos"` and the shared core still builds and tests.

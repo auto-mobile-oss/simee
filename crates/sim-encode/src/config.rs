@@ -16,7 +16,7 @@ pub enum Profile {
 pub enum Hardware {
     /// Fail when there is none.
     Require,
-    /// Use it where there is one, else software ([`crate::VtEncoder::hardware`] reports which).
+    /// Use it where there is one, else software (`crate::VtEncoder::hardware` reports which).
     Prefer,
     /// Software only.
     Software,

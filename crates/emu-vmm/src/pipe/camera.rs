@@ -23,7 +23,7 @@
 //! captures that device and serves it on the socket, at the size and rate this camera subscribes
 //! at; emu only reads it, and links neither the Android nor the iOS stack (a `device:` link here
 //! says who serves it). A linked source that fails, to open or before its first frame, shows the
-//! test card and is tried again after [`RETRY_MIN`], doubling to [`RETRY_MAX`]: a feed that isn't
+//! test card and is tried again after `RETRY_MIN`, doubling to `RETRY_MAX`: a feed that isn't
 //! served yet (the server starts it as the device boots) or a source that can't work is never
 //! reopened on every guest frame. A feed that is served but sends nothing (the other device isn't
 //! booted yet, or shut down mid-stream) shows the test card too, after [`sim_camera::feed::STALL`]

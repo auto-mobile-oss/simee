@@ -241,7 +241,7 @@ impl std::fmt::Display for Busy {
 /// Whether any emulator, simee's or stock's, runs the AVD `name` whose directory is `dir`: one
 /// advertised in `running` (when given) under that name or for that directory (by path, or once
 /// both are canonical) whatever name it carries, or a lock file in `dir` that is held
-/// ([`held_lock`]). The check every operation that rewrites an AVD's files makes (delete, erase):
+/// (`held_lock`). The check every operation that rewrites an AVD's files makes (delete, erase):
 /// a `-read-only` emu skips `simee/instance.lock`, so that lock alone misses it.
 pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option<Busy> {
     let real = dir.canonicalize().ok();

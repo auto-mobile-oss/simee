@@ -110,7 +110,7 @@ fn name(sig: i32) -> &'static str {
 /// Watches SIGINT and SIGTERM from now on. The first marks the process shutting down and runs
 /// `first` (the server's shutdown, which exits or ends the server) on a thread of its own, so
 /// the watch goes on; a second exits at once, with [`exit_code`] of it, after removing the
-/// sockets [`remove_on_exit`] names. Call it once per process.
+/// sockets `remove_on_exit` names. Call it once per process.
 #[cfg(unix)]
 pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
     let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM])?;
