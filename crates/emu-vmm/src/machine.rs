@@ -179,7 +179,7 @@ fn gl_requested() -> bool {
 }
 
 /// Whether the renderer in `lib64` will run without GL for a guest on ANGLE (`vulkan_only`, as
-/// [`GpuSpec::vulkan_only`]), known before it loads: what [`init_renderer`] decides, with the
+/// [`GpuSpec::vulkan_only`]), known before it loads: what `init_renderer` decides, with the
 /// renderer's file read in place of the loaded image ([`emu_gfxstream::has_vulkan_readback`]).
 /// Nothing draws with the host's GLES then, so a launcher can pick its ANGLE backend for init
 /// cost alone while the process is still single-threaded.
@@ -422,7 +422,7 @@ pub fn exit_counts() -> Option<Vec<Vec<(&'static str, u64)>>> {
 /// What the teardown is doing and since when ([`teardown_step`]).
 static TEARDOWN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-/// The last step [`boot_and_run`] marks: what runs after the machine is released and before
+/// The last step `boot_and_run` marks: what runs after the machine is released and before
 /// the caller takes over, the drops of what the function still holds (the outcome's inputs, the
 /// renderer's handles). The caller's next [`teardown_step`] ends it, so a stop that stalls here
 /// is named, not reported as "no step".
@@ -478,7 +478,7 @@ fn wait_for_stop(cpus: &Arc<Cpus>, stop: &AtomicBool) -> (StopReason, u32) {
 }
 
 /// Boots the machine and blocks until it powers off, resets, faults, or a stop is requested.
-/// Stop it with [`request_stop`]`(&stop)`; setting `stop` alone takes up to [`STOP_BACKSTOP`].
+/// Stop it with [`request_stop`]`(&stop)`; setting `stop` alone takes up to `STOP_BACKSTOP`.
 /// On an error, an early renderer init ([`start_renderer`]) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     settled(boot_and_run(cfg, stop))

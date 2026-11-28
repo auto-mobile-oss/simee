@@ -141,6 +141,8 @@ jobs:
       # The MCP server's HTTPS transport, `simee-mcp`'s `tls` feature: off by default, so nothing
       # else here compiles or tests it (#481).
       - run: cargo clippy --locked -p simee-mcp --all-targets --features tls --profile ci -- -D warnings
+      # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
       - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
       # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
       # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
@@ -304,6 +306,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - if: needs.changes.outputs.desktop == 'true'
+        run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
       - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo test --locked --profile ci
 

@@ -1460,7 +1460,7 @@ struct MetalPath {
 #[cfg(target_os = "macos")]
 impl Renderer {
     /// Whether this renderer build has the Metal handle of its color buffers in the expected
-    /// shape (the private `getColorBufferMetalMemoryHandle`, found as [`VkRead`] is), so
+    /// shape (the private `getColorBufferMetalMemoryHandle`, found as `VkRead` is), so
     /// [`Renderer::last_posted_surface`] can work.
     pub fn can_present_metal(&self) -> bool {
         private_vk_member(self.handle, &self.backend, COLOR_BUFFER_METAL).is_some()
