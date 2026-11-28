@@ -1,4 +1,4 @@
-//! The simee socket API: a Unix socket, or a named pipe on Windows ([`transport`]).
+//! The simee socket API: a Unix socket, or a named pipe on Windows (`transport.rs`).
 //!
 //! One request per line, one response per line, JSON:
 //!
