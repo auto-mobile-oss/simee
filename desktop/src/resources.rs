@@ -394,6 +394,8 @@ pub struct Resources {
     /// Set by `setup` in a live window: headless scenes and tests never start the thread.
     waker: Option<rune::Waker>,
     worker: Option<Worker>,
+    /// The window lists a scope's devices only ([`crate::scope`]); set by `connect`.
+    pub scoped: bool,
 }
 
 impl Default for Resources {
@@ -414,6 +416,7 @@ impl Resources {
             call,
             waker: None,
             worker: None,
+            scoped: false,
         }
     }
 
@@ -421,6 +424,21 @@ impl Resources {
     /// shown never starts one.
     pub fn connect(&mut self, waker: rune::Waker) {
         self.waker = Some(waker);
+        // A scope that can't be read lists nothing, so it limits the panel too.
+        self.scoped = match crate::scope::Scope::from_env() {
+            Ok(scope) => scope.is_scoped(),
+            Err(_) => true,
+        };
+    }
+
+    /// Keeps the sample's rows for the devices in `listed` (the window's scoped list): the panel
+    /// shows, and can stop or shut down, nothing outside the scope (#554). Returns whether a row
+    /// went.
+    pub fn retain_listed(&mut self, listed: &[&str]) -> bool {
+        let Some(r) = self.reading.as_mut().filter(|_| self.scoped) else { return false };
+        let before = r.rows.len();
+        r.rows.retain(|row| listed.contains(&row.id.as_str()));
+        r.rows.len() != before
     }
 
     fn send(&mut self, job: Job) -> bool {
@@ -503,7 +521,9 @@ pub fn showing(s: &State) -> bool {
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let show = showing(s);
     let tick = s.resources.tick(t, show);
-    let changed = tick.changed || !tick.status.is_empty();
+    let listed: Vec<&str> = s.devices.iter().map(|d| d.udid.as_str()).collect();
+    let trimmed = s.resources.retain_listed(&listed);
+    let changed = trimmed || tick.changed || !tick.status.is_empty();
     if let Some(line) = tick.status.into_iter().last() {
         s.status = Some(line);
     }
@@ -1169,6 +1189,22 @@ mod tests {
         let mut offline = Resources::with_call(recording_call);
         offline.queued.push(Job::Sample);
         assert_eq!(offline.tick(0.0, true).status, ["resources: no API in this window"]);
+    }
+
+    /// A scoped window's panel lists (and so can stop or shut down) only devices the window lists,
+    /// not every running device on the host (#554); an unscoped one lists them all.
+    #[test]
+    fn a_scoped_panel_shows_only_listed_devices() {
+        let mut r = Resources::with_call(counting_call);
+        r.apply(0.0, demo_reading());
+        let ids =
+            |r: &Resources| r.reading.as_ref().map(|x| x.rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        assert!(!r.retain_listed(&["A1"]), "unscoped: every row stays");
+        assert_eq!(ids(&r), ["A1", "pixel_9", "qemu-system-aar pid 4182"]);
+        r.scoped = true;
+        assert!(r.retain_listed(&["pixel_9"]));
+        assert_eq!(ids(&r), ["pixel_9"]);
+        assert!(!r.retain_listed(&["pixel_9"]), "nothing more to drop");
     }
 
     #[test]
