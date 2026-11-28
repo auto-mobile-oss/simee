@@ -311,8 +311,9 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
         .placeholder("Search devices (⌘K)", t.text_secondary)
         .color(t.text)
         .w_full()
+        .h(crate::list::SEARCH_HEIGHT)
         .px(8.0)
-        .py(5.0)
+        .align_y(rune::Align::Center)
         .radius(radius::SM)
         .fill(t.control_off)
         .on_edit(|s: &mut State| &mut s.search)
@@ -433,7 +434,7 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
     let moving = job.is_some() || crate::mark::moves(d.state);
     let state_mark = crate::mark::toned(motion, clock.filter(|_| moving), Some(crate::mark::tone(d.platform)), 16.0)
         .key(row_key("device-mark", &d.udid));
-    let (udid, menu_udid) = (d.udid.clone(), d.udid.clone());
+    let (udid, menu_udid, key_udid) = (d.udid.clone(), d.udid.clone(), d.udid.clone());
     let popped = s.popouts.is_open(&d.udid).then(|| crate::popout::row_mark(&d.udid, t));
     let mut badge = platform_badge(d, t).key(row_key("device-platform", &d.udid));
     if selected {
@@ -449,6 +450,7 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
         .label(format!("{}, {}", d.name, d.label()))
         .focusable(true)
         .press_on_return()
+        .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| crate::list::row_key(s, &key_udid, k, tx))
         .focus_selected(selected)
         .w_full()
         .h(30.0)

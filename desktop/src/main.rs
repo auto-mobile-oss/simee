@@ -2513,6 +2513,68 @@ mod tests {
         until(&mut rt, "E5 booted", |rt| !rt.state.jobs.any());
     }
 
+    /// #575, #594: on a focused row Return selects and boots a shut-down device, ⌥Return selects
+    /// only and never boots, with or without the window's key handler, and after the list moved.
+    #[test]
+    fn option_return_on_a_focused_row_selects_and_never_boots() {
+        for window_keys in [false, true] {
+            let boots = FakeBoots::default();
+            let mut rt = booting_runtime(&boots, admit);
+            rt.on_key = window_keys.then_some(on_key as fn(&mut State, &KeyEvent, &mut Tx) -> bool);
+            rt.update(|_, tx| tx.focus("device-row:E5", false));
+            rt.frame(1.0 / 60.0);
+            for _ in 0..3 {
+                rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { alt: true, ..rune::Mods::default() } });
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.selected.as_deref(), Some("E5"), "⌥Return selects the focused row");
+            assert!(boots.booted().is_empty(), "⌥Return never boots: {:?}", boots.booted());
+            rt.state.devices.insert(0, android_info("lane-x-1", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown));
+            rt.frame(1.0 / 60.0);
+            rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { alt: true, ..rune::Mods::default() } });
+            rt.frame(1.0 / 60.0);
+            assert!(boots.booted().is_empty(), "nor after a rescan moved the row");
+            rt.key(KeyEvent::from(Key::Enter));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(boots.booted(), ["E5"], "plain Return still boots it");
+            boots.release("E5", Ok(()));
+            until(&mut rt, "E5 booted", |rt| !rt.state.jobs.any());
+        }
+    }
+
+    thread_local! {
+        static SEARCH_CARET: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn caret_view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        SEARCH_CARET.set(cx.caret(list::SEARCH_KEY));
+        view::view(s, cx)
+    }
+
+    /// #574: the search field has a fixed height and its text sits in the middle of it, by
+    /// `align_y`, not by padding.
+    #[test]
+    fn the_search_text_is_centred_in_its_fixed_height_field() {
+        let mut s = init();
+        demo(&mut s);
+        let mut rt = Runtime::new(s, caret_view, (1240.0, 870.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.key(cmd('k'));
+        rt.on_key = Some(on_key);
+        rt.key(cmd('k'));
+        for c in "pix".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let ([_, y, _, h], _) = rt.presented(list::SEARCH_KEY).expect("search drawn");
+        assert_eq!(h, list::SEARCH_HEIGHT, "a fixed height, not the text's plus padding");
+        let [_, cy, _, ch] = SEARCH_CARET.get().expect("the focused field has a caret");
+        assert!(ch < h - 4.0, "the field is taller than its text: caret {ch} in {h}");
+        let (field_mid, caret_mid) = (y + h / 2.0, cy + ch / 2.0);
+        assert!((field_mid - caret_mid).abs() <= 1.0, "text centred: field middle {field_mid}, caret middle {caret_mid}");
+    }
+
     /// The search: ⌘K focuses it, typing filters and ranks, ↓ ↑ move through the matches,
     /// Return boots the highlighted one if it's shut down (⌥Return only selects), Escape clears.
     #[test]
