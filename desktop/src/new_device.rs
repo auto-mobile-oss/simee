@@ -31,6 +31,9 @@ use crate::{State, icons};
 /// What the sheet says while its create runs.
 const CREATING: &str = "Creating…";
 
+/// What a sheet opened over a running create says, until the create lands.
+const STILL_CREATING: &str = "A device is still being created";
+
 /// The name field's key.
 pub const NAME_KEY: &str = "new-device-name";
 
@@ -161,7 +164,7 @@ pub fn open(s: &mut State) {
     }
     let mut form = Form::new(first_platform());
     if s.new_device.creating.is_some() {
-        form.error = Some("A device is still being created".into());
+        form.error = Some(STILL_CREATING.into());
     }
     s.new_device.form = Some(form);
     s.new_device.name = TextEdit::new("");
@@ -266,6 +269,10 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
         // The sheet that sent it may be gone, or another opened since: the result is reported
         // either way, and only the sheet still waiting on it closes or shows the refusal.
         Job::Create(name) => {
+            // A sheet opened over this create no longer has a reason to say it's running.
+            if let Some(form) = s.new_device.form.as_mut().filter(|f| f.error.as_deref() == Some(STILL_CREATING)) {
+                form.error = None;
+            }
             let waiting = s.new_device.form.as_mut().filter(|f| f.busy == Some(CREATING));
             match (answer, waiting) {
                 (Ok(_), waiting) => {
@@ -386,7 +393,7 @@ pub fn create(s: &mut State) {
         return;
     }
     if s.new_device.creating.is_some() {
-        form.error = Some("A device is still being created".into());
+        form.error = Some(STILL_CREATING.into());
         return;
     }
     let p = match params(form, &name) {
@@ -949,6 +956,8 @@ mod tests {
         assert!(rt.state.new_device.form.as_ref().and_then(|f| f.error.as_deref()).is_some_and(|e| e.contains("still being created")));
         GATE.store(true, std::sync::atomic::Ordering::SeqCst);
         wait(&mut rt);
+        let form = rt.state.new_device.form.as_ref().expect("the reopened sheet stays");
+        assert!(form.error.is_none(), "the line goes once the create has landed: {:?}", form.error);
     }
 
     /// #627: the newest image is the host's ABI's, whatever sorts last alphabetically.
