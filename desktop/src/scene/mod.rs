@@ -413,9 +413,9 @@ pub fn shows_back(s: &State) -> bool {
 /// click on the 3D view doesn't land on the flat screen beneath (mapping touches through the
 /// projection is #156); drags, scrolls, pinches and rotations on it move the camera ([`View`]).
 /// It tells the compositor where that screen is in the same frame: the stage's padding (`inset`,
-/// points) and the screen's aspect ratio, which the view centres in what's left
-/// ([`screen_rect`]).
-pub fn slot(inset: f32, aspect: f32, view: &View) -> El {
+/// points), the screen's aspect ratio and the body's [`bleed`], from which the view lays out the
+/// stage's margin and centres the screen in what's left ([`screen_rect`]).
+pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
     let cursor = if view.grabbing() {
         Cursor::Grabbing
     } else if view.over_screen {
@@ -427,7 +427,7 @@ pub fn slot(inset: f32, aspect: f32, view: &View) -> El {
         .key("scene-3d")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .effect_backdrop(true)
-        .effect_data([inset, aspect, 0.0, 0.0])
+        .effect_data([inset, aspect, kx, ky])
         .cursor(cursor)
         .on_layout(|s: &mut State, r: [f32; 4]| s.view3d.view.slot = [r[2], r[3]])
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
@@ -466,14 +466,36 @@ pub fn slot(inset: f32, aspect: f32, view: &View) -> El {
 }
 
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
-/// pixels per point, from the slot's payload: the largest rect of the screen's aspect inside
-/// the stage's padding, centred, as the view lays it out.
-pub fn screen_rect(rect: [f32; 4], scale: f32, [inset, aspect, ..]: [f32; 4]) -> [f32; 4] {
+/// pixels per point, from the slot's payload `[inset, aspect, bleed x, bleed y]`: the largest
+/// rect of the screen's aspect inside the stage's margin, centred, as the view lays it out. The
+/// margin on each side is the stage's padding (`inset`, points) or the body's bleed past the
+/// screen face on at 1:1 ([`bleed`], a share of the screen's width or height), whichever is
+/// wider ([`margin`]): so the 3D view's face-on body fits the slot at 1:1 at any size.
+pub fn screen_rect(rect: [f32; 4], scale: f32, [inset, aspect, kx, ky]: [f32; 4]) -> [f32; 4] {
     let pad = inset * scale;
-    let (w, h) = ((rect[2] - 2.0 * pad).max(1.0), (rect[3] - 2.0 * pad).max(1.0));
+    let (px, py) = (pad.max(rect[2] * margin(kx)), pad.max(rect[3] * margin(ky)));
+    let (w, h) = ((rect[2] - 2.0 * px).max(1.0), (rect[3] - 2.0 * py).max(1.0));
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { w / h };
     let (sw, sh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
-    [rect[0] + pad + (w - sw) / 2.0, rect[1] + pad + (h - sh) / 2.0, sw, sh]
+    [rect[0] + px + (w - sw) / 2.0, rect[1] + py + (h - sh) / 2.0, sw, sh]
+}
+
+/// The share of the stage's width (or height) each side's margin takes so that a screen filling
+/// the rest has `bleed` of its own width (height) of room beyond it: `bleed / (1 + 2 bleed)`.
+/// Proportional, so it holds at any window size; the view lays it out as a spacer of that
+/// fraction with the stage's padding as its minimum.
+pub fn margin(bleed: f32) -> f32 {
+    let bleed = if bleed.is_finite() { bleed.max(0.0) } else { 0.0 };
+    bleed / (1.0 + 2.0 * bleed)
+}
+
+/// How far the selected device's body reaches past its screen on the widest side, across and up,
+/// as shares of the screen's width and height, face on at 1:1 with its frame upright: 0 with no
+/// body (the 3D view off). What the 3D view's stage makes room for ([`margin`]).
+pub fn bleed(s: &State) -> [f32; 2] {
+    let Some(body) = active(s) else { return [0.0; 2] };
+    let Some(placement) = place(&body, s.screen_size(), s.screen_rotation()) else { return [0.0; 2] };
+    gpu::bleed(body, placement)
 }
 
 /// What the scene is cleared to: the stage's colour (the window is always dark).
@@ -645,6 +667,14 @@ mod tests {
         assert_eq!(screen_rect([100.0, 50.0, 1000.0, 800.0], 2.0, [10.0, 0.5, 0.0, 0.0]), [410.0, 70.0, 380.0, 760.0]);
         // A wide screen fills the width instead.
         assert_eq!(screen_rect([0.0, 0.0, 400.0, 400.0], 1.0, [0.0, 2.0, 0.0, 0.0]), [0.0, 100.0, 400.0, 200.0]);
+        // A body bleeding a tenth of the screen's height past it top and bottom: the margin is
+        // 1/12 of the slot each side, so the 800 px slot holds a 666.7 px screen with 66.7 px of
+        // room above and below it, a tenth of it. A bleed narrower than the padding leaves it.
+        let [_, y, _, h] = screen_rect([0.0, 0.0, 1000.0, 800.0], 2.0, [10.0, 0.5, 0.0, 0.1]);
+        assert!((h - 800.0 / 1.2).abs() < 1e-3 && (y - h * 0.1).abs() < 1e-3, "{y} {h}");
+        assert_eq!(screen_rect([100.0, 50.0, 1000.0, 800.0], 2.0, [10.0, 0.5, 0.01, 0.01]), [410.0, 70.0, 380.0, 760.0]);
+        assert_eq!(margin(0.1), 0.1 / 1.2);
+        assert_eq!((margin(-1.0), margin(f32::NAN)), (0.0, 0.0));
     }
 
     #[test]
