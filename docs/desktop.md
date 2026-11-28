@@ -229,7 +229,7 @@ transparent titlebar, and the traffic lights sit centred in a 40-point top area 
 has. The columns are told apart by their tone (the panes a step lighter than the stage in the
 dark theme) and a hairline on each pane's inner edge, never by a horizontal line.
 
-The stage's toolbar (the device's name and state, Boot, the device's buttons, pop out, the 3D
+The stage's toolbar (the device's name and its actions menu, Boot, the device's buttons, the 3D
 cube) floats in the stage's top area on the stage's own background, with no border under it, and
 the device is centred in the space below it, so the toolbar never covers it. Device buttons that
 don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
@@ -367,6 +367,32 @@ The headless scenes `list-booted` (a device booting from here, selected, at the 
 `list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` and
 `new-device-android` show the sheet with a stand-in API's lists.
 
+### The device's actions menu
+
+The stage's title is the selected device's name, with a chevron beside it; the details it used to
+carry (`iPhone 17 · iOS · Phone · Booted`) are its tooltip, and the panel shows them. The chevron
+opens the device's actions menu, as Claude desktop's session title does (`desktop/src/device_menu.rs`,
+#608, #278), and a right-click on the device's row in the list opens the same menu, built from the
+same definition, under the row. In groups:
+
+| Item | Letter | What it does |
+|---|---|---|
+| Open In › Main Window / New Window | O (M, N) | Pops the device out to a window of its own (⌘⇧O does too), or back in. A device that isn't running can't have a window |
+| Rename | R | The title (or the row's name) turns into a field with the name selected. Return renames through the API's `rename`, Escape cancels, clicking away keeps a changed name. A name the API refuses (a duplicate, `booted`, a UDID's shape, another device's id) stays in the field with the API's reason under it. A double-click on the title renames too |
+| Duplicate | U | The API's `clone`: `iPhone 17 copy` on iOS, `pixel_9_copy` (an AVD id) on Android. Shut-down devices only |
+| Boot / Shut Down, Restart | B / S, T | Whichever apply: Boot as the Boot button does (past admission); Shut Down as the toolbar's button for the device on the stage, through the API's `shutdown` for any other; Restart is `shutdown` then `boot` |
+| Erase Content and Settings… | E | The API's `erase`, after a confirmation that names the device. Shut-down devices only |
+| Show in Finder | F | The iOS device's data folder or the AVD's folder, from the API's `info` |
+| Copy UDID / Copy Serial / Copy AVD Name | C | An iOS device's UDID; a running Android device's adb serial, else its AVD name |
+| Delete… | D | In red. The API's `delete`, after a confirmation that names the device. Refused for a running device |
+
+While the menu is open its letters pick, and → and ← open and close Open In. An item that can't
+be picked now is dimmed with the reason as its tooltip; its letter says the reason on the status
+line. Every call names its device and platform; the long ones run as the device's job, so its row
+and the stage show the work and a second action on the device waits for it. The headless scenes
+`title-menu`, `title-menu-open-in`, `title-rename`, `title-rename-error`, `row-menu` and
+`confirm-delete` show them (`-light` for the light theme where it matters).
+
 ## Panes and settings
 
 The device list (left) and the panel (right) each have a drag handle on their inner edge:
@@ -482,10 +508,10 @@ frames only while a preview moves, plus one wake when the next one is due to lea
 ## Pop-out windows
 
 Any running device can leave the main window for a native window of its own, sized to its
-screen, and come back (`desktop/src/popout.rs`, #286). Pop it out from its row's context menu in
-the device list (Pop Out to Window), the stage toolbar's pop-out button, or ⌘⇧O; the main window
+screen, and come back (`desktop/src/popout.rs`, #286). Pop it out from its actions menu (Open In ›
+New Window, on the stage's title or its row's right-click), or ⌘⇧O; the main window
 then shows the next running device, and the list marks the one that's out. Several devices can
-be out at once. Pop back in from the pop-out's toolbar, ⌘⇧O in it, the row's menu (Pop Back In),
+be out at once. Pop back in from the pop-out's toolbar, ⌘⇧O in it, the menu (Open In › Main Window),
 or by closing the window: closing returns the device to the main window as its selected device,
 it never shuts the device down. Selecting a device that's out focuses its window. Closing the main
 window ends the app, pop-outs included.
