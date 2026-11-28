@@ -512,13 +512,25 @@ esac
         let f = fixture("stocklocks", 36, false);
         let dir = f.android.device("phone").expect("phone").avd.as_ref().expect("avd").dir.clone();
         settle(&dir, "used");
+        // Held to the end of the test, never released and asserted on: another test's thread that
+        // forks while this is open hands the child the file description, and a flock lives as
+        // long as any copy of it, so on a loaded host "dropped" would still read as held.
         let held = File::create(dir.join("multiinstance.lock")).expect("lock");
         held.lock().expect("hold it");
         refused(&f, &dir, "multiinstance.lock");
-        drop(held);
-        // A PID lock whose process is alive; a stale one doesn't refuse.
+        // A PID lock whose process is alive.
         std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
         refused(&f, &dir, "hardware-qemu.ini.lock");
+    }
+
+    #[test]
+    fn erase_goes_ahead_past_stocks_lock_files_nobody_holds() {
+        let f = fixture("stalelocks", 36, false);
+        let dir = f.android.device("phone").expect("phone").avd.as_ref().expect("avd").dir.clone();
+        settle(&dir, "used");
+        // What a stock emulator leaves behind: the files, not locked, and a PID that is gone.
+        // Never flocked here, so a fork elsewhere in the process can't keep one held.
+        std::fs::write(dir.join("multiinstance.lock"), b"").expect("unlocked");
         std::fs::write(dir.join("hardware-qemu.ini.lock"), b"999999999\0").expect("stale");
         let device = Device { running: None, ..f.android.device("phone").expect("phone") };
         assert_eq!(f.android.erase(&device), Ok(None), "a stale lock is not a running emulator");
