@@ -763,6 +763,24 @@ fn a_name_the_client_could_not_touch_afterwards_is_not_made() {
 }
 
 #[test]
+fn a_rename_into_a_name_the_client_could_not_touch_afterwards_is_refused() {
+    let rig = rig(devices_only(&["ci-*"]));
+    // Out of the client's scope (and into another client's, or off an operator's list).
+    let refused = call(&rig, "rename", json!({"device": "ci-1", "name": "other-1"}));
+    assert!(is_error(&refused) && text(&refused).contains("couldn't touch afterwards") && text(&refused).contains("other-1"), "{refused}");
+    // The name is judged as the API will trim it.
+    let padded = call(&rig, "rename", json!({"device": "ci-1", "name": "  other-1 "}));
+    assert!(is_error(&padded) && text(&padded).contains("couldn't touch afterwards"), "{padded}");
+    assert!(rig.fake.called("rename").is_empty());
+    // A name its policy allows goes through, and the device it renames must be one it may touch.
+    assert!(!is_error(&call(&rig, "rename", json!({"device": "ci-1", "name": "ci-renamed"}))));
+    assert_eq!(rig.fake.called("rename").len(), 1);
+    let theirs = call(&rig, "rename", json!({"device": "prod-1", "name": "ci-taken"}));
+    assert!(is_error(&theirs) && text(&theirs).contains("may not touch"), "{theirs}");
+    assert_eq!(rig.fake.called("rename").len(), 1);
+}
+
+#[test]
 fn a_listing_that_names_no_device_is_refused_where_it_would_name_them_all() {
     let rig = rig(devices_only(&["ci-*"]));
     let refused = call(&rig, "streams", json!({}));

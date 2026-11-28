@@ -466,7 +466,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let (info, previous) = android.rename_avd(&d, need_str(p, "name")?)?;
             let mut r = json!({"device": info.udid, "name": info.name, "previous": previous});
             if d.running.is_some() {
-                r["note"] = json!("renamed while running: the display name changes at once; the guest keeps what it booted with");
+                r["note"] = json!("renamed while running: it takes effect at once; nothing running uses the display name");
             }
             Ok(r)
         }
@@ -718,11 +718,74 @@ mod tests {
         // Renaming a device to its own name in another case is its own business.
         p["device"] = json!("phone");
         assert_eq!(call(&mut s, "rename", &p).expect("own name")["name"], "work PHONE");
-        for bad in ["", "   ", "two\nlines", "tab\there", &"x".repeat(101)] {
+        let settled = std::fs::read_to_string(&config).expect("config");
+        for (bad, why) in [
+            ("", "is empty"),
+            ("   ", "is empty"),
+            ("two\nlines", "control"),
+            ("tab\there", "control"),
+            ("zero\u{200b}width", "invisible"),
+            ("bidi\u{202e}override", "invisible"),
+            ("booted", "reserved"),
+            ("BOOTED", "reserved"),
+            ("tablet", "device's id"),
+            ("TABLET", "device's id"),
+            ("00000000-0000-0000-0000-000000000000", "UDID"),
+            (&"x".repeat(101), "longer than 100"),
+        ] {
             let e = run(&mut s, "rename", json!({"name": bad})).expect_err(bad);
-            assert!(!e.is_empty(), "{bad:?}");
+            assert!(e.contains(why), "{bad:?} should fail with `{why}`: {e}");
         }
+        // A refusal changes nothing, and leaves no temporary file.
+        assert_eq!(std::fs::read_to_string(&config).expect("config"), settled);
+        let strays = std::fs::read_dir(config.parent().expect("dir")).expect("ls").flatten();
+        assert!(strays.into_iter().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
         assert_eq!(run(&mut s, "rename", json!({})).map_err(|e| e.contains("name")), Err(true), "name is required");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Two renames of different AVDs to one name, at the same moment, from threads that each hold
+    /// their own backend (as two connections or two processes do): the home's lock makes exactly
+    /// one pass the duplicate check. The lock is a create-new file, so the test needs no
+    /// subprocess and no flock.
+    #[test]
+    fn concurrent_renames_to_one_name_leave_one_winner() {
+        let (mut s, root, _adb, _emulator) = session("rename-race");
+        for id in ["tablet", "watch"] {
+            s.android.backend().create(id, "system-images;android-36;google_apis;x86_64", None).expect("create");
+        }
+        let (home, sdk) = (root.join("avd"), root.join("sdk"));
+        let backend = |home: &std::path::Path, sdk: &std::path::Path| {
+            sim_android::Android::new(emu_avd::Env { sdk_root: Some(sdk.to_owned()), avd_home: home.to_owned() })
+        };
+        for round in 0..20 {
+            let name = format!("Shared {round}");
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let tries: Vec<_> = ["tablet", "watch"]
+                .into_iter()
+                .map(|id| {
+                    let (home, sdk, gate, name) = (home.clone(), sdk.clone(), gate.clone(), name.clone());
+                    std::thread::spawn(move || {
+                        let android = backend(&home, &sdk);
+                        let device = android.device(id).expect("device");
+                        gate.wait();
+                        android.rename_avd(&device, &name).map(|_| ())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = tries.into_iter().map(|t| t.join().expect("thread")).collect();
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
+            let fresh = backend(&home, &sdk);
+            assert_eq!(fresh.devices().into_iter().filter(|d| d.name == name).count(), 1, "round {round}");
+            // The winner moves away, so the next round starts clean.
+            for id in ["tablet", "watch"] {
+                let device = fresh.device(id).expect("device");
+                if device.info.name == name {
+                    fresh.rename_avd(&device, &format!("Done {round} {id}")).expect("rename away");
+                }
+            }
+        }
+        assert!(!home.join("simee-rename.lock").exists(), "the lock is released");
         std::fs::remove_dir_all(root).ok();
     }
 

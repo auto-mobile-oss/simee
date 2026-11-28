@@ -760,31 +760,46 @@ impl Env {
     /// while the AVD runs: the display name is read at boot and nothing else depends on it.
     /// Returns the previous display name (the id when there was none).
     pub fn set_display_name(&self, name: &str, display: &str) -> Result<String> {
-        if display.is_empty() || display.chars().any(char::is_control) {
-            return Err(Error::Config("a display name is non-empty and has no control characters".into()));
+        if display.is_empty() || display.chars().any(sim_core::device::invisible) {
+            return Err(Error::Config("a display name is non-empty and has no control, format or invisible characters".into()));
         }
         let path = self.content_dir(name)?.join("config.ini");
         let text = read(&path)?;
+        // A CRLF config (written on Windows) stays CRLF.
+        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let mut previous = None;
         let mut out = String::with_capacity(text.len() + display.len() + 32);
         for line in text.lines() {
             if line.split_once('=').map(|(k, _)| k.trim()) == Some("avd.ini.displayname") {
                 if previous.is_none() {
                     previous = line.split_once('=').map(|(_, v)| v.trim().to_owned());
-                    out.push_str(&format!("avd.ini.displayname={display}\n"));
+                    out.push_str(&format!("avd.ini.displayname={display}{eol}"));
                 }
             } else {
                 out.push_str(line);
-                out.push('\n');
+                out.push_str(eol);
             }
         }
         if previous.is_none() {
-            out.push_str(&format!("avd.ini.displayname={display}\n"));
+            out.push_str(&format!("avd.ini.displayname={display}{eol}"));
         }
-        // A new file renamed over the config: a reader sees the old or the new, never half.
-        let tmp = path.with_extension("ini.rename");
-        std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e))?;
-        std::fs::rename(&tmp, &path).map_err(|e| Error::Io(path.clone(), e))?;
+        // A new file of this call's own (pid and a counter: concurrent renames, here or in another
+        // process, never share one) renamed over the config: a reader sees the old or the new,
+        // never half. A failure leaves no temporary file behind.
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("ini.{}.{n}.tmp", std::process::id()));
+        let written = std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e)).and_then(|()| {
+            // The new file keeps the config's mode.
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            }
+            std::fs::rename(&tmp, &path).map_err(|e| Error::Io(path.clone(), e))
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         Ok(previous.unwrap_or_else(|| name.to_owned()))
     }
 
@@ -1458,6 +1473,23 @@ mod tests {
         assert_eq!(env.set_display_name("pixel", "Back").expect("added"), "pixel");
         assert_eq!(env.load("pixel").expect("load").get("avd.ini.displayname"), Some("Back"));
         assert!(env.set_display_name("pixel", "a\nb").is_err() && env.set_display_name("pixel", "").is_err());
+        for bad in ["a\u{200b}b", "a\u{202e}b", "a\u{2028}b"] {
+            assert!(env.set_display_name("pixel", bad).is_err(), "{bad:?}");
+        }
+        // A CRLF config stays CRLF, line for line.
+        let crlf = std::fs::read_to_string(&cfg).expect("read").lines().map(|l| format!("{l}\r\n")).collect::<String>();
+        std::fs::write(&cfg, &crlf).expect("write");
+        env.set_display_name("pixel", "Crlf").expect("crlf");
+        let after = std::fs::read_to_string(&cfg).expect("read");
+        assert!(after.contains("avd.ini.displayname=Crlf\r\n"), "{after:?}");
+        assert!(after.lines().count() == after.matches("\r\n").count() && !after.replace("\r\n", "").contains('\n'), "{after:?}");
+        // No temporary file is left next to it.
+        let strays = std::fs::read_dir(cfg.parent().expect("dir"))
+            .expect("ls")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(strays, 0);
         assert!(env.avd_home.join("pixel.ini").is_file() && env.avd_home.join("pixel.avd").is_dir());
         std::fs::remove_dir_all(tmp).ok();
     }
