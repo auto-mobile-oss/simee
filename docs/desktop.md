@@ -397,7 +397,7 @@ same definition, under the row. In groups:
 | Open In › Main Window / New Window | O (M, N) | Pops the device out to a window of its own (⌘⇧O does too), or back in. A device that isn't running can't have a window |
 | Rename | R | The title (or the row's name) turns into a field with the name selected. Return renames through the API's `rename`, Escape cancels, clicking away keeps a changed name. A name the API refuses (a duplicate, `booted`, a UDID's shape, another device's id) stays in the field with the API's reason under it. A double-click on the title renames too |
 | Duplicate | U | The API's `clone`: `iPhone 17 copy` on iOS, `pixel_9_copy` (an AVD id) on Android. Shut-down devices only |
-| Boot / Shut Down, Restart | B / S, T | Whichever apply: Boot as the Boot button does (past admission); Shut Down as the toolbar's button for the device on the stage, through the API's `shutdown` for any other; Restart is `shutdown` then `boot` |
+| Boot / Shut Down, Restart | B / S, T | Whichever apply: Boot as the Boot button does (past admission); Shut Down as the toolbar's button for the device on the stage, through the API's `shutdown` for any other; Restart is the API's `shutdown` as the device's job, then the Boot button's own path (admission, the window's booter, so an emulator's audio) when it ends |
 | Erase Content and Settings… | E | The API's `erase`, after a confirmation that names the device. Shut-down devices only |
 | Show in Finder | F | The iOS device's data folder or the AVD's folder, from the API's `info` |
 | Copy UDID / Copy Serial / Copy AVD Name | C | An iOS device's UDID; a running Android device's adb serial, else its AVD name |

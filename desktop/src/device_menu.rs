@@ -19,7 +19,7 @@
 //! stage show the work and a second one can't race it. The ones that answer at once (rename, a
 //! device's folder or serial) run on a thread of their own in the live window, inline in tests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 
 use rune::tok::{self, Theme, radius, type_};
@@ -163,7 +163,7 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
     out.push(Entry::Submenu { label: "Open In", letter: 'o', items: vec![main, own] });
     out.push(Entry::Separator);
 
-    out.push(Entry::Item(Item::new(Pick::Rename, "Rename", 'r')));
+    out.push(Entry::Item(Item::new(Pick::Rename, "Rename", 'r').why(busy.clone())));
     out.push(Entry::Item(Item::new(Pick::Duplicate, "Duplicate", 'u').why(stopped("duplicate"))));
     out.push(Entry::Separator);
 
@@ -273,6 +273,8 @@ pub struct DeviceMenu {
     pending: Vec<(Asked, mpsc::Receiver<Result<Value, String>>)>,
     /// What a device's job says when it worked (`Duplicated …`), and whether it deleted it.
     notes: HashMap<String, (String, bool)>,
+    /// Devices whose job is a restart's shutdown: the Boot button's way follows it.
+    restarts: HashSet<String>,
 }
 
 impl Default for DeviceMenu {
@@ -286,6 +288,7 @@ impl Default for DeviceMenu {
             waker: None,
             pending: Vec::new(),
             notes: HashMap::new(),
+            restarts: HashSet::new(),
         }
     }
 }
@@ -401,20 +404,19 @@ fn shut_down(s: &mut State, d: &DeviceInfo) {
     }
 }
 
-/// Restart: the API's `shutdown`, then `boot`, as one job. The stage lets go of the device's
-/// screen first and connects again when the job ends.
+/// Restart: the API's `shutdown` as the device's job, then the Boot button's own path
+/// (`Action::Boot`: admission, the window's booter, audio) when that job finishes. The stage lets
+/// go of the device's screen first.
 fn restart(s: &mut State, d: &DeviceInfo) {
     let call = s.api;
     let p = target(d);
     let screen = if shown(s, &d.udid) { s.release_screen() } else { None };
     let started = s.run_job(&d.udid.clone(), "Restarting…", move || {
         drop(screen);
-        let mut session = Session::default();
-        call(&mut session, "shutdown", &p)?;
-        call(&mut session, "boot", &p).map(drop)
+        call(&mut Session::default(), "shutdown", &p).map(drop)
     });
     if started {
-        s.device_menu.notes.insert(d.udid.clone(), (format!("Restarted {}", d.name), false));
+        s.device_menu.restarts.insert(d.udid.clone());
     }
 }
 
@@ -440,6 +442,13 @@ pub fn answer(s: &mut State, yes: bool) {
 /// A device job finished: the line its pick left, when it worked; a deleted device leaves the
 /// list (and the selection) at once, before the rescan says so.
 pub fn finished(s: &mut State, done: &crate::jobs::Finished) {
+    if s.device_menu.restarts.remove(&done.udid) && done.result.is_ok() {
+        // The scan still says Booted: the device is down now, and Boot ignores a booted one.
+        if let Some(d) = s.devices.iter_mut().find(|d| d.udid == done.udid) {
+            d.state = DeviceState::Shutdown;
+        }
+        s.actions.push(Action::Boot(done.udid.clone()));
+    }
     let Some((line, deletes)) = s.device_menu.notes.remove(&done.udid) else { return };
     if done.result.is_err() {
         return;
@@ -524,11 +533,23 @@ pub fn rename_field(r: &Rename, edit: &TextEdit, font: rune::TextStyle, dark: bo
         })
 }
 
-/// The rename's refusal, for the stage's status area.
+/// The rename's refusal, under its field.
 pub fn rename_error(s: &State, t: Theme) -> Option<El> {
-    let _ = t;
     let e = s.device_menu.rename.as_ref()?.error.as_ref()?;
-    Some(text(format!("Can't rename: {e}")).key("rename-error").role("alert").font(type_::LABEL).color(error_color(s.dark)).wrap())
+    let msg = text(format!("Can't rename: {e}")).key("rename-error").role("alert").font(type_::LABEL).color(error_color(s.dark)).wrap();
+    // Under the field it belongs to, over the window.
+    Some(
+        col()
+            .key("rename-error-card")
+            .max_w(360.0)
+            .px(8.0)
+            .py(6.0)
+            .radius(radius::SM)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .anchored(RENAME_KEY, Side::Bottom, Align::Start, 4.0)
+            .child(msg),
+    )
 }
 
 /// The app's red (the resource panel's).
@@ -1014,6 +1035,14 @@ mod tests {
     static CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     static REVEALED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// The devices the window's own booter was asked for.
+    static WINDOW_BOOTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The admission check, admitting; the call log shows it was asked.
+    fn admit(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        CALLS.lock().unwrap_or_else(PoisonError::into_inner).push((method.to_owned(), p.clone()));
+        Ok(json!({"verdict": "admit"}))
+    }
 
     fn fake(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         CALLS.lock().unwrap_or_else(PoisonError::into_inner).push((method.to_owned(), p.clone()));
@@ -1183,6 +1212,9 @@ mod tests {
         // A booting device can only be shut down, once its boot is done.
         let booting = labels(&android(DeviceState::Booting), Facts { popped: false, job: Some(crate::jobs::BOOTING) });
         assert!(booting.contains(&off("Shut Down")) && !booting.iter().any(|(l, _)| l == "Boot" || l == "Restart"), "{booting:?}");
+        // Rename waits for a running job like the others.
+        let busy = labels(&ios(DeviceState::Shutdown), Facts { popped: false, job: Some("Deleting…") });
+        assert!(busy.contains(&off("Rename")) && busy.contains(&off("Duplicate")), "{busy:?}");
         // The reasons name the device.
         let all = entries(&ios(DeviceState::Booted), Facts::default());
         let delete = items(&all).into_iter().find(|i| i.pick == Pick::Delete).cloned().expect("Delete");
@@ -1466,6 +1498,12 @@ mod tests {
     #[test]
     fn the_other_picks_reach_the_api_for_their_device() {
         let (mut rt, _g) = window();
+        WINDOW_BOOTS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        rt.state.admission = crate::admission::Gate::with_call(admit);
+        rt.state.booter = Some(std::sync::Arc::new(|d: &DeviceInfo| {
+            WINDOW_BOOTS.lock().unwrap_or_else(PoisonError::into_inner).push(d.udid.clone());
+            Some(Box::new(|| Ok(())))
+        }));
         for (udid, p) in [
             ("B2", Pick::Duplicate),
             ("pixel_fold", Pick::Duplicate),
@@ -1489,16 +1527,28 @@ mod tests {
                 ("clone".to_owned(), json!({"device": "pixel_fold", "platform": "android", "name": "pixel_fold_copy"})),
                 ("shutdown".to_owned(), target("pixel_9", "android")),
                 ("shutdown".to_owned(), target("A1", "ios")),
-                ("boot".to_owned(), target("A1", "ios")),
+                ("admission_check".to_owned(), json!({"platform": "ios", "form_factor": "phone", "count": 1})),
                 ("info".to_owned(), target("B2", "ios")),
                 ("info".to_owned(), target("pixel_9", "android")),
             ]
         );
+        // Restart's boot is the Boot button's (admission, the window's booter), never the API's.
+        assert!(!methods().contains(&"boot".to_owned()), "{:?}", methods());
+        // Past admission (its check lands a frame or two later), then the window's booter.
+        let start = Instant::now();
+        while WINDOW_BOOTS.lock().unwrap_or_else(PoisonError::into_inner).is_empty() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(methods().contains(&"admission_check".to_owned()), "{:?}", methods());
+        assert_eq!(*WINDOW_BOOTS.lock().unwrap_or_else(PoisonError::into_inner), ["A1"], "the window's booter booted it");
         assert_eq!(*REVEALED.lock().unwrap_or_else(PoisonError::into_inner), ["/sim/B2/data"]);
         assert_eq!(rt.state.status.as_deref(), Some("Copied the serial of pixel_9"));
         // The device on the stage shuts down as the toolbar's button does.
         rt.poll = None;
         rt.state.actions.clear();
+        // (Restart left A1 shut down, with the booter's job running.)
+        rt.state.devices.iter_mut().filter(|d| d.udid == "A1").for_each(|d| d.state = DeviceState::Booted);
         rt.update(|s, tx| {
             toggle(s, "A1", Place::Title);
             pick(s, "A1", Pick::ShutDown, tx);

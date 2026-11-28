@@ -36,7 +36,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => root,
     };
     // The device's actions menu (#608), and the confirmation an erase or delete asks first.
-    let root = root.children(crate::device_menu::menu(s, t)).children(crate::device_menu::sheet(s, t));
+    let root = root
+        .children(crate::device_menu::rename_error(s, t))
+        .children(crate::device_menu::menu(s, t))
+        .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
     root.children(crate::new_device::sheet(s, t))
 }
@@ -577,8 +580,6 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     if let Some(note) = crate::panes::narrow_note(s) {
         below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
     }
-    // A rename the API refused says why under the field, until the next edit.
-    below = below.children(crate::device_menu::rename_error(s, t));
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
