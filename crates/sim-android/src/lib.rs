@@ -2256,18 +2256,20 @@ esac
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         let _fake = fake_emulator(&f.android, "phone");
         let settings = ("com.android.settings", ".Settings", -1, 0);
-        // The read before the turn takes 0.4 s, so the guest had 1.1 s from the turn, not the 1.5 s
-        // from before that read.
+        // The read before the turn takes 0.4 s, so the guest had 2.6 s from the turn, not the 3 s
+        // from before that read. The read may take a third of the wait, 1 s here: 0.6 s of room
+        // for the fake adb script to start, which a macOS runner needs (0.1 s was not enough, and
+        // a read past its limit is no read: the rotate then reports nothing, not a late guest).
         fake_dumpsys_reads_slow_first(&f, false, &[settings, settings], "0.4");
         let d = f.android.device("phone").expect("phone");
-        let note = d.rotate_within(&f.android, Duration::from_millis(1500)).expect("rotate").note.expect("note");
+        let note = d.rotate_within(&f.android, Duration::from_secs(3)).expect("rotate").note.expect("note");
         let waited: f64 = note
             .split("didn't turn within ")
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .and_then(|n| n.parse().ok())
             .unwrap_or_else(|| panic!("{note}"));
-        assert!((0.5..=1.2).contains(&waited), "counted from the turn, after the slow read: {note}");
+        assert!((1.5..=2.8).contains(&waited), "counted from the turn, after the slow read: {note}");
     }
 
     /// Adds an installed system image under the fixture's SDK.
