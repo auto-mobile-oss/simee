@@ -48,6 +48,7 @@ mod popout;
 mod resources;
 mod scan;
 mod scene;
+mod scope;
 mod settings;
 mod shot_preview;
 mod signals;
@@ -191,6 +192,9 @@ pub struct State {
     android_for: Option<String>,
     /// A refresh asked to resolve `selected` (`booted`, a name) against the next scan.
     resolve_pending: bool,
+    /// A `SIMEE_DEVICE` name no scan has listed yet (a lane emulator still booting), selected
+    /// once a scan lists it unless something else is selected first.
+    pending_device: Option<String>,
     /// The next scan should (re)connect the selected device.
     connect_pending: bool,
     /// Status lines from background work.
@@ -300,13 +304,19 @@ impl State {
         if std::mem::take(&mut self.resolve_pending) {
             // The refresh asked for this scan.
             self.window_busy = None;
-            if self.selected.as_deref() == Some("booted") {
-                self.selected = self.devices.iter().find(|d| d.state == DeviceState::Booted).map(|d| d.udid.clone());
-            } else if let Some(q) = self.selected.clone()
-                && !self.devices.iter().any(|d| d.udid == q)
-            {
-                self.selected = self.devices.iter().find(|d| d.name == q).map(|d| d.udid.clone());
+            // A query that matches nothing (a device outside the scope, say) selects nothing.
+            if let Some(q) = self.selected.clone() {
+                self.selected = scope::resolve_selection(&self.devices, &q);
+                self.pending_device = self.selected.is_none().then_some(q).filter(|q| q != "booted");
             }
+            changed = true;
+        } else if self.selected.is_none()
+            && let Some(q) = self.pending_device.clone()
+            && let Some(udid) = scope::resolve_selection(&self.devices, &q)
+        {
+            self.pending_device = None;
+            self.selected = Some(udid);
+            self.connect_pending = true;
             changed = true;
         }
         if scan.selected.is_some() && scan.selected == self.selected {
@@ -386,7 +396,7 @@ impl State {
             Platform::Ios => {
                 self.screen = None;
                 if self.ctx.is_none() {
-                    self.ctx = Some(Context::new().map_err(|e| e.to_string()));
+                    self.ctx = Some(device::open_context());
                 }
                 let (Some(Ok(ctx)), Some(waker)) = (&self.ctx, self.waker.clone()) else { return };
                 if self.live.as_ref().is_some_and(|l| l.udid == info.udid) {
@@ -513,6 +523,7 @@ fn init() -> State {
         android: None,
         android_for: None,
         resolve_pending: false,
+        pending_device: None,
         connect_pending: false,
         outbox: work::Outbox::default(),
         waker: None,
@@ -938,6 +949,11 @@ fn setup(s: &mut State, waker: Waker) {
     // service has answered. Android devices start and stop outside this window (the CLI,
     // AutoMobile, a crash): it rescans every two seconds, following the selected device's
     // guest console.
+    // The API calls the window makes itself (edge touches, the debug pane, CarPlay) and the socket
+    // it serves use the scoped set too (#554).
+    if let Ok(scope) = scope::Scope::from_env() {
+        scope.apply_to_api();
+    }
     if let Some(w) = s.waker.clone() {
         match scan::Scanner::start(Duration::from_secs(2), w) {
             Ok(sc) => s.scanner = Some(sc),
@@ -1107,6 +1123,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     stylus_off(s);
                 }
                 s.selected = Some(udid);
+                s.pending_device = None;
                 if let Some(sc) = &s.scanner {
                     sc.follow(s.selected.as_deref());
                 }
@@ -2838,6 +2855,54 @@ mod tests {
         assert_eq!(s.status.as_deref(), Some("pixel_fold: config unreadable"));
         assert!(!s.connect_pending && s.screen.is_none(), "no retry loop for an AVD that can't resolve");
         assert!(!s.apply_scan(scan::Scan { devices, ..scan::Scan::default() }), "same list: nothing changed");
+    }
+
+    /// A `SIMEE_DEVICE` naming no listed device selects nothing (the empty stage), not a booted
+    /// one, and is selected if a later scan lists it (a lane emulator that boots after the window
+    /// opens) unless the user picked another device first (#554).
+    #[test]
+    fn an_unknown_device_selects_nothing_until_it_appears() {
+        let mut s = init();
+        demo(&mut s);
+        s.offline = false;
+        let all = s.devices.clone();
+        let without: Vec<DeviceInfo> = all.iter().filter(|d| d.udid != "pixel_fold").cloned().collect();
+        s.selected = Some("pixel_fold".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices: without.clone(), ..scan::Scan::default() });
+        assert_eq!(s.selected, None, "pixel_fold isn't listed, and a booted device isn't selected instead");
+        s.apply_scan(scan::Scan { devices: without.clone(), ..scan::Scan::default() });
+        assert_eq!(s.selected, None, "still waiting");
+        s.apply_scan(scan::Scan { devices: all.clone(), ..scan::Scan::default() });
+        assert_eq!(s.selected.as_deref(), Some("pixel_fold"), "selected once listed");
+        assert!(s.connect_pending);
+        // Picking another device first ends the wait.
+        s.selected = Some("pixel_fold".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices: without.clone(), ..scan::Scan::default() });
+        s.selected = Some("A1".into());
+        s.apply_scan(scan::Scan { devices: all, ..scan::Scan::default() });
+        assert_eq!(s.selected.as_deref(), Some("A1"));
+    }
+
+    /// A listed name or UDID resolves, and one that isn't listed selects nothing (#554).
+    #[test]
+    fn an_unknown_device_selects_nothing() {
+        let mut s = init();
+        demo(&mut s);
+        s.offline = false;
+        let devices = s.devices.clone();
+        assert!(devices.iter().any(|d| d.state == DeviceState::Booted), "the demo has a booted device to fall back to");
+        for (query, expected) in [("no-such-device", None), ("iPhone 17", Some("A1")), ("pixel_9", Some("pixel_9"))] {
+            s.selected = Some(query.into());
+            s.resolve_pending = true;
+            s.apply_scan(scan::Scan { devices: devices.clone(), ..scan::Scan::default() });
+            assert_eq!(s.selected.as_deref(), expected, "{query}");
+        }
+        s.selected = Some("no-such-device".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices, ..scan::Scan::default() });
+        assert!(s.selected_info().is_none(), "the empty stage");
     }
 
     fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {

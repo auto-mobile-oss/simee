@@ -229,10 +229,11 @@ one is):
 ## Rustdoc
 
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-(and the same in `desktop/`). CI's `linux` and `desktop-linux` jobs and `scripts/check.sh` run it.
+(and the same in `desktop/`). CI's `linux`, `lint-test`, `emu-desktop` and `desktop-linux` jobs and `scripts/check.sh` run it,
+on macOS too (#637).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
-prose is written `argv\[0\]`. Docs of macOS-only code aren't compiled by this check on Linux.
+prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS jobs.
 
 ## Linters
 

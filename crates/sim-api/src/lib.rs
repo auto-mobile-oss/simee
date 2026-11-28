@@ -67,6 +67,13 @@ use transport::{Listener, Stream};
 pub use camera::source_device;
 pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
 pub use ios::{flush_input, track_input};
+pub use params::use_device_set;
+
+/// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
+/// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
+pub fn default_device_set() -> Result<Option<String>, String> {
+    params::device_set(&serde_json::Value::Null)
+}
 pub use methods::{METHODS, Session, call as call_method, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};

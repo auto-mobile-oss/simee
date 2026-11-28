@@ -203,7 +203,7 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
     std::thread::Builder::new()
         .name("simee-capture".into())
         .spawn(move || {
-            let opened = Context::new().and_then(|c| c.device(&udid)).and_then(|d| d.builtin_displays().map(|(m, i)| (d, m, i)));
+            let opened = open().and_then(|c| c.device(&udid)).and_then(|d| d.builtin_displays().map(|(m, i)| (d, m, i)));
             let (device, main, inner) = match opened {
                 Ok(d) => d,
                 Err(e) => return eprintln!("capture: {e}"),
@@ -491,6 +491,18 @@ impl TouchRoute {
     }
 }
 
+/// Connects to the device set the window is scoped to (`SIMEE_SET`; the default set without one):
+/// a set that can't be used is an error, never the default set (#554).
+fn open() -> sim_coresim::Result<Context> {
+    let scope = crate::scope::Scope::from_env().map_err(sim_coresim::Error::Invalid)?;
+    Context::open(scope.ios_set.as_deref())
+}
+
+/// [`open`] with its error as the window's status text.
+pub fn open_context() -> Result<Context, String> {
+    open().map_err(|e| e.to_string())
+}
+
 /// Lists devices for the picker. Errors become an empty list plus a message.
 pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
     let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(|e| e.to_string())?.iter().map(Device::info).filter(|d| d.available).collect();
@@ -501,7 +513,7 @@ pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
 /// Boots a device and waits until its home screen draws (booting blocks for seconds): the window
 /// runs it as the device's job ([`crate::jobs`]).
 pub fn boot(udid: &str) -> Result<(), String> {
-    let result = Context::new().and_then(|c| c.device(udid)).and_then(|d| {
+    let result = open().and_then(|c| c.device(udid)).and_then(|d| {
         if d.state() != DeviceState::Booted {
             d.boot()?;
         }
