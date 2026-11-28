@@ -4,7 +4,7 @@
 //!
 //! gfxstream keeps each color buffer's Vulkan memory as a placement `MTLHeap` (private
 //! `VkEmulation::getColorBufferMetalMemoryHandle`). A texture made over that heap at offset 0
-//! with the image's own description reads the image's bytes ([`MetalGpu::source`]); one compute
+//! with the image's own description reads the image's bytes (`MetalGpu::source`); one compute
 //! pass copies it into a pooled BGRA IOSurface (red and blue swapped on the way, since CoreVideo
 //! has no IOSurface-backed RGBA buffers), and the CPU waits for it to finish.
 //!
@@ -30,8 +30,8 @@
 //! sends `release <seq>`). With every surface held, no surface is made and the frame goes the
 //! readback way.
 //!
-//! The pool and the cache are plain logic over a [`Gpu`], tested with fakes; [`MetalGpu`] is
-//! Metal's. [`MachSender`] moves a surface's send right to a client's port.
+//! The pool and the cache are plain logic over a [`Gpu`], tested with fakes; `MetalGpu` is
+//! Metal's. `MachSender` moves a surface's send right to a client's port.
 
 use std::sync::Arc;
 

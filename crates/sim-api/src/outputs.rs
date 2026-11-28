@@ -313,7 +313,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
 ];
 
 /// The JSON Schema of a successful `method`'s result, or `None` for a name that isn't in
-/// [`METHODS`] (or has no line in [`OUTPUTS`] yet: a test lists those).
+/// [`METHODS`] (or has no line in `OUTPUTS` yet: a test lists those).
 pub fn output_schema(method: &str) -> Option<Value> {
     let (_, spec) = OUTPUTS.iter().find(|(m, _)| *m == method)?;
     METHODS.iter().any(|(m, ..)| *m == method).then(|| parse(spec).unwrap_or_else(|e| panic!("OUTPUTS[{method}]: {e}")))

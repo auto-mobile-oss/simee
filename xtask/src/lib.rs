@@ -158,7 +158,11 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 7] = ["fmt", "fmt (desktop)", "clippy", "macOS test list", "tests", "desktop clippy", "desktop tests"];
+pub const SHARED_LABELS: [&str; 9] =
+    ["fmt", "fmt (desktop)", "clippy", "rustdoc", "macOS test list", "tests", "desktop clippy", "desktop rustdoc", "desktop tests"];
+
+/// `cargo`'s own way to say `RUSTDOCFLAGS="-D warnings"`, which needs no environment on any host.
+const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
 
 /// The steps for `mode` on `host` with `have` installed and `changed` files since the merge base.
 pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Planned> {
@@ -178,6 +182,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     steps.push(step("fmt", "cargo", &["fmt", "--all", "--check"]));
     steps.push(step("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]));
     steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+    if host.os == "windows" {
+        steps.push(skip("rustdoc", "CI documents the workspace on Linux; Windows builds Android devices only"));
+    } else {
+        steps.push(step("rustdoc", "cargo", &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"]));
+    }
     if have.python {
         steps.push(step("macOS test list", "python3", &["scripts/ci-scope.py", "check"]));
     } else {
@@ -230,12 +239,13 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         ));
     }
     if mode != Mode::Quick && (mode == Mode::All || touches_desktop(changed)) && host.os == "windows" {
-        for label in ["desktop clippy", "desktop tests"] {
+        for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
             steps.push(skip(label, "the desktop app doesn't build on Windows yet (#250)"));
         }
     } else if mode != Mode::Quick && (mode == Mode::All || touches_desktop(changed)) {
         for (label, args) in [
             ("desktop clippy", ["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"].as_slice()),
+            ("desktop rustdoc", ["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"].as_slice()),
             ("desktop tests", ["test", "--quiet"].as_slice()),
         ] {
             steps.push(Planned::Run(Step {
@@ -414,6 +424,18 @@ mod tests {
         assert!(streams(&steps), "Windows streams the tests so a hung test shows in the log");
         let linux_steps = plan(Mode::Changed, &linux(), &Tools { nextest: false, ..all_tools() }, &files(&["crates/sim-core/src/lib.rs"]));
         assert!(!streams(&linux_steps), "Linux and macOS keep the buffered output");
+    }
+
+    #[test]
+    fn rustdoc_runs_with_warnings_denied_except_on_windows() {
+        let docs = |host: &Host, changed: &[&str]| plan(Mode::Changed, host, &all_tools(), &files(changed));
+        let steps = docs(&linux(), &["a.rs"]);
+        assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "rustdoc"
+            && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"])));
+        assert!(!labels(&steps).contains(&"desktop rustdoc"), "the desktop is documented only when it changed");
+        let desktop = docs(&linux(), &["desktop/src/main.rs"]);
+        assert!(desktop.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.dir == Some("desktop"))));
+        assert!(docs(&windows(), &["a.rs"]).iter().any(|s| matches!(s, Planned::Skip { label, .. } if label == "rustdoc")));
     }
 
     #[test]

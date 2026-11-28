@@ -1585,7 +1585,7 @@ fn read_cameras(avd_dir: &Path) -> (Vec<(String, String)>, Vec<String>) {
 
 /// Holds the lock of one of simee's files in a state directory (an advisory lock file next to it:
 /// `<file>.lock`) until dropped, so two saves of it run one after the other. A lock file older
-/// than [`LOCK_STALE`] is a dead holder's and is taken over. Camera links (`cameras.ini`) and
+/// than `LOCK_STALE` is a dead holder's and is taken over. Camera links (`cameras.ini`) and
 /// device links (`links.json`, on both platforms) take it.
 pub struct StateLock(PathBuf);
 

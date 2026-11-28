@@ -721,7 +721,7 @@ fn recorded(dir: &Path) -> Option<Projection> {
     Projection::parse(&std::fs::read_to_string(state_path(dir)).ok()?)
 }
 
-/// The recorded projection in `dir` (`<avd>/simee`) when its DHU still runs ([`alive`]); a stale
+/// The recorded projection in `dir` (`<avd>/simee`) when its DHU still runs (`alive`); a stale
 /// record is `None`, and the next [`start`] or [`stop`] clears it.
 pub fn running(dir: &Path) -> Option<Projection> {
     recorded(dir).filter(alive)
@@ -779,7 +779,7 @@ fn forward(adb: &Adb) -> Result<u16, String> {
 }
 
 /// Starts the DHU `program` against the phone `adb` is bound to, with state in `dir`. One start
-/// or stop runs at a time per device ([`DeviceLock`]); a stale record is cleared first.
+/// or stop runs at a time per device (`DeviceLock`); a stale record is cleared first.
 pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result<Projection, String> {
     if cfg!(windows) {
         return Err(WINDOWS.into());

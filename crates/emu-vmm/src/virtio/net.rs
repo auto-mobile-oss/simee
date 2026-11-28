@@ -118,7 +118,7 @@ impl VirtioDevice for Net {
     fn num_queues(&self) -> usize {
         2
     }
-    /// `virtio_net_config`: mac[6], then status (le16). The fields after it need features this
+    /// `virtio_net_config`: mac\[6\], then status (le16). The fields after it need features this
     /// device doesn't offer.
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let mut cfg = [0u8; 8];

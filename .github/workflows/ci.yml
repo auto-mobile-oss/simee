@@ -125,6 +125,8 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+      # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
       # The Linux H.264 encoder, `simee-encode`'s `openh264` feature: off by default because it
       # builds OpenH264's C++ (g++ is on the runner) and `scripts/check.sh` lints the Linux target
       # from macOS with no C++ cross toolchain, so nothing above compiles it (nor simee-api's and simee's
@@ -326,6 +328,7 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
       - run: cd desktop && cargo test --locked --profile ci
 
   # One check that sums up the run, for the merge loop and branch protection: green when every

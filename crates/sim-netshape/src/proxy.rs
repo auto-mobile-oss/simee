@@ -1,5 +1,5 @@
 //! A shaping HTTP proxy for one device. The device is pointed at it through its own `configd_sim`
-//! (see [`crate::device_proxy`]), so every proxy-aware client in the device uses it: URLSession,
+//! (see `crate::device_proxy`), so every proxy-aware client in the device uses it: URLSession,
 //! WebKit (whose networking extension can't be injected) and system daemons. HTTPS goes through
 //! `CONNECT` tunnels and is shaped without being decrypted. Each tunnel is logged by host.
 
