@@ -213,7 +213,8 @@ mod tests {
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
         std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nPkg.Revision=7\nSystemImage.TagId=google_apis\n")
             .expect("props");
-        let mut android = sim_android::Android::new(sim_android::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("lane-avds") });
+        let mut android =
+            sim_android::Android::new(sim_android::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("lane-avds") });
         android.running_dir = Some(root.join("running"));
         for name in ["lane", "idle"] {
             android.create(name, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
