@@ -910,7 +910,8 @@ fn a_live_pixel_avd_gets_its_own_row_at_any_resolution() {
 #[test]
 fn every_apple_row_resolves_from_what_a_live_device_reports() {
     // CoreSimulator reports a device type's identifier, name and screen in pixels: an iPhone or a
-    // watch is its row, never a generic body.
+    // watch is its row, never a generic body. Coverage beside #625's Android fix, not a test of
+    // it: an Apple row resolves by its identifier, a path `shows_scaled` doesn't touch.
     let mut checked = 0;
     for row in all().iter().filter(|b| b.platform == Platform::Ios && matches!(b.form_factor, FormFactor::Phone | FormFactor::Watch)) {
         let family = if row.form_factor == FormFactor::Phone { "iPhone" } else { "Apple Watch" };

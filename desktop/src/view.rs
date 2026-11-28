@@ -538,24 +538,37 @@ fn screen(s: &State) -> El {
         })
         .on_key(device_key);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
+    let bezel = s.selected_info().and_then(crate::controls::bezel).is_some();
+    let inset = if bezel { crate::bezel::BAND } else { 0.0 };
     // A drag from just outside the screen comes in from its edge (`crate::bezel`).
-    let stage = match s.selected_info().and_then(crate::controls::bezel) {
-        Some(_) => stage
+    let stage = match bezel {
+        true => stage
             .key("device-bezel")
-            .padding(crate::bezel::BAND)
             .on_layout(|s: &mut State, r: [f32; 4]| s.bezel.stage = r)
             .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| crate::bezel::on_drag(s, d)),
-        None => stage,
+        false => stage,
     };
-    let stage = stage.child(device);
-    if scene {
-        let inset = if s.selected_info().and_then(crate::controls::bezel).is_some() { crate::bezel::BAND } else { 0.0 };
-        // The slot takes the pointer, so it takes focus too (a click on the 3D view must not
-        // blur the screen) and the screen's keys.
-        stage.child(crate::scene::slot(inset, ratio, &s.view3d.view).focusable(true).on_key(device_key))
-    } else {
-        stage
+    if !scene {
+        return stage.padding(inset).child(device);
     }
+    // Under the 3D view the margin is the band or the body's bleed past the screen, whichever is
+    // wider (`scene::screen_rect`): face on at 1:1 the whole body fits, at any window size. The
+    // bleed is a share of the screen, so it is laid out as spacers that take that share of the
+    // stage (`scene::margin`), the band their least. A portrait phone's bezel is inside the band
+    // in a fitted window, so its screen keeps the flat view's size; a landscape phone, a tablet
+    // or a foldable shows its screen a little smaller while 3D is on, never resampled.
+    let bleed = crate::scene::bleed(s);
+    let [mx, my] = bleed.map(crate::scene::margin);
+    let across = |key| el().key(key).w_frac(mx).min_w(inset);
+    let down = |key| el().key(key).h_frac(my).min_h(inset);
+    let room = row().key("device-room").w_full().grow(1.0).min_h(0.0).center();
+    let stage = stage
+        .child(down("margin-top"))
+        .child(room.child(across("margin-left")).child(device).child(across("margin-right")))
+        .child(down("margin-bottom"));
+    // The slot takes the pointer, so it takes focus too (a click on the 3D view must not
+    // blur the screen) and the screen's keys.
+    stage.child(crate::scene::slot(inset, ratio, bleed, &s.view3d.view).focusable(true).on_key(device_key))
 }
 
 /// `pixels` as a turned device's panel lies, drawn turned clockwise by `turn` to fill `device`,
@@ -799,6 +812,48 @@ mod tests {
         settle(&mut rt);
         assert!(!rt.state.view3d.on, "⌘3 turns off what the button turned on");
         assert_ne!(info(&rt, "view3d-button").map(|e| e.fill), Some(tok::accent(0, true)));
+    }
+
+    /// #625: under the 3D view the stage's margin is the band or the body's bleed, whichever is
+    /// wider. The flat screen the view lays out is the one the compositor computes from the
+    /// slot's payload (`scene::screen_rect`), so face on samples it 1:1; with 3D off the screen
+    /// is where it always was; a portrait phone's screen keeps its size in 3D (its bezel is
+    /// inside the band), and a landscape one's is smaller by its bleed.
+    #[test]
+    fn the_3d_stage_lays_out_the_screen_the_compositor_draws_over() {
+        let scenes = [
+            ("demo", crate::demo as fn(&mut State)),
+            ("android", crate::android_scene),
+            ("tablet", crate::tablet_scene),
+            ("foldable", crate::foldable_scene),
+            ("turned", crate::turned_scene),
+        ];
+        for (name, scene) in scenes {
+            for size in [(1240.0, 870.0), (2000.0, 760.0), (1000.0, 560.0)] {
+                let mut rt = runtime(scene, size);
+                let flat = rt.presented("device-screen").expect("the flat screen").0;
+                rt.update(|s, _| s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
+                settle(&mut rt);
+                let what = format!("{name} at {size:?}");
+                let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{what}: the 3D slot"));
+                let (screen, _) = rt.presented("device-screen").unwrap_or_else(|| panic!("{what}: the flat screen"));
+                let (w, h) = rt.state.screen_size();
+                let bleed = crate::scene::bleed(&rt.state);
+                assert!(bleed[0] > 0.0 && bleed[1] > 0.0, "{what}: the body bleeds past its screen");
+                let want = crate::scene::screen_rect(slot, 1.0, [crate::bezel::BAND, w as f32 / h as f32, bleed[0], bleed[1]]);
+                let near = screen.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01);
+                assert!(near, "{what}: laid out {screen:?}, the compositor's {want:?}");
+                if name == "demo" && size == (1240.0, 870.0) {
+                    assert_eq!(screen, flat, "{what}: a portrait phone's bezel fits the band, so 3D keeps its size");
+                }
+                if name == "turned" && size == (2000.0, 760.0) {
+                    assert!(screen[3] < flat[3] - 4.0, "{what}: the landscape phone makes room for its bezel");
+                }
+                rt.update(|s, _| s.view3d.on = false);
+                settle(&mut rt);
+                assert_eq!(rt.presented("device-screen").map(|p| p.0), Some(flat), "{what}: 3D off, the flat view's own size");
+            }
+        }
     }
 
     /// #591: with no body for the device, or no compositor, the cube is there but dimmed, says
