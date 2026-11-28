@@ -33,6 +33,9 @@ parm = "parm"
 pn = "pn"
 nd = "nd"
 ba = "ba"
+# `whoami /fo csv`: the Windows command's own spelling of its output-format switch (sim-api's
+# `transport`, which asks the account's SID).
+fo = "fo"
 # A simulator's unique device identifier (simctl, CoreSimulator).
 udid = "udid"
 # Kernel log levels (KERN_CRIT): "emergencies, alerts, criticals".

@@ -44,6 +44,11 @@ signal-hook.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
 rustix.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
+interprocess.workspace = true
+widestring.workspace = true
+
 [dev-dependencies]
 emu-avd.workspace = true
 sim-android = { workspace = true, features = ["testing"] }

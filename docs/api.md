@@ -1,6 +1,6 @@
 # simee API reference
 
-Generated from `simee call help`. Transport: unix socket, one JSON request per line, one JSON response per line.
+Generated from `simee call help`. Transport: a unix socket (a named pipe on Windows, see [Transport](#transport)), one JSON request per line, one JSON response per line.
 
 ```text
 → {"id": 1, "method": "tap", "params": {"device": "booted", "x": 600, "y": 1300}}
@@ -10,6 +10,37 @@ Generated from `simee call help`. Transport: unix socket, one JSON request per l
 A connection may send any number of requests, each answered before the next is read; keep one open
 rather than connecting per call. Large results (a base64 `screenshot`) are written as one line
 straight from the result, so read up to the newline before parsing.
+
+## Transport
+
+The JSON lines above, and the binary replies below, are the same on every host; what carries them
+is not.
+
+- **macOS and Linux:** a unix socket, `$SIMEE_SOCKET` or `$TMPDIR/simee.sock`. A socket file left by
+  a server that died is replaced when nothing listens on it.
+- **Windows** (#246): a named pipe, `\\.\pipe\simee-<user>`. `SIMEE_SOCKET` and `--socket` take a
+  pipe path (`\\.\pipe\work`) or a bare name (`work`); a file path is refused, with the forms that
+  are accepted. A pipe has no file, so a server that exits leaves nothing behind, and a second
+  `simee serve` on a name in use fails instead of replacing it.
+
+**Who can connect on Windows.** The server creates its pipe with an access list of one entry: full
+access for the account that started it, and none for anyone else, the administrators and the
+system included. Another user of the machine is refused when they open the pipe, and the pipe
+refuses clients from other machines. `cargo test -p simee --test transport` reads the list back
+from a live pipe (CI's Windows job runs it).
+
+Why a pipe, not loopback TCP with a token file: the kernel checks a pipe's caller against its
+access list, so the server keeps no secret and no port, and no other account can even open
+the endpoint. A TCP port is open to every local user and rests on a token file's permissions
+(and on a handshake line the protocol doesn't have). Docker's engine and OpenSSH's agent made the
+same choice on Windows. What a pipe does not give: a read or write deadline (the CLI's handshake
+bounds its own wait with a thread) or a half-close.
+
+Not covered on Windows yet: the server cannot drain on Ctrl-C (#245's console events), so Ctrl-C
+ends it at once; and a local user who creates `\\.\pipe\simee-<you>` before your server starts can
+answer your clients. A client sends nothing but the `identity` handshake until the answer
+matches its own build, executable and environment, but that is a check of agreement, not of
+who is answering.
 
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
 before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,

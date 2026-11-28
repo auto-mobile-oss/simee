@@ -149,7 +149,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
   `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
-  std's on unix, stand-ins on Windows), `entropy.rs` (OS random bytes: tokens, ids, the guest's
+  std's on unix, stand-ins on Windows), `pipe.rs` (Windows named-pipe names, the owner-only SDDL and the `whoami` SID parse: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
   `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
@@ -229,7 +229,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the iOS backend's methods (`ios.rs`; on
   non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`), server
-  and client (`lib.rs`). The CLI, the socket and the
+  and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
   FFI; its one optional dependency set is the off-by-default `tls` feature: rustls on the ring

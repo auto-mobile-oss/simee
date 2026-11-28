@@ -1,0 +1,141 @@
+//! Windows named pipes as the API's endpoint (#246): which pipe a name means, who may open it.
+//!
+//! The device API listens on a Unix socket where there are any, and on a named pipe on Windows,
+//! which has no Unix sockets in std. A pipe is named `\\.\pipe\<name>`; `SIMEE_SOCKET` and
+//! `--socket` take that, or the bare `<name>`. Everything here is plain text handling with no FFI
+//! and no Windows types, so it is tested on every host; `sim-api`'s `transport` makes the pipe.
+//!
+//! A pipe's default access control lets Everyone read it, so the server gives its pipe a
+//! descriptor of its own: [`owner_only_sddl`], the one account that started it and nobody else,
+//! not even the administrators.
+
+use std::ffi::OsStr;
+
+/// What every local named pipe's path starts with.
+pub const PREFIX: &str = r"\\.\pipe\";
+
+/// The longest a pipe's name can be (`CreateNamedPipe`'s limit on the part after the prefix).
+const MAX_NAME: usize = 256;
+
+/// The full path `endpoint` means: `\\.\pipe\<name>` as written (the prefix in any case), or a bare
+/// `<name>`, which gets the prefix. A path to a file, or a pipe on another machine, is an error
+/// that says what is accepted.
+pub fn resolve(endpoint: &OsStr) -> Result<String, String> {
+    let text = endpoint.to_str().ok_or_else(|| format!("`{}` is not a pipe name: it is not valid Unicode", endpoint.to_string_lossy()))?;
+    let name = match text.get(..PREFIX.len()) {
+        Some(head) if head.eq_ignore_ascii_case(PREFIX) => &text[PREFIX.len()..],
+        _ => text,
+    };
+    if name.is_empty() || name.len() > MAX_NAME || name.contains(['\\', '/', '\0']) {
+        return Err(format!(
+            "`{text}` is not a pipe name: use `{PREFIX}<name>` or just `<name>` (1 to {MAX_NAME} characters, no slashes); \
+             the API on Windows is a named pipe, not a file"
+        ));
+    }
+    Ok(format!("{PREFIX}{name}"))
+}
+
+/// The default pipe: `\\.\pipe\simee-<user>`, one per account, so two users of a machine each
+/// have a server and neither takes the other's name. Characters a pipe name or a shell would
+/// trip on become `_`; no user name (no `USERNAME`) is `user`.
+pub fn default_endpoint(user: Option<&str>) -> String {
+    let user: String = user
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .take(64)
+        .collect();
+    let user = if user.is_empty() { "user" } else { &user };
+    format!("{PREFIX}simee-{user}")
+}
+
+/// A security descriptor, as SDDL, that gives `sid` full access to the object and everyone else
+/// none: a protected DACL (`P`: nothing is inherited into it) with one allow entry. Full access
+/// includes making more instances of the pipe, which the server does for each client.
+///
+/// An error for anything that is not a SID (`S-1-5-21-…`), so text from outside can't add entries.
+pub fn owner_only_sddl(sid: &str) -> Result<String, String> {
+    if !is_sid(sid) {
+        return Err(format!("`{sid}` is not a SID"));
+    }
+    Ok(format!("D:P(A;;GA;;;{sid})"))
+}
+
+/// Whether `text` is a SID in its string form: `S-<revision>-<authority>` and sub-authorities,
+/// all decimal.
+fn is_sid(text: &str) -> bool {
+    let mut parts = text.split('-');
+    parts.next() == Some("S")
+        && parts.clone().count() >= 2
+        && parts.all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The SID in what `whoami /user` prints with its CSV format and no header: `"<domain>\<user>","S-1-5-21-…"`. `None`
+/// when no field of the last line is a SID.
+pub fn sid_from_whoami(output: &str) -> Option<String> {
+    let line = output.lines().rev().find(|l| !l.trim().is_empty())?;
+    line.split(',').map(|field| field.trim().trim_matches('"')).rfind(|field| is_sid(field)).map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolved(text: &str) -> Result<String, String> {
+        resolve(OsStr::new(text))
+    }
+
+    #[test]
+    fn a_pipe_path_or_a_bare_name_is_a_pipe() {
+        assert_eq!(resolved(r"\\.\pipe\simee-ann").as_deref(), Ok(r"\\.\pipe\simee-ann"));
+        assert_eq!(resolved(r"\\.\PIPE\Simee").as_deref(), Ok(r"\\.\pipe\Simee"), "the prefix in any case, the name kept");
+        assert_eq!(resolved("simee-test").as_deref(), Ok(r"\\.\pipe\simee-test"));
+        assert_eq!(resolved("with space.and.dots").as_deref(), Ok(r"\\.\pipe\with space.and.dots"));
+    }
+
+    #[test]
+    fn anything_else_is_refused_with_what_is_accepted() {
+        for bad in ["", r"\\.\pipe\", r"C:\Temp\simee.sock", "/tmp/simee.sock", r"\\server\pipe\simee", r"\\.\pipe\a\b", "a/b"] {
+            let err = resolved(bad).expect_err(bad);
+            assert!(err.contains(r"\\.\pipe\<name>") && err.contains("not a file"), "{bad}: {err}");
+        }
+        assert!(resolved(&"x".repeat(MAX_NAME)).is_ok());
+        assert!(resolved(&"x".repeat(MAX_NAME + 1)).is_err());
+    }
+
+    #[test]
+    fn the_default_pipe_is_one_per_user() {
+        assert_eq!(default_endpoint(Some("ann")), r"\\.\pipe\simee-ann");
+        assert_eq!(default_endpoint(Some("Ann Lee")), r"\\.\pipe\simee-Ann_Lee");
+        assert_eq!(default_endpoint(Some(r"..\bob")), r"\\.\pipe\simee-.._bob");
+        assert_eq!(default_endpoint(Some("")), r"\\.\pipe\simee-user");
+        assert_eq!(default_endpoint(None), r"\\.\pipe\simee-user");
+        assert_eq!(default_endpoint(Some(&"é".repeat(100))).len(), PREFIX.len() + "simee-".len() + 64);
+        // What it makes is a pipe `resolve` accepts as written.
+        for user in [Some("ann"), Some("a b"), None] {
+            let path = default_endpoint(user);
+            assert_eq!(resolved(&path).as_deref(), Ok(path.as_str()));
+        }
+    }
+
+    #[test]
+    fn the_descriptor_names_one_sid_and_nothing_else() {
+        let sid = "S-1-5-21-1004336348-1177238915-682003330-1001";
+        assert_eq!(owner_only_sddl(sid).as_deref(), Ok("D:P(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)"));
+        for bad in ["", "S-1", "S-1-", "S-1-5-21-x", "S-1-5-21-1)(A;;GA;;;WD", "WD", "D:P(A;;GA;;;WD)", "s-1-5-18", " S-1-5-18"] {
+            assert!(owner_only_sddl(bad).is_err(), "{bad:?}");
+        }
+        assert!(owner_only_sddl("S-1-5-18").is_ok(), "a well-known SID is short");
+    }
+
+    #[test]
+    fn the_sid_is_read_from_whoami() {
+        // `whoami /user` as CSV with no header: one line, the account then its SID, both quoted.
+        let line = "\"runner\\ann\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n";
+        assert_eq!(sid_from_whoami(line).as_deref(), Some("S-1-5-21-1004336348-1177238915-682003330-1001"));
+        assert_eq!(sid_from_whoami("\"NT AUTHORITY\\SYSTEM\",\"S-1-5-18\"\n\n").as_deref(), Some("S-1-5-18"));
+        for none in ["", "\n", "ERROR: Access is denied.\n", "\"a\\b\",\"not a sid\"\n"] {
+            assert_eq!(sid_from_whoami(none), None, "{none:?}");
+        }
+    }
+}

@@ -132,11 +132,12 @@ pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Windows has no signals, and its console events aren't watched yet: `serve` and `mcp` shut
-/// down by the process being stopped.
+/// Windows has no signals, and its console events aren't watched yet (#245): nothing is watched,
+/// and `serve` and `mcp` shut down by the process being stopped (Ctrl-C ends it at once, with no
+/// drain). It succeeds so that `simee mcp` starts there, as it must to be used at all.
 #[cfg(not(unix))]
 pub fn watch(_first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "watching for a shutdown signal isn't implemented on Windows yet"))
+    Ok(())
 }
 
 /// Exits the process a signal stopped, with [`exit_code`] of it, removing its sockets first
