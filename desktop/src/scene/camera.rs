@@ -88,6 +88,10 @@ pub const FOVY: f32 = 24.0 * PI / 180.0;
 /// the body's box inside it from wherever the camera looks, so an orbit keeps the body whole
 /// (the distance follows the angle continuously; it never jumps).
 const FILL: f32 = 0.88;
+/// How much of the slot the body may fill at the most, whatever the framing (1:1 included): all of
+/// it, so a turned body (a landscape phone's bezels past a screen that fills the slot's height) is
+/// never cut by the slot's edge.
+const EDGE: f32 = 1.0;
 /// How far outside the body's bounding sphere the eye always stays, as a fraction of its radius:
 /// however far a zoom brings the camera in (face on at 1:1 it is close) and wherever an orbit
 /// takes it, the eye is never inside the body and the near plane never cuts it.
@@ -226,9 +230,9 @@ impl Camera {
         let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
         let aspect = w / h;
         let t = (FOVY / 2.0).tan();
-        // How far back from the box's centre every corner is inside FILL of the slot.
-        let fit = {
-            let ty = t * FILL;
+        // How far back from the box's centre every corner is inside `fill` of the slot.
+        let fit_in = |fill: f32| {
+            let ty = t * fill;
             let tx = ty * aspect;
             let rotation = self.rotation(back);
             (0..8).fold(1.0f32, |d, i| {
@@ -237,10 +241,14 @@ impl Camera {
                 d.max(z + x.abs() / tx).max(z + y.abs() / ty)
             })
         };
+        let fit = fit_in(FILL);
         // The distance at which the screen's height covers the flat screen's pixels.
         let exact = f.screen_h.max(0.01) * h / (2.0 * t * f.flat[2].max(1.0));
         let blend = self.one_to_one.clamp(0.0, 1.0);
-        let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp();
+        // Face on at 1:1 the body bleeds past the screen's edge by its bezel: a screen that fills
+        // the slot's height (a landscape phone in a wide pane) would clip it, so the framing backs
+        // off to keep the whole body inside [`EDGE`] of the slot, whichever way it is turned.
+        let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp().max(fit_in(EDGE));
         // Pans and the flat screen's offset from the slot's centre, as world mm at the target.
         let per_height = 2.0 * base * t;
         let px = (self.pan[0] + blend * f.flat[0] / h) * per_height;
@@ -495,7 +503,7 @@ mod tests {
 
     #[test]
     fn face_on_stays_one_to_one_at_any_window_size_and_blends_into_the_fit() {
-        for (size, flat) in [((800, 600), [0.0, 0.0, 500.0]), ((2400, 1800), [-12.0, 0.0, 1700.0])] {
+        for (size, flat) in [((800, 600), [0.0, 0.0, 500.0]), ((2400, 1800), [-12.0, 0.0, 1500.0])] {
             let (vp, _) = Camera::preset(Preset::Face).solve(&phone(flat), size, false);
             let h = pixel(&vp, [0.0, -70.0, 4.0], size)[1] - pixel(&vp, [0.0, 70.0, 4.0], size)[1];
             assert!((h - flat[2]).abs() < 0.05, "{size:?}: {h}");

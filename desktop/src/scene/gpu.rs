@@ -718,8 +718,12 @@ mod tests {
     /// A 1700x1500 px slot (850x750 points at 2x) whose flat screen is the one the view lays out
     /// there: 1404 px high (the stage's 48-point bezel band each side), centred.
     const SLOT: (u32, u32) = (1700, 1500);
-    fn flat_rect() -> [f32; 4] {
-        super::super::screen_rect([0.0, 0.0, SLOT.0 as f32, SLOT.1 as f32], 2.0, [24.0, 1206.0 / 2622.0, 0.0, 0.0])
+    /// The stage's padding (points) these pins lay the flat screen out with: roomy enough that the
+    /// body, which bleeds past its screen by its bezel, fits the slot at 1:1 (a body that doesn't
+    /// is backed off by the camera: `a_body_too_big_for_the_slot_at_1_to_1_is_backed_off_to_fit`).
+    const INSET: f32 = 100.0;
+    fn flat_rect(inset: f32) -> [f32; 4] {
+        super::super::screen_rect([0.0, 0.0, SLOT.0 as f32, SLOT.1 as f32], 2.0, [inset, 1206.0 / 2622.0, 0.0, 0.0])
     }
 
     #[test]
@@ -735,7 +739,7 @@ mod tests {
 
     #[test]
     fn face_on_draws_the_real_screen_over_the_flat_one_pixel_for_pixel() {
-        let [x, y, w, h] = flat_rect();
+        let [x, y, w, h] = flat_rect(INSET);
         let job = phone(Camera::preset(super::super::Preset::Face), Turn::default());
         let flat = [x + w / 2.0 - SLOT.0 as f32 / 2.0, y + h / 2.0 - SLOT.1 as f32 / 2.0, h];
         let q = job.solve(SLOT, flat).screen.expect("face on, the screen faces the camera");
@@ -749,7 +753,7 @@ mod tests {
 
     #[test]
     fn the_drawn_screen_follows_the_camera_and_is_gone_when_flipped() {
-        let [x, y, w, h] = flat_rect();
+        let [x, y, w, h] = flat_rect(24.0);
         let flat = [x + w / 2.0 - SLOT.0 as f32 / 2.0, y + h / 2.0 - SLOT.1 as f32 / 2.0, h];
         let three = phone(Camera::preset(super::super::Preset::ThreeQuarter), Turn::default()).solve(SLOT, flat);
         let q = three.screen.expect("the 3/4 view sees the screen");
@@ -775,7 +779,7 @@ mod tests {
         let mesh = sim_core::body::cached_mesh(&body);
         let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default() };
         let aspect = shown.0 as f32 / shown.1 as f32;
-        let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [24.0, aspect, 0.0, 0.0]);
+        let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [INSET, aspect, 0.0, 0.0]);
         (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
     }
 
@@ -851,13 +855,59 @@ mod tests {
                     let want = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
                     // Seen from the front or the back, each corner lands on one of the flat screen's.
                     let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
-                    assert!(want.iter().all(|w| q.iter().any(|c| near(*c, *w))), "{what}: {q:?} vs {want:?}");
-                    assert!(q.iter().all(|c| want.iter().any(|w| near(*c, *w))), "{what}: {q:?} vs {want:?}");
+                    // A body whose bezels, straps or lugs bleed past the slot at 1:1 is backed off
+                    // to fit (`a_body_too_big_for_the_slot_at_1_to_1_is_backed_off_to_fit`): its
+                    // screen is then smaller than the flat one, never larger.
+                    let size = (q[2][1] - q[0][1]).abs();
+                    if size < h - 0.05 {
+                        assert!(size > 0.2 * h, "{what}: backed off to {size} of {h}");
+                    } else {
+                        assert!(want.iter().all(|w| q.iter().any(|c| near(*c, *w))), "{what}: {q:?} vs {want:?}");
+                        assert!(q.iter().all(|c| want.iter().any(|w| near(*c, *w))), "{what}: {q:?} vs {want:?}");
+                    }
                     checked += 1;
                 }
             }
         }
         assert!(checked >= 2 * sim_core::body::all().len(), "every row has a screen");
+    }
+
+    #[test]
+    fn a_body_too_big_for_the_slot_at_1_to_1_is_backed_off_to_fit() {
+        use sim_core::rotation::Rotation;
+        // The stage pads the flat screen by 24 points, less than the bezels of a landscape
+        // phone, tablet or foldable bleed at 1:1 (#625): face on and fitted, every corner of the
+        // turned body's box stays inside the slot, in a wide pane and a tall one.
+        let fold = sim_core::body::get("pixel_fold").unwrap();
+        let outer = fold.screen(sim_core::body::Display::Outer).unwrap().px;
+        let cases = [
+            ("iPhone-17", (2622, 1206), Rotation::Deg0),
+            ("iPhone-17", (1206, 2622), Rotation::Deg90),
+            ("pixel_9", (2424, 1080), Rotation::Deg0),
+            ("pixel_tablet", (2560, 1600), Rotation::Deg0),
+            ("pixel_tablet", (1600, 2560), Rotation::Deg90),
+            ("pixel_fold", outer, Rotation::Deg0),
+            ("pixel_fold", (outer.1, outer.0), Rotation::Deg0),
+        ];
+        for (id, px, turn, slot) in cases.into_iter().flat_map(|c| [(c.0, c.1, c.2, (1740, 820)), (c.0, c.1, c.2, (1000, 1400))]) {
+            let body = sim_core::body::get(id).unwrap();
+            let Some(placement) = super::super::place(&body, px, turn) else { continue };
+            let mesh = sim_core::body::cached_mesh(&body);
+            let mut job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default() };
+            let aspect = px.0 as f32 / px.1 as f32;
+            let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [24.0, aspect, 0.0, 0.0]);
+            let flat = [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h];
+            for preset in [super::super::Preset::Face, super::super::Preset::Front] {
+                job.camera = Camera::preset(preset);
+                let solved = job.solve(slot, flat);
+                let (center, half) = solved.body;
+                for i in 0..8 {
+                    let c = [0, 1, 2].map(|k| center[k] + if i >> k & 1 == 1 { half[k] } else { -half[k] });
+                    let [cx, cy, _] = camera::apply(&solved.view_proj, c);
+                    assert!(cx.abs() <= 1.0 + 1e-3 && cy.abs() <= 1.0 + 1e-3, "{id} {px:?} {preset:?} in {slot:?}: corner at ({cx}, {cy})");
+                }
+            }
+        }
     }
 
     #[test]
