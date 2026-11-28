@@ -624,7 +624,8 @@ fn child_alive(pid: u32) -> Option<bool> {
     ours
 }
 
-/// Whether process `pid` is still running.
+/// Whether process `pid` is still running, by signal 0 (the tests' view; `alive` reads the process).
+#[cfg(test)]
 fn pid_alive(pid: u32) -> bool {
     child_alive(pid).unwrap_or_else(|| {
         Process::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
@@ -634,13 +635,14 @@ fn pid_alive(pid: u32) -> bool {
 /// Whether `p`'s DHU still runs: a child of this process that hasn't exited, or a live process
 /// with the recorded PID, the recorded start time (where the host reports one) and a command line
 /// that names the DHU. A PID reused by another program, or by a later DHU, is not it.
+///
+/// A process the host can read the command line of is alive: a gone PID and a zombie have none.
+/// So there is no `kill -0` here, which would spawn a process per probe for nothing the two
+/// reads below don't say.
 fn alive(p: &Projection) -> bool {
     use crate::listing::Host;
     if let Some(alive) = child_alive(p.pid) {
         return alive;
-    }
-    if !pid_alive(p.pid) {
-        return false;
     }
     let host = crate::host::Native;
     let pid = p.pid as i32;
@@ -1400,15 +1402,30 @@ done
 
             // A DHU with the PID but another start time is a later process, not the recorded one.
             let mut later = Process::new(&program).stdin(Stdio::piped()).spawn().expect("a DHU");
+            let pid = later.id();
+            let named = || crate::listing::Host::args(&crate::host::Native, pid as i32).filter(|a| a.contains("desktop-head-unit"));
+            // Its identity is settled once its command line names the DHU and reads the same twice:
+            // on macOS the arguments and the start time come from separate kernel calls.
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !crate::listing::Host::args(&crate::host::Native, later.id() as i32).is_some_and(|a| a.contains("desktop-head-unit"))
-                && Instant::now() < deadline
-            {
+            while !(named().is_some() && named() == named()) && Instant::now() < deadline {
                 sleep(Duration::from_millis(10));
             }
-            if let Some(t) = start_time(later.id()) {
-                assert!(alive(&stale(later.id(), Some(t))), "the same PID and start time is it");
-                std::fs::write(dir.join("dhu.state"), stale(later.id(), Some(t + 1)).render()).expect("state");
+            if let Some(t) = start_time(pid) {
+                let record = stale(pid, Some(t));
+                // Waits for it, bounded, and says which of the reads said no.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !alive(&record) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the same PID and start time is it: child {:?}, signal 0 {}, start {:?} (recorded {t}), args {:?}",
+                        child_alive(pid),
+                        pid_alive(pid),
+                        start_time(pid),
+                        crate::listing::Host::args(&crate::host::Native, pid as i32),
+                    );
+                    sleep(Duration::from_millis(10));
+                }
+                std::fs::write(dir.join("dhu.state"), stale(pid, Some(t + 1)).render()).expect("state");
                 assert_eq!(running(&dir), None);
                 assert!(!stop(&dir, Some(&adb), Duration::from_secs(1)).expect("clears").was_running);
                 assert!(later.try_wait().expect("wait").is_none(), "the later DHU wasn't signalled");
