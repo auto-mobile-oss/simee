@@ -382,12 +382,12 @@ fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
 }
 
 /// What the Resources toggle's tooltip says.
-pub const RESOURCES_HELP: &str = "Show or hide host and device resources beside the device (⌘⌥R)";
+pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the right panel (⌘⌥R)";
 
 /// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
-/// - **Resources** (performance): the resource view's toggle. It opens and closes the resource
-///   view in the stage split beside the device (#603, [`crate::resources::toggle`]), and is
-///   pressed while it is in front there. ⌘⌥R does the same.
+/// - **Resources** (performance): the resource view's toggle. It shows and hides the resource
+///   view in the right panel (#641, [`crate::resources::toggle`]), and is pressed while it is
+///   shown. ⌘⌥R does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
 ///   window's devices through), with the socket in its tooltip. It is a status, not a switch:
 ///   the window starts the server and has no way to stop it.

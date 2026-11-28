@@ -302,6 +302,10 @@ impl crate::requests::Streams for Window {
     fn requests(&mut self) -> &mut crate::requests::Stream {
         &mut self.debug.requests
     }
+
+    fn stream(&self) -> &crate::requests::Stream {
+        &self.debug.requests
+    }
 }
 
 impl Window {

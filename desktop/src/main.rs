@@ -24,10 +24,14 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, split, split-light, split-stacked,
-//! split-tablet, split-android, android-light); a release build needs `--features tooling` for it.
+//! split-tablet, split-android, network, network-light, network-android, panel-network,
+//! panel-network-light, panel-storage, panel-processes, android-panel-network, android-light);
+//! a release build needs `--features tooling` for it.
 //!
-//! Logs, Network, Storage, Processes and Resources open beside the device in a split of the stage
-//! ([`split`], #603): ⌘⌥L, ⌘⌥N, ⌘⌥D, ⌘⌥P and ⌘⌥R, the View menu, the panel's buttons.
+//! The canvas shows the device alone until a stream is opened beside it in a split of the stage
+//! ([`split`], #603, #641): only Logs and Network requests (⌘⌥L, ⌘⌥N, the View menu, the panel's
+//! stream toggles). Shaping, Storage, Processes and Resources are the right panel's sections;
+//! Resources (⌘⌥R, the left pane's toggle) shows the resource view in the panel's place.
 
 mod admission;
 mod android;
@@ -583,6 +587,10 @@ impl split::Host for State {
 impl requests::Streams for State {
     fn requests(&mut self) -> &mut requests::Stream {
         &mut self.debug.requests
+    }
+
+    fn stream(&self) -> &requests::Stream {
+        &self.debug.requests
     }
 }
 

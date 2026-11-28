@@ -17,10 +17,14 @@
 //! Listening sockets are left out: they aren't traffic.
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, TextEdit, col, el, icon, row, text};
 use serde_json::Value;
 use sim_debug::net::Connection;
 use sim_netshape::proxy::Flow;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 
 use crate::debug::{DebugAction, Queue, act, bytes};
 use crate::icons;
@@ -150,6 +154,8 @@ pub struct Request {
     pub error: Option<String>,
     pub local: Option<String>,
     pub remote: Option<String>,
+    /// A proxied connection's identity (start in milliseconds, the proxy's sequence number).
+    flow_key: Option<(u64, u64)>,
     last_seen_ms: u64,
 }
 
@@ -168,13 +174,15 @@ impl Request {
 
     fn matches(&self, terms: &[String]) -> bool {
         let hay = format!(
-            "{} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {}",
             self.app.as_deref().unwrap_or_default(),
             self.method,
             self.host,
             self.url(),
             self.category.label(),
             self.state,
+            self.outcome.label(),
+            self.status.map(|s| s.to_string()).unwrap_or_default(),
             self.error.as_deref().unwrap_or_default()
         )
         .to_lowercase();
@@ -266,8 +274,9 @@ pub struct Stream {
     pub search: TextEdit,
     /// One category, or all.
     pub filter: Option<Category>,
-    /// Each category's count when it was last looked at, for the new-rows mark on its tab.
-    seen: Vec<(Category, usize)>,
+    /// Each category's newest row id when it was last looked at, for the new-rows mark on its tab
+    /// (an id, not a count: at [`MAX_ROWS`] a category's count stops growing as the oldest go).
+    seen: Vec<(Category, u64)>,
     /// Whether a listing has come in since the stream was cleared.
     primed: bool,
     /// The last listing's failure, with Retry; a listing that works clears it.
@@ -275,11 +284,27 @@ pub struct Stream {
     /// The host's offset from UTC, in seconds, for the time column.
     pub utc_offset: i64,
     next_id: u64,
+    /// The proxy flows the stream has taken in, so each comes once, even when it looks like the
+    /// one before. Only those the last listing still holds are kept.
+    flow_keys: HashSet<(u64, u64)>,
+    /// Bumped whenever the rows change, so the shown list is worked out once per change.
+    rev: u64,
+    shown_cache: RefCell<Option<ShownCache>>,
+}
+
+/// The rows the filter and search leave, as indexes, for one state of the stream.
+struct ShownCache {
+    rev: u64,
+    filter: Option<Category>,
+    search: String,
+    rows: Rc<Vec<usize>>,
 }
 
 /// A window whose Network requests stream can be pressed: the main window and each pop-out.
 pub trait Streams: Queue {
     fn requests(&mut self) -> &mut Stream;
+    /// The same stream, read-only: what the table's rows are built from.
+    fn stream(&self) -> &Stream;
 }
 
 /// Unix milliseconds now.
@@ -353,6 +378,8 @@ impl Stream {
         self.rows.clear();
         self.selected = None;
         self.seen.clear();
+        self.flow_keys.clear();
+        self.rev += 1;
         self.primed = false;
         self.error = None;
     }
@@ -364,21 +391,32 @@ impl Stream {
 
     /// Adds the proxy's log: a connection the stream already has is left as it is.
     pub fn merge_flows(&mut self, flows: &[Flow]) {
+        // A flow is its start (to the millisecond) and the proxy's sequence number. A proxy that
+        // sends neither falls back to its whole second and the flow's place among that second's.
+        let mut ordinals: Vec<(u64, u64)> = Vec::new();
+        let mut listed = HashSet::new();
         for f in flows {
-            let started_ms = f.started * 1000;
-            let known = self.rows.iter().any(|r| {
-                r.source == Source::Proxy
-                    && r.started_ms == started_ms
-                    && r.method == f.method
-                    && r.host == f.host
-                    && r.port == Some(f.port)
-                    && r.duration_ms == Some(f.millis)
-                    && r.sent == Some(f.bytes_up)
-                    && r.received == Some(f.bytes_down)
-            });
-            if known {
+            let started_ms = if f.started_ms > 0 { f.started_ms } else { f.started * 1000 };
+            let key = if f.seq > 0 {
+                (started_ms, f.seq)
+            } else {
+                let n = match ordinals.iter_mut().find(|(s, _)| *s == started_ms) {
+                    Some((_, n)) => {
+                        *n += 1;
+                        *n
+                    }
+                    None => {
+                        ordinals.push((started_ms, 1));
+                        1
+                    }
+                };
+                (started_ms, (1 << 63) | n)
+            };
+            listed.insert(key);
+            if self.flow_keys.contains(&key) {
                 continue;
             }
+            self.flow_keys.insert(key);
             let category = match f.method.as_str() {
                 m if m.eq_ignore_ascii_case("CONNECT") => Category::Https,
                 "SOCKS" => Category::Socks,
@@ -395,7 +433,7 @@ impl Stream {
                 source: Source::Proxy,
                 category,
                 started_ms,
-                whole_seconds: true,
+                whole_seconds: f.started_ms == 0,
                 app: None,
                 pid: None,
                 method: f.method.clone(),
@@ -413,9 +451,11 @@ impl Stream {
                 error,
                 local: None,
                 remote: Some(format!("{}:{}", f.host, f.port)),
+                flow_key: Some(key),
                 last_seen_ms: started_ms + f.millis,
             });
         }
+        self.flow_keys.retain(|k| listed.contains(k));
         self.settle();
     }
 
@@ -423,6 +463,7 @@ impl Stream {
     /// open stays so, and an open row the listing no longer has closes, timed by when it was
     /// last seen. Sockets with no remote end (listening) aren't traffic.
     pub fn merge_sockets(&mut self, sockets: &[Connection], now: u64) {
+        self.rev += 1;
         let live: Vec<&Connection> = sockets.iter().filter(|c| !c.remote.is_empty() && !c.remote.starts_with('*')).collect();
         let same = |r: &Request, c: &Connection| {
             r.source == Source::Socket
@@ -475,6 +516,7 @@ impl Stream {
                 error: None,
                 local: Some(c.local.clone()),
                 remote: Some(c.remote.clone()),
+                flow_key: None,
                 last_seen_ms: now,
             });
         }
@@ -483,6 +525,7 @@ impl Stream {
 
     /// Oldest first, at most [`MAX_ROWS`]. What the first listing brings isn't new.
     fn settle(&mut self) {
+        self.rev += 1;
         if !self.primed {
             self.primed = true;
             for c in Category::ALL {
@@ -506,8 +549,41 @@ impl Stream {
 
     /// The rows the filter and the search leave, oldest first.
     pub fn shown(&self) -> Vec<&Request> {
+        self.shown_rows().iter().map(|&i| &self.rows[i]).collect()
+    }
+
+    /// [`Stream::shown`] as indexes into `rows`, worked out once per change of the rows, the
+    /// filter or the search rather than per row or per commit.
+    pub fn shown_rows(&self) -> Rc<Vec<usize>> {
+        let mut cache = self.shown_cache.borrow_mut();
+        if let Some(c) = cache.as_ref()
+            && c.rev == self.rev
+            && c.filter == self.filter
+            && c.search == self.search.text
+        {
+            return c.rows.clone();
+        }
         let terms: Vec<String> = self.search.text.split_whitespace().map(str::to_lowercase).collect();
-        self.rows.iter().filter(|r| self.filter.is_none_or(|c| r.category == c) && r.matches(&terms)).collect()
+        let rows: Rc<Vec<usize>> = Rc::new(
+            self.rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| self.filter.is_none_or(|c| r.category == c) && r.matches(&terms))
+                .map(|(i, _)| i)
+                .collect(),
+        );
+        *cache = Some(ShownCache { rev: self.rev, filter: self.filter, search: self.search.text.clone(), rows: rows.clone() });
+        rows
+    }
+
+    /// The `i`th row [`Stream::shown_rows`] lists.
+    fn row_at(&self, i: usize) -> &Request {
+        &self.rows[self.shown_rows()[i]]
+    }
+
+    /// A value that changes whenever [`Stream::shown_rows`] might: the table's list version.
+    fn shown_version(&self) -> (u64, Option<Category>, String) {
+        (self.rev, self.filter, self.search.text.clone())
     }
 
     pub fn selection(&self) -> Option<&Request> {
@@ -531,7 +607,7 @@ impl Stream {
     }
 
     fn mark_seen(&mut self, c: Category) {
-        let n = self.rows.iter().filter(|r| r.category == c).count();
+        let n = self.newest(c);
         match self.seen.iter_mut().find(|(k, _)| *k == c) {
             Some((_, seen)) => *seen = n,
             None => self.seen.push((c, n)),
@@ -543,8 +619,13 @@ impl Stream {
         if self.filter == Some(c) {
             return false;
         }
-        let n = self.rows.iter().filter(|r| r.category == c).count();
-        n > self.seen.iter().find(|(k, _)| *k == c).map_or(0, |(_, s)| *s)
+        self.newest(c) > self.seen.iter().find(|(k, _)| *k == c).map_or(0, |(_, s)| *s)
+    }
+
+    /// The id of `c`'s newest row; ids only grow, so a row arriving as the oldest drain keeps it
+    /// ahead of what was seen.
+    fn newest(&self, c: Category) -> u64 {
+        self.rows.iter().filter(|r| r.category == c).map(|r| r.id).max().unwrap_or(0)
     }
 }
 
@@ -564,6 +645,8 @@ const COLUMNS: [(&str, f32); 10] = [
     ("Category", 70.0),
     ("Error", 180.0),
 ];
+/// The table's width: its columns side by side.
+const TABLE_W: f32 = 1074.0;
 const STATUS: usize = 2;
 const ERROR: usize = 9;
 
@@ -643,11 +726,11 @@ fn header(t: Theme) -> El {
     r
 }
 
-fn table_row<S: Streams>(i: usize, r: &Request, selected: bool, utc_offset: i64, android: bool, t: Theme) -> El {
+fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: bool, t: Theme) -> El {
     let color = outcome_color(r, t);
     let id = r.id;
     let mut line = row()
-        .key(format!("request-{i}"))
+        .key(format!("request-{}", r.id))
         .role("row")
         .label(format!("{} {} {}", r.method, r.url(), r.outcome.label()))
         .checked(selected)
@@ -764,13 +847,29 @@ pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
             t,
         )));
     }
-    let shown = st.shown();
+    // Only the rows in (or near) the viewport are built, however many the stream holds.
+    let count = st.shown_rows().len();
+    let (selected, utc_offset) = (st.selected, st.utc_offset);
     let mut table = col().key("requests-table").child(header(t));
-    for (i, r) in shown.iter().enumerate() {
-        table = table.child(table_row::<S>(i, r, st.selected == Some(r.id), st.utc_offset, android, t));
-    }
-    if shown.is_empty() {
+    if count == 0 {
         table = table.child(note("requests-no-match", "No requests match", t).pt(6.0));
+    } else {
+        table = table.child(
+            col()
+                .key("requests-rows")
+                .w(TABLE_W)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    count,
+                    ROW_H,
+                    |s: &S, i| Cow::Owned(format!("request-{}", s.stream().row_at(i).id)),
+                    move |s: &S, i| {
+                        let r = s.stream().row_at(i);
+                        table_row::<S>(r, selected == Some(r.id), utc_offset, android, t)
+                    },
+                )
+                .virtual_rows_version(st.shown_version()),
+        );
     }
     c = c.child(
         col().key("requests-scroll").w_full().grow(1.0).min_h(0.0).child(table).scroll(ScrollSpec { stick_bottom: true }).scroll_xy(),
@@ -893,6 +992,8 @@ pub fn demo(st: &mut Stream, android: bool) {
     st.utc_offset = 0;
     let flow = |s: u64, method: &str, host: &str, port: u16, outcome: &str, up: u64, down: u64, millis: u64| Flow {
         started: T0 / 1000 + s,
+        started_ms: (T0 / 1000 + s) * 1000,
+        seq: s + 1,
         method: method.into(),
         host: host.into(),
         port,
@@ -969,6 +1070,8 @@ mod tests {
     fn proxied_connections_come_once_with_their_outcome() {
         let flow = |method: &str, outcome: &str| Flow {
             started: 100,
+            started_ms: 100_000,
+            seq: 0,
             method: method.into(),
             host: "h.example".into(),
             port: 443,
@@ -987,7 +1090,7 @@ mod tests {
         assert_eq!(by("CONNECT").url(), "https://h.example");
         assert_eq!((by("GET").category, by("GET").outcome), (Category::Http, Outcome::Refused));
         assert_eq!(by("SOCKS").error.as_deref(), Some("timed out"));
-        assert!(by("GET").started_ms == 100_000 && by("GET").whole_seconds);
+        assert!(by("GET").started_ms == 100_000);
     }
 
     #[test]
@@ -1060,6 +1163,101 @@ mod tests {
         assert_eq!(split_addr("[fe80::1]:53"), ("fe80::1".to_owned(), Some(53)));
     }
 
+    /// Five identical refusals in one second (an app retrying under the Offline profile) are
+    /// five rows, and the same log again adds none.
+    #[test]
+    fn identical_proxy_flows_in_one_second_stay_distinct() {
+        let refused = |seq: u64| Flow {
+            started: 100,
+            started_ms: 100_000 + seq,
+            seq,
+            method: "CONNECT".into(),
+            host: "api.example.com".into(),
+            port: 443,
+            outcome: "refused".into(),
+            bytes_up: 0,
+            bytes_down: 0,
+            millis: 0,
+        };
+        let mut log: Vec<Flow> = (1..=5).map(refused).collect();
+        let mut st = Stream::default();
+        st.merge_flows(&log);
+        st.merge_flows(&log);
+        assert_eq!(st.rows.len(), 5);
+        assert_eq!(st.counts().iter().find(|(c, _)| *c == Category::Https).map(|(_, n)| *n), Some(5));
+        // Same millisecond too: the sequence tells them apart.
+        let same_ms: Vec<Flow> = (6..=8).map(|n| Flow { started_ms: 100_900, ..refused(n) }).collect();
+        log.extend(same_ms);
+        st.merge_flows(&log);
+        assert_eq!(st.rows.len(), 8);
+        // A proxy with neither field (whole seconds only) still keeps each of a second's flows.
+        let old: Vec<Flow> = (0..3).map(|_| Flow { started_ms: 0, seq: 0, started: 200, ..refused(1) }).collect();
+        let mut st = Stream::default();
+        st.merge_flows(&old);
+        st.merge_flows(&old);
+        assert_eq!(st.rows.len(), 3);
+        // Once a flow has left the log, its key is forgotten, so the set stays small.
+        st.merge_flows(&[]);
+        assert!(st.flow_keys.is_empty());
+    }
+
+    #[test]
+    fn search_matches_what_the_status_column_says() {
+        let mut st = Stream::default();
+        demo(&mut st, false);
+        for (term, want) in
+            [("open", Outcome::Open), ("closed", Outcome::Closed), ("refused", Outcome::Refused), ("failed", Outcome::Failed)]
+        {
+            st.search.text = term.to_owned();
+            let shown = st.shown();
+            assert!(!shown.is_empty(), "{term}");
+            assert!(shown.iter().all(|r| r.outcome == want || r.state.to_lowercase().contains(term)), "{term}");
+        }
+        st.search.text = "no-such-word".to_owned();
+        assert!(st.shown().is_empty());
+    }
+
+    /// The new-rows dot counts arrivals: a category at the cap still lights it.
+    #[test]
+    fn the_new_rows_mark_works_at_the_cap() {
+        let mut st = Stream::default();
+        let tcp = |i: i32| Connection {
+            pid: i + 1,
+            process: "p".into(),
+            protocol: "TCP".into(),
+            local: format!("10.0.0.2:{i}"),
+            remote: "1.1.1.1:443".into(),
+            state: "ESTABLISHED".into(),
+        };
+        let first: Vec<Connection> = (0..MAX_ROWS as i32).map(tcp).collect();
+        st.merge_sockets(&first, 1);
+        assert_eq!(st.rows.len(), MAX_ROWS);
+        assert!(!st.unseen(Category::Tcp), "the first listing isn't new");
+        let mut more = first.clone();
+        more.push(tcp(MAX_ROWS as i32));
+        st.merge_sockets(&more, 2);
+        assert_eq!(st.rows.len(), MAX_ROWS, "still at the cap");
+        assert!(st.unseen(Category::Tcp), "an arrival lights the dot though the count held");
+        st.set_filter(Some(Category::Tcp));
+        st.set_filter(None);
+        assert!(!st.unseen(Category::Tcp));
+    }
+
+    #[test]
+    fn table_width_is_its_columns() {
+        assert_eq!(COLUMNS.iter().map(|(_, w)| w).sum::<f32>(), TABLE_W);
+    }
+
+    #[test]
+    fn android_traffic_rows_with_no_process_still_list() {
+        let v = serde_json::json!([
+            {"pid": null, "process": "", "bytes_in": 5, "bytes_out": 6},
+            {"pid": 9, "process": "app", "bytes_in": 1, "bytes_out": 2}
+        ]);
+        let rows: Vec<sim_debug::net::Traffic> = lenient_rows(v);
+        assert_eq!(rows.iter().map(|t| (t.pid, t.bytes_in)).collect::<Vec<_>>(), [(0, 5), (9, 1)]);
+    }
+
     #[test]
     fn android_rows_with_no_process_still_list() {
         let v = serde_json::json!([
@@ -1076,8 +1274,10 @@ mod tests {
     /// The view in the main window, as the app runs it, on made-up streams.
     mod window {
         use crate::State;
+        use crate::requests::{Category, MAX_ROWS};
         use crate::split::View;
         use rune::{Env, Runtime};
+        use sim_debug::net::Connection;
 
         fn runtime(scene: fn(&mut State)) -> Runtime<State> {
             let mut s = crate::init();
@@ -1112,8 +1312,10 @@ mod tests {
             let mut rt = runtime(crate::network_scene);
             assert_eq!(rt.state.prefs.current.split.tabs, [View::Network]);
             let n = rt.state.debug.requests.rows.len();
+            let ids: Vec<u64> = rt.state.debug.requests.rows.iter().map(|r| r.id).collect();
+            let id = move |i: usize| ids[i];
             for i in 0..n {
-                assert!(rt.find(&format!("request-{i}")).is_some(), "row {i}");
+                assert!(rt.find(&format!("request-{}", id(i))).is_some(), "row {i}");
             }
             assert!(rt.find("requests-header").is_some() && rt.find("request-detail").is_some());
             assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("Replay")), "Run says why it can't");
@@ -1126,16 +1328,58 @@ mod tests {
             press(&mut rt, "detail-close");
             assert!(rt.find("request-detail").is_none() && rt.find("requests-hint").is_some(), "select a request…");
             // The row is wider than the pane (it scrolls sideways): press its start, in view.
-            let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("request-0")).expect("row").target;
+            let first = format!("request-{}", id(0));
+            let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(first.as_str())).expect("row").target;
             rt.pointer_down(row[0] + 12.0, row[1] + row[3] / 2.0);
             rt.pointer_up(row[0] + 12.0, row[1] + row[3] / 2.0);
             settle(&mut rt);
             assert_eq!(rt.state.debug.requests.selected, Some(rt.state.debug.requests.rows[0].id));
             // A category tab shows only its rows.
             press(&mut rt, "requests-filter-dns");
-            assert!(rt.find("request-0").is_some() && rt.find("request-1").is_none());
+            let dns = rt.state.debug.requests.rows.iter().find(|r| r.category == Category::Dns).expect("a dns row").id;
+            assert!(rt.find(&format!("request-{dns}")).is_some() && rt.find(&format!("request-{}", id(0))).is_none());
             press(&mut rt, "requests-filter-all");
-            assert!(rt.find(&format!("request-{}", n - 1)).is_some());
+            assert!(rt.find(&format!("request-{}", id(n - 1))).is_some());
+        }
+
+        /// A full stream builds a screenful of rows, not all 2000, and a selection still shows.
+        #[test]
+        fn a_full_stream_builds_only_the_rows_in_view() {
+            fn full(s: &mut State) {
+                crate::network_scene(s);
+                let conns: Vec<_> = (0..MAX_ROWS as i32)
+                    .map(|i| Connection {
+                        pid: i + 1,
+                        process: format!("p{i}"),
+                        protocol: "TCP".into(),
+                        local: format!("10.0.0.2:{}", 1000 + i),
+                        remote: "1.1.1.1:443".into(),
+                        state: "ESTABLISHED".into(),
+                    })
+                    .collect();
+                s.debug.requests.clear();
+                s.debug.requests.merge_sockets(&conns, 1_000);
+            }
+            let mut rt = runtime(full);
+            assert_eq!(rt.state.debug.requests.rows.len(), MAX_ROWS);
+            let built = |rt: &Runtime<State>| {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("request-") && k != "request-detail"))
+                    .count()
+            };
+            let n = built(&rt);
+            assert!(n > 0 && n < 150, "a screenful of {MAX_ROWS} rows is built, got {n}");
+            // The table follows the newest row at the bottom; a press on it selects it.
+            let id = rt.state.debug.requests.rows.last().expect("rows").id;
+            let key = format!("request-{id}");
+            let (_, y) = rt.find(&key).expect("the newest row is in view");
+            let left = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("requests-scroll")).expect("scroll").target[0];
+            rt.pointer_down(left + 12.0, y);
+            rt.pointer_up(left + 12.0, y);
+            settle(&mut rt);
+            assert_eq!(rt.state.debug.requests.selected, Some(id));
+            assert!(built(&rt) < 150);
         }
 
         /// Android: the same columns, tabs and controls, its gaps explained in Android's words.
