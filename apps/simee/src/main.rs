@@ -436,7 +436,7 @@ enum Cmd {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
-    /// Serve the JSON-lines API on a unix socket (default `$SIMEE_SOCKET` or `$TMPDIR/simee.sock`).
+    /// Serve the JSON-lines API on a unix socket, or a named pipe on Windows (default `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock` or `\\.\pipe\simee-<sid>`).
     Serve {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
