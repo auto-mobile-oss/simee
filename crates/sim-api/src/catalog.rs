@@ -77,9 +77,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "battery" | "cellular" | "sensor" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
-        "create" | "boot" | "boot_many" | "clone" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url" | "install"
-        | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad" | "stylus"
-        | "pointer" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
+        "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
+        | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad"
+        | "stylus" | "pointer" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
         // Runs programs, starts apps with an environment, replaces a network profile (inject "boot"
         // reboots the device), delivers a payload, writes a recording or a bundle to a path, drives
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
@@ -177,7 +177,7 @@ pub fn group(method: &str) -> Option<Group> {
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "export" | "import" | "shutdown" | "erase" | "info" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "screenshot" | "wait_idle" | "contrast_check" | "logs" => Observe,
@@ -245,6 +245,9 @@ mod tests {
             assert_eq!(Group::from_name(g.name()), Some(g));
             assert!(METHODS.iter().any(|(m, ..)| group(m) == Some(g)), "{g:?} is empty");
         }
+        // A rename changes state, as a clone does: never read-only, never in the core toolset.
+        assert_eq!((effect("rename"), effect("clone")), (Some(Effect::Act), Some(Effect::Act)));
+        assert!(group("rename") == Some(Group::Lifecycle) && !CORE.contains(&"rename"));
         assert_eq!(effect("a_new_method"), None);
     }
 

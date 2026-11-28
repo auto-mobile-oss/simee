@@ -118,6 +118,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          first-boot work. Returns the copy with `admission`, as `create` does",
     ),
     (
+        "rename",
+        "device, name; iOS: set?",
+        "Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, \
+         at most 100 characters, with no control, format or invisible character, not `booted`, a UDID's shape or any device's id, and unique among the platform's devices ignoring case",
+    ),
+    (
         "export",
         "device, to; iOS: set?",
         "Pack a shut-down device into a portable bundle at `to` (a .tar file, else a new directory) with no host path in it: \
@@ -754,6 +760,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "boot_many",
     "admission_check",
     "clone",
+    "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
     "export",
     "import",
@@ -1775,6 +1782,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 Platform::Ios => {
                     let mut p = p.clone();
                     p["device"] = Value::String(udid);
+                    if m == "rename" {
+                        // An AVD's id is tried before any name (see `resolve`): a simulator named
+                        // like one would be reached as the AVD. The simulators' own ids are checked
+                        // by the iOS backend, with the rest of the name's rules.
+                        let avds: Vec<String> = s.android.backend().devices().into_iter().map(|d| d.udid).collect();
+                        sim_core::device::checked_name(need_str(&p, "name")?, "", [], avds.iter().map(String::as_str))?;
+                    }
                     crate::ios::call(&mut s.ios, m, &p)
                 }
                 Platform::Android => crate::android::call(&mut s.android, m, p, &udid),

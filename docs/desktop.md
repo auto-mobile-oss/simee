@@ -97,8 +97,15 @@ there anyway. The pointer shows which is which: an open hand where a drag moves 
 keys above are ⌘ shortcuts the device doesn't use.
 
 Face on is the "2D" view of #253. The fitted views frame the whole body. Face on frames the
-live screen at one backdrop pixel per window pixel instead, at any window size: in the demo
-scene its screen is pixel-identical to the flat view's. Every change (a key, a button, the end of
+live screen at one backdrop pixel per window pixel instead: its screen is pixel-identical to
+the flat screen laid out under the 3D view. While 3D is on, the stage's margin around the screen
+is the 24-point band or the body's bezel past the screen, whichever is wider, so the whole body
+fits at 1:1 at any window size (#625). Where the bezel fits the band (a portrait phone in the
+default or a fitted window), the screen keeps the flat view's size. Where it doesn't (a landscape
+phone, a tablet or a foldable whose screen fills the pane), the screen is a little smaller while
+3D is on, and still 1:1. With 3D off the flat view is unchanged. The camera backs off from 1:1
+only where the body can't fit the slot around the screen (a body spun a quarter turn while
+face on), and only until its farthest corner touches the slot's edge. Every change (a key, a button, the end of
 a rotation) moves through one eased, interruptible transition of about 250 ms (`scene::Motion`,
 read at the window's clock). The camera, the flip and the spin are separate tracks, so a spin
 during a flip leaves the flip to land. A new change sets off from wherever the last one on its

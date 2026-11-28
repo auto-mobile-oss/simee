@@ -10,12 +10,15 @@ desktop_bin=${SIMEE_DESKTOP_BIN:-$root/desktop/target/release/simee-desktop}
 # shellcheck disable=SC2034 # used by the scripts that source this
 scenes=(
   demo:iphone
+  iphone-pro:iphone-17-pro
   ipad:ipad
   apple-watch:apple-watch
+  watch-ultra:apple-watch-ultra
   apple-tv:apple-tv
   carplay:carplay
   vision-pro:vision-pro
   android:android-phone
+  pixel-pro:pixel-9-pro
   foldable:android-foldable-open
   folded:android-foldable-folded
   tablet:android-tablet

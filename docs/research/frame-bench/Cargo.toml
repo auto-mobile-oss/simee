@@ -1,0 +1,27 @@
+# Standalone scratch crate (not a workspace member): `cargo run --release -- render 300` from here.
+# Keep `rune` and the patches at the same rev as `desktop/Cargo.toml`.
+[package]
+name = "frame-bench"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+rune = {git="https://github.com/anomalyco/rune",rev="e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b"}
+wgpu = "30"
+
+[workspace]
+
+[profile.release]
+codegen-units = 16
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+
+
