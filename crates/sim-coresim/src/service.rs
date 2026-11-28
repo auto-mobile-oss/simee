@@ -490,6 +490,16 @@ impl Context {
         Ok(Device { obj: cloned.map_err(|e| rt::service_error("clone", &e))?, kit: self.kit })
     }
 
+    /// Renames a device (`simctl rename`): the service writes the new name into the device's
+    /// `device.plist`, so a rescan, `simctl list` and Simulator.app read it. A running device can
+    /// be renamed.
+    pub fn rename(&self, device: &Device, name: &str) -> Result<()> {
+        rt::require(&device.obj, sel!(rename:error:))?;
+        // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning BOOL.
+        let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.obj, rename: &*rt::nsstring(name), error: _] };
+        done.map_err(|e| rt::service_error("rename", &e))
+    }
+
     /// Deletes a device and its data.
     pub fn delete(&self, device: &Device) -> Result<()> {
         rt::require(&self.set, sel!(deleteDevice:error:))?;

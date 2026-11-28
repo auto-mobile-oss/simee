@@ -151,6 +151,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             version: string, build: string}, dropped: [string], extracted: object, exported_as: string, guest_identity?: object,
             note?: string, resume?: string}",
     ),
+    ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown", "null"),
     ("erase", "null"),
     ("link", "{link: @link}"),

@@ -725,12 +725,14 @@ impl Guard {
             return Ok(());
         }
         let mut queries = named_devices(method, params);
-        if method == "clone" || method == "create" || method == "import" {
+        if matches!(method, "clone" | "create" | "import" | "rename") {
             // A device made here is the client's to touch only if its name allows or created counts.
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = if method == "rename" { name.trim() } else { name };
             if !self.policy.allows_new_name(name) {
+                let made = if method == "rename" { "give a device the name" } else { "make" };
                 return Err(format!(
-                    "{REFUSED}`{method}` would make `{name}`, which this client couldn't touch afterwards (its policy allows {}). Pick a name it allows",
+                    "{REFUSED}`{method}` would {made} `{name}`, which this client couldn't touch afterwards (its policy allows {}). Pick a name it allows",
                     self.policy.devices.as_deref().map(|d| d.join(", ")).unwrap_or_default()
                 ));
             }
