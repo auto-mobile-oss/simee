@@ -16,7 +16,7 @@
 //! display sockets next to it. A frame is accepted whatever its source address, since only
 //! processes of the same user can write to the directory, and the trust has to hold for the whole
 //! path, not just its last part: whoever owns or can write to a parent can swap the directory for
-//! their own and take a member's frames. So [`SegmentPort::open`] resolves the path once, walks
+//! their own and take a member's frames. So `SegmentPort::open` resolves the path once, walks
 //! every parent up to `/` as ssh's StrictModes does (each owned by this user or root, none
 //! writable by group or others, a root-owned sticky directory like `/tmp` excepted), refuses a
 //! segment directory that isn't this user's, is a link or a file, or that others can write to

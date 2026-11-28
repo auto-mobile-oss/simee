@@ -235,7 +235,7 @@ pub fn paths(cache: &Path, image: &Pinned, pin: &ArchPin) -> Paths {
     Paths { layout: dir.join("oci"), rootfs: dir.join("rootfs"), unpacked: dir.join("rootfs.unpacked") }
 }
 
-/// What [`ensure`] has to do next.
+/// What [`crate::ensure_image`] has to do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// The rootfs was unpacked from the pinned layer already.

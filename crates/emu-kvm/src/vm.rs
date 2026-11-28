@@ -122,7 +122,7 @@ impl Vm {
         Ok(Notifier(evt))
     }
 
-    /// Drives interrupt line `irq` (`KVM_IRQ_LINE`; on arm64 see [`Vm::spi`]) to `level`. Callable
+    /// Drives interrupt line `irq` (`KVM_IRQ_LINE`; on arm64 see `Vm::spi`) to `level`. Callable
     /// from any thread; the in-kernel interrupt controller kicks the vCPU that takes it, so no
     /// vCPU thread is involved.
     pub fn set_irq_line(&self, irq: u32, level: bool) -> Result<()> {

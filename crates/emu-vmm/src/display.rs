@@ -643,7 +643,7 @@ impl DisplaySink for FrameStore {
 /// the old frame back and the new one waits out the interval; a probed one comes within `poll`
 /// of the post, once per post. While the probe can't answer, notices are fence-paced as above.
 /// Once a burst's first post is noticed it polls more coarsely, and when its tail runs out it
-/// gives one more notice for a post the probe couldn't tell apart ([`Pacer`]).
+/// gives one more notice for a post the probe couldn't tell apart (`Pacer`).
 pub struct PostTicker {
     state: Mutex<TickState>,
     wake: Condvar,

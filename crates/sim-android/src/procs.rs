@@ -17,7 +17,7 @@ pub struct Process {
     /// Time since it started (`[[dd-]hh:]mm:ss`).
     pub elapsed: String,
     pub name: String,
-    /// argv[0] (an app process's is its process name).
+    /// argv\[0\] (an app process's is its process name).
     pub path: String,
     /// The installed package whose process this is (`com.example.app` for `com.example.app` and
     /// `com.example.app:remote`), `None` for a native process.
@@ -109,7 +109,7 @@ impl Adb {
 
     /// Sends `signal` (0 to 64) to `pid`, one of the device's processes, as the shell user, or as
     /// root (`su 0`, which google_apis images have) when the shell user may not. A process the
-    /// device can't run without ([`ESSENTIAL`]) is refused unless `force`, before either.
+    /// device can't run without (`ESSENTIAL`) is refused unless `force`, before either.
     pub fn kill(&self, pid: i64, signal: i64, force: bool) -> Result<(), String> {
         let signal = u8::try_from(signal).ok().filter(|s| *s <= 64).ok_or_else(|| format!("kill {pid} failed: bad signal {signal}"))?;
         let rows = parse_ps(&self.shell(PS, self.deadlines.query)?, &[]);

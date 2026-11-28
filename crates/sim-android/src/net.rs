@@ -27,7 +27,7 @@ pub struct Socket {
     pub fd: Option<i32>,
     /// The socket's owner.
     pub uid: u32,
-    /// The holding process's name, else the owner's package or user ([`uid_name`]).
+    /// The holding process's name, else the owner's package or user (`uid_name`).
     pub process: String,
     /// The IP protocol number: 6 (TCP) or 17 (UDP).
     pub protocol: i32,
@@ -51,7 +51,7 @@ pub struct UidTraffic {
     pub uid: u32,
     /// The app's own process (the one named for its package) when it runs.
     pub pid: Option<i32>,
-    /// The uid's package, else its user ([`uid_name`]).
+    /// The uid's package, else its user (`uid_name`).
     pub process: String,
     pub bytes_in: u64,
     pub bytes_out: u64,

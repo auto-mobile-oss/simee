@@ -6,7 +6,7 @@
 //! 1. **Edges.** A pixel is an edge when it differs from its right or lower neighbour by at least
 //!    [`EDGE_STEP`] in some channel. The step is small on purpose: faint text is what this finds,
 //!    and its anti-aliased edges step by a fraction of its contrast.
-//! 2. **Blobs.** Each row's edge pixels are smeared into runs (gaps up to [`gap`] closed: letters
+//! 2. **Blobs.** Each row's edge pixels are smeared into runs (gaps up to `gap` closed: letters
 //!    and words join), runs in neighbouring rows that overlap are united (union-find over runs, not
 //!    pixels), and each united set is a candidate with a bounding box. Text joins into lines; a
 //!    photo or a noise field joins into one huge blob that the size rules drop.

@@ -17,7 +17,7 @@
 //! only.
 //!
 //! An Android device's tree is the guest's own processes, read over adb (`sim_android::settle`):
-//! the same [`Rule`], [`Settler`] and result ([`options`], [`put_load`]), sampled by [`wait`].
+//! the same [`Rule`], [`Settler`] and result (`options`, `put_load`), sampled by `wait`.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;

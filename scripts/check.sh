@@ -9,7 +9,7 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
-# one); rustfmt; clippy for this host; clippy for the other platform's target when its std is
+# one); rustfmt; clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # which type-checks code this host never compiles; the workspace tests (nextest if installed);
 # the desktop workspace when desktop/ changed (or with --all). A change that touches only docs
@@ -106,6 +106,7 @@ installed_target() { rustup target list --installed 2>/dev/null | command grep -
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
 step clippy cargo clippy --all-targets --quiet -- -D warnings
+step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
 step "macOS test list" python3 scripts/ci-scope.py check
 if [[ $mode != quick ]]; then
   case "$(uname -s)" in
@@ -132,6 +133,7 @@ fi
 # it on every pull request, which catches a shared crate's change breaking it.
 if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
+  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
 fi
 echo "check: all passed in $(($(date +%s) - total))s"

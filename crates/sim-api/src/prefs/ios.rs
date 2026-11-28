@@ -19,7 +19,7 @@
 //!   helper) that opens each store's domain in its container, observes it so cfprefsd sends it
 //!   every process's changes, and prints the store's values each time one comes; the feed reports
 //!   each key whose value changed as it is made. It also watches the store files and their
-//!   directories with kqueue ([`sim_coresim::FileWatch`]): a store the observer doesn't follow (it
+//!   directories with kqueue (`sim_coresim::FileWatch`): a store the observer doesn't follow (it
 //!   can't be built or started, its runtime lacks the SPI, it exited, a store too large for it to
 //!   send, or a domain that appeared after the feed started) shows when cfprefsd writes its file.
 //!   The observer waits with no timer and is stopped when the feed ends or its output can't be

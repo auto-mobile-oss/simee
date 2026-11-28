@@ -320,7 +320,7 @@ enum Cmd {
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, opened, 0-180).
     Fold { device: String, posture: String },
     /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (metres), options day|night
-    /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y [PHASE].
+    /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y \[PHASE\].
     Xr {
         device: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]

@@ -4,7 +4,7 @@
 //! - [`open`]: `/dev/kvm`, checked up front, with an error that says how to get access;
 //! - [`Vm`]: guest memory slots ([`Vm::map_ram`], [`Vm::map_raw`]), interrupt lines
 //!   ([`Vm::set_irq_line`], [`Vm::irqfd`]), MMIO notifications that never leave the kernel
-//!   ([`Vm::ioeventfd`]), and on arm64 the in-kernel vGICv3 ([`Vm::create_vgic_v3`]);
+//!   ([`Vm::ioeventfd`]), and on arm64 the in-kernel vGICv3 (`Vm::create_vgic_v3`);
 //! - [`Vcpu`]: one vCPU and its exits, already decoded by the kernel ([`Exit`]);
 //! - [`Kicks`]: forcing vCPU threads out of `KVM_RUN` with a signal.
 //!
