@@ -11,11 +11,8 @@ use sim_core::rotation::Rotation;
 
 use crate::{Action, Input, State, icons};
 
-/// The window is always drawn in the dark theme.
-const DARK: bool = true;
-
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = tok::theme(DARK);
+    let t = tok::theme(s.dark);
     // The mark's clock: none under the system's reduced motion, so every mark rests.
     let clock = (!cx.system_reduced_motion()).then_some(s.mark_t);
     // The panel is there whether or not a screen is (#560): a selection, a boot or a pop-out
@@ -26,13 +23,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         _ => crate::debug::panel(s, t),
     };
     let tools = Toolbar::of(s);
-    // The panes' widths and visibility, their drag handles, and the title bar with their toggles
-    // beside the traffic lights and at the window's top-right.
-    let root = crate::panes::layout(s, t, cx.titlebar_inset(), sidebar(s, t, clock), stage(s, &tools, t, clock), panel);
-    match tools.menu(s, t) {
+    // The columns, each to the window's top edge with its own top area (#607): what the traffic
+    // lights take of the leading edge is where the list's toggle starts, open or docked.
+    let leading = cx.titlebar_inset();
+    let root = crate::panes::layout(s, t, sidebar(s, t, clock, leading), stage(s, &tools, t, clock, leading), panel);
+    let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
-    }
+    };
+    // The New device sheet (#602) over the window, and the list a picker opened over it.
+    root.children(crate::new_device::sheet(s, t))
 }
 
 /// A toolbar button: an icon (labelled for accessibility), with visible text only for the primary
@@ -61,7 +61,7 @@ pub static MORE: Icon = Icon {
 /// What the 3D view's toggle says.
 pub const VIEW3D_LABEL: &str = "3D view (⌘3)";
 
-/// A toggle for the toolbar or the title bar: pressed (the accent fill, and `checked` for
+/// A toggle for a toolbar or a column's top area: pressed (the accent fill, and `checked` for
 /// assistive technology) while `on`. With a reason it can't be used (`why`), it's dimmed, takes
 /// no press, and its tooltip is the reason; otherwise its tooltip is its label.
 pub fn toggle_button(key: &str, glyph: &'static Icon, label: &str, on: bool, why: Option<&str>, t: Theme) -> El {
@@ -118,7 +118,8 @@ const TITLE_MIN: f32 = 140.0;
 /// The stage toolbar's device buttons (#588, #591): the device's own, pop out, and the 3D view's
 /// face on and flip, as many as fit after the title, the rest in an overflow menu (…) at the
 /// end. The 3D toggle never goes there: it stays beside the device's buttons. The panes'
-/// toggles are in the title bar, so nothing here can push them off.
+/// toggles docked on the stage's edge are outside the toolbar's room ([`crate::panes::toolbar_room`]),
+/// so nothing here can push them off.
 struct Toolbar {
     /// Whether the 3D toggle shows (a running device on the stage).
     view3d: bool,
@@ -159,7 +160,7 @@ impl Toolbar {
         let view3d = device.is_some();
         // What's left of the stage's toolbar for buttons, once the layout has said how wide the
         // window is: the title's minimum, the Boot button or the job, and the 3D toggle first.
-        let room = toolbar_width(s).map(|w| w - TITLE_MIN - lead_width(s) - if view3d { TOOL_W } else { 0.0 });
+        let room = crate::panes::toolbar_room(s).map(|w| w - TITLE_MIN - lead_width(s) - if view3d { TOOL_W } else { 0.0 });
         let fit = room.map_or(tools.len(), |r| (r / TOOL_W).floor().max(0.0) as usize);
         let more = if fit < tools.len() { tools.split_off(fit.saturating_sub(1)) } else { Vec::new() };
         Toolbar { view3d, shown: tools, more }
@@ -239,14 +240,6 @@ pub fn close_stale_menu(s: &mut State) -> bool {
     true
 }
 
-/// The stage toolbar's width inside its padding, once the window has been laid out.
-fn toolbar_width(s: &State) -> Option<f32> {
-    use crate::panes::{Side, shown, shown_width};
-    let w = s.panes.window_w;
-    let pane = |side| if shown(s, side) { shown_width(s, side) } else { 0.0 };
-    (w > 0.0).then(|| w - pane(Side::Sidebar) - pane(Side::Inspector) - 32.0)
-}
-
 /// What the Boot button or the selected device's job takes of the toolbar, with its gap.
 fn lead_width(s: &State) -> f32 {
     let booted = s.selected_info().is_some_and(|d| d.state == DeviceState::Booted);
@@ -258,32 +251,41 @@ fn lead_width(s: &State) -> f32 {
     }
 }
 
-fn sidebar(s: &State, t: Theme, clock: Option<f32>) -> El {
-    let mut list = col().key("device-list").gap(2.0);
+/// The left pane, simee's navigation column (#602), from the top: its top area (the toggle beside
+/// the traffic lights, and Refresh), the window's work, the search field, the list (Booted, then
+/// Not running), the New device button, and simee-wide toggles pinned at the bottom
+/// ([`sidebar_bottom`]). The list scrolls between the search field and the button, so the button
+/// and the toggles stay in sight however long it grows.
+fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
+    let mut list = col().key("device-list").w_full().gap(2.0);
     if s.devices.is_empty() {
         list = list.child(text("No devices").key("devices-empty").font(type_::BODY).color(t.text_secondary).padding(8.0));
     }
     let highlighted = crate::list::highlighted(s);
     for row in crate::list::rows(s) {
         list = list.child(match row {
-            crate::list::Row::Section { key, label } => text(label).key(key).font(type_::TITLE).color(t.text).px(4.0).padding(4.0),
-            crate::list::Row::Runtime(label) => text(label).font(type_::SECTION).color(t.text_secondary).px(8.0).padding(4.0),
+            crate::list::Row::Section { key, label } => {
+                text(label).key(key).font(type_::SECTION).color(t.text_secondary).px(4.0).pt(10.0).pb(2.0)
+            }
+            crate::list::Row::Platform { key, label } => text(label).key(key).font(type_::LABEL).color(t.text).px(6.0).pt(6.0).pb(2.0),
+            crate::list::Row::Runtime(label) => text(label).font(type_::MONO_CAPTION).color(t.text_secondary).px(8.0).padding(3.0),
             crate::list::Row::NoMatches => {
                 text("No matches").key("devices-no-match").font(type_::BODY).color(t.text_secondary).padding(8.0)
             }
             crate::list::Row::Device(i) => device_row(s, i, highlighted == Some(i), t, clock),
         });
     }
-    let header = row().w_full().center_y().gap(6.0).child(text("simee").font(type_::TITLE).color(t.text).grow(1.0)).child(button(
+    // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
+    let bar = crate::panes::sidebar_bar(s, t, leading).child(crate::debug::icon_button(
         "refresh-button",
         &icons::REFRESH,
         "Refresh",
-        Action::Refresh,
         false,
         t,
+        |s: &mut State| s.actions.push(Action::Refresh),
     ));
     // Work for the whole window, and how many other devices have a job: on a line of its own
-    // under the title, so "1 device booting" isn't cut short beside Refresh (#580).
+    // under the top area, so "1 device booting" isn't cut short beside Refresh (#580).
     let window_work = s.window_busy.map(str::to_owned).or_else(|| crate::jobs::others_summary(&s.jobs, s.selected.as_deref()));
     let work = window_work.map(|work| {
         row()
@@ -308,17 +310,105 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>) -> El {
         .on_edit(|s: &mut State| &mut s.search)
         .on_input_change(|s: &mut State, _: &mut Tx| crate::list::query_changed(s))
         .on_input_key(crate::list::search_key);
-    col()
-        .w(240.0)
-        .h_full()
-        .padding(12.0)
+    let content = col()
+        .key("sidebar-content")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(12.0)
+        .pt(2.0)
         .gap(8.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .child(header)
         .children(work)
         .child(search)
-        .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0))
+        .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0));
+    let new_device = nav_item(
+        NavItem { key: "new-device-button", glyph: &icons::PLUS, label: "New device", hint: None, help: "Create an iOS or Android device" },
+        s.new_device.showing(),
+        s,
+        t,
+    )
+    .on_press(crate::new_device::open);
+    col()
+        .key("sidebar")
+        .h_full()
+        .fill(crate::panes::pane_fill(t))
+        .child(bar)
+        .child(content)
+        .child(col().w_full().px(8.0).pt(6.0).child(new_device))
+        .child(sidebar_bottom(s, t))
+}
+
+/// One line of the navigation column: an icon, a label, and a shortcut at its end.
+struct NavItem<'a> {
+    key: &'a str,
+    glyph: &'static Icon,
+    label: &'a str,
+    hint: Option<&'a str>,
+    help: &'a str,
+}
+
+/// A navigation line: pressed (the selection's tint, and `checked`) while `on`.
+fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
+    let hint = item.hint.map(|h| text(h.to_owned()).font(type_::MONO_CAPTION).color(t.text_secondary));
+    let mut b = row()
+        .key(item.key.to_owned())
+        .role("button")
+        .label(item.label.to_owned())
+        .help(item.help.to_owned())
+        .checked(on)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(radius::SM)
+        .hover(t.hover)
+        .child(rune::icon(item.glyph, 15.0).color(t.text))
+        .child(text(item.label.to_owned()).font(type_::BODY).color(t.text).grow(1.0).min_w(0.0).truncate())
+        .children(hint);
+    if on {
+        b = b.fill(selection(t, s.dark).fill);
+    }
+    b
+}
+
+/// What the Resources toggle's tooltip says.
+pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the panel (⌘⌥R)";
+
+/// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
+/// - **Resources** (performance): the resource panel's toggle, moved here from the panel's gauge
+///   button. It opens and closes the resource view where it has always shown, in the panel
+///   ([`crate::resources::toggle`]), and is pressed while it shows. ⌘⌥R does the same.
+/// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
+///   window's devices through), with the socket in its tooltip. It is a status, not a switch:
+///   the window starts the server and has no way to stop it.
+pub fn sidebar_bottom(s: &State, t: Theme) -> El {
+    let resources = nav_item(
+        NavItem { key: "resources-toggle", glyph: &icons::GAUGE, label: "Resources", hint: Some("⌘⌥R"), help: RESOURCES_HELP },
+        crate::panes::ViewItem::Resources.on(s),
+        s,
+        t,
+    )
+    .on_press(|s: &mut State| crate::resources::toggle(s, crate::panes::Cause::Button));
+    let (dot, word, help) = match &s.socket {
+        Some(sock) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
+        None => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
+    };
+    let api = row()
+        .key("api-status")
+        .role("status")
+        .label(format!("API {word}"))
+        .help(help)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(rune::icon(&icons::TERMINAL, 15.0).color(t.text))
+        .child(text("API").font(type_::BODY).color(t.text).grow(1.0))
+        .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
+        .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
+    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).child(api)
 }
 
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A
@@ -328,7 +418,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>) -> El {
 fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f32>) -> El {
     let d = &s.devices[i];
     let selected = s.selected.as_deref() == Some(d.udid.as_str());
-    let highlight = selection(t, DARK);
+    let highlight = selection(t, s.dark);
     // The row's mark agrees with the stage: a job on the device turns it.
     let job = s.jobs.label(&d.udid);
     let motion = job.map_or_else(|| crate::mark::for_device(d.state), crate::mark::for_busy);
@@ -424,8 +514,11 @@ pub fn runtime_label(id: &str) -> String {
     }
 }
 
-fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>) -> El {
-    let mut controls = row().key("controls").w_full().gap(8.0).center_y();
+/// The stage (#607): from the window's top edge, its toolbar floating in its top area (with a
+/// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centred
+/// in the space below it, so the toolbar never covers it.
+fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
+    let mut controls = row().key("controls").gap(8.0).center_y();
     // A boot from here says Booting before the service or the emulator does.
     let state = |d: &DeviceInfo| if s.jobs.booting(&d.udid) && d.state != DeviceState::Booted { "Booting" } else { d.state.as_str() };
     let title = s.selected_info().map_or_else(|| "Select a device".to_string(), |d| format!("{} · {} · {}", d.name, d.label(), state(d)));
@@ -447,20 +540,15 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>) -> El {
         None if s.showing_screen() => screen(s),
         None => placeholder(s, t, clock),
     };
-    let mut stage = col().w_full().h_full().grow(1.0).min_w(0.0).padding(16.0).gap(12.0).child(controls).child(body);
+    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(body);
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
-        stage = stage.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
+        below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
     }
-    let footer = match (&s.status, &s.socket) {
-        (Some(msg), _) => Some(msg.clone()),
-        (None, Some(sock)) => Some(format!("API: {sock}")),
-        (None, None) => None,
-    };
-    if let Some(msg) = footer {
-        stage = stage.child(text(msg).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+    if let Some(msg) = &s.status {
+        below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
-    stage
+    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, t, leading, controls)).child(below)
 }
 
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
@@ -597,7 +685,7 @@ const EMPTY_LOG: &str = "No log yet. Devices booted here stream logcat (info and
                          start emu with -show-kernel or EMU_CONSOLE=full.";
 
 /// The panel while no device screen shows (none selected, one shut down or booting, one out in
-/// its own window): what it will show, and the resource panel's toggle in its corner.
+/// its own window): what it will show.
 fn empty_panel(s: &State, t: Theme) -> El {
     let msg = match s.selected.as_deref() {
         Some(udid) if s.popouts.is_open(udid) => "This device's window has its screen; its panel shows here once it's back",
@@ -610,8 +698,7 @@ fn empty_panel(s: &State, t: Theme) -> El {
         .h_full()
         .padding(12.0)
         .gap(10.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
+        .fill(crate::panes::pane_fill(t))
         .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
         .child(text(msg).key("inspector-empty-note").font(type_::BODY).color(t.text_secondary).wrap())
 }
@@ -641,8 +728,7 @@ fn android_panel(s: &State, t: Theme) -> El {
         .h_full()
         .padding(12.0)
         .gap(10.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
+        .fill(crate::panes::pane_fill(t))
         .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
         .child(facts)
         .child(text("LOG").font(type_::SECTION).color(t.text_secondary))
@@ -660,7 +746,7 @@ pub fn crowded_toolbar_scene(s: &mut State) {
     s.view3d.on = true;
 }
 
-/// The headless `toolbar-empty` scene: no device selected; the title bar's toggles are there.
+/// The headless `toolbar-empty` scene: no device selected; the panes' toggles are there.
 pub fn empty_toolbar_scene(s: &mut State) {
     crate::demo(s);
     s.selected = None;

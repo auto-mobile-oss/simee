@@ -364,7 +364,7 @@ fn show_resources(s: &mut State) {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = crate::shot_preview::view(s, cx);
     match &s.admission.sheet {
-        Some(sheet) => root.child(scrim(sheet, tok::theme(true))),
+        Some(sheet) => root.child(scrim(sheet, tok::theme(s.dark))),
         None => root,
     }
 }
@@ -465,9 +465,9 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .child(why)
         .child(dont_ask)
         .child(buttons);
-    // The modal is the whole scrim, with a title-bar band of its own at the top: a modal blocks the
-    // title bar's `.window_drag()` beneath it, so without the band the window couldn't be moved or
-    // zoomed while the sheet is up (#588). The traffic lights are AppKit's, outside Rune's hit-test.
+    // The modal is the whole scrim, with a top band of its own: a modal blocks the columns' top
+    // areas' `.window_drag()` beneath it, so without the band the window couldn't be moved or
+    // zoomed while the sheet is up (#588, #607). The traffic lights are AppKit's, outside Rune's hit-test.
     col()
         .key("admission-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -475,7 +475,7 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .items_center()
         .modal(false, |s: &mut State| choose(s, Choice::Cancel))
         .child(crate::panes::drag_band(row().key("admission-drag-band").w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
-        .child(el().h(36.0 - crate::panes::TITLE_H))
+        .child(el().h(8.0))
         .child(card)
 }
 
@@ -761,8 +761,8 @@ mod tests {
             assert!(rt.state.actions.is_empty(), "the window behind ignores input");
         }
 
-        /// #588: a modal blocks the title bar's own drag band, so the sheet's scrim has one of its
-        /// own: with the sheet up, a press in the title bar's blank middle still moves the window and
+        /// #588, #607: a modal blocks the columns' own top areas, so the sheet's scrim has a band of
+        /// its own: with the sheet up, a press in the top area's blank middle still moves the window and
         /// a double press zooms it. macOS only: elsewhere the native frame's caption does both.
         #[cfg(target_os = "macos")]
         #[test]
@@ -771,7 +771,7 @@ mod tests {
             let mut rt = runtime(scene);
             assert!(rt.state.admission.sheet.is_some());
             let band = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("admission-drag-band")).expect("band");
-            assert_eq!(band.rect, [0.0, 0.0, 1240.0, crate::panes::TITLE_H], "over the title bar");
+            assert_eq!(band.rect, [0.0, 0.0, 1240.0, crate::panes::TITLE_H], "over the columns' top areas");
             let (x, y) = (620.0, crate::panes::TITLE_H / 2.0);
             rt.pointer_move(x, y);
             rt.pointer_down(x, y);

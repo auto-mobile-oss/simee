@@ -22,8 +22,9 @@
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
 //! sidebar-hidden, inspector-hidden, panes-hidden, panes-wide, toggled-list, toggled-panel, panel-empty,
 //! resources, resources-memory, admission,
-//! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty); a release
-//! build needs `--features tooling` for it.
+//! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
+//! light-panes-hidden, new-device, new-device-android); a release build needs `--features tooling`
+//! for it.
 
 mod admission;
 mod android;
@@ -38,6 +39,7 @@ mod jobs;
 mod keys;
 mod list;
 mod mark;
+mod new_device;
 mod panes;
 mod popout;
 mod resources;
@@ -216,6 +218,11 @@ pub struct State {
     pub popouts: popout::Popouts,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
+    /// The New device sheet and its calls ([`new_device`]).
+    pub new_device: new_device::NewDevice,
+    /// The window's theme: dark, always, in the live window; the `light` scenes draw the light one
+    /// to check the columns' tones and hairlines there (#607).
+    pub dark: bool,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -499,6 +506,8 @@ fn init() -> State {
         resources: resources::Resources::default(),
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
+        new_device: new_device::NewDevice::default(),
+        dark: true,
     }
 }
 
@@ -777,6 +786,20 @@ fn empty(s: &mut State) {
     s.selected = None;
 }
 
+/// The headless `light` scene: the demo in the light theme, for the columns' tones and hairlines
+/// there (#607).
+fn light_scene(s: &mut State) {
+    demo(s);
+    s.dark = false;
+}
+
+/// The headless `light-panes-hidden` scene: both panes closed in the light theme, their toggles
+/// docked on the stage's edges.
+fn light_panes_hidden_scene(s: &mut State) {
+    panes::panes_hidden_scene(s);
+    s.dark = false;
+}
+
 fn headless() -> bool {
     std::env::args().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video"))
 }
@@ -806,6 +829,7 @@ fn setup(s: &mut State, waker: Waker) {
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
         s.resources.connect(w.clone());
+        s.new_device.connect(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -900,6 +924,7 @@ fn coalesce_moves(inputs: Vec<Input>) -> Vec<Input> {
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A landed admission check queues its boot (or shows its sheet) before the actions run.
     let mut changed = admission::poll(s);
+    changed |= new_device::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1270,13 +1295,13 @@ fn stylus_input(s: &State, input: Input) {
 /// holds it whole.
 const MAX_WINDOW_W: f32 = 1440.0;
 
-/// Points above and below the fitted screen: the title bar ([`panes::TITLE_H`]), then 110 of
-/// toolbar, gaps and status line.
-const FIT_CHROME_H: f32 = panes::TITLE_H + 110.0;
+/// Points above and below the fitted screen: the stage's top area with its toolbar
+/// ([`panes::TITLE_H`]), then the gaps, the status line and the bottom margin.
+const FIT_CHROME_H: f32 = panes::TITLE_H + 60.0;
 
 /// The window that fits a device screen of `size` pixels: the sidebar (240), the gutters (32),
 /// the screen at [`android::SCREEN_POINTS`] tall (at least 420 wide, for the toolbar) and the
-/// Android panel (340); [`FIT_CHROME_H`] of title bar, toolbar and status around it. A device with a bezel
+/// Android panel (340); [`FIT_CHROME_H`] of toolbar and status around it. A device with a bezel
 /// ([`controls::bezel`]) has a [`bezel::BAND`] of stage around its screen on every side, which the
 /// window budgets on top, so the screen is drawn at the size it has without one. A landscape tablet's screen
 /// (2560x1600 is 1216 points wide at that height) would make the window wider than a laptop's
@@ -1415,6 +1440,10 @@ fn main() {
             ("list-search", list::search_scene),
             ("toolbar-crowded", view::crowded_toolbar_scene),
             ("toolbar-empty", view::empty_toolbar_scene),
+            ("light", light_scene),
+            ("light-panes-hidden", light_panes_hidden_scene),
+            ("new-device", new_device::scene),
+            ("new-device-android", new_device::android_scene),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -1439,9 +1468,10 @@ fn main() {
         let opened_at = panes::open_at(&mut spec, &store);
         // With the view off the compositor draws Rune's default frame.
         let app = rune::App::new(spec)
-            // Content under the transparent titlebar, as by default, but only the title bar's
-            // `.window_drag()` band moves the window, so its pane toggles take presses (#588).
-            .chrome(rune::Chrome { drag_regions: true, ..rune::Chrome::DEFAULT })
+            // Every column runs to the window's top edge under the transparent titlebar, with the
+            // traffic lights centred in the columns' top areas; only those areas' empty parts move
+            // the window, so the toggles and toolbar in them take presses (#588, #607).
+            .chrome(panes::CHROME)
             .on_visibility(on_visibility)
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
@@ -2982,7 +3012,7 @@ mod tests {
     /// What the panes show: the list, the panel, and the resource panel in it.
     fn panes_shown(rt: &Runtime<State>) -> (bool, bool, bool) {
         let on = |k: &str| rt.find(k).is_some();
-        (on("device-list"), on("resources-toggle"), on("resources-panel"))
+        (on("device-list"), on("inspector-bar"), on("resources-panel"))
     }
 
     /// #559, #560, #561: with the list hidden and the resource panel open, a selection change, a

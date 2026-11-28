@@ -1,7 +1,6 @@
 //! The window's side panes: the device list on the left and the platform panel (the inspector)
 //! on the right. Each has a drag handle on its inner edge (double-click puts the default width
-//! back) and shows and hides from its button in the title bar ([`title_bar`]: the list's beside
-//! the traffic lights, the panel's at the window's top-right), the View menu (macOS) or a
+//! back) and shows and hides from its toggle ([`pane_toggle`]), the View menu (macOS) or a
 //! shortcut: ⌘⌥S the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it. Their widths and
 //! visibility, the selected device and tab, and the window's frame persist through
 //! [`crate::settings`].
@@ -13,6 +12,14 @@
 //! the list) with a note on the stage, and brings it back as soon as there's room. Every change
 //! is logged with its [`Cause`] ([`Change`]): on stderr, and in [`Panes::changes`].
 //!
+//! The window is seamless (#607): there is no title bar across it. Each column (the list, the
+//! stage, the panel) runs from the window's top edge to its bottom, with a [`TITLE_H`] top area of
+//! its own that moves the window, under macOS's transparent titlebar ([`CHROME`]). Columns are
+//! told apart by their tone and a hairline on each pane's inner edge, never by a horizontal rule.
+//! Each pane's toggle sits in that pane's top area while it's open (the list's beside the traffic
+//! lights, the panel's at its top-right) and docks to the stage's top edge, at the same place,
+//! while it's closed (#601), so it is always where the pointer left it.
+//!
 //! rune-kit's `SplitView` would do this, but rune-kit isn't one of the desktop's dependencies,
 //! so the handles are the small ones here.
 
@@ -20,7 +27,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use rune::tok::Theme;
-use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, col, el, row};
+use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, el, row};
 
 use crate::State;
 use crate::debug::Tab;
@@ -76,6 +83,14 @@ impl Side {
             Side::Inspector => "inspector-handle",
         }
     }
+
+    /// The hairline between this pane and the stage (#607).
+    pub fn divider_key(self) -> &'static str {
+        match self {
+            Side::Sidebar => "sidebar-divider",
+            Side::Inspector => "inspector-divider",
+        }
+    }
 }
 
 /// The narrowest the stage between the panes gets from a drag: the toolbar still fits.
@@ -84,12 +99,32 @@ pub const STAGE_MIN: f32 = 420.0;
 /// The drag handle's width; it straddles the pane's inner edge.
 pub const HANDLE: f32 = 8.0;
 
-/// The title bar's height: the band across the window's top that the macOS traffic lights sit in
-/// (AppKit's titlebar is 28 points), with the panes' toggles ([`title_bar`]).
-pub const TITLE_H: f32 = 28.0;
+/// The height of every column's top area (#607): the macOS traffic lights sit centred in it
+/// ([`TRAFFIC_LIGHTS`]), with the panes' toggles and the stage's toolbar beside them, and its
+/// empty parts move the window. A pop-out's toolbar is the same height.
+pub const TITLE_H: f32 = 40.0;
+
+/// Where macOS draws the close button (its top-left, in points): 16 in, and centred in
+/// [`TITLE_H`], as Claude desktop places its traffic lights in a taller top area.
+pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, (TITLE_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
+
+/// The main window's and the pop-outs' frame (#607): on macOS the content runs to the window's
+/// top edge under a transparent titlebar, only `.window_drag()` areas move the window (so the
+/// controls in the top areas take presses), and the traffic lights sit in [`TITLE_H`]. Linux and
+/// Windows keep their native frame.
+pub const CHROME: rune::Chrome = rune::Chrome { full_size_content: true, traffic_lights: Some(TRAFFIC_LIGHTS), drag_regions: true };
 
 /// The panes' toggles' gap from the traffic lights and from the window's right edge.
 pub const TOGGLE_INSET: f32 = 8.0;
+
+/// A pane toggle's width (a toolbar toggle: a 15-point icon and 7 points each side).
+pub const TOGGLE_W: f32 = 29.0;
+
+/// What the traffic lights take of the window's leading edge where the window has them (macOS,
+/// outside full screen): the most the stage's toolbar gives up to them while the list is closed.
+pub fn leading_max() -> f32 {
+    if cfg!(target_os = "macos") { CHROME.titlebar_inset() } else { 0.0 }
+}
 
 /// `width` for `side`, in its range: a width that isn't a number (or 0, unset) is the default.
 /// With the window's width known (`window_w` > 0), a wider pane leaves the stage at least
@@ -355,68 +390,104 @@ pub fn narrow_note(s: &State) -> Option<&'static str> {
     }
 }
 
-/// The window's layout: the title bar, and under it the sidebar, its handle, the stage, and the
-/// inspector with its handle, each pane at its width or left out while hidden (or collapsed for
-/// room). `leading` is what the traffic lights take of the title bar (`Cx::titlebar_inset`).
-pub fn layout(s: &State, t: Theme, leading: f32, sidebar: El, stage: El, platform: El) -> El {
-    let mut panes = row().key("panes").w_full().grow(1.0).min_h(0.0);
+/// The window's layout (#607): the sidebar with its handle, the stage, and the inspector with its
+/// handle, side by side, each running the window's full height, each pane at its width or left
+/// out while hidden (or collapsed for room). There is no title bar: each column has its own top
+/// area ([`sidebar_bar`], [`stage_bar`], [`inspector_bar`]).
+pub fn layout(s: &State, t: Theme, sidebar: El, stage: El, platform: El) -> El {
+    let mut root = row().key("window").w_full().h_full().fill(t.bg).on_layout(|s: &mut State, r: [f32; 4]| {
+        s.panes.window_w = r[2];
+        fit(s);
+    });
     if shown(s, Side::Sidebar) {
         let w = shown_width(s, Side::Sidebar);
-        panes = panes.child(sidebar.w(w).min_w(w).child(handle(Side::Sidebar).pin(None, Some(0.0), Some(-HANDLE / 2.0), Some(0.0))));
+        root = root.child(sidebar.w(w).min_w(w).child(handle(Side::Sidebar, t).pin(None, Some(0.0), Some(-HANDLE / 2.0), Some(0.0))));
     }
-    panes = panes.child(stage);
+    root = root.child(stage.key("stage").h_full());
     if shown(s, Side::Inspector) {
         let w = shown_width(s, Side::Inspector);
         let panel = crate::resources::inspector(s, t, platform);
-        panes = panes.child(panel.w(w).min_w(w).child(handle(Side::Inspector).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0))));
+        root = root.child(panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0))));
     }
-    col()
-        .key("window")
-        .w_full()
-        .h_full()
-        .fill(t.bg)
-        .on_layout(|s: &mut State, r: [f32; 4]| {
-            s.panes.window_w = r[2];
-            fit(s);
-        })
-        .child(title_bar(s, t, leading))
-        .child(panes)
+    root
 }
 
-/// The title bar (#588): the list's toggle beside the traffic lights and the panel's at the
-/// window's top-right, as a macOS app's unified toolbar has them. Neither moves with the panes or
-/// the stage, and both are there whatever the stage shows (no device, one shut down or booting,
-/// one out in its own window) and however crowded its toolbar is. The rest of the band moves the
-/// window: macOS's own titlebar drag is off (`Chrome::drag_regions`), so the toggles take presses.
-pub fn title_bar(s: &State, t: Theme, leading: f32) -> El {
-    let bar = row()
-        .key("title-bar")
+/// A pane's tone: the list and the panel sit a step off the stage's background, so the columns
+/// read apart with only a hairline between them (#607).
+pub fn pane_fill(t: Theme) -> rune::Color {
+    t.card
+}
+
+/// A column's top area: [`TITLE_H`] tall, moving the window from its empty parts.
+fn top_bar(key: &str) -> El {
+    drag_band(row().key(key.to_owned()).h(TITLE_H).min_h(TITLE_H).gap(8.0).center_y())
+}
+
+/// The list's top area (#601): its toggle beside the traffic lights (`leading` is what they take,
+/// `Cx::titlebar_inset`), then whatever the list adds at its end.
+pub fn sidebar_bar(s: &State, t: Theme, leading: f32) -> El {
+    top_bar("sidebar-bar")
         .w_full()
-        .h(TITLE_H)
-        .min_h(TITLE_H)
         .pl(leading.max(0.0) + TOGGLE_INSET)
-        .pr(TOGGLE_INSET)
-        .center_y()
-        .fill(t.card);
-    drag_band(bar).child(pane_toggle(s, Side::Sidebar, t)).child(el().grow(1.0)).child(pane_toggle(s, Side::Inspector, t))
+        .pr(12.0)
+        .child(pane_toggle(s, Side::Sidebar, t))
+        .child(el().grow(1.0))
 }
 
-/// Marks a title-bar band as moving (and zooming) the window. macOS only: the content runs under
-/// a transparent titlebar there and its own drag is off (`Chrome::drag_regions`). Linux and
-/// Windows keep their native frame's caption, so a second drag strip below it is left out and
-/// their window behaves as before this bar.
+/// The panel's top area (#601): its toggle at the top-right.
+pub fn inspector_bar(s: &State, t: Theme) -> El {
+    top_bar("inspector-bar").pl(12.0).pr(TOGGLE_INSET).child(el().grow(1.0)).child(pane_toggle(s, Side::Inspector, t))
+}
+
+/// The stage's top area (#601, #607): its toolbar (`controls`) floating on the stage's own
+/// background, with no border under it. A closed pane's toggle docks here, at the stage's edge:
+/// the list's after the traffic lights, the panel's at the top-right, each where it sits while
+/// its pane is open. Neither can be pushed off: the toolbar's room is what's left between them
+/// ([`toolbar_room`]).
+pub fn stage_bar(s: &State, t: Theme, leading: f32, controls: El) -> El {
+    let (left, right) = (shown(s, Side::Sidebar), shown(s, Side::Inspector));
+    let pl = if left { 16.0 } else { leading.max(0.0) + TOGGLE_INSET };
+    let mut bar = top_bar("stage-bar").w_full().pl(pl).pr(if right { 16.0 } else { TOGGLE_INSET });
+    if !left {
+        bar = bar.child(pane_toggle(s, Side::Sidebar, t));
+    }
+    bar = bar.child(controls.grow(1.0).min_w(0.0));
+    if !right {
+        bar = bar.child(pane_toggle(s, Side::Inspector, t));
+    }
+    bar
+}
+
+/// The stage toolbar's width inside the stage's top area, once the window has been laid out:
+/// the stage less its padding and any toggle docked there (with the traffic lights' room while
+/// the list is closed).
+pub fn toolbar_room(s: &State) -> Option<f32> {
+    let w = s.panes.window_w;
+    let pane = |side| if shown(s, side) { shown_width(s, side) } else { 0.0 };
+    let docked = TOGGLE_W + 8.0;
+    let left = if shown(s, Side::Sidebar) { 16.0 } else { leading_max() + TOGGLE_INSET + docked };
+    let right = if shown(s, Side::Inspector) { 16.0 } else { TOGGLE_INSET + docked };
+    (w > 0.0).then(|| w - pane(Side::Sidebar) - pane(Side::Inspector) - left - right)
+}
+
+/// Marks a top area as moving (and zooming) the window. macOS only: the content runs under a
+/// transparent titlebar there and its own drag is off ([`CHROME`]). Linux and Windows keep their
+/// native frame's caption, so their top areas are plain rows.
 pub fn drag_band(band: El) -> El {
     if cfg!(target_os = "macos") { band.window_drag() } else { band }
 }
 
 /// A pane's drag handle: a strip on its inner edge. Dragging sets the width (cancelling puts it
 /// back); a double-click puts the default back.
-fn handle(side: Side) -> El {
+/// Its middle is the hairline between the pane and the stage (#607): the only line between
+/// columns, a vertical one.
+fn handle(side: Side, t: Theme) -> El {
     let label = match side {
         Side::Sidebar => "Resize the device list",
         Side::Inspector => "Resize the panel",
     };
-    el().key(side.handle_key()).role("separator").label(label).w(HANDLE).cursor(Cursor::ResizeEw).on_drag(
+    let line = el().key(side.divider_key()).w(1.0).h_full().fill(t.separator);
+    row().key(side.handle_key()).role("separator").label(label).w(HANDLE).h_full().center().child(line).cursor(Cursor::ResizeEw).on_drag(
         move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Down {
                 // From the width it draws at, which a narrow window may have squeezed.
@@ -596,17 +667,16 @@ pub fn remember_app(handle: rune::AppHandle<State>) {
     APP.with(|cell| *cell.borrow_mut() = Some(handle));
 }
 
-/// The title bar's button for `side` (macOS's sidebar.left and sidebar.right), pressed while
-/// its pane is on screen; its tooltip says what a press does and the shortcut.
+/// The toggle for `side` (macOS's sidebar.left and sidebar.right), pressed while its pane is on
+/// screen; its tooltip says what a press does and the shortcut. It sits in its pane's top area
+/// while the pane shows and on the stage's edge while it doesn't ([`stage_bar`]).
 pub fn pane_toggle(s: &State, side: Side, t: Theme) -> El {
     let (key, glyph, item) = match side {
         Side::Sidebar => ("sidebar-toggle", &crate::icons::SIDEBAR_LEFT, ViewItem::Sidebar),
         Side::Inspector => ("inspector-toggle", &crate::icons::SIDEBAR_RIGHT, ViewItem::Inspector),
     };
     let label = format!("{} (⌘⌥{})", item.title(s), item.key().to_ascii_uppercase());
-    crate::view::toggle_button(key, glyph, &label, shown(s, side), None, t)
-        .h(24.0)
-        .on_press(move |s: &mut State| toggle(s, side, Cause::Button))
+    crate::view::toggle_button(key, glyph, &label, shown(s, side), None, t).on_press(move |s: &mut State| toggle(s, side, Cause::Button))
 }
 
 /// Retitles the View menu when what it says changed.
@@ -867,22 +937,22 @@ mod tests {
         (at("sidebar-toggle"), at("inspector-toggle"))
     }
 
-    /// Both toggles in the title bar, at their fixed places in a window `w` wide: the list's at
+    /// Both toggles in the windows' top area, at their fixed places in a window `w` wide: the list's at
     /// the leading end (past the traffic lights), the panel's `TOGGLE_INSET` from the right edge.
     fn assert_in_place(rt: &Runtime<State>, w: f32, what: &str) {
         let (left, right) = toggles(rt);
         for r in [left, right] {
-            assert!(r[1] >= 0.0 && r[1] + r[3] <= TITLE_H + 0.5, "{what}: in the title bar: {r:?}");
+            assert!(r[1] >= 0.0 && r[1] + r[3] <= TITLE_H + 0.5, "{what}: in the top area: {r:?}");
         }
         assert!(left[0] >= TOGGLE_INSET - 0.5 && left[0] < 120.0, "{what}: beside the traffic lights: {left:?}");
         assert!((right[0] + right[2] - (w - TOGGLE_INSET)).abs() < 0.5, "{what}: at the top-right: {right:?}");
     }
 
-    /// #559, #560, #588: the title bar's buttons hide and show each pane with the mouse alone,
+    /// #559, #560, #588: the panes' toggles hide and show each pane with the mouse alone,
     /// stay where they are while the panes come and go, and show which is open: pressed (the
     /// accent fill) while its pane shows, with the shortcut in the tooltip.
     #[test]
-    fn the_title_bar_buttons_hide_and_show_the_panes() {
+    fn the_pane_toggles_hide_and_show_the_panes() {
         let mut rt = runtime(crate::demo);
         assert_eq!(label(&rt, "sidebar-toggle"), "Hide Device List (⌘⌥S)");
         assert_eq!(help(&rt, "sidebar-toggle"), "Hide Device List (⌘⌥S)", "the tooltip names the shortcut");
@@ -1096,5 +1166,199 @@ mod tests {
         let p = rune::WindowPlacement { position: (5, 6), content_size: (2400, 1600), scale: 2.0, ..Default::default() };
         assert_eq!(frame_of(&p), Some(WindowFrame { x: 5, y: 6, width: 1200.0, height: 800.0 }));
         assert_eq!(frame_of(&rune::WindowPlacement { full_screen: true, ..p }), None);
+    }
+
+    // ----- #607 and #601: the seamless window and where the toggles live ---------------------------
+
+    fn info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen"))
+    }
+
+    fn inside(outer: [f32; 4], inner: [f32; 4]) -> bool {
+        inner[0] >= outer[0] - 0.5
+            && inner[1] >= outer[1] - 0.5
+            && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+            && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+    }
+
+    /// The runtime as macOS lays it out: the traffic lights take the leading edge.
+    fn mac_runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
+        let mut rt = runtime(scene);
+        rt.set_titlebar_inset(CHROME.titlebar_inset());
+        rt.set_viewport(size, 2.0);
+        settle(&mut rt);
+        rt
+    }
+
+    /// #607: no title bar and no horizontal rule. The list, the stage and the panel each run from
+    /// the window's top edge (y = 0) to its bottom, the stage's background and device included;
+    /// the only lines are the panes' vertical hairlines, and no pane draws a border. In both
+    /// themes, wide and with the panes closed.
+    #[test]
+    fn the_columns_run_full_height_with_no_title_bar_divider() {
+        fn light(s: &mut State) {
+            crate::demo(s);
+            s.dark = false;
+        }
+        type Scene = fn(&mut State);
+        let scenes: [(&str, Scene); 3] = [("dark", crate::demo), ("light", light), ("closed", panes_hidden_scene)];
+        for (name, scene) in scenes {
+            let rt = mac_runtime(scene, (1240.0, 870.0));
+            let all = rt.elements();
+            assert!(all.iter().all(|e| e.key.as_deref() != Some("title-bar")), "{name}: no title bar");
+            let stage = info(&rt, "stage").rect;
+            assert_eq!((stage[1], stage[3]), (0.0, 870.0), "{name}: the stage runs top to bottom: {stage:?}");
+            assert!(info(&rt, "stage-bar").rect[1] == 0.0, "{name}: its toolbar is in the top area");
+            let panes: &[&str] = if name == "closed" { &[] } else { &["sidebar", "debug-panel"] };
+            for key in panes {
+                let e = info(&rt, key);
+                assert_eq!((e.rect[1], e.rect[3]), (0.0, 870.0), "{name}: {key} runs top to bottom");
+                assert!(e.border_color.is_none(), "{name}: {key} draws no border (no rule under its top area)");
+            }
+            for e in &all {
+                let wide_and_thin = e.rect[2] > 100.0 && e.rect[3] > 0.0 && e.rect[3] <= 2.0;
+                assert!(!(wide_and_thin && e.fill.a > 0.0), "{name}: a horizontal rule: {:?} {:?}", e.key, e.rect);
+            }
+            for side in [Side::Sidebar, Side::Inspector] {
+                let line = all.iter().find(|e| e.key.as_deref() == Some(side.divider_key()));
+                match line {
+                    Some(l) => assert!(l.rect[2] <= 1.0 && l.rect[3] >= 869.0, "{name}: {side:?}'s hairline is vertical: {:?}", l.rect),
+                    None => assert_eq!(name, "closed", "{name}: {side:?} has its hairline"),
+                }
+            }
+            // The device is centred below the toolbar, never under it.
+            let (bar, screen) = (info(&rt, "stage-bar").rect, info(&rt, "device-screen").rect);
+            assert!(screen[1] >= bar[1] + bar[3], "{name}: the toolbar covers the device: {bar:?} {screen:?}");
+            let mid = stage[0] + stage[2] / 2.0;
+            assert!((screen[0] + screen[2] / 2.0 - mid).abs() < 1.0, "{name}: centred in the stage");
+        }
+    }
+
+    /// Where each toggle is: `Open` inside its pane's top area, `Docked` on the stage's top area.
+    #[derive(Debug, PartialEq)]
+    enum At {
+        Open,
+        Docked,
+    }
+
+    fn where_is(rt: &Runtime<State>, toggle: &str, pane_bar: &str) -> At {
+        let r = info(rt, toggle).rect;
+        if rt.find(pane_bar).is_some() && inside(info(rt, pane_bar).rect, r) {
+            return At::Open;
+        }
+        assert!(inside(info(rt, "stage-bar").rect, r), "{toggle} is in its pane or on the stage: {r:?}");
+        At::Docked
+    }
+
+    /// #601: each toggle is inside its open pane's top area (the list's just past the traffic
+    /// lights, the panel's at its top-right) and docks to the stage's edge at the same place when
+    /// its pane is closed, by hand or for room, and the same with the device popped out.
+    #[test]
+    fn the_toggles_live_in_their_open_panes_and_dock_to_the_stage_when_closed() {
+        let lights = CHROME.titlebar_inset();
+        type Case = (&'static str, fn(&mut State), (f32, f32), At, At);
+        let cases: [Case; 6] = [
+            ("open", crate::demo, (1240.0, 870.0), At::Open, At::Open),
+            ("closed", panes_hidden_scene, (1240.0, 870.0), At::Docked, At::Docked),
+            ("list closed", sidebar_hidden_scene, (1240.0, 870.0), At::Docked, At::Open),
+            ("panel closed", inspector_hidden_scene, (1240.0, 870.0), At::Open, At::Docked),
+            ("collapsed for room", crate::demo, (560.0, 870.0), At::Docked, At::Docked),
+            ("popped out", crate::popout::scene, (1240.0, 870.0), At::Open, At::Open),
+        ];
+        for (name, scene, size, list, panel) in cases {
+            let rt = mac_runtime(scene, size);
+            assert_eq!(where_is(&rt, "sidebar-toggle", "sidebar-bar"), list, "{name}: the list's toggle");
+            assert_eq!(where_is(&rt, "inspector-toggle", "inspector-bar"), panel, "{name}: the panel's toggle");
+            let (left, right) = toggles(&rt);
+            assert!((left[0] - (lights + TOGGLE_INSET)).abs() < 0.5, "{name}: just past the traffic lights: {left:?}");
+            assert!((right[0] + right[2] - (size.0 - TOGGLE_INSET)).abs() < 0.5, "{name}: at the top-right: {right:?}");
+            for r in [left, right] {
+                assert!(r[1] + r[3] <= TITLE_H + 0.5, "{name}: in the top area: {r:?}");
+            }
+        }
+    }
+
+    /// #588 kept: a crowded toolbar with both panes closed at the minimum width leaves both docked
+    /// toggles whole, its buttons ending before the panel's toggle and starting after the list's.
+    #[test]
+    fn docked_toggles_are_never_pushed_off_by_a_crowded_toolbar() {
+        fn crowded_closed(s: &mut State) {
+            crate::view::crowded_toolbar_scene(s);
+            s.prefs.current.sidebar.visible = false;
+            s.prefs.current.inspector.visible = false;
+        }
+        let rt = mac_runtime(crowded_closed, (1000.0, 560.0));
+        let (left, right) = toggles(&rt);
+        let all = rt.elements();
+        let controls = all.iter().position(|e| e.key.as_deref() == Some("controls")).expect("the toolbar");
+        for b in all.iter().filter(|e| e.parent == Some(controls) && e.role == "button") {
+            assert!(
+                b.rect[0] >= left[0] + left[2] && b.rect[0] + b.rect[2] <= right[0] + 0.5,
+                "{:?} overlaps a toggle: {:?}",
+                b.key,
+                b.rect
+            );
+        }
+    }
+
+    /// #602: the left pane from the top: its top area, search, Booted, Not running, the New device
+    /// button, and the simee-wide toggles (Resources, API) pinned at the bottom. However long the
+    /// list grows, it scrolls between the search field and the button, which stay in sight.
+    #[test]
+    fn the_left_pane_is_a_navigation_column() {
+        fn crowded_list(s: &mut State) {
+            crate::demo(s);
+            for i in 0..60 {
+                let name = format!("lane-x-{i}");
+                s.devices.push(crate::android_info(
+                    &name,
+                    sim_core::form_factor::FormFactor::Phone,
+                    "android-36;google_apis",
+                    sim_core::device::DeviceState::Shutdown,
+                ));
+            }
+        }
+        type Scene = fn(&mut State);
+        let scenes: [Scene; 2] = [crate::demo, crowded_list];
+        for scene in scenes {
+            let rt = mac_runtime(scene, (1240.0, 870.0));
+            let y = |k: &str| info(&rt, k).rect[1];
+            let order = [
+                "sidebar-toggle",
+                crate::list::SEARCH_KEY,
+                "group-booted",
+                "group-not-running",
+                "new-device-button",
+                "resources-toggle",
+                "api-status",
+            ];
+            for pair in order.windows(2) {
+                assert!(y(pair[0]) < y(pair[1]), "{} above {}", pair[0], pair[1]);
+            }
+            let sidebar = info(&rt, "sidebar").rect;
+            for k in ["new-device-button", "resources-toggle", "api-status"] {
+                let e = info(&rt, k);
+                assert!(inside(sidebar, e.rect) && e.visible == e.rect, "{k} stays in sight: {:?} of {:?}", e.visible, e.rect);
+            }
+            let api = info(&rt, "api-status").rect;
+            assert!(sidebar[3] - (api[1] + api[3]) < 16.0, "pinned at the bottom: {api:?}");
+        }
+    }
+
+    /// #602: the Resources toggle at the bottom of the list opens the resource view in the panel
+    /// (showing the panel if it was closed) and closes it, pressed while it shows.
+    #[test]
+    fn the_resources_toggle_opens_and_closes_the_resource_view() {
+        let mut rt = mac_runtime(inspector_hidden_scene, (1240.0, 870.0));
+        let pressed = |rt: &Runtime<State>| info(rt, "resources-toggle").fill.a > 0.0;
+        assert!(!pressed(&rt) && rt.find("resources-panel").is_none());
+        press(&mut rt, "resources-toggle");
+        assert!(rt.find("resources-panel").is_some() && shown(&rt.state, Side::Inspector), "the panel opens with it");
+        assert!(pressed(&rt), "pressed while it shows");
+        press(&mut rt, "resources-toggle");
+        assert!(rt.find("resources-panel").is_none() && rt.find("debug-panel").is_some(), "the platform panel is back");
+        assert!(!pressed(&rt));
+        assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Button));
+        assert!(rt.find("resources-button").is_none() && info(&rt, "inspector-bar").rect[1] == 0.0, "no gauge button left in the panel");
     }
 }

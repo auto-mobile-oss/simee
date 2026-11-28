@@ -4,8 +4,8 @@
 //! last minute per device, from `devices_usage`; a device's running stream from `streams`. Each
 //! row has quick actions: show the device in the window, stop its stream, shut it down.
 //!
-//! ⌘⌥R, View > Resources or the gauge button in the inspector's top-right corner shows and hides
-//! it in place of the platform panel. Its visibility and sort persist in [`crate::settings`].
+//! ⌘⌥R, View > Resources or the Resources toggle pinned at the bottom of the device list (#602)
+//! shows and hides it in place of the platform panel. Its visibility and sort persist in [`crate::settings`].
 //!
 //! Idle cost is near zero: the panel samples at most once every [`INTERVAL`] and only while it
 //! shows (the inspector visible, the window on screen); hidden, it asks for no sample and no
@@ -519,7 +519,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// ⌘⌥R, the View menu's Resources and the inspector's gauge button: shows the panel (and the
+/// ⌘⌥R, the View menu's Resources and the device list's Resources toggle: shows the panel (and the
 /// inspector, if hidden), or swaps it back for the platform panel when it's on screen. It
 /// changes nothing else, and nothing else changes it (#561): a scan, a boot or a selection
 /// leaves it as it is.
@@ -866,36 +866,18 @@ pub fn panel(s: &State, t: Theme) -> El {
         .h_full()
         .padding(12.0)
         .gap(10.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .child(el().h(10.0))
-        // Clear of the toggle pinned in the corner.
-        .child(row().w_full().child(title.grow(1.0)).child(el().w(30.0)))
+        .fill(crate::panes::pane_fill(t))
+        .child(title)
         .child(col().w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
 }
 
-/// The gauge button pinned in the inspector's top-right corner.
-fn toggle_button(s: &State, t: Theme) -> El {
-    let on = s.prefs.current.resources.visible;
-    let label = if on { "Hide resources" } else { "Show resources" };
-    row()
-        .key("resources-toggle")
-        .role("button")
-        .label(label)
-        .size(26.0, 26.0)
-        .center_y()
-        .padding(5.0)
-        .radius(radius::SM)
-        .fill(if on { tok::accent(0, true) } else { t.control_off })
-        .on_press(|s: &mut State| toggle(s, Cause::Button))
-        .child(rune::icon(&icons::GAUGE, 16.0).color(t.text))
-}
-
 /// The inspector: the resource panel while chosen (with or without a device on screen),
-/// otherwise the platform panel; either way with the toggle in its corner.
+/// otherwise the platform panel. Either way it runs to the window's top edge, with its top area
+/// (the panel's toggle at the top-right, #601) over the panel's first [`crate::panes::TITLE_H`]
+/// points.
 pub fn inspector(s: &State, t: Theme, platform: El) -> El {
     let panel = if s.prefs.current.resources.visible { panel(s, t) } else { platform };
-    panel.child(toggle_button(s, t).pin(None, Some(10.0), Some(12.0), None))
+    panel.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar(s, t).pin(Some(0.0), Some(0.0), Some(0.0), None))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
