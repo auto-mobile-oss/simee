@@ -43,18 +43,16 @@ use crate::keys::KeyAction;
 use crate::settings::WindowFrame;
 use crate::{Action, Input, State, android, icons, work};
 
-/// The traffic lights' clearance at the top of the window.
-const TITLE_BAR: f32 = 22.0;
-
 /// The narrowest pop-out: its toolbar still fits.
 pub const MIN_W: f32 = 420.0;
 
 /// The widest a fitted pop-out gets, in points: a 13-inch laptop's display holds it whole.
 const MAX_W: f32 = 1440.0;
 
-/// Points around the screen: the gutters, and the toolbar and status line above and below it.
+/// Points around the screen: the gutters, and the toolbar (in the window's top area, beside the
+/// traffic lights, #607), the gaps and the status line above and below it.
 const CHROME_W: f32 = 32.0;
-const CHROME_H: f32 = 16.0 + TITLE_BAR + 28.0 + 12.0 + 12.0 + 16.0 + 16.0;
+const CHROME_H: f32 = crate::panes::TITLE_H + 4.0 + 12.0 + 16.0 + 16.0;
 
 /// Seconds a pop-out asked for waits for its device to connect before it gives up.
 const PENDING_FOR: f64 = 10.0;
@@ -422,7 +420,9 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         min_size: Some((MIN_W, 320.0)),
         ..AppSpec::new("simee", size, Window::default, view)
     };
-    let app = rune::App::new(spec).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
+    // The main window's seamless frame (#607): content to the top edge, the traffic lights in
+    // the toolbar's top area, which moves the window from its empty parts.
+    let app = rune::App::new(spec).chrome(crate::panes::CHROME).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
     // A menu of its own, so the menu bar is this window's while it has focus: the main window's
     // View items (⌘⌥S, ⌘⌥I, ⌘⌥R) leave with it and can't change the main window's panes from here
     // (#560). An App without items would leave the bar to the main window's.
@@ -717,14 +717,27 @@ fn button(key: &str, glyph: &'static Icon, label: &str, action: Action, t: Theme
         .child(icon(glyph, 15.0).color(t.text))
 }
 
-pub fn view(w: &Window, _: &mut Cx<Window>) -> El {
+/// A pop-out (#607): seamless like the main window. Its toolbar floats in the window's top area
+/// beside the traffic lights, on the window's own background with no rule under it, and its
+/// empty parts move the window; the screen is centred below it.
+pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = tok::theme(true);
-    let root = col().key("popout-window").w_full().h_full().fill(t.bg).padding(16.0).pt(16.0 + TITLE_BAR).gap(12.0);
+    let root = col().key("popout-window").w_full().h_full().fill(t.bg);
     let Some(d) = &w.device else {
         return root.center().child(text("Back in the main window").key("popout-empty").font(type_::BODY).color(t.text_secondary));
     };
     let title = format!("{} · {}", d.info.name, d.info.label());
-    let mut bar = row().key("popout-controls").w_full().gap(8.0).center_y();
+    let mut bar = crate::panes::drag_band(
+        row()
+            .key("popout-controls")
+            .w_full()
+            .h(crate::panes::TITLE_H)
+            .min_h(crate::panes::TITLE_H)
+            .pl(cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET)
+            .pr(crate::panes::TOGGLE_INSET)
+            .gap(8.0)
+            .center_y(),
+    );
     bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).truncate());
     if !d.stopped() {
         for c in controls(&d.info) {
@@ -740,11 +753,11 @@ pub fn view(w: &Window, _: &mut Cx<Window>) -> El {
     } else {
         screen(d)
     };
-    let mut root = root.child(bar).child(body);
+    let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(body);
     if let Some(msg) = &w.status {
-        root = root.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+        below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
-    root
+    root.child(bar).child(below)
 }
 
 /// Keys on the focused screen go to the device; what maps to nothing is left to the window.
@@ -1099,6 +1112,13 @@ mod tests {
         assert!(win.state.actions.is_empty() && win.find("scene-3d").is_none());
         // #588: a pop-out has no panes, so no pane toggles.
         assert!(win.find("sidebar-toggle").is_none() && win.find("inspector-toggle").is_none());
+        // #607: seamless like the main window: the toolbar is the window's top area, from y = 0,
+        // on the window's own background with no border, and the screen sits below it.
+        let at = |win: &rune::Runtime<Window>, k: &str| win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).expect(k);
+        let (root, bar, screen) = (at(&win, "popout-window"), at(&win, "popout-controls"), at(&win, "popout-screen"));
+        assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::TITLE_H), "{:?}", bar.rect);
+        assert!(bar.border_color.is_none() && bar.fill.a == 0.0, "no bar of its own");
+        assert!(screen.rect[1] >= bar.rect[3], "the screen is below the toolbar: {:?}", screen.rect);
         // Selecting it in the list focuses its window rather than showing it twice.
         act(&mut main, Action::Select("A1".into()));
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));

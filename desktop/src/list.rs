@@ -1,7 +1,8 @@
 //! The device list's order, search and one-click boot (#565), for a host with dozens of devices.
 //!
 //! - Booted devices, and those booting (the service says so, or a boot from here is running),
-//!   come first under their own "Booted" header, above the platform and runtime groups.
+//!   come first under their own "Booted" header; the rest follow under "Not running", grouped
+//!   by platform and runtime (#602).
 //! - The search field at the top of the sidebar (⌘K anywhere, ⌘F while the list has focus)
 //!   matches fuzzily ([`sim_core::fuzzy`]) on the name, device type, runtime, platform,
 //!   sub-platform, form factor and the UDID or AVD name. While a query is typed the groups
@@ -24,8 +25,10 @@ pub const SEARCH_KEY: &str = "device-search";
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// A section's header: "Booted", a platform, or the matches that aren't running.
+    /// A section's header: "Booted", "Not running", or the matches that aren't running.
     Section { key: String, label: String },
+    /// A platform's header within "Not running" ("iOS").
+    Platform { key: String, label: String },
     /// A runtime's header within its platform ("iOS 26.5").
     Runtime(String),
     /// `State::devices[i]`.
@@ -84,13 +87,16 @@ pub fn rows(s: &State) -> Vec<Row> {
         rows.extend(running.into_iter().map(Row::Device));
     }
     rest.sort_by_key(|&i| (s.devices[i].platform != Platform::Ios, s.devices[i].runtime_id.clone()));
+    if !rest.is_empty() {
+        rows.push(Row::Section { key: "group-not-running".into(), label: "Not running".into() });
+    }
     let (mut platform, mut runtime) = (None, "");
     for i in rest {
         let d = &s.devices[i];
         if platform != Some(d.platform) {
             platform = Some(d.platform);
             runtime = "";
-            rows.push(Row::Section { key: format!("platform-{}", d.platform.as_str()), label: d.platform.label().into() });
+            rows.push(Row::Platform { key: format!("platform-{}", d.platform.as_str()), label: d.platform.label().into() });
         }
         if d.runtime_id != runtime {
             runtime = &d.runtime_id;
@@ -264,9 +270,10 @@ mod tests {
         assert_eq!(rows[0], Row::Section { key: "group-booted".into(), label: "Booted".into() });
         let first: Vec<&str> = rows[1..4].iter().map(|r| if let Row::Device(i) = r { s.devices[*i].name.as_str() } else { "-" }).collect();
         assert_eq!(first, ["iPhone 17", "iPhone 18 Pro", "pixel_9"], "booted, booting, then Android's booted");
-        assert_eq!(rows[4], Row::Section { key: "platform-ios".into(), label: "iOS".into() });
-        assert_eq!(rows[5], Row::Runtime("iOS 26.5".into()));
-        let android = rows.iter().position(|r| matches!(r, Row::Section { key, .. } if key == "platform-android")).expect("android group");
+        assert_eq!(rows[4], Row::Section { key: "group-not-running".into(), label: "Not running".into() });
+        assert_eq!(rows[5], Row::Platform { key: "platform-ios".into(), label: "iOS".into() });
+        assert_eq!(rows[6], Row::Runtime("iOS 26.5".into()));
+        let android = rows.iter().position(|r| matches!(r, Row::Platform { key, .. } if key == "platform-android")).expect("android group");
         assert!(!rows[android..].contains(&Row::Device(0)), "a booted device isn't listed again in its group");
         // A boot from here counts before the service says so.
         let (_gate, wait) = std::sync::mpsc::channel::<()>();

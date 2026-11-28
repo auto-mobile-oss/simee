@@ -441,6 +441,33 @@ pub fn android_profile(get: impl Fn(&str) -> Option<String>) -> Profile {
     profile
 }
 
+/// Whether a new device of `form_factor` on `platform` can run `runtime`: an Apple runtime
+/// identifier (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`, whose OS must be the form factor's:
+/// iOS for phones, tablets and the Duo, watchOS, tvOS, xrOS) or an Android system image
+/// (`system-images;android-36;google_apis;arm64-v8a`, whose tag decides watch, TV, automotive and
+/// XR, as [`android_profile`] reads it; phones, tablets and foldables share the mobile images, as
+/// `create` allows). What a "new device" form offers as runtimes for a device type.
+pub fn runtime_fits(platform: Platform, form_factor: FormFactor, runtime: &str) -> bool {
+    match platform {
+        Platform::Ios => {
+            let os = runtime.rsplit('.').next().unwrap_or(runtime).split('-').next().unwrap_or_default();
+            let want: &[&str] = match form_factor {
+                FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable | FormFactor::Auto => &["iOS"],
+                FormFactor::Watch => &["watchOS"],
+                FormFactor::Tv => &["tvOS"],
+                FormFactor::Vision => &["xrOS", "visionOS"],
+            };
+            want.contains(&os)
+        }
+        Platform::Android => {
+            let tag = runtime.split(';').nth(2).unwrap_or_default().to_owned();
+            let image = android_profile(|k| (k == "tag.id").then(|| tag.clone())).kind.form_factor;
+            let mobile = |f: FormFactor| matches!(f, FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable);
+            image == form_factor || (mobile(image) && mobile(form_factor))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,5 +658,27 @@ mod tests {
         assert_eq!(labels, ["Eye tracking", "Hand tracking", "Keyboard"]);
         let vision = Kind::new(Platform::Ios, FormFactor::Vision).expect("visionOS");
         assert_eq!(vision.inputs().iter().map(|i| i.label(Platform::Ios)).collect::<Vec<_>>(), ["Gaze", "Pinch", "Keyboard"]);
+    }
+
+    /// A new device's runtimes: an Apple device type's own OS, an Android image whose tag boots
+    /// its form factor (the mobile ones shared).
+    #[test]
+    fn runtimes_fit_the_form_factor_they_boot() {
+        let ios = "com.apple.CoreSimulator.SimRuntime.iOS-26-5";
+        let watch = "com.apple.CoreSimulator.SimRuntime.watchOS-26-0";
+        let xr = "com.apple.CoreSimulator.SimRuntime.xrOS-26-0";
+        assert!(runtime_fits(Platform::Ios, FormFactor::Phone, ios) && runtime_fits(Platform::Ios, FormFactor::Tablet, ios));
+        assert!(!runtime_fits(Platform::Ios, FormFactor::Phone, watch));
+        assert!(runtime_fits(Platform::Ios, FormFactor::Watch, watch) && !runtime_fits(Platform::Ios, FormFactor::Watch, ios));
+        assert!(runtime_fits(Platform::Ios, FormFactor::Vision, xr));
+        let apis = "system-images;android-36;google_apis;arm64-v8a";
+        let wear = "system-images;android-34;android-wear;arm64-v8a";
+        let tv = "system-images;android-34;google-tv;arm64-v8a";
+        for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable] {
+            assert!(runtime_fits(Platform::Android, f, apis), "{f:?}");
+            assert!(!runtime_fits(Platform::Android, f, wear) && !runtime_fits(Platform::Android, f, tv), "{f:?}");
+        }
+        assert!(runtime_fits(Platform::Android, FormFactor::Watch, wear) && !runtime_fits(Platform::Android, FormFactor::Watch, apis));
+        assert!(runtime_fits(Platform::Android, FormFactor::Tv, tv));
     }
 }
