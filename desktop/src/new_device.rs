@@ -5,7 +5,10 @@
 //! The sheet asks for the platform, the device type (iOS) or hardware profile (Android), the
 //! runtime or system image, and a name. Its lists come from the API's `device_types` and
 //! `runtimes` for the platform; the runtimes offered are the ones that fit the device type
-//! ([`sim_core::form_factor::runtime_fits`]). Create only creates: the new device is listed under
+//! ([`sim_core::form_factor::runtime_fits_profile`]: on Android the hardware profile too, so the XR
+//! headset never gets the glasses' image); when none fits, the sheet says so and offers nothing.
+//! The newest is the host's ABI's first, then by API level. A create outlives its sheet: closed
+//! and reopened, its result is still reported. Create only creates: the new device is listed under
 //! Not running, and booting it (a click on its row) goes through admission as any boot does.
 //!
 //! Every API call runs on a thread of its own (a device type listing asks the simulator service,
@@ -19,11 +22,17 @@ use rune::{Color, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
-use sim_core::form_factor::{FormFactor, runtime_fits};
+use sim_core::form_factor::{FormFactor, host_abi, runtime_fits_profile, runtime_order};
 use sim_core::platform::Platform;
 
 use crate::admission::Call;
 use crate::{State, icons};
+
+/// What the sheet says while its create runs.
+const CREATING: &str = "Creating…";
+
+/// What a sheet opened over a running create says, until the create lands.
+const STILL_CREATING: &str = "A device is still being created";
 
 /// The name field's key.
 pub const NAME_KEY: &str = "new-device-name";
@@ -71,12 +80,28 @@ impl Form {
         self.device_type.and_then(|i| self.types.get(i))
     }
 
-    /// The runtimes the chosen device type can run (all of them, if it names none that fit).
+    /// The runtimes the chosen device type (and, on Android, hardware profile) can run: none if
+    /// none fits. A type that names no form factor takes every runtime.
     pub fn fitting(&self) -> Vec<&RuntimeInfo> {
-        let ff = self.chosen_type().and_then(|t| t.form_factor);
-        let fits: Vec<&RuntimeInfo> =
-            self.runtimes.iter().filter(|r| ff.is_none_or(|f| runtime_fits(self.platform, f, &r.identifier))).collect();
-        if fits.is_empty() { self.runtimes.iter().collect() } else { fits }
+        let Some(t) = self.chosen_type() else { return Vec::new() };
+        self.runtimes
+            .iter()
+            .filter(|r| t.form_factor.is_none_or(|f| runtime_fits_profile(self.platform, f, &t.identifier, &r.identifier)))
+            .collect()
+    }
+
+    /// Why nothing can be created yet: the runtimes are installed, but none fits the chosen type.
+    pub fn no_fit(&self) -> Option<String> {
+        let t = self.chosen_type()?;
+        if self.runtimes.is_empty() || !self.fitting().is_empty() {
+            return None;
+        }
+        let hint = match self.platform {
+            Platform::Android => "Install one with `emu -provision`, or choose another hardware profile",
+            Platform::Ios => "Install the runtime in Xcode's Settings, Components, or choose another device type",
+        };
+        let what = if self.platform == Platform::Android { "image" } else { "runtime" };
+        Some(format!("No installed {what} fits {}. {hint}", t.name))
     }
 }
 
@@ -86,11 +111,17 @@ enum Job {
     Create(String),
 }
 
+type Pending = Option<(Job, mpsc::Receiver<Result<Value, String>>)>;
+
 /// The sheet and its line to the API.
 pub struct NewDevice {
     call: Call,
     waker: Option<rune::Waker>,
-    pending: Option<(Job, mpsc::Receiver<Result<Value, String>>)>,
+    /// The catalog being listed. Closing the sheet leaves it to land on nothing.
+    pending: Pending,
+    /// The create being made. Kept on its own, so a sheet closed and opened again while it runs
+    /// neither loses its result nor starts a second create.
+    creating: Pending,
     pub form: Option<Form>,
     pub name: TextEdit,
 }
@@ -103,7 +134,7 @@ impl Default for NewDevice {
 
 impl NewDevice {
     pub fn with_call(call: Call) -> Self {
-        NewDevice { call, waker: None, pending: None, form: None, name: TextEdit::new("") }
+        NewDevice { call, waker: None, pending: None, creating: None, form: None, name: TextEdit::new("") }
     }
 
     /// Calls run on their own thread from now on, waking the window when they land.
@@ -117,7 +148,7 @@ impl NewDevice {
 
     /// Whether a call is in flight.
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.creating.is_some()
     }
 }
 
@@ -131,7 +162,11 @@ pub fn open(s: &mut State) {
     if s.new_device.form.is_some() {
         return;
     }
-    s.new_device.form = Some(Form::new(first_platform()));
+    let mut form = Form::new(first_platform());
+    if s.new_device.creating.is_some() {
+        form.error = Some(STILL_CREATING.into());
+    }
+    s.new_device.form = Some(form);
     s.new_device.name = TextEdit::new("");
     load(s, first_platform());
 }
@@ -145,7 +180,7 @@ pub fn cancel(s: &mut State) {
 /// Shows `platform`'s device types and runtimes, once the API has listed them.
 pub fn set_platform(s: &mut State, platform: Platform) {
     let Some(form) = &mut s.new_device.form else { return };
-    if form.platform == platform || matches!(s.new_device.pending, Some((Job::Create(_), _))) {
+    if form.platform == platform || form.busy == Some(CREATING) {
         return;
     }
     *form = Form { named: form.named, ..Form::new(platform) };
@@ -179,22 +214,33 @@ fn start(s: &mut State, job: Job, work: impl FnOnce(Call) -> Result<Value, Strin
         waker();
     });
     match spawned {
-        Ok(_) => s.new_device.pending = Some((job, rx)),
+        Ok(_) => {
+            let create = matches!(job, Job::Create(_));
+            *slot(&mut s.new_device, create) = Some((job, rx));
+        }
         Err(e) => land(s, job, Err(format!("no thread: {e}"))),
     }
 }
 
-/// Every poll: applies a call that has landed. Returns whether the window should redraw.
+fn slot(n: &mut NewDevice, create: bool) -> &mut Pending {
+    if create { &mut n.creating } else { &mut n.pending }
+}
+
+/// Every poll: applies the calls that have landed. Returns whether the window should redraw.
 pub fn poll(s: &mut State) -> bool {
-    let Some((_, rx)) = &s.new_device.pending else { return false };
-    let answer = match rx.try_recv() {
-        Ok(a) => a,
-        Err(mpsc::TryRecvError::Empty) => return false,
-        Err(mpsc::TryRecvError::Disconnected) => Err("the call stopped".into()),
-    };
-    let Some((job, _)) = s.new_device.pending.take() else { return false };
-    land(s, job, answer);
-    true
+    let mut redraw = false;
+    for create in [false, true] {
+        let Some((_, rx)) = slot(&mut s.new_device, create) else { continue };
+        let answer = match rx.try_recv() {
+            Ok(a) => a,
+            Err(mpsc::TryRecvError::Empty) => continue,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the call stopped".into()),
+        };
+        let Some((job, _)) = slot(&mut s.new_device, create).take() else { continue };
+        land(s, job, answer);
+        redraw = true;
+    }
+    redraw
 }
 
 fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
@@ -203,7 +249,7 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
             let names: Vec<String> = s.devices.iter().map(|d| d.udid.clone()).collect();
             let Some(form) = s.new_device.form.as_mut().filter(|f| f.platform == platform) else { return };
             form.busy = None;
-            match answer.and_then(|v| catalog(&v)) {
+            match answer.and_then(|v| catalog(&v, platform)) {
                 Ok((types, runtimes)) => {
                     form.types = types;
                     form.runtimes = runtimes;
@@ -220,29 +266,39 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
                 Err(e) => form.error = Some(e),
             }
         }
-        Job::Create(name) => match answer {
-            Ok(_) => {
-                s.new_device.form = None;
-                s.status = Some(format!("Created {name}: it's listed under Not running"));
-                s.rescan();
+        // The sheet that sent it may be gone, or another opened since: the result is reported
+        // either way, and only the sheet still waiting on it closes or shows the refusal.
+        Job::Create(name) => {
+            // A sheet opened over this create no longer has a reason to say it's running.
+            if let Some(form) = s.new_device.form.as_mut().filter(|f| f.error.as_deref() == Some(STILL_CREATING)) {
+                form.error = None;
             }
-            Err(e) => match s.new_device.form.as_mut() {
-                Some(form) => {
+            let waiting = s.new_device.form.as_mut().filter(|f| f.busy == Some(CREATING));
+            match (answer, waiting) {
+                (Ok(_), waiting) => {
+                    if waiting.is_some() {
+                        s.new_device.form = None;
+                    }
+                    s.status = Some(format!("Created {name}: it's listed under Not running"));
+                    s.rescan();
+                }
+                (Err(e), Some(form)) => {
                     form.busy = None;
                     form.error = Some(e);
                 }
-                None => s.status = Some(format!("{name} wasn't created: {e}")),
-            },
-        },
+                (Err(e), None) => s.status = Some(format!("{name} wasn't created: {e}")),
+            }
+        }
     }
 }
 
-/// The device types and available runtimes in a catalog answer.
-fn catalog(v: &Value) -> Result<(Vec<DeviceTypeInfo>, Vec<RuntimeInfo>), String> {
+/// The device types and available runtimes in a catalog answer, runtimes oldest first (the host's
+/// ABI, then the API level, then the tag: the last is the one to prefer).
+fn catalog(v: &Value, platform: Platform) -> Result<(Vec<DeviceTypeInfo>, Vec<RuntimeInfo>), String> {
     let types: Vec<DeviceTypeInfo> = serde_json::from_value(v["types"].clone()).map_err(|e| format!("device types: {e}"))?;
     let mut runtimes: Vec<RuntimeInfo> = serde_json::from_value(v["runtimes"].clone()).map_err(|e| format!("runtimes: {e}"))?;
     runtimes.retain(|r| r.available);
-    runtimes.sort_by(|a, b| a.identifier.cmp(&b.identifier));
+    runtimes.sort_by(|a, b| runtime_order(platform, &a.identifier, &b.identifier, host_abi()));
     Ok((types, runtimes))
 }
 
@@ -252,6 +308,9 @@ fn choose_defaults(form: &mut Form, name: &mut TextEdit, taken: &[String]) {
     let fitting: Vec<String> = form.fitting().iter().map(|r| r.identifier.clone()).collect();
     if !form.runtime.as_ref().is_some_and(|r| fitting.contains(r)) {
         form.runtime = fitting.last().cloned();
+    }
+    if let Some(why) = form.no_fit() {
+        form.error = Some(why);
     }
     if !form.named {
         *name = TextEdit::new(default_name(form, taken));
@@ -301,6 +360,9 @@ pub fn params(form: &Form, name: &str) -> Result<Value, String> {
         return Err("Give the device a name".into());
     }
     let t = form.chosen_type().ok_or("Choose a device type")?;
+    if let Some(why) = form.no_fit() {
+        return Err(why);
+    }
     let runtime =
         form.runtime.as_deref().ok_or(if form.platform == Platform::Android { "Choose a system image" } else { "Choose a runtime" })?;
     Ok(match form.platform {
@@ -311,6 +373,8 @@ pub fn params(form: &Form, name: &str) -> Result<Value, String> {
             }
             let mut p = json!({ "platform": "android", "name": name, "system_image": runtime });
             if let Some(f) = t.form_factor {
+                // The form factor and the image (filtered to the profile by `Form::fitting`) decide
+                // every other profile; `create`'s `device` takes a foldable's hardware only.
                 p["form_factor"] = json!(f.as_str());
                 if f == FormFactor::Foldable {
                     p["device"] = json!(t.identifier);
@@ -328,6 +392,10 @@ pub fn create(s: &mut State) {
     if form.busy.is_some() {
         return;
     }
+    if s.new_device.creating.is_some() {
+        form.error = Some(STILL_CREATING.into());
+        return;
+    }
     let p = match params(form, &name) {
         Ok(p) => p,
         Err(e) => {
@@ -336,7 +404,7 @@ pub fn create(s: &mut State) {
         }
     };
     form.error = None;
-    form.busy = Some("Creating…");
+    form.busy = Some(CREATING);
     start(s, Job::Create(name), move |call| call(&mut Session::default(), "create", &p));
 }
 
@@ -412,7 +480,7 @@ fn name_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
 /// The sheet over the window while it's open, and the list a picker opened over the sheet.
 pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     let Some(form) = &s.new_device.form else { return Vec::new() };
-    let creating = form.busy == Some("Creating…");
+    let creating = form.busy == Some(CREATING);
     let ready = form.busy.is_none();
     let android = form.platform == Platform::Android;
     let platforms = row()
@@ -577,10 +645,14 @@ pub fn fake_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             kind("phone", "Phone", "phone", "android"),
             kind("pixel_fold", "Pixel Fold", "foldable", "android"),
             kind("wearos_large_round", "Wear OS Large Round", "watch", "android"),
+            kind("xr_headset_device", "XR Headset", "vision", "android"),
+            kind("ai_glasses_device", "AI Glasses", "vision", "android"),
         ])),
         ("runtimes", "android") => Ok(json!([
             runtime("system-images;android-34;android-wear;arm64-v8a", "Android 34 (android-wear)", "34", "android"),
             runtime("system-images;android-36;google_apis;arm64-v8a", "Android 36 (google_apis)", "36", "android"),
+            runtime("system-images;android-36;android-xr;arm64-v8a", "Android 36 (android-xr)", "36", "android"),
+            runtime("system-images;android-37;ai-glasses;arm64-v8a", "Android 37 (ai-glasses)", "37", "android"),
         ])),
         ("create", _) => Ok(json!({"udid": p["name"], "name": p["name"], "platform": platform})),
         _ => Err(format!("{method} isn't in the stand-in")),
@@ -762,5 +834,143 @@ mod tests {
         rt.pointer_down(x, y);
         assert_eq!(rt.take_titlebar_action(), Some(rune::TitlebarAction::Drag));
         rt.pointer_up(x, y);
+    }
+
+    /// Whether the gated stand-ins may answer `create`.
+    static GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// `create` answers only once the test opens the gate, so the sheet closes while it runs.
+    fn gated(inner: Call, s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        while method == "create" && !GATE.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        inner(s, method, p)
+    }
+    fn gated_ok(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        gated(fake_call, s, method, p)
+    }
+    fn gated_refusing(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        gated(refusing, s, method, p)
+    }
+
+    fn wait(rt: &mut Runtime<State>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rt.state.new_device.busy() {
+            assert!(std::time::Instant::now() < deadline, "a call never landed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// #627: an XR headset gets the headset image though the glasses image is newer, and the glasses
+    /// profile gets only the glasses image; both ask `create` for a Vision device.
+    #[test]
+    fn the_xr_profile_picks_its_image() {
+        let mut rt = runtime(recording);
+        press(&mut rt, "new-device-button");
+        press(&mut rt, "new-device-android");
+        for (i, name, image, tag) in
+            [(3, "XR Headset", "Android 36 (android-xr)", "android-xr"), (4, "AI Glasses", "Android 37 (ai-glasses)", "ai-glasses")]
+        {
+            press(&mut rt, "new-device-type");
+            press(&mut rt, &format!("new-device-type-item-{i}"));
+            let form = rt.state.new_device.form.as_ref().expect("the sheet");
+            assert_eq!(form.chosen_type().map(|t| t.name.as_str()), Some(name));
+            assert_eq!(form.fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), [image], "{name}");
+            press(&mut rt, "new-device-create");
+            let made = created().pop().expect("a create");
+            assert_eq!(made["form_factor"], "vision");
+            assert!(made["system_image"].as_str().is_some_and(|i| i.contains(tag)), "{name}: {made}");
+            rt.update(|s, _| open(s));
+            press(&mut rt, "new-device-button");
+            press(&mut rt, "new-device-android");
+        }
+    }
+
+    /// #627: with no image for the type, the sheet says so with a hint and creates nothing, not
+    /// offering every image.
+    #[test]
+    fn a_type_no_image_fits_says_so() {
+        let mut rt = runtime(recording);
+        press(&mut rt, "new-device-button");
+        press(&mut rt, "new-device-android");
+        rt.update(|s, _| {
+            let form = s.new_device.form.as_mut().expect("the sheet");
+            form.runtimes
+                .retain(|r| !r.identifier.contains("google_apis") && !r.identifier.contains("xr") && !r.identifier.contains("glasses"));
+            pick(s, Picker::Type, 0);
+        });
+        let form = rt.state.new_device.form.as_ref().expect("the sheet");
+        assert!(form.fitting().is_empty() && form.runtime.is_none());
+        let error = form.error.clone().expect("the line");
+        assert!(error.starts_with("No installed image fits Phone.") && error.contains("emu -provision"), "{error}");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("new-device-status").is_some());
+        press(&mut rt, "new-device-create");
+        assert!(created().is_empty());
+        // The wear profile still has its image.
+        rt.update(|s, _| pick(s, Picker::Type, 2));
+        let form = rt.state.new_device.form.as_ref().expect("the sheet");
+        assert_eq!(form.runtime.as_deref(), Some("system-images;android-34;android-wear;arm64-v8a"));
+        assert!(form.error.is_none());
+    }
+
+    /// #627: cancelling while Creating… and opening the sheet again keeps the create: its result
+    /// is reported and rescanned, a refusal is reported, and the new sheet can't start another.
+    #[test]
+    fn a_reopened_sheet_keeps_its_create() {
+        for (call, said) in [
+            (gated_ok as Call, "Created phone_36: it's listed under Not running"),
+            (gated_refusing as Call, "phone_36 wasn't created: an AVD named phone_36 already exists"),
+        ] {
+            GATE.store(false, std::sync::atomic::Ordering::SeqCst);
+            let mut rt = runtime(call);
+            rt.state.new_device.connect(std::sync::Arc::new(|| {}));
+            press(&mut rt, "new-device-button");
+            wait(&mut rt);
+            press(&mut rt, "new-device-android");
+            wait(&mut rt);
+            press(&mut rt, "new-device-create");
+            assert_eq!(rt.state.new_device.form.as_ref().and_then(|f| f.busy), Some("Creating…"));
+            press(&mut rt, "new-device-cancel");
+            press(&mut rt, "new-device-button");
+            assert!(rt.state.new_device.form.is_some(), "reopened");
+            GATE.store(true, std::sync::atomic::Ordering::SeqCst);
+            wait(&mut rt);
+            assert_eq!(rt.state.status.as_deref(), Some(said));
+            let form = rt.state.new_device.form.as_ref().expect("the reopened sheet stays");
+            assert!(form.busy.is_none() && !form.types.is_empty());
+        }
+        // While the create runs, a reopened sheet's Create is refused.
+        GATE.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut rt = runtime(gated_ok);
+        rt.state.new_device.connect(std::sync::Arc::new(|| {}));
+        press(&mut rt, "new-device-button");
+        wait(&mut rt);
+        press(&mut rt, "new-device-android");
+        wait(&mut rt);
+        press(&mut rt, "new-device-create");
+        press(&mut rt, "new-device-cancel");
+        press(&mut rt, "new-device-button");
+        rt.update(|s, _| create(s));
+        assert!(rt.state.new_device.form.as_ref().and_then(|f| f.error.as_deref()).is_some_and(|e| e.contains("still being created")));
+        GATE.store(true, std::sync::atomic::Ordering::SeqCst);
+        wait(&mut rt);
+        let form = rt.state.new_device.form.as_ref().expect("the reopened sheet stays");
+        assert!(form.error.is_none(), "the line goes once the create has landed: {:?}", form.error);
+    }
+
+    /// #627: the newest image is the host's ABI's, whatever sorts last alphabetically.
+    #[test]
+    fn the_newest_image_is_the_hosts_abi_first() {
+        let other = if host_abi() == "x86_64" { "arm64-v8a" } else { "x86_64" };
+        let runtime = |abi: &str, api: &str| {
+            let id = format!("system-images;android-{api};google_apis;{abi}");
+            json!({"identifier": id, "name": id, "version": api, "build": "", "available": true, "platform": "android"})
+        };
+        let answer = json!({"types": [], "runtimes": [runtime(other, "37"), runtime(host_abi(), "9"), runtime(host_abi(), "36"), runtime(host_abi(), "35")]});
+        let (_, runtimes) = catalog(&answer, Platform::Android).expect("a catalog");
+        let ids: Vec<&str> = runtimes.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(ids, ["37", "9", "35", "36"].map(|v| v), "the other ABI first (the last resort), then by API");
     }
 }
