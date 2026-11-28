@@ -1202,6 +1202,30 @@ default pace (`SIMEE_MCP_SCREEN_FPS` raises or lowers it), and each is the call 
 device is [not yet measured](#not-yet-measured). A resource nobody subscribed to costs nothing:
 the server has no thread and makes no read (a test counts the backend's calls).
 
+## Desktop: Android frame hand-off
+
+Linux VM (4 vCPU, 3.8 GiB, Mesa lavapipe Vulkan), not the Mac the other sections use, 2026-11-28.
+[research/frame-bench](research/frame-bench) streams 1080x2400 RGBA frames through Rune's `Pixels` the
+way `desktop/src/android.rs` does (a new `Vec`, `Pixels::set`, then layout, upload, draw, submit and
+wait into a 108x240 target). Rune `f6f6e045` is the old pin (main's `e08594ce` has no commit touching the atlas or the renderer since), `e9233e38` the new one (Rune #2688, which
+drops the CPU page buffers from the image atlas and uploads rows straight from the `Pixels` frame).
+300 frames after 20 warm-up, three interleaved runs each, medians.
+
+| Per changed frame | Rune `e08594ce` | Rune `e9233e38` |
+|---|---|---|
+| Atlas page copy (`rt.frame`) | 2.8 / 2.8 / 2.8 ms | **0.10 / 0.11 / 0.10 ms** |
+| Whole frame | 18.7 / 18.1 / 18.4 ms | **15.4 / 15.6 / 15.3 ms** |
+| Process CPU | 37.6 / 36.6 / 36.4 ms | **34.0 / 34.2 / 34.1 ms** |
+| Peak RSS | 208 / 193 / 193 MB | **183 / 183 / 183 MB** |
+| Minor page faults | 0 | 0 |
+
+```bash
+cd docs/research/frame-bench && cargo run --release -- render 300
+```
+
+The upload (13 ms) is unchanged and lavapipe always stages it; a Mac's Metal backend may take the
+in-place path and is not measured here.
+
 ## Build times (local)
 
 Apple silicon Mac, 16 CPUs, macOS 26.6, 2026-11-26. The host was heavily loaded by other builds
