@@ -632,9 +632,12 @@ mod tests {
             assert_eq!(client.call("fail", &Value::Null), Err("it failed".to_owned()));
         }
         assert_eq!(call(&path, "screenshot", Value::Null), old_call(&path, "screenshot", Value::Null));
-        std::fs::remove_file(&path).ok();
-        let gone = Client::connect(&path).err().expect("nothing listening");
+        // A path nobody ever served (a pipe can't be removed while its server runs): refused at
+        // once, as `NotFound`.
+        let gone = transport::test_endpoint(&format!("simee-api-gone-{}.sock", std::process::id()));
+        let gone = Client::connect(&gone).err().expect("nothing listening");
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

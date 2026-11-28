@@ -170,7 +170,12 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
     let whoami = Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().expect("whoami");
     let sid = sim_core::pipe::sid_from_whoami(&String::from_utf8_lossy(&whoami.stdout)).expect("whoami prints a SID");
     let script = format!("(Get-Acl -LiteralPath '{}').Sddl", at.arg());
-    let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().expect("powershell");
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        // Inherited from the runner's PowerShell 7, this path left Windows PowerShell unable to load its security module.
+        .env_remove("PSModulePath")
+        .output()
+        .expect("powershell");
     let sddl = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     assert!(out.status.success() && sddl.contains("D:"), "{sddl} {}", String::from_utf8_lossy(&out.stderr));
     let dacl = sddl[sddl.find("D:").expect("dacl")..].split("S:").next().expect("dacl").to_owned();
