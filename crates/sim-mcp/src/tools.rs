@@ -242,7 +242,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
     }
     if paged(method).is_some() {
         text.push_str(&format!(
-            " A long list pages: give `limit` (at most {MAX_LIMIT}) and pass back `next_cursor` as `cursor` for the next page; \
+            " A long list pages: give `limit` (at most {MAX_LIMIT}), then pass `next_cursor` back as `cursor`; \
              without either, the whole list."
         ));
     }
@@ -263,8 +263,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
 /// The `confirm` field of a tool that asks for the user's confirmation.
 fn confirm_property() -> Value {
     json!({"type": "boolean",
-        "description": "Only after the user has agreed, for a client that can't be asked itself: true confirms this call. \
-            A client that can be asked is asked, and this is ignored"})
+        "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise"})
 }
 
 /// Says in a listed tool that this client's policy makes it confirm, as the tools that always do
