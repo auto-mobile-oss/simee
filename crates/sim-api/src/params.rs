@@ -26,10 +26,23 @@ pub fn need_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
     str_param(p, key).ok_or_else(|| format!("missing string parameter `{key}`"))
 }
 
-/// The iOS device set a call uses (#409): its `set`, else `$SIMEE_IOS_DEVICE_SET`, else `None`
-/// (the default set); see [`sim_core::device::device_set`].
+/// The device set a front end chose for this whole process, which a call naming no `set` uses
+/// instead of `$SIMEE_IOS_DEVICE_SET` ([`use_device_set`]).
+static PROCESS_SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Makes `set` (an absolute directory) the iOS device set every call in this process uses when it
+/// names none, as if `SIMEE_IOS_DEVICE_SET` named it; for a front end given its own option (the
+/// desktop's `SIMEE_SET`), since setting the environment from safe code isn't possible. The first
+/// call wins; returns whether this one did.
+pub fn use_device_set(set: &str) -> bool {
+    PROCESS_SET.set(set.to_owned()).is_ok()
+}
+
+/// The iOS device set a call uses (#409): its `set`, else the process's ([`use_device_set`]), else
+/// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set); see [`sim_core::device::device_set`].
 pub fn device_set(p: &Value) -> Result<Option<String>, String> {
-    device_set_with(p, std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref())
+    let env = PROCESS_SET.get().cloned().or_else(|| std::env::var(sim_core::device::DEVICE_SET_ENV).ok());
+    device_set_with(p, env.as_deref())
 }
 
 /// [`device_set`] with `env` as the environment's set.

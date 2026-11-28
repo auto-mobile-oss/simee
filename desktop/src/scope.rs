@@ -32,12 +32,27 @@ impl Scope {
 
     /// [`Scope::from_env`] over the given values.
     pub fn parse(set: Option<&str>, ios_device_set: Option<&str>, serials: Option<&str>) -> Result<Scope, String> {
-        let ios_set = match set.filter(|s| !s.is_empty()) {
+        let ios_set = match set {
+            Some("") => return Err(format!("{SET_ENV} is empty: name a device set's directory, or unset it for the default set")),
             Some(path) => device::device_set(Some(path), None).map_err(|e| e.replace("set must", &format!("{SET_ENV} must")))?,
             None => device::device_set(None, ios_device_set)?,
         };
         let serials = serials.map(|list| list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect());
         Ok(Scope { ios_set, serials })
+    }
+
+    /// Whether the scope limits either platform.
+    pub fn is_scoped(&self) -> bool {
+        self.ios_set.is_some() || self.serials.is_some()
+    }
+
+    /// Makes the desktop's own API calls (and the socket it serves) use this scope's iOS set:
+    /// edge touches, the debug pane, CarPlay and scripts all call the API with no `set`, which
+    /// reads the process's set. Call once at startup.
+    pub fn apply_to_api(&self) {
+        if let Some(set) = &self.ios_set {
+            sim_api::use_device_set(set);
+        }
     }
 
     /// Whether Android is limited to named serials.
@@ -132,9 +147,22 @@ mod tests {
     fn the_set_is_simee_set_then_the_apis_variable_and_must_be_absolute() {
         assert_eq!(Scope::parse(Some("/lane/sims/"), Some("/other"), None).unwrap().ios_set.as_deref(), Some("/lane/sims"));
         assert_eq!(Scope::parse(None, Some("/other"), None).unwrap().ios_set.as_deref(), Some("/other"));
-        assert_eq!(Scope::parse(Some(""), None, None).unwrap().ios_set, None);
+        let empty = Scope::parse(Some(""), Some("/other"), None).unwrap_err();
+        assert!(empty.contains("SIMEE_SET is empty"), "an empty SIMEE_SET is refused, not the default set: {empty}");
         let err = Scope::parse(Some("sims"), None, None).unwrap_err();
         assert!(err.contains("SIMEE_SET") && err.contains("absolute"), "{err}");
+    }
+
+    /// The API the window calls (and serves) reads the scope's set when a call names none: with
+    /// only `SIMEE_SET`, `SIMEE_IOS_DEVICE_SET` isn't set. Only this test sets it, and the process
+    /// keeps the first set it is given.
+    #[test]
+    fn the_scope_reaches_the_apis_default_set() {
+        assert_eq!(sim_api::default_device_set(), Ok(None), "nothing scoped yet");
+        Scope::parse(None, None, Some("emulator-5700")).unwrap().apply_to_api();
+        assert_eq!(sim_api::default_device_set(), Ok(None), "serials alone don't change the iOS set");
+        Scope::parse(Some("/lane/sims"), None, None).unwrap().apply_to_api();
+        assert_eq!(sim_api::default_device_set(), Ok(Some("/lane/sims".into())));
     }
 
     #[test]
