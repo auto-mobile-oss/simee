@@ -10,7 +10,8 @@
 //!   through them, Return acts on the one highlighted as a click would, Escape clears the query
 //!   (and, when it is already empty, leaves the field).
 //! - A click on a shut-down device, or Return on its row, selects and boots it, past admission
-//!   as the Boot button is ([`crate::admission`]); ⌥ selects only.
+//!   as the Boot button is ([`crate::admission`]); ⌥ selects only, as ⌥Return does on a focused
+//!   row ([`row_key`]).
 
 use rune::{Key, KeyEvent, Tx};
 use sim_core::device::{DeviceInfo, DeviceState};
@@ -21,6 +22,10 @@ use crate::{Action, State};
 
 /// The search field's key (⌘K focuses it).
 pub const SEARCH_KEY: &str = "device-search";
+
+/// The search field's height: fixed, with its text centred by `El::align_y`, so a type-scale
+/// change leaves the text centred (#574).
+pub const SEARCH_HEIGHT: f32 = 26.0;
 
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +198,18 @@ pub fn search_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => return false,
     }
+    true
+}
+
+/// A focused row's keys, before focus navigation and its `press_on_return`: ⌥Return selects the
+/// row's device and never boots it, whatever else has focus or is highlighted (#575, #594).
+/// Plain Return is left to the row's press, which selects and boots as a click does.
+pub fn row_key(s: &mut State, udid: &str, k: &KeyEvent, tx: &mut Tx) -> bool {
+    if k.key != Key::Enter || !k.mods.alt {
+        return false;
+    }
+    activate(s, udid, true);
+    tx.request_poll();
     true
 }
 
