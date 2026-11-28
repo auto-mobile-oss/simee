@@ -13,15 +13,15 @@ timing is a single run.
 
 | Script | Output |
 | --- | --- |
-| `scripts/media/stills.sh` | 15 form factors x 4 camera angles (3/4, front, side, back) = 60 stills in `website/assets/stills/` |
+| `scripts/media/stills.sh` | 18 form factors x 4 camera angles (3/4, front, side, back) = 72 stills in `website/assets/stills/` |
 | `scripts/media/loops.sh` | the 15 s sources: `switch`, `tour` (headless), `boot` (a real window, needs a boot slot) |
 | `scripts/media/encode.sh` | every format below from one source, with size, SSIM and decode time; copies the chosen two into `website/assets/loops/` |
 
 Stills: `simee-desktop --snap` with `SIMEE_VIEW=3d` and `SIMEE_SCENE_CAMERA`, cropped to the 3D
-stage (`--crop scene-3d`), 1.5x scale, then `cwebp -q 90`. The 15 scenes are the smoke lane's
+stage (`--crop scene-3d`), 1.5x scale, then `cwebp -q 90`. The 18 scenes are the smoke lane's
 form-factor scenes: iPhone, iPad, Apple Watch, Apple TV, CarPlay head unit, Vision Pro, Android
 phone, foldable open and folded, tablet, Wear OS round, Android TV, Automotive head unit, XR
-headset and XR glasses. Every one has a 3D body. The 60 WebPs total 636 KB (about 10.6 KB each);
+headset and XR glasses, plus the Pixel 9 Pro, iPhone 17 Pro and Apple Watch Ultra bodies. Every one has a 3D body. The 72 WebPs total 925 KB (about 12.9 KB each), regenerated after the realistic bodies (#605);
 the same renders as PNG are 2.5 MB. `oxipng` is not installed, so the PNGs are not
 optimized (the script skips that step and says so); only the WebPs are committed.
 
