@@ -161,7 +161,7 @@ fn mcp_over_stdio_answers_initialize_and_lists_tools() {
 
 /// Another user can't connect: the pipe's access list has one entry, for the account that runs
 /// the server, and none for Everyone, the administrators or the system. Read back from the live
-/// pipe by PowerShell, so it is what the kernel checks against, not what the code meant to ask for.
+/// pipe by PowerShell's pipe client, so it is what the kernel checks against, not what the code meant to ask for.
 #[cfg(windows)]
 #[test]
 fn the_pipe_is_open_to_its_owner_and_nobody_else() {
@@ -169,7 +169,13 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
     let _server = serve(&at);
     let whoami = Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().expect("whoami");
     let sid = sim_core::pipe::sid_from_whoami(&String::from_utf8_lossy(&whoami.stdout)).expect("whoami prints a SID");
-    let script = format!("(Get-Acl -LiteralPath '{}').Sddl", at.arg());
+    // `Get-Acl` says a pipe isn't a path; the .NET pipe client opens it and reads the access
+    // list from its handle, which is the live object's.
+    let name = at.arg().strip_prefix(r"\\.\pipe\").expect("a pipe path");
+    let script = format!(
+        "$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', '{name}', [System.IO.Pipes.PipeDirection]::InOut); \
+         $p.Connect(10000); $p.GetAccessControl().GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)"
+    );
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         // Inherited from the runner's PowerShell 7, this path left Windows PowerShell unable to load its security module.
@@ -181,5 +187,5 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
     let dacl = sddl[sddl.find("D:").expect("dacl")..].split("S:").next().expect("dacl").to_owned();
     assert!(dacl.starts_with("D:P"), "protected: {dacl}");
     assert_eq!(dacl.matches('(').count(), 1, "one entry: {dacl}");
-    assert!(dacl.starts_with("D:P(A;") && dacl.contains(&sid), "an allow for {sid}: {dacl}");
+    assert!(dacl.contains("(A;") && dacl.contains(&sid), "an allow for {sid}: {dacl}");
 }
