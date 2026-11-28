@@ -45,6 +45,7 @@ mod mark;
 mod new_device;
 mod panes;
 mod popout;
+mod requests;
 mod resources;
 mod scan;
 mod scene;
@@ -562,13 +563,15 @@ impl split::Host for State {
         &split::View::ALL
     }
 
-    /// A data view's listing loads for the device on the stage when it comes to the front; with
-    /// none in front, only the panel's own state does.
+    /// A stream's listing loads for the device on the stage when it comes to the front.
     fn showing(&mut self, view: Option<split::View>) {
-        let tab = view.and_then(split::View::tab).unwrap_or_default();
-        if self.debug.tab != tab || view.is_some() {
-            self.actions.push(Action::Debug(debug::DebugAction::Tab(tab)));
-        }
+        self.actions.push(Action::Debug(debug::DebugAction::Stream(view)));
+    }
+}
+
+impl requests::Streams for State {
+    fn requests(&mut self) -> &mut requests::Stream {
+        &mut self.debug.requests
     }
 }
 
@@ -873,13 +876,12 @@ fn light_panes_hidden_scene(s: &mut State) {
     s.dark = false;
 }
 
-/// The headless `split` scene (#603): the iPhone with Logs and Network open beside it, Network in
-/// front.
+/// The headless `split` scene (#603, #641): the iPhone with its Logs stream beside it. The demo
+/// itself is the default: the device alone.
 fn split_scene(s: &mut State) {
     demo(s);
     s.prefs.current.split.open(split::View::Logs);
-    s.prefs.current.split.open(split::View::Network);
-    s.debug.tab = debug::Tab::Network;
+    s.debug.stream = Some(split::View::Logs);
 }
 
 /// `split-light`: the same in the light theme.
@@ -888,21 +890,20 @@ fn split_light_scene(s: &mut State) {
     s.dark = false;
 }
 
-/// `split-stacked`: Processes under the iPhone, the orientation chosen by hand.
+/// `split-stacked`: Logs under the iPhone, the orientation chosen by hand.
 fn split_stacked_scene(s: &mut State) {
-    demo(s);
-    s.prefs.current.split.open(split::View::Processes);
+    split_scene(s);
     s.prefs.current.split.orientation = split::Orientation::Stacked;
-    s.debug.tab = debug::Tab::Processes;
 }
 
-/// `split-tablet`: a landscape tablet with Storage open, stacked on its own (the device draws
-/// larger that way).
+/// `split-tablet`: a landscape tablet with Network requests open, stacked on its own (the device
+/// draws larger that way).
 fn split_tablet_scene(s: &mut State) {
     tablet_scene(s);
     s.debug.android = true;
-    s.prefs.current.split.open(split::View::Storage);
-    s.debug.tab = debug::Tab::Storage;
+    requests::demo(&mut s.debug.requests, true);
+    s.prefs.current.split.open(split::View::Network);
+    s.debug.stream = Some(split::View::Network);
 }
 
 /// `split-android`: the Android phone with its log beside it, and its tools in the panel (#562).
@@ -910,6 +911,67 @@ fn split_android_scene(s: &mut State) {
     android_scene(s);
     s.debug.android = true;
     s.prefs.current.split.open(split::View::Logs);
+    s.debug.stream = Some(split::View::Logs);
+}
+
+/// `network` (#641): the iPhone with its Network requests stream beside it: proxied requests and
+/// sockets of every category, an HTTPS request selected with its detail open.
+fn network_scene(s: &mut State) {
+    demo(s);
+    requests::demo(&mut s.debug.requests, false);
+    s.debug.requests.selected = s.debug.requests.rows.iter().find(|r| r.host == "api.example.com").map(|r| r.id);
+    s.prefs.current.split.open(split::View::Network);
+    s.debug.stream = Some(split::View::Network);
+}
+
+/// `network-light`: the same in the light theme.
+fn network_light_scene(s: &mut State) {
+    network_scene(s);
+    s.dark = false;
+}
+
+/// `network-android`: the Android phone's Network requests stream: its sockets, the same columns
+/// and detail as iOS's, a DNS lookup selected.
+fn network_android_scene(s: &mut State) {
+    android_scene(s);
+    s.debug.android = true;
+    requests::demo(&mut s.debug.requests, true);
+    s.debug.requests.selected = s.debug.requests.rows.iter().find(|r| r.category == requests::Category::Dns).map(|r| r.id);
+    s.prefs.current.split.open(split::View::Network);
+    s.debug.stream = Some(split::View::Network);
+}
+
+/// `panel-network` (#641): the device alone, the panel's Network section showing shaping, traffic
+/// totals and sockets.
+fn panel_network_scene(s: &mut State) {
+    demo(s);
+    s.debug.tab = debug::Tab::Network;
+    s.debug.net_state = serde_json::json!({"profile": {"latency_ms": 400, "down_kbps": 780, "up_kbps": 330}, "proxy_port": 50123});
+}
+
+/// `panel-network-light`: the same in the light theme.
+fn panel_network_light_scene(s: &mut State) {
+    panel_network_scene(s);
+    s.dark = false;
+}
+
+/// `panel-storage`: the panel's Storage section.
+fn panel_storage_scene(s: &mut State) {
+    demo(s);
+    s.debug.tab = debug::Tab::Storage;
+}
+
+/// `panel-processes`: the panel's Processes section.
+fn panel_processes_scene(s: &mut State) {
+    demo(s);
+    s.debug.tab = debug::Tab::Processes;
+}
+
+/// `android-panel-network`: the Android phone's panel at its Network section (no proxy there).
+fn android_panel_network_scene(s: &mut State) {
+    android_scene(s);
+    s.debug.android = true;
+    s.debug.tab = debug::Tab::Network;
 }
 
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
@@ -1071,11 +1133,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             split::toggle(s, view);
             continue;
         }
+        // Headless scenes and tests load nothing, but the section and the stream in front still
+        // say what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Tab(tab)) = action
         {
-            // Headless scenes and tests load nothing, but the view in front still says what's shown.
             s.debug.tab = tab;
+            continue;
+        }
+        if s.offline
+            && let Action::Debug(debug::DebugAction::Stream(view)) = action
+        {
+            s.debug.stream = view;
             continue;
         }
         if popout::perform(s, &action, tx) {
@@ -1169,9 +1238,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     if let Some(msg) = s.debug.perform(&udid, a) {
                         s.status = Some(msg);
                     }
-                } else if let debug::DebugAction::Tab(tab) = a {
+                } else {
                     // Loaded once a device is on the stage.
-                    s.debug.tab = tab;
+                    match a {
+                        debug::DebugAction::Tab(tab) => s.debug.tab = tab,
+                        debug::DebugAction::Stream(view) => s.debug.stream = view,
+                        _ => {}
+                    }
                 }
             }
             Action::Split(_) => {}
@@ -1202,6 +1275,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.status = Some(msg);
     }
     changed |= debug_changed;
+    // The Network requests stream lists again every few seconds while it's in front and the
+    // window shows; otherwise nothing is asked for and no wake is scheduled.
+    if s.visible
+        && let Some((udid, android)) = s.debug_target()
+    {
+        s.debug.aim(&udid, android);
+        if let Some(secs) = s.debug.stream_due(&udid, t) {
+            tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
+        }
+    }
     for line in s.outbox.take() {
         s.status = Some(line);
         changed = true;
@@ -1583,6 +1666,14 @@ fn main() {
             ("split-stacked", split_stacked_scene),
             ("split-tablet", split_tablet_scene),
             ("split-android", split_android_scene),
+            ("network", network_scene),
+            ("network-light", network_light_scene),
+            ("network-android", network_android_scene),
+            ("panel-network", panel_network_scene),
+            ("panel-network-light", panel_network_light_scene),
+            ("panel-storage", panel_storage_scene),
+            ("panel-processes", panel_processes_scene),
+            ("android-panel-network", android_panel_network_scene),
             ("android-light", android_light_scene),
         ],
         setup: Some(setup),
@@ -2741,29 +2832,38 @@ mod tests {
             vec![Action::Debug(debug::DebugAction::ToggleOverlay(2)), Action::Debug(debug::DebugAction::TextSize(1))]
         );
         rt.state.actions.clear();
-        // #603: each data view's button opens it beside the device (and asks for its listing),
-        // pressed while it's in front; the panel keeps the controls.
-        for (tab, row, view) in [
-            ("tab-network", "socket-0", debug::Tab::Network),
-            ("tab-storage", "container-0", debug::Tab::Storage),
-            ("tab-processes", "process-0", debug::Tab::Processes),
-            ("tab-logs", "log-0", debug::Tab::Logs),
+        rt.poll = Some(poll);
+        // #641: shaping, storage and processes are the panel's sections, never the canvas's.
+        let panel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("debug-panel")).expect("the panel").target;
+        let inside = |rt: &Runtime<State>, key: &str| {
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+            e.target[0] >= panel[0] && e.target[0] < panel[0] + panel[2]
+        };
+        for (tab, row, section) in [
+            ("section-network", "net-lte", debug::Tab::Network),
+            ("section-network", "socket-0", debug::Tab::Network),
+            ("section-network", "traffic-0", debug::Tab::Network),
+            ("section-storage", "container-0", debug::Tab::Storage),
+            ("section-processes", "process-0", debug::Tab::Processes),
         ] {
             press(&mut rt, tab);
-            assert_eq!(rt.state.actions, vec![Action::Debug(debug::DebugAction::Tab(view))], "{tab} loads its listing");
-            rt.state.actions.clear();
-            rt.update(move |s, _| s.debug.tab = view);
             rt.frame(1.0 / 60.0);
-            let shown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(row)).expect(row);
-            let pane = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("split-pane")).expect("the split");
-            assert!(
-                shown.target[0] >= pane.target[0] && shown.target[0] < pane.target[0] + pane.target[2],
-                "{row} is in the split on {tab}"
-            );
-            assert_eq!(rt.state.prefs.current.split.shown().and_then(split::View::tab), Some(view), "{tab} in front");
-            assert!(rt.find("overlay-blended-layers").is_some(), "the controls stay in the panel");
+            assert_eq!(rt.state.debug.tab, section, "{tab}");
+            assert!(inside(&rt, row), "{row} is in the panel on {tab}");
+            assert!(rt.find("split").is_none(), "the canvas is still the device's alone on {tab}");
         }
-        assert_eq!(rt.state.prefs.current.split.tabs.len(), 4, "four tabs");
+        press(&mut rt, "section-network");
+        assert!(rt.find("net-boot").is_some() && inside(&rt, "net-boot"), "Shape every process");
+        press(&mut rt, "section-device");
+        assert!(rt.find("overlay-blended-layers").is_some(), "the controls are the Device section");
+        // The streams' toggles open them beside the device, pressed while in front.
+        press(&mut rt, "stream-network");
+        assert_eq!(rt.state.prefs.current.split.shown(), Some(split::View::Network));
+        assert!(rt.find("requests").is_some() && rt.find("requests-empty").is_some(), "no activity yet");
+        press(&mut rt, "stream-logs");
+        assert_eq!(rt.state.prefs.current.split.tabs, [split::View::Network, split::View::Logs], "two streams at most");
+        rt.poll = None;
+        rt.state.actions.clear();
         press(&mut rt, "logs-2m");
         assert_eq!(rt.state.actions, vec![Action::Debug(debug::DebugAction::Logs("2m"))]);
     }

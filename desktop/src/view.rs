@@ -1,7 +1,8 @@
 //! The window: a device picker on the left (grouped by platform), the live screen and the controls
-//! its form factor has in the middle, split with a data view when one is open ([`crate::split`]),
-//! and a platform panel on the right (iOS: the device summary, its data views' buttons and its
-//! controls; Android: the summary, its tools ([`crate::tools`]) and the guest log's last lines).
+//! its form factor has in the middle, split with the Logs or Network requests stream when one is
+//! open ([`crate::split`]), and a platform panel on the right ([`crate::debug::panel_with`]: the
+//! device summary, the streams' toggles and the sections; iOS's controls or Android's tools
+//! ([`crate::tools`]) and the guest log's last lines).
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, Drag, El, Icon, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
@@ -598,14 +599,11 @@ pub fn aspect(s: &State) -> f32 {
     w.max(1) as f32 / h.max(1) as f32
 }
 
-/// The split's view in front (#603), for the device on the stage: its tab bar's extras (reload,
-/// busy) and its body. A data view with no running device on the stage says why.
+/// The split's stream in front (#603, #641), for the device on the stage: its tab bar's extras
+/// (reload, busy) and its body. A stream with no running device on the stage says why.
 fn split_view(s: &State, t: Theme) -> (Vec<El>, El) {
     use crate::split::View;
     let Some(view) = s.prefs.current.split.shown() else { return (Vec::new(), el()) };
-    if view == View::Resources {
-        return (Vec::new(), crate::resources::body(s, t));
-    }
     let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
     let why = match s.selected_info() {
         None => Some(format!("Select a running device to see its {} here", view.label().to_lowercase())),
@@ -617,10 +615,9 @@ fn split_view(s: &State, t: Theme) -> (Vec<El>, El) {
         return (Vec::new(), crate::split::no_device(view, &why, t));
     }
     let android = s.selected_info().is_some_and(|d| d.platform == Platform::Android);
-    match view.tab() {
-        Some(crate::debug::Tab::Logs) if android => (Vec::new(), android_log(&s.console_log, "split-log", None, t)),
-        Some(tab) => (crate::debug::view_trailing::<State>(&s.debug, t), crate::debug::view_body::<State>(&s.debug, tab, t)),
-        None => (Vec::new(), el()),
+    match view {
+        View::Logs if android => (Vec::new(), android_log(&s.console_log, "split-log", None, t)),
+        view => (crate::debug::view_trailing::<State>(&s.debug, t), crate::debug::stream_body::<State>(&s.debug, view, t)),
     }
 }
 
@@ -792,12 +789,13 @@ fn empty_panel(s: &State, t: Theme) -> El {
 /// Log lines the Android panel keeps under its tools: the full log opens beside the device.
 pub const LOG_TAIL: usize = 4;
 
-/// An Android device's panel (#562, #603): what it is; the tools simee has for it, from the API's
-/// method table ([`crate::tools`]), each opening its data view in the stage split or running where
-/// it can; and the last lines of its guest log, whose full view opens beside the device.
+/// An Android device's panel (#562, #641): the same as iOS's ([`crate::debug::panel_with`]), its
+/// Device section being the tools simee has for it, from the API's method table
+/// ([`crate::tools`]), each opening its panel section or the Logs stream, or running where it can;
+/// and the last lines of its guest log, whose full view is the Logs stream beside the device.
 fn android_panel(s: &State, t: Theme) -> El {
-    let mut facts = col().gap(4.0);
-    let mut tools = None;
+    let mut facts = col().w_full().gap(4.0);
+    let mut device = col().w_full().gap(10.0).child(text("TOOLS").font(type_::SECTION).color(t.text_secondary));
     if let Some(d) = s.selected_info() {
         let (w, h) = s.screen_size();
         for (key, line) in
@@ -805,26 +803,15 @@ fn android_panel(s: &State, t: Theme) -> El {
         {
             facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
         }
-        tools = Some(crate::tools::list(d, t));
+        device = device.child(crate::tools::list(d, t));
     }
     let logs = crate::split::View::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
         toggle_button("log-open", logs.icon(), &logs.help(), s.prefs.current.split.shown() == Some(logs), None, t)
             .on_press(move |s: &mut State| crate::split::toggle(s, logs)),
     );
-    col()
-        .key("android-panel")
-        .w(340.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .fill(crate::panes::pane_fill(t))
-        .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
-        .child(facts)
-        .child(text("TOOLS").font(type_::SECTION).color(t.text_secondary))
-        .child(col().w_full().children(tools).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
-        .child(log_bar)
-        .child(android_log(&s.console_log, "log", Some(LOG_TAIL), t))
+    let log = col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t));
+    crate::debug::panel_with(s, t, "android-panel", facts, device, Some(log))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1111,8 +1098,6 @@ mod tests {
         press(&mut rt, "tool-memory_warning");
         assert_eq!(rt.state.actions, [Action::Debug(crate::debug::api("memory warning", "memory_warning", serde_json::json!({})))]);
         rt.state.actions.clear();
-        press(&mut rt, "tool-processes");
-        assert_eq!(rt.state.prefs.current.split.shown(), Some(crate::split::View::Processes), "opens beside the device");
         // The log's tail, and its button opens the whole log beside the device.
         for key in ["log-0", "log-3"] {
             assert!(info(&rt, key).is_some(), "{key}");
@@ -1120,6 +1105,21 @@ mod tests {
         press(&mut rt, "log-open");
         assert_eq!(rt.state.prefs.current.split.shown(), Some(crate::split::View::Logs));
         assert!(info(&rt, "split-log-0").is_some(), "the whole log in the split");
+        // #641: the data's chips show the panel's sections, never a view in the canvas.
+        rt.state.actions.clear();
+        press(&mut rt, "tool-processes");
+        assert_eq!(rt.state.actions, [Action::Debug(crate::debug::DebugAction::Tab(crate::debug::Tab::Processes))]);
+        rt.poll = Some(crate::poll);
+        settle(&mut rt);
+        assert_eq!(rt.state.debug.tab, crate::debug::Tab::Processes);
+        assert!(info(&rt, "panel-processes").is_some(), "in the panel");
+        assert_eq!(rt.state.prefs.current.split.tabs, [crate::split::View::Logs], "the canvas keeps only the log");
+        press(&mut rt, "section-device");
+        press(&mut rt, "tool-connections");
+        assert!(info(&rt, "panel-network").is_some() && info(&rt, "net-lte").is_some(), "shaping, in the panel");
+        press(&mut rt, "section-device");
+        press(&mut rt, "tool-containers");
+        assert!(info(&rt, "panel-storage").is_some());
     }
 
     /// #580: the count of other devices' boots has a line of its own under the title and

@@ -151,12 +151,14 @@ pub fn sanitize(s: &mut Settings) {
         let pane = side.pane_mut(s);
         pane.width = if pane.width.is_finite() && pane.width > 0.0 { clamp(side, pane.width, 0.0, 0.0) } else { 0.0 };
     }
+    // A section that isn't the panel's any more (`logs`, a stream since #603) is the default.
     if s.last_tab.as_deref().is_some_and(|t| tab_named(t).is_none()) {
         s.last_tab = None;
     }
-    s.split.sanitize(&crate::split::View::ALL);
+    // Views #603 opened in the canvas that are the panel's now are dropped, opening nothing (#641).
+    s.split.sanitize(&View::ALL);
     for split in s.popout_splits.values_mut() {
-        split.sanitize(&crate::split::View::DEVICE);
+        split.sanitize(&View::ALL);
     }
 }
 
@@ -206,7 +208,7 @@ impl Target {
         match self {
             Target::Sidebar => "device list",
             Target::Inspector => "panel",
-            Target::Resources => "resource view",
+            Target::Resources => "resource panel",
         }
     }
 }
@@ -281,15 +283,9 @@ pub struct Panes {
     pub toolbar_menu: bool,
 }
 
-/// The debug panel's tab as the settings name it.
+/// The panel's section as the settings name it.
 pub fn tab_name(tab: Tab) -> &'static str {
-    match tab {
-        Tab::Device => "device",
-        Tab::Network => "network",
-        Tab::Storage => "storage",
-        Tab::Processes => "processes",
-        Tab::Logs => "logs",
-    }
+    tab.id()
 }
 
 pub fn tab_named(name: &str) -> Option<Tab> {
@@ -297,20 +293,17 @@ pub fn tab_named(name: &str) -> Option<Tab> {
 }
 
 /// Starts the window from `store`: the selected device (unless `SIMEE_DEVICE` chose one), the
-/// stage split, and where the window opened. A file from before the split (#603) that had the
-/// resource panel showing opens Resources in the split instead.
+/// panel's section and resource panel, the stage split as the user left it (only the streams:
+/// nothing opens there on its own, #641), and where the window opened.
 pub fn restore(s: &mut State, mut store: Store) {
     sanitize(&mut store.current);
-    if std::mem::take(&mut store.current.resources.visible) {
-        store.current.split.open(crate::split::View::Resources);
-    }
     let c = &store.current;
     // What the saved settings change from the defaults, so the next "it hid on its own" can
     // tell a restored pane from one hidden this run.
     let restored = [
         (Target::Sidebar, c.sidebar.visible, true),
         (Target::Inspector, c.inspector.visible, true),
-        (Target::Resources, c.split.tabs.contains(&crate::split::View::Resources), false),
+        (Target::Resources, c.resources.visible, false),
     ];
     for (target, shown, default) in restored {
         if shown != default {
@@ -320,8 +313,9 @@ pub fn restore(s: &mut State, mut store: Store) {
     if s.selected.is_none() {
         s.selected = c.last_device.clone();
     }
-    // The listings load for the view in front of the split.
-    s.debug.tab = c.split.shown().and_then(crate::split::View::tab).unwrap_or_default();
+    // The panel's section and the stream in front load their listings.
+    s.debug.tab = c.last_tab.as_deref().and_then(tab_named).unwrap_or_default();
+    s.debug.stream = c.split.shown();
     if let Some(frame) = c.window
         && store.persistent()
     {
@@ -509,24 +503,12 @@ pub fn note(p: &mut Panes, change: Change) {
 /// Shows or hides `target` for `cause`, and logs it when that changes anything. Returns whether
 /// it did.
 pub fn set(s: &mut State, target: Target, visible: bool, cause: Cause) -> bool {
-    if target == Target::Resources {
-        // The resource view is a tab of the stage split (#603): open and in front, or closed.
-        if ViewItem::Resources.on(s) == visible {
-            return false;
-        }
-        if visible {
-            crate::split::open(s, crate::split::View::Resources);
-        } else {
-            crate::split::close(s, crate::split::View::Resources);
-        }
-        note(&mut s.panes, Change { target, shown: visible, cause });
-        return true;
-    }
     let c = &mut s.prefs.current;
     let field = match target {
         Target::Sidebar => &mut c.sidebar.visible,
         Target::Inspector => &mut c.inspector.visible,
-        Target::Resources => unreachable!("handled above"),
+        // In the panel's place, as before #603 (#641).
+        Target::Resources => &mut c.resources.visible,
     };
     if *field == visible {
         return false;
@@ -570,29 +552,22 @@ pub enum ViewItem {
     Sidebar,
     /// ⌘⌥I.
     Inspector,
-    /// ⌘⌥R: the resource view in the stage split.
+    /// ⌘⌥R: the resource panel, in the platform panel's place.
     Resources,
-    /// ⌘⌥L, ⌘⌥N, ⌘⌥D, ⌘⌥P: a device's data view in the stage split (#603).
+    /// ⌘⌥L, ⌘⌥N: a stream beside the device in the stage split (#603, #641).
     Data(View),
 }
 
 impl ViewItem {
-    pub const ALL: [ViewItem; 7] = [
-        ViewItem::Sidebar,
-        ViewItem::Inspector,
-        ViewItem::Resources,
-        ViewItem::Data(View::Logs),
-        ViewItem::Data(View::Network),
-        ViewItem::Data(View::Storage),
-        ViewItem::Data(View::Processes),
-    ];
+    pub const ALL: [ViewItem; 5] =
+        [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources, ViewItem::Data(View::Logs), ViewItem::Data(View::Network)];
 
     /// The key of its ⌘⌥ chord.
     pub fn key(self) -> char {
         match self {
             ViewItem::Sidebar => 's',
             ViewItem::Inspector => 'i',
-            ViewItem::Resources => View::Resources.key(),
+            ViewItem::Resources => 'r',
             ViewItem::Data(v) => v.key(),
         }
     }
@@ -613,18 +588,16 @@ impl ViewItem {
             ViewItem::Resources => "view-resources",
             ViewItem::Data(View::Logs) => "view-logs",
             ViewItem::Data(View::Network) => "view-network",
-            ViewItem::Data(View::Storage) => "view-storage",
-            ViewItem::Data(View::Processes) => "view-processes",
-            ViewItem::Data(View::Resources) => "view-resources",
         }
     }
 
-    /// Whether what it shows is on screen: a pane shown, a view in front in the split.
+    /// Whether what it shows is on screen: a pane shown, the resource panel in the panel's place,
+    /// a stream in front in the split.
     pub fn on(self, s: &State) -> bool {
         match self {
             ViewItem::Sidebar => shown(s, Side::Sidebar),
             ViewItem::Inspector => shown(s, Side::Inspector),
-            ViewItem::Resources => s.prefs.current.split.shown() == Some(View::Resources),
+            ViewItem::Resources => shown(s, Side::Inspector) && s.prefs.current.resources.visible,
             ViewItem::Data(v) => s.prefs.current.split.shown() == Some(v),
         }
     }
@@ -646,7 +619,7 @@ impl ViewItem {
         match self {
             ViewItem::Sidebar => toggle(s, Side::Sidebar, cause),
             ViewItem::Inspector => toggle(s, Side::Inspector, cause),
-            ViewItem::Resources | ViewItem::Data(View::Resources) => crate::resources::toggle(s, cause),
+            ViewItem::Resources => crate::resources::toggle(s, cause),
             ViewItem::Data(v) => crate::split::toggle(s, v),
         }
     }
@@ -675,8 +648,6 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
         item(ViewItem::Resources, |s, tx| ViewItem::Resources.pick(s, tx)),
         item(ViewItem::Data(View::Logs), |s, tx| ViewItem::Data(View::Logs).pick(s, tx)),
         item(ViewItem::Data(View::Network), |s, tx| ViewItem::Data(View::Network).pick(s, tx)),
-        item(ViewItem::Data(View::Storage), |s, tx| ViewItem::Data(View::Storage).pick(s, tx)),
-        item(ViewItem::Data(View::Processes), |s, tx| ViewItem::Data(View::Processes).pick(s, tx)),
     ]
 }
 
@@ -729,6 +700,10 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     sync_menu(s);
     if s.selected_info().is_some() && s.prefs.current.last_device != s.selected {
         s.prefs.current.last_device = s.selected.clone();
+    }
+    let tab = Some(tab_name(s.debug.tab));
+    if s.prefs.current.last_tab.as_deref() != tab {
+        s.prefs.current.last_tab = tab.map(str::to_owned);
     }
     if let Some(secs) = s.prefs.tick(t) {
         tx.wake_after(Duration::from_secs_f64(secs));
@@ -1046,34 +1021,31 @@ mod tests {
     fn the_view_menu_hides_and_shows_the_panes() {
         let mut rt = runtime(crate::demo);
         let titles = |rt: &Runtime<State>| ViewItem::ALL.map(|a| a.title(&rt.state));
-        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network", "Storage", "Processes"]);
+        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network requests"]);
         assert!(!ViewItem::Resources.on(&rt.state));
         for item in [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources] {
             rt.update(move |s, tx| item.pick(s, tx));
         }
         settle(&mut rt);
         assert!(target(&rt, "device-list").is_none(), "Hide Device List");
-        assert!(target(&rt, "debug-panel").is_none(), "Hide Panel: Resources no longer brings it back");
-        // Resources: beside the device in the stage split (#603).
-        assert!(target(&rt, "resources-panel").is_some() && target(&rt, "split").is_some());
-        assert_eq!(titles(&rt)[..3], ["Show Device List", "Show Panel", "Resources"]);
+        // Hide Panel, then Resources: the resource panel, with its panel shown again (#641).
+        assert!(target(&rt, "resources-panel").is_some() && target(&rt, "split").is_none());
+        assert_eq!(titles(&rt)[..3], ["Show Device List", "Hide Panel", "Resources"]);
         assert!(ViewItem::Resources.on(&rt.state));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Menu), "{:?}", rt.state.panes.changes);
-        // A data view's item opens it in front, and Resources stays open behind it.
+        // A stream's item opens it beside the device; Resources stays in the panel.
         rt.update(|s, tx| ViewItem::Data(View::Logs).pick(s, tx));
         settle(&mut rt);
-        assert!(ViewItem::Data(View::Logs).on(&rt.state) && !ViewItem::Resources.on(&rt.state));
-        assert_eq!(rt.state.prefs.current.split.tabs, [View::Resources, View::Logs]);
+        assert!(ViewItem::Data(View::Logs).on(&rt.state) && ViewItem::Resources.on(&rt.state));
+        assert_eq!(rt.state.prefs.current.split.tabs, [View::Logs]);
         rt.update(|s, tx| ViewItem::Data(View::Logs).pick(s, tx));
         rt.update(|s, tx| ViewItem::Resources.pick(s, tx));
         settle(&mut rt);
-        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "split").is_none(), "the stage is the device's again");
-        assert_eq!(
-            ViewItem::ALL.map(ViewItem::id),
-            ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-storage", "view-processes"]
-        );
+        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "debug-panel").is_some(), "back to the platform panel");
+        assert!(target(&rt, "split").is_none(), "the stage is the device's again");
+        assert_eq!(ViewItem::ALL.map(ViewItem::id), ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network"]);
         #[cfg(target_os = "macos")]
-        assert_eq!(menu(&rt.state).len(), 7);
+        assert_eq!(menu(&rt.state).len(), 5);
     }
 
     /// #559, #560: a window too narrow for the panel collapses it with a note on the stage, logs
@@ -1172,20 +1144,45 @@ mod tests {
     fn the_selection_and_tab_come_back() {
         let mut store = Store::default();
         store.current.last_device = Some("A".into());
-        // An older file's panel tab is left alone; the split's view in front is what loads.
+        // The panel's section and the stream the user left open both come back.
         store.current.last_tab = Some("storage".into());
         store.current.split.open(View::Logs);
         let mut s = crate::init();
         s.selected = None;
         restore(&mut s, store);
         assert_eq!(s.selected.as_deref(), Some("A"));
-        assert_eq!(s.debug.tab, Tab::Logs);
+        assert_eq!(s.debug.tab, Tab::Storage);
+        assert_eq!(s.debug.stream, Some(View::Logs));
         assert_eq!(s.prefs.current.split.shown(), Some(View::Logs));
-        assert_eq!(s.prefs.current.last_tab.as_deref(), Some("storage"));
         assert_eq!(s.panes.keep_window, None, "no saved frame: the window fits as usual");
         for tab in Tab::ALL {
             assert_eq!(tab_named(tab_name(tab)), Some(tab));
         }
+        assert_eq!(tab_named("logs"), None, "a stream, not a section");
+    }
+
+    /// #641: settings from #603's build, which opened Storage, Processes and Resources beside the
+    /// device and once moved a visible resource panel there, open nothing in the canvas: those
+    /// views are dropped from the saved splits, and the panel's section is the default.
+    #[test]
+    fn settings_from_the_stage_split_build_open_nothing_in_the_canvas() {
+        let text = r#"{"last_tab": "logs", "split": {"tabs": ["resources", "storage", "processes"], "active": "resources"},
+            "popout_splits": {"A1": {"tabs": ["processes", "network"], "active": "processes"}, "B2": {"tabs": ["storage"]}}}"#;
+        let read = crate::settings::parse(text).expect("parses");
+        let mut s = crate::init();
+        restore(&mut s, Store::memory(read));
+        let c = &s.prefs.current;
+        assert!(!c.split.is_open(), "{:?}", c.split);
+        assert_eq!(s.debug.stream, None);
+        assert_eq!(s.debug.tab, Tab::Device, "logs isn't a panel section");
+        assert!(!c.resources.visible, "Resources isn't opened for the user");
+        assert_eq!(c.popout_splits["A1"].tabs, [View::Network], "the stream the user left open in that window");
+        assert!(!c.popout_splits["B2"].is_open());
+        // A pre-#603 file's visible resource panel is the panel's again, not the canvas's.
+        let read = crate::settings::parse(r#"{"resources": {"visible": true}}"#).expect("parses");
+        let mut s = crate::init();
+        restore(&mut s, Store::memory(read));
+        assert!(s.prefs.current.resources.visible && !s.prefs.current.split.is_open());
     }
 
     #[test]
@@ -1380,20 +1377,20 @@ mod tests {
         }
     }
 
-    /// #602, #603: the Resources toggle at the bottom of the list opens the resource view beside
-    /// the device in the stage split (the panel stays as it is) and closes it, pressed while it
-    /// shows.
+    /// #602, #641: the Resources toggle at the bottom of the list opens the resource view in the
+    /// panel (showing the panel if it was closed), never in the canvas, and closes it, pressed
+    /// while it shows.
     #[test]
     fn the_resources_toggle_opens_and_closes_the_resource_view() {
         let mut rt = mac_runtime(inspector_hidden_scene, (1240.0, 870.0));
         let pressed = |rt: &Runtime<State>| info(rt, "resources-toggle").fill.a > 0.0;
         assert!(!pressed(&rt) && rt.find("resources-panel").is_none());
         press(&mut rt, "resources-toggle");
-        assert!(rt.find("resources-panel").is_some() && rt.find("split-device").is_some(), "beside the device");
-        assert!(!shown(&rt.state, Side::Inspector), "the panel is left as it was");
+        assert!(rt.find("resources-panel").is_some() && shown(&rt.state, Side::Inspector), "the panel opens with it");
+        assert!(rt.find("split").is_none(), "the canvas is the device's");
         assert!(pressed(&rt), "pressed while it shows");
         press(&mut rt, "resources-toggle");
-        assert!(rt.find("resources-panel").is_none() && rt.find("split").is_none(), "the stage is the device's again");
+        assert!(rt.find("resources-panel").is_none() && rt.find("debug-panel").is_some(), "the platform panel is back");
         assert!(!pressed(&rt));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Button));
         assert!(rt.find("resources-button").is_none(), "no gauge button left in the panel");
