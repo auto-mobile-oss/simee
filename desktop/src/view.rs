@@ -1,6 +1,7 @@
 //! The window: a device picker on the left (grouped by platform), the live screen and the controls
-//! its form factor has in the middle, and a platform panel on the right (iOS: the debug panel;
-//! Android: the guest log, logcat and the console's critical lines).
+//! its form factor has in the middle, split with a data view when one is open ([`crate::split`]),
+//! and a platform panel on the right (iOS: the device summary, its data views' buttons and its
+//! controls; Android: the summary, its tools ([`crate::tools`]) and the guest log's last lines).
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, Drag, El, Icon, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
@@ -141,6 +142,9 @@ impl Toolbar {
                 tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action });
             }
             if d.state == DeviceState::Booted {
+                // The device's log beside it in the stage split (#603).
+                let logs = crate::split::View::Logs;
+                tools.push(Tool { key: "split-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::Split(logs) });
                 let (glyph, label) = crate::popout::STAGE_BUTTON;
                 tools.push(Tool { key: "popout-button".into(), glyph, label: label.into(), action: Action::PopOut(d.udid.clone()) });
             }
@@ -377,12 +381,12 @@ fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
 }
 
 /// What the Resources toggle's tooltip says.
-pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the panel (⌘⌥R)";
+pub const RESOURCES_HELP: &str = "Show or hide host and device resources beside the device (⌘⌥R)";
 
 /// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
-/// - **Resources** (performance): the resource panel's toggle, moved here from the panel's gauge
-///   button. It opens and closes the resource view where it has always shown, in the panel
-///   ([`crate::resources::toggle`]), and is pressed while it shows. ⌘⌥R does the same.
+/// - **Resources** (performance): the resource view's toggle. It opens and closes the resource
+///   view in the stage split beside the device (#603, [`crate::resources::toggle`]), and is
+///   pressed while it is in front there. ⌘⌥R does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
 ///   window's devices through), with the socket in its tooltip. It is a status, not a switch:
 ///   the window starts the server and has no way to stop it.
@@ -544,7 +548,26 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
         None if s.showing_screen() => screen(s),
         None => placeholder(s, t, clock),
     };
-    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(body);
+    // A data view opened beside the device splits the stage (#603).
+    let split = &s.prefs.current.split;
+    let body = if split.is_open() {
+        let axis = crate::split::axis(split.orientation, s.split.area, aspect(s), split.ratio());
+        let (trailing, view) = split_view(s, t);
+        let pane = crate::split::pane::<State>(split, axis, trailing, view, t);
+        crate::split::stage::<State>(split, s.split, aspect(s), body, pane, t)
+    } else {
+        body
+    };
+    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+        // Measured on its own, so the status line below isn't part of the split's height.
+        col()
+            .key("stage-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .on_layout(|s: &mut State, r: [f32; 4]| crate::split::note_area(s, r, (0.0, 0.0)))
+            .child(body),
+    );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
         below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
@@ -567,6 +590,52 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
         .child(text(msg).font(type_::BODY).color(t.text_secondary))
+}
+
+/// The device screen's width over its height, as the stage draws it.
+pub fn aspect(s: &State) -> f32 {
+    let (w, h) = s.screen_size();
+    w.max(1) as f32 / h.max(1) as f32
+}
+
+/// The split's view in front (#603), for the device on the stage: its tab bar's extras (reload,
+/// busy) and its body. A data view with no running device on the stage says why.
+fn split_view(s: &State, t: Theme) -> (Vec<El>, El) {
+    use crate::split::View;
+    let Some(view) = s.prefs.current.split.shown() else { return (Vec::new(), el()) };
+    if view == View::Resources {
+        return (Vec::new(), crate::resources::body(s, t));
+    }
+    let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
+    let why = match s.selected_info() {
+        None => Some(format!("Select a running device to see its {} here", view.label().to_lowercase())),
+        Some(d) if popped => Some(format!("{} is in its own window, which has a split of its own", d.name)),
+        Some(d) if !s.showing_screen() => Some(format!("Boot {} to see its {} here", d.name, view.label().to_lowercase())),
+        Some(_) => None,
+    };
+    if let Some(why) = why {
+        return (Vec::new(), crate::split::no_device(view, &why, t));
+    }
+    let android = s.selected_info().is_some_and(|d| d.platform == Platform::Android);
+    match view.tab() {
+        Some(crate::debug::Tab::Logs) if android => (Vec::new(), android_log(&s.console_log, "split-log", None, t)),
+        Some(tab) => (crate::debug::view_trailing::<State>(&s.debug, t), crate::debug::view_body::<State>(&s.debug, tab, t)),
+        None => (Vec::new(), el()),
+    }
+}
+
+/// An Android device's log (the console's critical lines, then logcat), the last `last` lines or
+/// all of them, keyed `<prefix>-<line>`; with none, why.
+pub fn android_log(lines: &[String], prefix: &str, last: Option<usize>, t: Theme) -> El {
+    let mut log = col().key(prefix.to_owned()).w_full().gap(1.0);
+    let from = last.map_or(0, |n| lines.len().saturating_sub(n));
+    for (i, line) in lines.iter().enumerate().skip(from) {
+        log = log.child(text(line.clone()).key(format!("{prefix}-{i}")).font(type_::MONO_CAPTION).color(t.text).truncate());
+    }
+    if lines.is_empty() {
+        log = log.child(text(EMPTY_LOG).key(format!("{prefix}-empty")).font(type_::BODY).color(t.text_secondary).wrap());
+    }
+    log
 }
 
 /// Keys on the focused screen (or the 3D slot over it): the keystroke or shortcut goes to the
@@ -720,10 +789,15 @@ fn empty_panel(s: &State, t: Theme) -> El {
         .child(text(msg).key("inspector-empty-note").font(type_::BODY).color(t.text_secondary).wrap())
 }
 
-/// An Android device's panel: what it is, and its guest log (the console's critical lines, then
-/// logcat).
+/// Log lines the Android panel keeps under its tools: the full log opens beside the device.
+pub const LOG_TAIL: usize = 4;
+
+/// An Android device's panel (#562, #603): what it is; the tools simee has for it, from the API's
+/// method table ([`crate::tools`]), each opening its data view in the stage split or running where
+/// it can; and the last lines of its guest log, whose full view opens beside the device.
 fn android_panel(s: &State, t: Theme) -> El {
     let mut facts = col().gap(4.0);
+    let mut tools = None;
     if let Some(d) = s.selected_info() {
         let (w, h) = s.screen_size();
         for (key, line) in
@@ -731,14 +805,13 @@ fn android_panel(s: &State, t: Theme) -> El {
         {
             facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
         }
+        tools = Some(crate::tools::list(d, t));
     }
-    let mut log = col().key("log").gap(1.0);
-    for (i, line) in s.console_log.iter().enumerate() {
-        log = log.child(text(line.clone()).key(format!("log-{i}")).font(type_::MONO_CAPTION).color(t.text).truncate());
-    }
-    if s.console_log.is_empty() {
-        log = log.child(text(EMPTY_LOG).key("log-empty").font(type_::BODY).color(t.text_secondary).wrap());
-    }
+    let logs = crate::split::View::Logs;
+    let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
+        toggle_button("log-open", logs.icon(), &logs.help(), s.prefs.current.split.shown() == Some(logs), None, t)
+            .on_press(move |s: &mut State| crate::split::toggle(s, logs)),
+    );
     col()
         .key("android-panel")
         .w(340.0)
@@ -748,8 +821,10 @@ fn android_panel(s: &State, t: Theme) -> El {
         .fill(crate::panes::pane_fill(t))
         .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
         .child(facts)
-        .child(text("LOG").font(type_::SECTION).color(t.text_secondary))
-        .child(log.scroll(ScrollSpec { stick_bottom: true }).shrink().min_h(0.0))
+        .child(text("TOOLS").font(type_::SECTION).color(t.text_secondary))
+        .child(col().w_full().children(tools).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+        .child(log_bar)
+        .child(android_log(&s.console_log, "log", Some(LOG_TAIL), t))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1006,6 +1081,45 @@ mod tests {
         rt.update(|s, _| s.view3d.supported = false);
         settle(&mut rt);
         assert_eq!(info(&rt, "view3d-button").and_then(|e| e.help).as_deref(), Some(crate::scene::UNAVAILABLE));
+    }
+
+    /// #562: an Android device's panel lists its tools from the method table, grouped; a tool
+    /// with a view opens it beside the device, one that acts queues its action, one the device
+    /// can't use is dimmed with the reason; the log's last lines stay under them.
+    #[test]
+    fn the_android_panel_lists_the_devices_tools() {
+        let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
+        let d = rt.state.selected_info().cloned().expect("the Pixel");
+        let sections = crate::tools::sections(&crate::tools::Facts::of(&d));
+        for (group, tools) in &sections {
+            let label = format!("tools-{group:?}").to_lowercase();
+            assert!(info(&rt, &label).is_some(), "{label}");
+            for tool in tools {
+                assert!(info(&rt, &crate::tools::key(tool.method)).is_some(), "{}", tool.method);
+            }
+        }
+        // Inside the panel, never past its edge.
+        let panel = info(&rt, "android-panel").expect("panel").target;
+        let chip = info(&rt, "tool-status_bar").expect("status_bar").target;
+        assert!(chip[0] >= panel[0] && chip[0] + chip[2] <= panel[0] + panel[2] + 0.5, "{chip:?} in {panel:?}");
+        // A phone has no hinge: fold is dimmed and says why.
+        let fold = info(&rt, "tool-fold").expect("fold");
+        assert!(fold.help.as_deref().is_some_and(|h| h.contains("foldables")), "{:?}", fold.help);
+        rt.poll = None;
+        press(&mut rt, "tool-fold");
+        assert!(rt.state.actions.is_empty(), "a dimmed tool does nothing");
+        press(&mut rt, "tool-memory_warning");
+        assert_eq!(rt.state.actions, [Action::Debug(crate::debug::api("memory warning", "memory_warning", serde_json::json!({})))]);
+        rt.state.actions.clear();
+        press(&mut rt, "tool-processes");
+        assert_eq!(rt.state.prefs.current.split.shown(), Some(crate::split::View::Processes), "opens beside the device");
+        // The log's tail, and its button opens the whole log beside the device.
+        for key in ["log-0", "log-3"] {
+            assert!(info(&rt, key).is_some(), "{key}");
+        }
+        press(&mut rt, "log-open");
+        assert_eq!(rt.state.prefs.current.split.shown(), Some(crate::split::View::Logs));
+        assert!(info(&rt, "split-log-0").is_some(), "the whole log in the split");
     }
 
     /// #580: the count of other devices' boots has a line of its own under the title and

@@ -23,8 +23,11 @@
 //! sidebar-hidden, inspector-hidden, panes-hidden, panes-wide, toggled-list, toggled-panel, panel-empty,
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
-//! light-panes-hidden, new-device, new-device-android); a release build needs `--features tooling`
-//! for it.
+//! light-panes-hidden, new-device, new-device-android, split, split-light, split-stacked,
+//! split-tablet, split-android, android-light); a release build needs `--features tooling` for it.
+//!
+//! Logs, Network, Storage, Processes and Resources open beside the device in a split of the stage
+//! ([`split`], #603): ⌘⌥L, ⌘⌥N, ⌘⌥D, ⌘⌥P and ⌘⌥R, the View menu, the panel's buttons.
 
 mod admission;
 mod android;
@@ -48,9 +51,11 @@ mod scene;
 mod settings;
 mod shot_preview;
 mod signals;
+mod split;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
+mod tools;
 mod view;
 mod work;
 
@@ -105,6 +110,8 @@ pub enum Action {
     /// The device moves to a window of its own, and back ([`popout`]).
     PopOut(String),
     PopIn(String),
+    /// A data view beside the device, in the window's stage split ([`split::toggle`], #603).
+    Split(split::View),
 }
 
 /// Device input, in device pixels.
@@ -220,6 +227,8 @@ pub struct State {
     pub admission: admission::Gate,
     /// The New device sheet and its calls ([`new_device`]).
     pub new_device: new_device::NewDevice,
+    /// The stage split's layout (its views and ratio are in the settings, [`split`]).
+    pub split: split::Live,
     /// The window's theme: dark, always, in the live window; the `light` scenes draw the light one
     /// to check the columns' tones and hairlines there (#607).
     pub dark: bool,
@@ -277,6 +286,14 @@ impl State {
         let before: Vec<(String, DeviceState)> = self.devices.iter().map(|d| (d.udid.clone(), d.state)).collect();
         self.devices = scan.devices;
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
+        // A scan that listed devices is the truth about which exist: what the settings keep for
+        // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
+        // name doesn't open with it.
+        if scan.error.is_none() && !self.devices.is_empty() {
+            let devices = &self.devices;
+            let open = self.popouts.hub.borrow().open_udids();
+            self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
+        }
         if let Some(e) = scan.error {
             self.status = Some(e);
         }
@@ -349,6 +366,8 @@ impl State {
         (self.shape, self.offline_size) = (p.shape, p.size);
         self.screen = Some(p.screen);
         self.status = None;
+        self.debug.aim(udid, true);
+        self.debug.reload(udid);
         true
     }
 
@@ -380,6 +399,7 @@ impl State {
                             self.debug.data_path = Some(live.data_path());
                             self.live = Some(live);
                             self.status = None;
+                            self.debug.aim(&info.udid, false);
                             self.debug.reload(&info.udid);
                         }
                         Err(e) => self.status = Some(e),
@@ -426,6 +446,9 @@ impl State {
                             sc.set_visible(self.visible);
                             self.screen = Some(sc);
                             self.status = None;
+                            // The split's view in front, for this device (#603).
+                            self.debug.aim(&info.udid, true);
+                            self.debug.reload(&info.udid);
                         }
                         Err(e) => self.status = Some(e),
                     }
@@ -507,7 +530,57 @@ fn init() -> State {
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
         new_device: new_device::NewDevice::default(),
+        split: split::Live::default(),
         dark: true,
+    }
+}
+
+impl debug::Queue for State {
+    fn queue(&mut self, a: Action) {
+        self.actions.push(a);
+    }
+}
+
+impl split::Host for State {
+    fn split(&mut self) -> &mut split::Prefs {
+        &mut self.prefs.current.split
+    }
+
+    fn split_live(&self) -> split::Live {
+        self.split
+    }
+
+    fn set_split_live(&mut self, live: split::Live) {
+        self.split = live;
+    }
+
+    fn device_aspect(&self) -> f32 {
+        view::aspect(self)
+    }
+
+    fn offers(&self) -> &'static [split::View] {
+        &split::View::ALL
+    }
+
+    /// A data view's listing loads for the device on the stage when it comes to the front; with
+    /// none in front, only the panel's own state does.
+    fn showing(&mut self, view: Option<split::View>) {
+        let tab = view.and_then(split::View::tab).unwrap_or_default();
+        if self.debug.tab != tab || view.is_some() {
+            self.actions.push(Action::Debug(debug::DebugAction::Tab(tab)));
+        }
+    }
+}
+
+impl State {
+    /// The running device on the stage the data views are for: iOS's live connection or Android's
+    /// screen, with whether it's Android.
+    fn debug_target(&self) -> Option<(String, bool)> {
+        match (&self.live, &self.screen) {
+            (Some(live), _) => Some((live.udid.clone(), false)),
+            (None, Some(sc)) => Some((sc.udid.clone(), true)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -800,6 +873,51 @@ fn light_panes_hidden_scene(s: &mut State) {
     s.dark = false;
 }
 
+/// The headless `split` scene (#603): the iPhone with Logs and Network open beside it, Network in
+/// front.
+fn split_scene(s: &mut State) {
+    demo(s);
+    s.prefs.current.split.open(split::View::Logs);
+    s.prefs.current.split.open(split::View::Network);
+    s.debug.tab = debug::Tab::Network;
+}
+
+/// `split-light`: the same in the light theme.
+fn split_light_scene(s: &mut State) {
+    split_scene(s);
+    s.dark = false;
+}
+
+/// `split-stacked`: Processes under the iPhone, the orientation chosen by hand.
+fn split_stacked_scene(s: &mut State) {
+    demo(s);
+    s.prefs.current.split.open(split::View::Processes);
+    s.prefs.current.split.orientation = split::Orientation::Stacked;
+    s.debug.tab = debug::Tab::Processes;
+}
+
+/// `split-tablet`: a landscape tablet with Storage open, stacked on its own (the device draws
+/// larger that way).
+fn split_tablet_scene(s: &mut State) {
+    tablet_scene(s);
+    s.debug.android = true;
+    s.prefs.current.split.open(split::View::Storage);
+    s.debug.tab = debug::Tab::Storage;
+}
+
+/// `split-android`: the Android phone with its log beside it, and its tools in the panel (#562).
+fn split_android_scene(s: &mut State) {
+    android_scene(s);
+    s.debug.android = true;
+    s.prefs.current.split.open(split::View::Logs);
+}
+
+/// `android-light`: the Android phone's panel, its tools, in the light theme.
+fn android_light_scene(s: &mut State) {
+    android_scene(s);
+    s.dark = false;
+}
+
 fn headless() -> bool {
     std::env::args().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video"))
 }
@@ -949,6 +1067,17 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.view3d.view.command(c, t);
             continue;
         }
+        if let Action::Split(view) = action {
+            split::toggle(s, view);
+            continue;
+        }
+        if s.offline
+            && let Action::Debug(debug::DebugAction::Tab(tab)) = action
+        {
+            // Headless scenes and tests load nothing, but the view in front still says what's shown.
+            s.debug.tab = tab;
+            continue;
+        }
         if popout::perform(s, &action, tx) {
             continue;
         }
@@ -1035,12 +1164,17 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleStylus => toggle_stylus(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Debug(a) => {
-                if let Some(udid) = s.live.as_ref().map(|l| l.udid.clone())
-                    && let Some(msg) = s.debug.perform(&udid, a)
-                {
-                    s.status = Some(msg);
+                if let Some((udid, android)) = s.debug_target() {
+                    s.debug.aim(&udid, android);
+                    if let Some(msg) = s.debug.perform(&udid, a) {
+                        s.status = Some(msg);
+                    }
+                } else if let debug::DebugAction::Tab(tab) = a {
+                    // Loaded once a device is on the stage.
+                    s.debug.tab = tab;
                 }
             }
+            Action::Split(_) => {}
         }
     }
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
@@ -1444,6 +1578,12 @@ fn main() {
             ("light-panes-hidden", light_panes_hidden_scene),
             ("new-device", new_device::scene),
             ("new-device-android", new_device::android_scene),
+            ("split", split_scene),
+            ("split-light", split_light_scene),
+            ("split-stacked", split_stacked_scene),
+            ("split-tablet", split_tablet_scene),
+            ("split-android", split_android_scene),
+            ("android-light", android_light_scene),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -2583,7 +2723,8 @@ mod tests {
         let mut rt = runtime(demo);
         for key in [
             "debug-panel",
-            "tab-device",
+            "ios-kind",
+            "ios-runtime",
             "overlay-blended-layers",
             "toggle-contrast",
             "text-larger",
@@ -2600,19 +2741,29 @@ mod tests {
             vec![Action::Debug(debug::DebugAction::ToggleOverlay(2)), Action::Debug(debug::DebugAction::TextSize(1))]
         );
         rt.state.actions.clear();
-        for (tab, row) in
-            [("tab-network", "socket-0"), ("tab-storage", "container-0"), ("tab-processes", "process-0"), ("tab-logs", "log-0")]
-        {
-            let next = match tab {
-                "tab-network" => debug::Tab::Network,
-                "tab-storage" => debug::Tab::Storage,
-                "tab-processes" => debug::Tab::Processes,
-                _ => debug::Tab::Logs,
-            };
-            rt.update(move |s, _| s.debug.tab = next);
+        // #603: each data view's button opens it beside the device (and asks for its listing),
+        // pressed while it's in front; the panel keeps the controls.
+        for (tab, row, view) in [
+            ("tab-network", "socket-0", debug::Tab::Network),
+            ("tab-storage", "container-0", debug::Tab::Storage),
+            ("tab-processes", "process-0", debug::Tab::Processes),
+            ("tab-logs", "log-0", debug::Tab::Logs),
+        ] {
+            press(&mut rt, tab);
+            assert_eq!(rt.state.actions, vec![Action::Debug(debug::DebugAction::Tab(view))], "{tab} loads its listing");
+            rt.state.actions.clear();
+            rt.update(move |s, _| s.debug.tab = view);
             rt.frame(1.0 / 60.0);
-            assert!(rt.find(row).is_some(), "{row} rendered on {tab}");
+            let shown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(row)).expect(row);
+            let pane = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("split-pane")).expect("the split");
+            assert!(
+                shown.target[0] >= pane.target[0] && shown.target[0] < pane.target[0] + pane.target[2],
+                "{row} is in the split on {tab}"
+            );
+            assert_eq!(rt.state.prefs.current.split.shown().and_then(split::View::tab), Some(view), "{tab} in front");
+            assert!(rt.find("overlay-blended-layers").is_some(), "the controls stay in the panel");
         }
+        assert_eq!(rt.state.prefs.current.split.tabs.len(), 4, "four tabs");
         press(&mut rt, "logs-2m");
         assert_eq!(rt.state.actions, vec![Action::Debug(debug::DebugAction::Logs("2m"))]);
     }
@@ -2739,7 +2890,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.wake_deadline(), None, "a still window sleeps");
         let before = rt.state.selected.clone();
-        for key in ["device-row:B2", "home-button", "overlay-blended-layers", "tab-network", "debug-reload"] {
+        for key in ["device-row:B2", "home-button", "overlay-blended-layers", "text-larger", "debug-reload"] {
             press(&mut rt, key);
             assert!(rt.state.actions.is_empty(), "{key}: performed in its frame");
             assert_eq!(rt.wake_deadline(), None, "{key}: no wake, the window sleeps");
@@ -3056,7 +3207,7 @@ mod tests {
         until(&mut rt, "booted", |rt| !rt.state.jobs.any());
         assert_eq!(panes_shown(&rt), (false, true, true), "a boot finishing");
         assert_eq!(rt.state.panes.changes, logged, "nothing but the two keys changed the panes");
-        assert!(!rt.state.prefs.current.sidebar.visible && rt.state.prefs.current.resources.visible);
+        assert!(!rt.state.prefs.current.sidebar.visible && panes::ViewItem::Resources.on(&rt.state));
     }
 
     /// The panel shows whether or not a screen does: selecting a shut-down device keeps it, with
