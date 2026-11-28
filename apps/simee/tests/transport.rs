@@ -159,9 +159,10 @@ fn mcp_over_stdio_answers_initialize_and_lists_tools() {
     assert!(tools.iter().any(|t| t["name"] == "devices"), "{tools:?}");
 }
 
-/// Another user can't connect: the pipe's access list has one entry, for the account that runs
-/// the server, and none for Everyone, the administrators or the system. Read back from the live
-/// pipe by PowerShell's pipe client, so it is what the kernel checks against, not what the code meant to ask for.
+/// Another user can't connect: the pipe's access list has one entry, an allow for the account that
+/// runs the server, protected from inheritance, and none for Everyone, the administrators or the
+/// system. Read back from the live pipe by PowerShell's pipe client, so it is what the kernel checks
+/// against, not what the code meant to ask for.
 #[cfg(windows)]
 #[test]
 fn the_pipe_is_open_to_its_owner_and_nobody_else() {
@@ -172,9 +173,13 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
     // `Get-Acl` says a pipe isn't a path; the .NET pipe client opens it and reads the access
     // list from its handle, which is the live object's.
     let name = at.arg().strip_prefix(r"\\.\pipe\").expect("a pipe path");
+    // One line for the protected flag and one per entry, each by SID (SDDL's own text uses aliases:
+    // the built-in administrator's SID prints as `LA`).
     let script = format!(
         "$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', '{name}', [System.IO.Pipes.PipeDirection]::InOut); \
-         $p.Connect(10000); $p.GetAccessControl().GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)"
+         $p.Connect(10000); $acl = $p.GetAccessControl(); 'protected=' + $acl.AreAccessRulesProtected; \
+         $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object {{ \
+         'entry=' + $_.IdentityReference.Value + ' ' + $_.AccessControlType + ' inherited=' + $_.IsInherited }}"
     );
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -182,10 +187,8 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
         .env_remove("PSModulePath")
         .output()
         .expect("powershell");
-    let sddl = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert!(out.status.success() && sddl.contains("D:"), "{sddl} {}", String::from_utf8_lossy(&out.stderr));
-    let dacl = sddl[sddl.find("D:").expect("dacl")..].split("S:").next().expect("dacl").to_owned();
-    assert!(dacl.starts_with("D:P"), "protected: {dacl}");
-    assert_eq!(dacl.matches('(').count(), 1, "one entry: {dacl}");
-    assert!(dacl.contains("(A;") && dacl.contains(&sid), "an allow for {sid}: {dacl}");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{text} {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines, ["protected=True".to_owned(), format!("entry={sid} Allow inherited=False")], "{text}");
 }
