@@ -103,7 +103,9 @@ is the 24-point band or the body's bezel past the screen, whichever is wider, so
 fits at 1:1 at any window size (#625). Where the bezel fits the band (a portrait phone in the
 default or a fitted window), the screen keeps the flat view's size. Where it doesn't (a landscape
 phone, a tablet or a foldable whose screen fills the pane), the screen is a little smaller while
-3D is on, and still 1:1. With 3D off the flat view is unchanged. The camera backs off from 1:1
+3D is on, and still 1:1, unless the window is the fitted one: turning 3D on refits it (turning it
+off refits it back) with the body's margin budgeted, so the screen keeps its flat size (a landscape
+tablet's window stays within a laptop's display, so its screen is about 3% narrower). With 3D off the flat view is unchanged. The camera backs off from 1:1
 only where the body can't fit the slot around the screen (a body spun a quarter turn while
 face on), and only until its farthest corner touches the slot's edge. Every change (a key, a button, the end of
 a rotation) moves through one eased, interruptible transition of about 250 ms (`scene::Motion`,
