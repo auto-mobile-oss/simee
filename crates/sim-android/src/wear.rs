@@ -89,32 +89,40 @@ pub fn bridge(phone: &Adb, watch: &Adb) -> Result<u16, String> {
     bridge_with(phone, watch, None, &[])
 }
 
-/// [`bridge`] for a pair that may already have a port, on a phone that may have other pairs.
+/// [`bridge`] for a pair that may already have a port, on an adb server that may have other pairs.
 ///
 /// After a reboot of the watch or a restart of the adb server one end of the old bridge survives,
 /// and a new port would leave it behind. The pair's port is `saved` (what the caller kept), else
 /// where the watch's own reverse of 5601 still points. It is reused when the phone still forwards
 /// it to 5601, bound again when it is free, and replaced by the first free port when another
 /// program has taken it. A step that fails takes back what this call did: a forward that was
-/// already there stays, and so does a reverse that already pointed at the port.
+/// already there stays, a reverse that already pointed at the port stays, and a reverse this call
+/// replaced is put back.
 ///
-/// `reserved` is every host port recorded for this phone's other pairs, running or not. A phone
-/// reboot drops all its forwards, so a pair that is down looks just like a port that is free: the
-/// next watch bridged would take it, and when the first comes back the two share one forward (and
-/// unbridging one unpairs the other). A reserved port is never handed out, `saved` or found, until
-/// the caller drops it from the list because that pair is unbridged or proven gone. A port below
-/// [`FIRST_BRIDGE_PORT`] (inside the emulators' range, say from another tool's bridge) is never
-/// reused either.
+/// `taken` is **server-wide**: every host port recorded for any pair on this adb server, on any
+/// phone, running or not, except this pair's own. Host ports belong to the adb server, not to a
+/// phone, but a phone's reboot drops that phone's forwards, so a pair whose phone is down looks
+/// just like a free port: a pair bridged on another phone would take it, the watch's reverse would
+/// dial the wrong phone's companion until its own phone came back, and (on the same phone) the two
+/// would share one forward. A taken port is never handed out, `saved` or found, until the caller
+/// drops it from the list because that pair is unbridged or proven gone. [`unbridge`]'s list is
+/// narrower. `saved` in `taken` is an error: it is the caller passing every record including this
+/// pair's own, which would move the pair to a new port each time.
 ///
-/// A port in the adb server's forward table (another pair's, a head unit's) is skipped; one that
-/// another program holds on the host is refused by adb and the next is tried.
-pub fn bridge_with(phone: &Adb, watch: &Adb, saved: Option<u16>, reserved: &[u16]) -> Result<u16, String> {
+/// A port below [`FIRST_BRIDGE_PORT`] (inside the emulators' range, say from another tool's
+/// bridge) is never reused either. A port in the adb server's forward table (another pair's, a
+/// head unit's) is skipped; one that another program holds on the host is refused by adb and the
+/// next is tried.
+pub fn bridge_with(phone: &Adb, watch: &Adb, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
+    if let Some(own) = saved.filter(|p| taken.contains(p)) {
+        return Err(format!("the pair's own port {own} is also in the ports taken by other pairs: pass only the other pairs' ports"));
+    }
     let tunnels = phone.forward_tunnels()?;
-    let skip: HashSet<u16> = tunnels.iter().map(|t| t.listen).chain(reserved.iter().copied()).collect();
+    let skip: HashSet<u16> = tunnels.iter().map(|t| t.listen).chain(taken.iter().copied()).collect();
     let ours: HashSet<u16> = tunnels.iter().filter(|t| t.owner == phone.serial && t.target == COMPANION_PORT).map(|t| t.listen).collect();
     let reverses = watch.reverse_tunnels().ok();
     let reverse_to = reverses.as_ref().and_then(|r| r.iter().find(|t| t.listen == COMPANION_PORT).map(|t| t.target));
-    let known = saved.or(reverse_to).filter(|p| *p >= FIRST_BRIDGE_PORT && !reserved.contains(p));
+    let known = saved.or(reverse_to).filter(|p| *p >= FIRST_BRIDGE_PORT && !taken.contains(p));
     let (port, bound_here) = match known.filter(|p| ours.contains(p)) {
         Some(port) => (port, false),
         None => (forward_free_port(phone, &skip, known)?, true),
@@ -123,10 +131,13 @@ pub fn bridge_with(phone: &Adb, watch: &Adb, saved: Option<u16>, reserved: &[u16
     match rest {
         Ok(()) => Ok(port),
         Err(e) => {
-            // Only a reverse this call made: one that was there, or that couldn't be listed, may
-            // be the working one.
-            if reverses.is_some() && reverse_to != Some(port) {
-                let _ = watch.remove_reverse(COMPANION_PORT);
+            // Put the watch's reverse back as this call found it: one that already pointed at the
+            // port stays; another that this call replaced (a bridge from another tool) is
+            // restored; none, a failure to list them, leave it alone only when unknown.
+            match (reverses.is_some(), reverse_to) {
+                (true, None) => drop(watch.remove_reverse(COMPANION_PORT)),
+                (true, Some(old)) if old != port => drop(watch.reverse(COMPANION_PORT, old)),
+                _ => {}
             }
             if bound_here {
                 let _ = phone.remove_forward(port);
@@ -350,12 +361,15 @@ pub struct Unbridged {
 /// reconnect through its cloud sync otherwise), and a refresh of the watch's connection.
 ///
 /// Those last two serve every watch on the phone, so they are kept while another pair remains:
-/// another forward of the phone's to 5601, or a port in `reserved` (every host port recorded for
-/// the phone's other pairs, running or not, as for [`bridge_with`]). A `port` that is itself in
-/// `reserved` is another pair's too, so its forward is kept and only this watch's reverse goes.
+/// another forward of the phone's to 5601 at or above [`FIRST_BRIDGE_PORT`] (a forward below it
+/// that `others` doesn't name is another tool's, left alone and not counted: nothing here would
+/// ever remove it), or a port in `others`. `others` is **this phone's** other pairs only, running
+/// or not: not [`bridge_with`]'s server-wide `taken` list, since a pair on another phone has no
+/// say in this phone's companion. A `port` that is itself in `others` is another pair's too (two
+/// records naming one port), so its forward is kept and only this watch's reverse goes.
 /// A device that isn't running (`None`) has nothing to take down, as adb dropped its tunnels with
 /// it; one that fails to answer is a [`Unbridged::problems`] entry and the other steps still run.
-pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: &str, reserved: &[u16]) -> Result<Unbridged, String> {
+pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: &str, others: &[u16]) -> Result<Unbridged, String> {
     let companion = package_name(companion)?;
     if port == 0 {
         return Err("a bridge's host port isn't 0".into());
@@ -364,18 +378,21 @@ pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: 
     let mut note = |what: &str, e: String| problems.push(format!("{what}: {e}"));
     let mut forwards = Vec::new();
     // The host ports of the phone's other pairs; `None` when its forwards couldn't be listed.
-    let mut others: Option<Vec<u16>> = None;
+    let mut remaining: Option<Vec<u16>> = None;
     if let Some(phone) = phone {
         match phone.forwards() {
             Ok(list) => {
-                let mut other: Vec<u16> = list
+                let (bridges, foreign): (Vec<u16>, Vec<u16>) = list
                     .iter()
                     .filter(|&&(host, device)| device == COMPANION_PORT && host != COMPANION_PORT && host != port)
                     .map(|f| f.0)
-                    .chain(reserved.iter().copied())
-                    .collect();
+                    .partition(|host| *host >= FIRST_BRIDGE_PORT || others.contains(host));
+                let mut other: Vec<u16> = bridges.into_iter().chain(others.iter().copied()).collect();
                 other.sort_unstable();
                 other.dedup();
+                if !foreign.is_empty() {
+                    notes.push(format!("left the forward of tcp:{} alone: no pair of simee's owns it", ports(&foreign)));
+                }
                 // The older recipe's forward of 5601 serves whichever watch is paired.
                 let mut ours = Vec::new();
                 if other.is_empty() {
@@ -384,7 +401,7 @@ pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: 
                     notes
                         .push(format!("kept the forward of tcp:{COMPANION_PORT}: the phone has other pairs (host port {})", ports(&other)));
                 }
-                if reserved.contains(&port) {
+                if others.contains(&port) {
                     notes.push(format!("kept the forward of tcp:{port}: another pair's record names that port"));
                 } else {
                     ours.push(port);
@@ -397,7 +414,7 @@ pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: 
                         }
                     }
                 }
-                others = Some(other);
+                remaining = Some(other);
             }
             Err(e) => note("listing the phone's forwards", e),
         }
@@ -415,8 +432,8 @@ pub fn unbridge(phone: Option<&Adb>, watch: Option<&Adb>, port: u16, companion: 
     }
     let mut cleared = false;
     if let (Some(phone), true) = (phone, companion == PIXEL_COMPANION) {
-        if others.as_ref().is_none_or(|o| !o.is_empty()) {
-            let why = match &others {
+        if remaining.as_ref().is_none_or(|o| !o.is_empty()) {
+            let why = match &remaining {
                 Some(o) => format!("the phone has other pairs (host port {})", ports(o)),
                 None => "the phone's other bridges couldn't be listed".to_owned(),
             };
@@ -713,10 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reserved_port_is_never_handed_out_whether_saved_found_or_scanned() {
-        let p = pair("reserved");
-        // Saved by the caller, but another pair's record names it.
-        assert_eq!(bridge_with(&p.phone, &p.watch, Some(P0), &[P0]), Ok(P0 + 1));
+    fn a_taken_port_is_never_handed_out_whether_found_or_scanned() {
         // Found from the watch's surviving reverse.
         let q = pair("reserved-found");
         q.watch.reverse(5601, P0 + 4).expect("a surviving reverse");
@@ -730,8 +744,35 @@ mod tests {
         assert_eq!(phone_ports(&w), [live, live + 1]);
         // The scan skips a run of them.
         let r = pair("reserved-scan");
-        let reserved: Vec<u16> = (0..5).map(|i| P0 + i).collect();
-        assert_eq!(bridge_with(&r.phone, &r.watch, None, &reserved), Ok(P0 + 5));
+        let taken: Vec<u16> = (0..5).map(|i| P0 + i).collect();
+        assert_eq!(bridge_with(&r.phone, &r.watch, None, &taken), Ok(P0 + 5));
+    }
+
+    #[test]
+    fn the_pairs_own_port_among_the_taken_ones_is_an_error() {
+        let p = pair("own-port");
+        // The caller passed every record, this pair's included: refused, with nothing touched.
+        let err = bridge_with(&p.phone, &p.watch, Some(P0), &[P0, P0 + 1]).expect_err("own port");
+        assert!(err.contains("own port") && err.contains(&P0.to_string()), "{err}");
+        assert!(p.calls().is_empty(), "{:?}", p.calls());
+        // Without it in the list the same call works, and keeps the port.
+        assert_eq!(bridge_with(&p.phone, &p.watch, Some(P0), &[P0 + 1]), Ok(P0));
+    }
+
+    #[test]
+    fn a_pair_on_another_phone_cannot_take_a_down_phones_port() {
+        // Phone A's pair W1 holds P0; A shuts down, so adb forgets A's forwards while W1's
+        // reverse, on the running watch, still dials host P0.
+        let p = pair("two-phones");
+        let port_a = bridge(&p.phone, &p.watch).expect("A's pair");
+        p.phone.remove_forward(port_a).expect("A went down");
+        let (phone_b, watch_b) = (p.rig.adb("emulator-5562"), p.rig.adb("emulator-5564"));
+        // B's pair is bridged with every recorded port on the server, A's too.
+        let port_b = bridge_with(&phone_b, &watch_b, None, &[port_a]).expect("B's pair");
+        assert_eq!(port_b, port_a + 1);
+        assert_eq!(p.rig.fake.forwards(), [format!("emulator-5562 tcp:{port_b} tcp:5601")]);
+        // When A is back, W1 gets its own port again.
+        assert_eq!(bridge_with(&p.phone, &p.watch, Some(port_a), &[port_b]), Ok(port_a));
     }
 
     #[test]
@@ -771,6 +812,52 @@ mod tests {
         q.rig.fake.wear("refresh.fail", WATCH, "");
         assert!(bridge(&q.phone, &q.watch).is_err());
         assert!(q.rig.fake.reverses().is_empty() && q.rig.fake.forwards().is_empty());
+    }
+
+    #[test]
+    fn unbridging_one_pair_keeps_the_companion_while_another_pair_is_down() {
+        let p = pair("other-down");
+        let w3 = p.rig.adb("emulator-5560");
+        let port = bridge(&p.phone, &w3).expect("w3");
+        // The phone's other pair is down: its record names `down`, and the phone has no forward for it.
+        let down = port + 7;
+        let done = unbridge(Some(&p.phone), Some(&w3), port, PIXEL_COMPANION, &[down]).expect("unbridge");
+        assert!(!done.companion_cleared && done.forwards_removed == [port] && done.reverse_removed, "{done:?}");
+        assert!(done.notes.iter().any(|n| n.contains(&down.to_string())), "{:?}", done.notes);
+        assert!(!p.calls().iter().any(|c| c.contains("pm clear")), "{:?}", p.calls());
+        // Once that pair is gone from the record, the next unbridge clears it.
+        let q = pair("other-gone");
+        let port = bridge(&q.phone, &q.watch).expect("bridge");
+        let done = unbridge(Some(&q.phone), Some(&q.watch), port, PIXEL_COMPANION, &[]).expect("unbridge");
+        assert!(done.companion_cleared, "{done:?}");
+    }
+
+    #[test]
+    fn a_forward_below_the_bridge_range_that_no_pair_owns_is_not_another_pair() {
+        // Studio's assistant paired the phone once: it forwards 5602 to the companion's port.
+        let (p, port) = bridged("foreign-forward");
+        p.phone.bind_forward(5602, 5601, false).expect("another tool's forward");
+        let done = unbridge(Some(&p.phone), Some(&p.watch), port, PIXEL_COMPANION, &[]).expect("unbridge");
+        assert!(done.companion_cleared, "{done:?}");
+        assert_eq!(done.forwards_removed, [5601, port]);
+        assert!(done.notes.iter().any(|n| n.contains("tcp:5602") && n.contains("no pair of simee's")), "{:?}", done.notes);
+        assert_eq!(phone_ports(&p), [5602], "and left where it was");
+        // A pair recorded below the range does count.
+        let (q, port) = bridged("recorded-low");
+        q.phone.bind_forward(5602, 5601, false).expect("a recorded pair's forward");
+        let done = unbridge(Some(&q.phone), Some(&q.watch), port, PIXEL_COMPANION, &[5602]).expect("unbridge");
+        assert!(!done.companion_cleared, "{done:?}");
+    }
+
+    #[test]
+    fn a_failed_refresh_puts_back_a_reverse_it_replaced() {
+        // The watch was bridged by another tool: reverse 5601 to 5602, which works.
+        let p = pair("restore");
+        p.watch.reverse(5601, 5602).expect("another tool's reverse");
+        p.rig.fake.wear("refresh.fail", WATCH, "");
+        assert!(bridge(&p.phone, &p.watch).is_err());
+        assert_eq!(p.rig.fake.reverses(), [format!("{WATCH} tcp:5601 tcp:5602")], "the watch has the path it had");
+        assert!(p.rig.fake.forwards().is_empty(), "the forward this call made is gone");
     }
 
     #[test]
