@@ -10,7 +10,9 @@ cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> presel
 cargo run -- --snap shot.png --scene demo   # headless render; scenes: demo, android, foldable,
                                             # folded, tablet, ipad, watch, tv, apple-watch, apple-tv,
                                             # iphone-pro, pixel-pro, watch-ultra, empty, resources,
-                                            # split, split-stacked, split-tablet, split-android
+                                            # split, split-stacked, split-tablet, split-android,
+                                            # network, network-android, panel-network,
+                                            # panel-storage, panel-processes
                                             # (add --settle so the split is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
 ```
@@ -214,11 +216,11 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | Android Automotive | Back, Home |
 | Android XR | Back, Home, Power, Look left / Recenter / Look right |
 
-iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly), and the
-right-hand panel has the device's controls, with Network, Storage, Processes and Logs opening
-beside the device in the [stage split](#the-stage-split). Android frames stream from the
-emulator's display socket, and the panel shows the device, its [tools](#android-tools) and the
-last lines of its live guest console.
+iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
+frames stream from the emulator's display socket. The right-hand [panel](#the-panel) has the
+device's controls (iOS) or [tools](#android-tools) (Android), and its Network, Storage and
+Processes sections. Only the Logs and [Network requests](#network-requests) streams ever open
+beside the device, in the [stage split](#the-stage-split).
 
 ## Window layout
 
@@ -242,48 +244,107 @@ under it.
 
 ### The stage split
 
-Data views open as a split of the stage beside the live device (`desktop/src/split.rs`, #603),
-not inside the panel's 340 points. Opening one, from its button in the panel, its View menu item,
-its shortcut or the stage toolbar's Logs button, splits the stage: the device on one side (40% of
-the stage at first), the view on the other, and a divider between them. Drag the divider to move
-it: the device keeps at least 140 points and the view 240. Double-click it for the default.
+The stage shows the device alone until you open a stream beside it (`desktop/src/split.rs`, #603,
+#641). Only two streams ever share it: **Logs** (⌘⌥L) and **Network requests** (⌘⌥N). Nothing
+opens one for you: not a selection, a boot, a pop-out, or a settings file from an older build. A
+stream you left open in a window comes back when that window opens again. Opening one, from its
+toggle in the panel, its View menu item, its shortcut or the stage toolbar's Logs button, splits
+the stage: the device on one side (40% of the stage at first), the stream on the other, and a
+divider between them. Drag the divider to move it: the device keeps at least 140 points and the
+stream 240. Double-click it for the default.
 
-- **Tabs.** Several views can be open at once as tabs over the view's side. A tab's press brings
-  it to the front, and its × closes it. Pressing a view's button, item or shortcut again while it
-  is in front closes it. Closing the last tab gives the stage back to the device alone.
+- **Tabs.** Both streams can be open at once as tabs over the stream's side. A tab's press brings
+  it to the front, and its × closes it. Pressing a stream's toggle, item or shortcut again while
+  it is in front closes it. Closing the last tab gives the stage back to the device alone.
 - **Orientation.** Side by side or stacked follows the stage's shape at first: whichever draws
   the device larger, so a phone in the default window goes beside and a landscape tablet stacks.
   The tab bar's last button picks the other one, and the window keeps that choice.
 - **The device keeps streaming** in its part. It is the same screen element, drawn smaller: no
-  frame is copied or drawn twice, and an Android stream keeps the width it connected with. A view
-  loads its listing when it comes to the front, not while it waits behind another tab.
-- **Per window.** The main window's split (`split` in the settings file: tabs, the view in front,
-  the ratio and the orientation) and each pop-out's (`popout_splits`, by device) are separate and
-  saved. A pop-out widens by the view's 420 points while its split is open.
+  frame is copied or drawn twice, and an Android stream keeps the width it connected with. A
+  stream loads when it comes to the front, not while it waits behind another tab.
+- **Per window.** The main window's split (`split` in the settings file: tabs, the stream in
+  front, the ratio and the orientation) and each pop-out's (`popout_splits`, by device) are
+  separate and saved. A pop-out widens by the stream's 420 points while its split is open.
+- **Older settings.** #603's build also opened Storage, Processes and Resources here. Those names
+  are dropped from a saved split when the file is read, and nothing opens in their place. A saved
+  `last_tab` of `logs` reads as the panel's Device section.
 
-Which views moved and which controls stayed:
-
-| View | Shortcut | Where it is now |
-|------|----------|-----------------|
+| What | Shortcut | Where |
+|------|----------|-------|
 | Logs | ⌘⌥L | the split (iOS: the unified log; Android: the guest's console and logcat) |
-| Network | ⌘⌥N | the split: shaping presets and state, proxied hosts, traffic, sockets |
-| Storage | ⌘⌥D | the split: app containers by size, with push, Finder and clear |
-| Processes | ⌘⌥P | the split: processes with CPU and memory, and terminate |
-| Resources | ⌘⌥R | the split (its toggle stays at the bottom of the device list) |
-| Device | — | the panel: the compact summary (kind, runtime, screen) and the controls |
+| Network requests | ⌘⌥N | the split: [one row per request](#network-requests) |
+| Network shaping, traffic, sockets | — | the panel's Network section |
+| Storage, Processes | — | the panel's sections |
+| Resources | ⌘⌥R | in the panel's place (its toggle stays at the bottom of the device list) |
 
-The panel keeps what is compact or a control: the device summary and, on iOS, the overlays,
-accessibility, hardware, audio, biometrics, status bar and location controls, with a button for
-each data view above them (pressed while that view is in front of the split). On Android it keeps
-the summary, the device's [tools](#android-tools) and the last four lines of the log, whose button
-opens the whole log beside the device. Network, Storage and Processes work on Android devices too,
-through the same API methods (`connections`, `traffic`, `network_state`, `containers`,
-`processes`), without iOS's proxy, test push and Finder buttons. In a pop-out, an Android
-device's Logs tab says to pop it back in: the main window's scan reads the guest's log, and only
-for the device it shows.
+The headless scenes: `demo` and `light` (the device alone, the default), `split`, `split-light`
+and `split-stacked` (Logs beside the iPhone), `split-android` (Android's log), `split-tablet` (a
+landscape tablet's Network requests, stacked on its own), and `network`, `network-light` and
+`network-android` (below).
 
-The headless scenes `split` (Logs and Network beside the iPhone), `split-light`, `split-stacked`,
-`split-tablet` (a landscape tablet with Storage, stacked on its own) and `split-android` show it.
+### The panel
+
+The right panel is the same on iOS and Android (#641). It has the device's summary (kind,
+runtime, screen), the two streams' toggles (Logs and Network requests, each pressed while it is in
+front of the split), and four sections, with a reload button beside them:
+
+- **Device:** on iOS the overlays, accessibility, hardware, audio, biometrics, status bar and
+  location controls; on Android the device's [tools](#android-tools).
+- **Network:** shaping (None, Offline, Lossy, 3G, Edge, LTE, and on iOS "Shape every process"),
+  what shapes it now, traffic totals per process or app, and the socket list.
+- **Storage:** app containers by size, with clear (and on iOS a test push and Finder).
+- **Processes:** CPU and memory, with terminate.
+
+On Android the last four lines of the log stay under every section, with a button that opens the
+whole log beside the device. The section you left is saved (`last_tab`). Network, Storage and
+Processes work on Android through the same API methods (`connections`, `traffic`,
+`network_state`, `containers`, `processes`), without iOS's proxy, test push and Finder buttons. In
+a pop-out, an Android device's Logs tab says to pop it back in: the main window's scan reads the
+guest's log, and only for the device it shows. The headless scenes `panel-network`,
+`panel-network-light`, `panel-storage`, `panel-processes` and `android-panel-network` show the
+sections.
+
+### Network requests
+
+The Network requests stream (`desktop/src/requests.rs`, #641) lists one row per request or
+connection simee can see on the device, oldest first, following new rows at the bottom. It lists
+again every 2 seconds while it is in front in a window on screen; otherwise it asks for nothing.
+Its rows and columns follow AutoMobile's desktop network table:
+
+- **Columns:** Time, Method, Status, Host, Path, Size (sent and received), Duration, App, Category
+  and Error. The table scrolls sideways, its header stays on top, and the status is coloured by
+  outcome: green for 2xx or a request that went through, yellow for 3xx, red for 4xx, 5xx, 0, a
+  refusal or a failure.
+- **Around it:** a search over host, app, method, status and error; category tabs with counts
+  (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
+  at; "No network activity captured on this device" with nothing yet; and the listing's error with
+  Retry.
+- **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
+  status, outcome, URL, host, path, start, duration, error, request and response size, app,
+  process id, protocol, category, local and remote ends, and the API method it came from),
+  Headers, Request and Response. Run (replay) is there, dimmed with its reason. With no row
+  selected it says "Select a request to inspect headers and timing".
+
+The layout, columns, tabs and controls are the same on both platforms. A field simee can't fill
+yet shows "—", and its tooltip says why. What fills each row:
+
+| Field | iOS | Android |
+|-------|-----|---------|
+| Sockets as rows (`connections`) | each socket with a remote end, by process, while open; closed when gone, timed by when it was last seen | the same, by app; a socket no process could be matched to has no app |
+| Proxied requests (`network_flows`) | with the shaping proxy on: each plain HTTP request, HTTPS tunnel (`CONNECT`) and SOCKS tunnel, with method, host, port, bytes each way, duration and outcome | none: the emulator's NAT keeps no per-flow history (#646) |
+| Category | HTTP, HTTPS, SOCKS from the proxy; DNS (port 53), TCP, UDP from sockets | DNS, TCP, UDP |
+| Status | the outcome (ok, refused, failed, open, closed); no HTTP status (#645) | the socket's outcome; no HTTP status (#646) |
+| Host | the proxy's host name; a socket's address (#651) | a socket's address (#651) |
+| Path | — (#645) | — (#646) |
+| Size | the proxy's bytes; — for a socket (#649) | — (#649) |
+| Duration | the proxy's; a socket's ≈ time seen open | ≈ time seen open |
+| App | the socket's process; — for a proxied request (#650) | the socket's app |
+| Headers, bodies | — (#645; HTTPS needs #182) | — (#646, #647) |
+| Run (replay) | dimmed (#648) | dimmed (#648) |
+
+Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied
+requests and sockets of every category, an HTTPS request selected) and `network-android` (an
+Android phone's sockets, a DNS lookup selected) show it.
 
 ### Android tools
 
@@ -295,9 +356,9 @@ processes, Audio, Notifications, Camera, Pairing, Car, Screen, streaming and log
 for any name no group claims. Each chip's tooltip has the method's description and what a press
 does:
 
-- a tool with a data view opens it beside the device: `processes` and `kill` open Processes,
-  `connections`, `traffic`, `network_state` and `network_shape` open Network, the file methods
-  open Storage, and `console` opens Logs;
+- a tool with data in the panel shows its section there (#641): `processes` and `kill` show
+  Processes, `connections`, `traffic`, `network_state` and `network_shape` show Network, and the
+  file methods show Storage; `console` opens the Logs stream beside the device;
 - a tool that needs no choice runs: `screenshot`, `rotate`, `memory_warning`, `shake`, the demo
   `status_bar` and `clear_status_bar`, `network_clear`, and the contrast, hardware keyboard and
   mute switches;
@@ -339,8 +400,8 @@ device** button, with simee-wide toggles pinned at the bottom. The list scrolls 
 search field and the button, so the button and the toggles stay in sight however many devices
 there are. The bottom toggles are what isn't about one device:
 
-- **Resources** (⌘⌥R): opens and closes the [resource view](#resource-panel) beside the device in
-  the [stage split](#the-stage-split), and is pressed while it is in front there.
+- **Resources** (⌘⌥R): shows and hides the [resource panel](#resource-panel) in the panel's
+  place (showing the panel if it was hidden), and is pressed while it shows.
 - **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
   It is a status, not a switch: the window starts the server and can't stop it.
 
@@ -379,16 +440,16 @@ screen at least 420), double-click it for the default width. To hide and show th
   stage shows and however crowded its toolbar is (the toolbar gives way, never them), are pressed
   while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), and the split's
-  views, checked while in front: Resources (⌘⌥R), Logs (⌘⌥L), Network (⌘⌥N), Storage (⌘⌥D) and
-  Processes (⌘⌥P);
+  Resources (⌘⌥R), checked while it shows, and the two streams, checked while in front: Logs
+  (⌘⌥L) and Network requests (⌘⌥N);
 - the shortcuts alone on every platform.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
 they are; with no device on screen the panel stays and says so. A pop-out window has no panes of
 its own, so it has no pane toggles: its menu bar holds its own items, so ⌘⌥S, ⌘⌥I and ⌘⌥R
-pressed there change nothing in the main window, and ⌘⌥L, ⌘⌥N, ⌘⌥D and ⌘⌥P open the views in
-the pop-out's own split. A window too narrow for the panes beside the screen's 420 points first draws
+pressed there change nothing in the main window, and ⌘⌥L and ⌘⌥N open the streams in the
+pop-out's own split. A window too narrow for the panes beside the screen's 420 points first draws
 them narrower (down to their minimums, saving nothing), then collapses the panel, then the
 list, with a note on the stage, and brings each back once there's room again. A pane hidden by
 hand stays hidden.
@@ -406,8 +467,8 @@ traffic lights.
 The window keeps its layout in a small versioned JSON file (`desktop/src/settings.rs`):
 `~/Library/Application Support/simee/desktop.json` on macOS, `$XDG_CONFIG_HOME/simee/` (or
 `~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
-another file. It holds the panes' widths and visibility, the last selected device, the stage
-split of the main window and of each pop-out, the window's size and position, the screenshot folder (`screenshot_dir`; the Desktop when unset
+another file. It holds the panes' widths and visibility, the last selected device, the panel's
+section (`last_tab`), the stage split of the main window and of each pop-out, the window's size and position, the screenshot folder (`screenshot_dir`; the Desktop when unset
 or missing), and the device list's collapsed groups, hidden devices and tools, order and
 favorites for the organization work that follows. It is read at start and written half a second
 after changes stop, and again as the window closes, through a temporary file renamed over it.
@@ -419,10 +480,10 @@ stderr as it starts (`simee-desktop: settings: <path>`).
 
 ## Resource panel
 
-⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list opens the resource
-view (`desktop/src/resources.rs`, #276) beside the device in the [stage split](#the-stage-split)
-(#603; it used to take the platform panel's place); again while it is in front, it closes it.
-Nothing else changes it. It shows what the
+⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list shows the resource
+panel (`desktop/src/resources.rs`, #276) in the platform panel's place, showing the panel if it was
+hidden; again while it shows, it swaps the platform panel back. It is the right panel's, never the
+canvas's (#641; #603 had opened it beside the device). Nothing else changes it. It shows what the
 host has left and what each running device costs. Host gauges come from the API's `host`: busy
 CPU, load per core, memory pressure and free memory, swap, free disk, the thermal state and the
 admit / hold / backoff verdict. The device list comes from `devices_usage`: CPU, memory, disk I/O
@@ -433,11 +494,10 @@ device on screen shuts down as the toolbar's button does; any other device goes 
 `shutdown`, and the gauges and the device list follow at once. A device the window doesn't list
 (a stock emulator started without an AVD) has no actions.
 
-The view samples at most once a second, on a thread of its own, and only while it shows: closed,
-behind another tab of the split, or with the window hidden it asks for nothing and schedules no
-wake. A sample that changes nothing shown draws no frame. Its sort persists in the settings file
-(`resources`), and whether it's open with the split (`split`); an older file's
-`resources.visible` opens it in the split once. The headless scenes `resources` and `resources-memory` show it with fixed data.
+The panel samples at most once a second, on a thread of its own, and only while it shows: closed,
+in a hidden panel, or with the window hidden it asks for nothing and schedules no wake. A sample
+that changes nothing shown draws no frame. Its visibility and sort persist in the settings file
+(`resources`). The headless scenes `resources` and `resources-memory` show it with fixed data.
 
 ## Admission before a boot
 
@@ -497,7 +557,7 @@ the main window last showed, and it keeps drawing while the main window is hidde
 owns the device it shows, so its touches and keys can only reach that device. A pop-out has the
 device's toolbar (the form factor's controls, without the tablet stylus) and ⌘S; its console
 results and errors show on its own status line. It has a [stage split](#the-stage-split) of its
-own (its toolbar's Logs button, ⌘⌥L, ⌘⌥N, ⌘⌥D, ⌘⌥P), with its device's views loaded on API lanes
+own (its toolbar's Logs button, ⌘⌥L, ⌘⌥N), empty until you open a stream, with its device's streams loaded on API lanes
 of its own and saved by device. It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside
 the traffic lights, with no bar or line of its own, and its empty parts move the window.
