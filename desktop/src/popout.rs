@@ -418,6 +418,8 @@ fn move_out(s: &mut State) -> bool {
         ..Window::default()
     };
     w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
+    // Storage's "Reveal in Finder" opens the iOS device's data folder.
+    w.debug.data_path = device.live.as_ref().map(Live::data_path);
     w.debug.tab = w.split.shown().and_then(crate::split::View::tab).unwrap_or_default();
     w.fitted_split = w.split.is_open();
     let fitted = fit_split(device.screen_size(), w.fitted_split);
@@ -863,17 +865,16 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     } else {
         body
     };
-    let mut below = col()
-        .key("popout-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(16.0)
-        .pt(4.0)
-        .pb(16.0)
-        .gap(12.0)
-        .on_layout(|w: &mut Window, r: [f32; 4]| crate::split::note_area(w, r, (32.0, 20.0)))
-        .child(body);
+    let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+        // Measured on its own, so the status line below isn't part of the split's height.
+        col()
+            .key("popout-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .on_layout(|w: &mut Window, r: [f32; 4]| crate::split::note_area(w, r, (0.0, 0.0)))
+            .child(body),
+    );
     if let Some(msg) = &w.status {
         below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }

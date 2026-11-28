@@ -37,6 +37,8 @@ impl Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
     CaState,
+    /// `audio_state`: Android's mute is read from the device.
+    Audio,
     Processes,
     Connections,
     Traffic,
@@ -100,6 +102,9 @@ pub struct Debug {
     pub net_state: Value,
     pub flows: Vec<sim_netshape::proxy::Flow>,
     pub busy: usize,
+    /// Each device's contrast, keyboard and mute switches as last set from here, for the devices
+    /// the panel has moved away from (the window holds one device's at a time in the fields).
+    toggles: Vec<(String, [bool; 3])>,
     pub data_path: Option<String>,
     worker: Option<Worker>,
     /// The number the next submitted job gets; results are applied in this order per tag.
@@ -110,7 +115,7 @@ pub struct Debug {
 }
 
 /// Finished jobs waiting for `poll`, with the number each was submitted under.
-type Results = Arc<Mutex<Vec<(Tag, u64, Result<Value, String>)>>>;
+type Results = Arc<Mutex<Vec<(Tag, u64, String, Result<Value, String>)>>>;
 
 type Jobs = mpsc::Sender<(Tag, u64, &'static str, Value)>;
 
@@ -134,7 +139,7 @@ impl Tag {
     /// Commands (and the cheap overlay state) are quick; listings are slow.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::RecordStarted | Tag::Done(_) => Lane::Quick,
+            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) => Lane::Quick,
             Tag::Processes | Tag::Connections | Tag::Traffic | Tag::Containers | Tag::Logs | Tag::NetState | Tag::Flows => Lane::Slow,
         }
     }
@@ -147,9 +152,10 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
     let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
         let mut session = Session::default();
         for (tag, seq, method, params) in rx {
+            let device = params["device"].as_str().unwrap_or_default().to_owned();
             let result = call(&mut session, method, &params);
             if let Ok(mut r) = results.lock() {
-                r.push((tag, seq, result));
+                r.push((tag, seq, device, result));
             }
             waker();
         }
@@ -210,7 +216,15 @@ impl Debug {
     /// views never show one device's rows under another's name.
     pub fn aim(&mut self, udid: &str, android: bool) {
         if self.for_udid.as_deref() != Some(udid) {
-            self.for_udid = Some(udid.to_owned());
+            if let Some(old) = self.for_udid.replace(udid.to_owned()) {
+                let now = [self.contrast, self.hardware_keyboard, self.muted];
+                match self.toggles.iter_mut().find(|(u, _)| *u == old) {
+                    Some((_, t)) => *t = now,
+                    None => self.toggles.push((old, now)),
+                }
+            }
+            let [contrast, keyboard, muted] = self.toggles.iter().find(|(u, _)| u == udid).map_or([false; 3], |(_, t)| *t);
+            (self.contrast, self.hardware_keyboard, self.muted) = (contrast, keyboard, muted);
             self.processes.clear();
             self.connections.clear();
             self.traffic.clear();
@@ -227,6 +241,8 @@ impl Debug {
     pub fn reload(&mut self, udid: &str) {
         if !self.android {
             self.submit(udid, Tag::CaState, "ca_debug_state", json!({}));
+        } else {
+            self.submit(udid, Tag::Audio, "audio_state", json!({}));
         }
         match self.tab {
             Tab::Device => {}
@@ -325,11 +341,16 @@ impl Debug {
         let mut done: Vec<_> = w.results.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
         // Two lanes finish out of order: apply in submission order, and skip what a newer result
         // of the same tag has already replaced.
-        done.sort_by_key(|&(_, seq, _)| seq);
+        done.sort_by_key(|&(_, seq, _, _)| seq);
         let mut status = None;
         let changed = !done.is_empty();
-        for (tag, seq, result) in done {
+        for (tag, seq, device, result) in done {
             self.busy = self.busy.saturating_sub(1);
+            // A listing asked for another device (the selection moved while it ran) would show
+            // its rows, and put their pids and paths behind this device's buttons.
+            if !matches!(tag, Tag::Done(_)) && self.for_udid.as_deref().is_some_and(|u| u != device) {
+                continue;
+            }
             if !self.newest(tag, seq) {
                 continue;
             }
@@ -351,6 +372,11 @@ impl Debug {
                         .as_array()
                         .map(|a| a.iter().filter_map(|o| Some((o["id"].as_u64()? as u32, o["on"].as_bool()?))).collect())
                         .unwrap_or_default();
+                }
+                Tag::Audio => {
+                    if let Some(m) = value["muted"].as_bool() {
+                        self.muted = m;
+                    }
                 }
                 Tag::Processes => self.processes = parse(value),
                 Tag::Connections => self.connections = parse(value),
@@ -982,5 +1008,50 @@ mod tests {
         // Per tag, a result older than the newest applied is dropped.
         assert!(d.newest(Tag::Processes, 7) && !d.newest(Tag::Processes, 6) && d.newest(Tag::Processes, 8));
         assert!(d.newest(Tag::Done("x"), 1), "command results always report");
+    }
+
+    /// A listing asked for the old device that lands after the selection moved is dropped: its
+    /// rows would sit under the new device's kill and clear buttons.
+    #[test]
+    fn a_listing_for_the_previous_device_is_dropped() {
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            match method {
+                "processes" => Ok(
+                    json!([{"pid": 7, "ppid": 1, "cpu": 0.0, "rss_kb": 1, "elapsed": "1s", "path": "/x", "name": format!("of-{}", p["device"].as_str().unwrap_or_default())}]),
+                ),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.tab = Tab::Processes;
+        d.aim("A", false);
+        d.reload("A");
+        d.aim("B", true);
+        d.reload("B");
+        let start = std::time::Instant::now();
+        while d.busy > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let names: Vec<_> = d.processes.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["of-B"], "only B's rows");
+    }
+
+    /// The switches are each device's own (as last set), and Android's mute is read back.
+    #[test]
+    fn switches_belong_to_their_device() {
+        let mut d = Debug::default();
+        d.aim("A", false);
+        d.muted = true;
+        d.contrast = true;
+        d.aim("B", true);
+        assert!(!d.muted && !d.contrast, "B's own");
+        d.hardware_keyboard = true;
+        d.aim("A", false);
+        assert!(d.muted && d.contrast && !d.hardware_keyboard);
+        d.aim("B", true);
+        assert!(d.hardware_keyboard && !d.muted);
     }
 }

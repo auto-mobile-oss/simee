@@ -117,6 +117,14 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Forgets the pop-out frames and splits of devices `exists` says are gone.
+    pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
+        self.popouts.retain(|u, _| exists(u));
+        self.popout_splits.retain(|u, _| exists(u));
+    }
+}
+
 /// Why a file fell back to the defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fallback {

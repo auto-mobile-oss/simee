@@ -109,11 +109,6 @@ impl View {
         }
     }
 
-    /// The view that shows a debug tab's listing.
-    pub fn for_tab(tab: Tab) -> Option<View> {
-        View::ALL.into_iter().find(|v| v.tab() == Some(tab))
-    }
-
     /// What its buttons and menu items say: "Logs beside the device (⌘⌥L)".
     pub fn help(self) -> String {
         format!("{} beside the device ({})", self.label(), self.shortcut())

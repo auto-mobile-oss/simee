@@ -554,17 +554,16 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     } else {
         body
     };
-    let mut below = col()
-        .key("stage-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(16.0)
-        .pt(4.0)
-        .pb(16.0)
-        .gap(12.0)
-        .on_layout(|s: &mut State, r: [f32; 4]| crate::split::note_area(s, r, (32.0, 20.0)))
-        .child(body);
+    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+        // Measured on its own, so the status line below isn't part of the split's height.
+        col()
+            .key("stage-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .on_layout(|s: &mut State, r: [f32; 4]| crate::split::note_area(s, r, (0.0, 0.0)))
+            .child(body),
+    );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
         below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());

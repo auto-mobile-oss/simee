@@ -249,6 +249,9 @@ fn chip(tool: &Tool, t: Theme) -> El {
     let (hint, can) = match (&tool.why_not, &tool.does) {
         (Some(why), _) => (why.clone(), false),
         (None, Does::Open(v)) => (format!("{}: opens {}", tool.about, v.help()), true),
+        (None, Does::Act(Action::Debug(DebugAction::ToggleContrast | DebugAction::ToggleHardwareKeyboard))) => {
+            (format!("{}: press to flip it (the device's state isn't read: it flips what was last set from here)", tool.about), true)
+        }
         (None, Does::Act(_)) => (format!("{}: press to run it", tool.about), true),
         (None, Does::Nothing) => (format!("{} (simee {} …)", tool.about, tool.method.replace('_', "-")), true),
     };

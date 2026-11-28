@@ -286,6 +286,14 @@ impl State {
         let before: Vec<(String, DeviceState)> = self.devices.iter().map(|d| (d.udid.clone(), d.state)).collect();
         self.devices = scan.devices;
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
+        // A scan that listed devices is the truth about which exist: what the settings keep for
+        // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
+        // name doesn't open with it.
+        if scan.error.is_none() && !self.devices.is_empty() {
+            let devices = &self.devices;
+            let open = self.popouts.hub.borrow().open_udids();
+            self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
+        }
         if let Some(e) = scan.error {
             self.status = Some(e);
         }
