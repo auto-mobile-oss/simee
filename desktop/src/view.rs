@@ -22,7 +22,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(Platform::Android) => android_panel(s, t),
         _ => crate::debug::panel(s, t),
     };
-    let tools = Toolbar::of(s);
+    // The toolbar's room is what the layout gave it, read back in the same commit (the first
+    // frame too: a headless snap has only one): not worked out from the window's width.
+    let room = cx.layout_with("controls", |r| r[2].floor());
+    let tools = Toolbar::of(s, room);
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
@@ -118,7 +121,7 @@ const TITLE_MIN: f32 = 140.0;
 /// The stage toolbar's device buttons (#588, #591): the device's own, pop out, and the 3D view's
 /// face on and flip, as many as fit after the title, the rest in an overflow menu (…) at the
 /// end. The 3D toggle never goes there: it stays beside the device's buttons. The panes'
-/// toggles docked on the stage's edge are outside the toolbar's room ([`crate::panes::toolbar_room`]),
+/// toggles docked on the stage's edge are outside the toolbar's room (the `controls` row's width),
 /// so nothing here can push them off.
 struct Toolbar {
     /// Whether the 3D toggle shows (a running device on the stage).
@@ -128,7 +131,8 @@ struct Toolbar {
 }
 
 impl Toolbar {
-    fn of(s: &State) -> Toolbar {
+    /// `room` is the width the layout gave the toolbar row (`None` before its first layout).
+    fn of(s: &State, room: Option<f32>) -> Toolbar {
         let mut tools = Vec::new();
         let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
         let device = s.selected_info().filter(|_| s.showing_screen() && !popped);
@@ -158,9 +162,9 @@ impl Toolbar {
             });
         }
         let view3d = device.is_some();
-        // What's left of the stage's toolbar for buttons, once the layout has said how wide the
-        // window is: the title's minimum, the Boot button or the job, and the 3D toggle first.
-        let room = crate::panes::toolbar_room(s).map(|w| w - TITLE_MIN - lead_width(s) - if view3d { TOOL_W } else { 0.0 });
+        // What's left of the toolbar's row for buttons: the title's minimum, the Boot button or the
+        // job, and the 3D toggle first.
+        let room = room.map(|w| w - TITLE_MIN - lead_width(s) - if view3d { TOOL_W } else { 0.0 });
         let fit = room.map_or(tools.len(), |r| (r / TOOL_W).floor().max(0.0) as usize);
         let more = if fit < tools.len() { tools.split_off(fit.saturating_sub(1)) } else { Vec::new() };
         Toolbar { view3d, shown: tools, more }
@@ -233,7 +237,7 @@ impl Toolbar {
 /// that stopped), so it doesn't reopen on its own when the toolbar next overflows. Returns whether
 /// it changed anything.
 pub fn close_stale_menu(s: &mut State) -> bool {
-    if !s.panes.toolbar_menu || !Toolbar::of(s).more.is_empty() {
+    if !s.panes.toolbar_menu || !Toolbar::of(s, (s.panes.toolbar_w > 0.0).then_some(s.panes.toolbar_w)).more.is_empty() {
         return false;
     }
     s.panes.toolbar_menu = false;
@@ -518,7 +522,7 @@ pub fn runtime_label(id: &str) -> String {
 /// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centred
 /// in the space below it, so the toolbar never covers it.
 fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
-    let mut controls = row().key("controls").gap(8.0).center_y();
+    let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
     // A boot from here says Booting before the service or the emulator does.
     let state = |d: &DeviceInfo| if s.jobs.booting(&d.udid) && d.state != DeviceState::Booted { "Booting" } else { d.state.as_str() };
     let title = s.selected_info().map_or_else(|| "Select a device".to_string(), |d| format!("{} · {} · {}", d.name, d.label(), state(d)));
@@ -826,6 +830,39 @@ mod tests {
         rt.key(KeyEvent::from(Key::Escape));
         settle(&mut rt);
         assert!(rt.find("toolbar-menu").is_none() && !rt.state.panes.toolbar_menu);
+    }
+
+    /// #633: a headless snap draws one frame, so the toolbar's room can't wait for a later
+    /// frame's window width: on the first frame at the minimum width the buttons already end in
+    /// the overflow menu, none cut by the panel's edge. The window's width is never told to the
+    /// state first, as in a snap.
+    #[test]
+    fn the_first_frame_already_overflows_at_minimum_width() {
+        let mut s = crate::init();
+        crowded_toolbar_scene(&mut s);
+        let mut rt = Runtime::new(s, view, (1000.0, 560.0), Env::new(true, 2.0));
+        rt.frame(1.0 / 60.0);
+        let keys: Vec<String> = toolbar(&rt).into_iter().filter_map(|e| e.key).collect();
+        assert_eq!(keys.last().map(String::as_str), Some("toolbar-more"), "{keys:?}");
+        let controls = info(&rt, "controls").expect("the toolbar row");
+        for b in toolbar(&rt) {
+            assert!(b.rect[0] + b.rect[2] <= controls.rect[0] + controls.rect[2] + 0.5, "{:?} is cut: {:?}", b.key, b.rect);
+        }
+    }
+
+    /// #633: a narrower stage than the minimum window (the panes' widths aren't the point) folds
+    /// more buttons, and a wider one fewer: the room is what the layout gave the toolbar row.
+    #[test]
+    fn the_overflow_follows_the_toolbar_rows_own_width() {
+        let count = |w: f32| {
+            let mut s = crate::init();
+            crowded_toolbar_scene(&mut s);
+            let mut rt = Runtime::new(s, view, (w, 560.0), Env::new(true, 2.0));
+            rt.frame(1.0 / 60.0);
+            toolbar(&rt).len()
+        };
+        assert!(count(1000.0) <= count(1100.0) && count(1100.0) <= count(1240.0));
+        assert!(count(1000.0) < count(1240.0), "folds at 1000, not at 1240");
     }
 
     /// The menu opens only when asked: if nothing overflows while it is open (no device here), the

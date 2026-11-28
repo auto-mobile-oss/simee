@@ -117,15 +117,6 @@ pub const CHROME: rune::Chrome = rune::Chrome { full_size_content: true, traffic
 /// The panes' toggles' gap from the traffic lights and from the window's right edge.
 pub const TOGGLE_INSET: f32 = 8.0;
 
-/// A pane toggle's width (a toolbar toggle: a 15-point icon and 7 points each side).
-pub const TOGGLE_W: f32 = 29.0;
-
-/// What the traffic lights take of the window's leading edge where the window has them (macOS,
-/// outside full screen): the most the stage's toolbar gives up to them while the list is closed.
-pub fn leading_max() -> f32 {
-    if cfg!(target_os = "macos") { CHROME.titlebar_inset() } else { 0.0 }
-}
-
 /// `width` for `side`, in its range: a width that isn't a number (or 0, unset) is the default.
 /// With the window's width known (`window_w` > 0), a wider pane leaves the stage at least
 /// [`STAGE_MIN`] beside `other_w`, the other pane's width (0 when hidden), but never below the
@@ -268,6 +259,9 @@ impl Collapsed {
 pub struct Panes {
     /// The window's width in points, as last laid out (0 before the first layout).
     pub window_w: f32,
+    /// The stage toolbar's width in points, as last laid out (0 before the first layout): what the
+    /// layout leaves it between the stage's padding and the toggles docked there.
+    pub toolbar_w: f32,
     /// Chosen panes the window is too narrow for right now ([`fit`]): back once there's room.
     pub collapsed: Collapsed,
     /// The last changes, newest last; each is also on stderr.
@@ -443,7 +437,7 @@ pub fn inspector_bar(s: &State, t: Theme) -> El {
 /// background, with no border under it. A closed pane's toggle docks here, at the stage's edge:
 /// the list's after the traffic lights, the panel's at the top-right, each where it sits while
 /// its pane is open. Neither can be pushed off: the toolbar's room is what's left between them
-/// ([`toolbar_room`]).
+/// (the `controls` row's own width, which the toolbar reads back from the layout).
 pub fn stage_bar(s: &State, t: Theme, leading: f32, controls: El) -> El {
     let (left, right) = (shown(s, Side::Sidebar), shown(s, Side::Inspector));
     let pl = if left { 16.0 } else { leading.max(0.0) + TOGGLE_INSET };
@@ -456,18 +450,6 @@ pub fn stage_bar(s: &State, t: Theme, leading: f32, controls: El) -> El {
         bar = bar.child(pane_toggle(s, Side::Inspector, t));
     }
     bar
-}
-
-/// The stage toolbar's width inside the stage's top area, once the window has been laid out:
-/// the stage less its padding and any toggle docked there (with the traffic lights' room while
-/// the list is closed).
-pub fn toolbar_room(s: &State) -> Option<f32> {
-    let w = s.panes.window_w;
-    let pane = |side| if shown(s, side) { shown_width(s, side) } else { 0.0 };
-    let docked = TOGGLE_W + 8.0;
-    let left = if shown(s, Side::Sidebar) { 16.0 } else { leading_max() + TOGGLE_INSET + docked };
-    let right = if shown(s, Side::Inspector) { 16.0 } else { TOGGLE_INSET + docked };
-    (w > 0.0).then(|| w - pane(Side::Sidebar) - pane(Side::Inspector) - left - right)
 }
 
 /// Marks a top area as moving (and zooming) the window. macOS only: the content runs under a
