@@ -1074,10 +1074,10 @@ shell)
       echo @simee-ca:list
       if [ -d "$d/ca.ovl" ]; then s="$d/ca.ovl"; echo "@simee-ca:store 1 /system/etc/security/cacerts"
       else s="$d/ca.img"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts"; fi
-      for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 "$f"; done
+      for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 < "$f"; done
       [ -d "$d/ca.ovl" ] && [ -f "$d/ca.added" ] && sed 's/^/@simee-ca:added /' "$d/ca.added"
       if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
-        for f in "$d/ca.user"/*; do [ -f "$f" ] && echo "@simee-ca:file user ${f##*/}" && base64 "$f"; done
+        for f in "$d/ca.user"/*; do [ -f "$f" ] && echo "@simee-ca:file user ${f##*/}" && base64 < "$f"; done
         for f in "$d/ca.off"/*; do [ -f "$f" ] && echo "@simee-ca:disabled ${f##*/}"; done
       fi
       echo @simee-ca:ok;;
