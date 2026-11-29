@@ -348,11 +348,21 @@ The guards, from the research:
   CPU (deferred timers firing at once), about as much as the idle a 1-minute park skipped, so a
   short park saves nothing. A 10-minute park saved about 62 % of the spare's CPU and a 60-minute
   one about 89 %. Parking after the post-boot deferred burst (about 10 minutes after boot) also
-  keeps that burst out of every lease.
+  keeps that burst out of every lease. `boot-many --park-spare` doesn't wait for it, by choice:
+  it parks each spare as soon as it settles, so the boot returns with the spares at about 0 CPU,
+  and the burst lands in the first lease's unpark, inside its readiness wait. A farm that wants
+  it out of the lease boots without `--park-spare` and runs `simee park` on the spares about 10
+  minutes later.
+- **Park only a device nobody is using.** A park refuses a device that a call in the same simee
+  process is using (`busy`), and calls that start meanwhile wait and then unpark it. A tool
+  outside that process (another server, a CLI with no server) isn't seen: park through the
+  server the farm's clients use.
 - **Unpark before anything outside simee touches the device.** `simctl io`, `simctl launch`,
   `xcodebuild test` and AutoMobile hang on a parked device until it is unparked. simee's own
-  methods unpark first on their own (the result says `unparked: true`); a lease that hands the
-  device to another tool calls `unpark` (with `ready`, the default) first.
+  methods that need the device unpark first on their own (the result says `unparked: true`);
+  `info`, `processes`, `screen` and `screenshot`, and everything the MCP server reads on its own
+  (resources, subscriptions, confirmations), leave it parked. A lease that hands the device to
+  another tool calls `unpark` (with `ready`, the default) first.
 - **`launchd_sim` is never stopped**, so the simulator service keeps answering for every device.
 - `devices` shows each simulator's `parked` and `parked_since`; `devices_usage` shows a parked
   device near 0 % of a core.

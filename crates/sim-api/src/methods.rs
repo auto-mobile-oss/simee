@@ -12,6 +12,7 @@ use sim_host::Verdict;
 use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step, SystemClock, Wait, admit, pace, verdict_name};
 
 use crate::params::{need_str, opt_form_factor, opt_platform, str_param};
+use crate::park::Prior;
 use crate::progress::{BootHook, Handoff, call_cancelled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
@@ -89,18 +90,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, force?(false), set?",
         "Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none \
          is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that \
-         isn't booted, or doesn't settle within 30 s, unless force. While parked, a `simee serve` or `simee mcp` stops new \
-         processes every 5 s (elsewhere `note` says nothing does); every device method but devices and devices_usage unparks \
-         first, and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
+         isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While \
+         parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that \
+         needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, \
+         and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
          stopped, procs, passes, gone and stop_ms",
     ),
     (
         "unpark",
         "device, ready?(true), ready_timeout_s?(30), set?",
         "Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still \
-         stopped, and drop the record. With ready, wait until it answers inside (its app list) and its resume burst is over. \
-         Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms (null without ready) or \
-         ready false with ready_error",
+         stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) \
+         and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms \
+         (null without ready) or ready false with ready_error",
     ),
     (
         "admission_check",
@@ -939,37 +941,64 @@ fn ios_list<T: serde::de::DeserializeOwned>(s: &mut Session, method: &str) -> Re
 /// safe point when cancelled (#297).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
+    let (p, passive) = take_passive(p);
+    let p = p.as_ref();
     let set = device_set(s, p);
+    // A call that needs its device running is aboard while it runs, so a park in this process
+    // never freezes it midway (and it waits for a park that is running, then unparks).
+    let _aboard = sim_core::park::before(method).reaches().then(|| {
+        let query = str_param(p, "device").unwrap_or("booted");
+        crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
+    });
     s.ios.use_set(set);
-    let unparked = ensure_unparked(s, method, p)?;
+    let prior = ensure_unparked(s, method, p, passive)?;
     let result = routed(s, method, p);
-    if unparked { result.map(with_unparked) } else { result }
+    match prior {
+        Prior::Untouched => result,
+        Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
+        Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
+    }
 }
 
-/// A result with `unparked: true` in it: `{"unparked": true}` for one with nothing to report; a
-/// list (`apps`) stays as it is.
-fn with_unparked(result: Value) -> Value {
+/// `p` without [`crate::PASSIVE`], and whether it asked for a passive call (one that never unparks
+/// a device). Borrowed as it is when it doesn't name it, the usual case.
+fn take_passive(p: &Value) -> (std::borrow::Cow<'_, Value>, bool) {
+    match p.get(crate::PASSIVE) {
+        None => (std::borrow::Cow::Borrowed(p), false),
+        Some(v) => {
+            let passive = v.as_bool().unwrap_or(false);
+            let mut rest = p.clone();
+            if let Some(o) = rest.as_object_mut() {
+                o.remove(crate::PASSIVE);
+            }
+            (std::borrow::Cow::Owned(rest), passive)
+        }
+    }
+}
+
+/// A result with `key: true` in it; with `null_too`, `{key: true}` for one with nothing to report.
+/// A list (`apps`, `processes`) stays as it is.
+fn with_flag(result: Value, key: &str, null_too: bool) -> Value {
     match result {
-        Value::Null => json!({"unparked": true}),
+        Value::Null if null_too => json!({key: true}),
         Value::Object(mut o) => {
-            o.insert("unparked".into(), Value::Bool(true));
+            o.insert(key.into(), Value::Bool(true));
             Value::Object(o)
         }
         other => other,
     }
 }
 
-/// Continues a parked iOS device before a method that reaches it (#653, `sim_core::park::
-/// before`): true when it did. Costs one directory read when no device is parked.
-fn ensure_unparked(s: &mut Session, method: &str, p: &Value) -> Result<bool, String> {
-    use sim_core::park::Before;
-    let before = sim_core::park::before(method);
-    if before == Before::Nothing || !crate::park::any_parked() {
-        return Ok(false);
+/// What a parked iOS device needs before `method` (#653, `sim_core::park::before`): continued
+/// first for a method that reaches it, left parked for a read the host answers, and a `passive`
+/// call that needs it refused. Costs one directory read when no device is parked.
+fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || !crate::park::any_parked() {
+        return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
-        Ok((Platform::Ios, query)) => crate::ios::ensure_unparked(&mut s.ios, &query, method, before == Before::Ready),
-        _ => Ok(false),
+        Ok((Platform::Ios, query)) => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive),
+        _ => Ok(Prior::Untouched),
     }
 }
 
@@ -1763,7 +1792,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let list: Vec<DeviceInfo> = list.into_iter().filter(keep).collect();
             let booted: Vec<String> =
                 list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
-            let parked = crate::ios::parked_states(&booted);
+            // The host's process table is read only when some device has a ledger: the list
+            // watcher of every MCP client polls `devices` each second or two.
+            let parked = if crate::park::any_parked() { crate::ios::parked_states(&booted) } else { Default::default() };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
             for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
                 if d.platform == Platform::Ios {
@@ -2337,9 +2368,19 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unparked_result_says_so_and_a_listing_says_whether_each_simulator_is_parked() {
-        assert_eq!(with_unparked(Value::Null), json!({"unparked": true}));
-        assert_eq!(with_unparked(json!({"pid": 7})), json!({"pid": 7, "unparked": true}));
-        assert_eq!(with_unparked(json!(["a"])), json!(["a"]), "a list has nowhere to say it");
+        assert_eq!(with_flag(Value::Null, "unparked", true), json!({"unparked": true}));
+        assert_eq!(with_flag(json!({"pid": 7}), "unparked", true), json!({"pid": 7, "unparked": true}));
+        assert_eq!(with_flag(json!(["a"]), "unparked", true), json!(["a"]), "a list has nowhere to say it");
+        // A read left parked says so in an object, and leaves nothing as nothing.
+        assert_eq!(with_flag(json!({"device": {}}), "parked", false), json!({"device": {}, "parked": true}));
+        assert_eq!(with_flag(Value::Null, "parked", false), Value::Null);
+        // The passive marker is taken off before the method sees its parameters.
+        let marked = json!({"device": "X", crate::PASSIVE: true});
+        let (rest, passive) = take_passive(&marked);
+        assert!(passive && rest.get(crate::PASSIVE).is_none() && rest["device"] == "X");
+        let plain = json!({"device": "X"});
+        let (rest, passive) = take_passive(&plain);
+        assert!(!passive && matches!(rest, std::borrow::Cow::Borrowed(_)));
         let mut entry = json!({"udid": "U"});
         put_parked(&mut entry, Some((true, Some(1_795_000_000))));
         assert_eq!(entry, json!({"udid": "U", "parked": true, "parked_since": "2026-11-18T11:06:40Z"}));
@@ -2347,7 +2388,8 @@ pub(crate) mod tests {
         assert_eq!((&entry["parked"], &entry["parked_since"]), (&json!(false), &Value::Null));
         // Not a device method, or none parked: a call is routed as before, with no unpark.
         let mut s = Session::default();
-        assert_eq!(ensure_unparked(&mut s, "help", &json!({})), Ok(false));
+        assert_eq!(ensure_unparked(&mut s, "help", &json!({}), false), Ok(Prior::Untouched));
+        assert_eq!(ensure_unparked(&mut s, "stream_stop", &json!({"stream_id": "s1"}), false), Ok(Prior::Untouched));
         for m in ["park", "unpark"] {
             assert_eq!(platforms(m), [Platform::Ios]);
             let schema = crate::input_schema(m).expect(m);

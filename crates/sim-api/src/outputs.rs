@@ -146,7 +146,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "unpark",
         "{device: string, parked: boolean, continued: number, recovered: number, gone: number, skipped: number, cont_ms: number,
-            parked_s: number|null, ready_ms: number|null, ready?: boolean, answer_ms?: number, ready_error?: string, errors?: [string]}",
+            parked_s: number|null, ready_ms: number|null, ready?: boolean, answer_ms?: number, ready_error?: string, stale_record?: boolean,
+            errors?: [string]}",
     ),
     ("admission_check", "@admission"),
     ("settle", "{settle_s: number, ...@load}"),

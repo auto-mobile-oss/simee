@@ -193,7 +193,8 @@ enum Cmd {
         json: bool,
     },
     /// iOS: park a booted, settled spare (SIGSTOP its processes, never its launchd_sim), so it
-    /// costs the host about nothing until `unpark` or any other device command. Worth it for a
+    /// costs the host about nothing until `unpark` or a device command that needs it running
+    /// (`info`, `processes` and screenshots leave it parked). Worth it for a
     /// spare that idles more than about 5 minutes; tools outside simee hang on it while parked.
     Park {
         device: String,

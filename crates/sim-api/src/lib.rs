@@ -73,6 +73,12 @@ pub use ios::{flush_input, track_input};
 pub use params::use_device_set;
 pub use park::sweep_parked;
 
+/// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
+/// answers still answers, with `parked: true`, and a method that needs a parked device running
+/// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
+/// server's resource reads and subscriptions send it: they run without the agent asking.
+pub const PASSIVE: &str = "_passive";
+
 /// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
 /// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices'
 /// ledgers live here (`parked/`), and the MCP server's token, certificate and audit log.

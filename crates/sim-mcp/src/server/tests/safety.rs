@@ -19,6 +19,11 @@ const PROD: &str = "UDID-PROD";
 struct World {
     fake: Arc<Fake>,
     devices: Mutex<Vec<Value>>,
+    /// Parked devices (#653), unparked as the API does: by a call whose method reaches the device
+    /// (`sim_core::park::before`) unless it is passive (`sim_api::PASSIVE`), which is refused.
+    parked: Mutex<Vec<String>>,
+    /// The method of each call that unparked a device.
+    unparked_by: Mutex<Vec<String>>,
 }
 
 fn device(udid: &str, name: &str, state: &str) -> Value {
@@ -28,7 +33,22 @@ fn device(udid: &str, name: &str, state: &str) -> Value {
 impl World {
     fn new(fake: Arc<Fake>) -> Arc<World> {
         let devices = vec![device(CI_1, "ci-1", "Shutdown"), device(CI_2, "ci-2", "Booted"), device(PROD, "prod-1", "Booted")];
-        Arc::new(World { fake, devices: Mutex::new(devices) })
+        Arc::new(World { fake, devices: Mutex::new(devices), parked: Mutex::new(Vec::new()), unparked_by: Mutex::new(Vec::new()) })
+    }
+
+    /// What the API does first when the call's device is parked.
+    fn before(&self, method: &str, params: &Value, target: Option<&Value>) -> Result<(), String> {
+        let Some(udid) = target.and_then(|d| d["udid"].as_str()) else { return Ok(()) };
+        let mut parked = self.parked.lock().expect("parked");
+        if !sim_core::park::before(method).reaches() || !parked.iter().any(|p| p == udid) {
+            return Ok(());
+        }
+        if params[sim_api::PASSIVE] == true {
+            return Err(format!("{udid} is parked, and `{method}` needs it running"));
+        }
+        parked.retain(|p| p != udid);
+        self.unparked_by.lock().expect("unparked_by").push(method.to_owned());
+        Ok(())
     }
 
     fn set_state(&self, udid: &str, state: &str) {
@@ -49,6 +69,8 @@ impl Backend for World {
                 )
                 .cloned()
         };
+        let target = found(&self.devices.lock().expect("devices"));
+        self.before(method, params, target.as_ref())?;
         match method {
             "info" => {
                 let devices = self.devices.lock().expect("devices");
@@ -1006,4 +1028,76 @@ fn a_task_a_confirmation_to_come_and_a_policy_refusal_are_logged_too() {
     assert_eq!(seen, [("boot", "ok"), ("erase", "input_required"), ("tap", "refused")]);
     assert_eq!(log[0]["admission"], "admit", "the verdict a boot came back with");
     assert!(log[2]["detail"].as_str().is_some_and(|d| d.contains("may not touch")));
+}
+
+// ---- parked devices (#653) -----------------------------------------------------------------
+
+#[test]
+fn the_servers_own_reads_never_unpark_a_parked_device() {
+    // A client limited to some devices: every call it makes is checked with an `info` per device.
+    let (rig, world) = rig_world(devices_only(&["ci-*"]), None);
+    world.parked.lock().expect("parked").push(CI_2.to_owned());
+    let still_parked = |what: &str| {
+        assert!(world.parked.lock().expect("parked").iter().any(|p| p == CI_2), "{what} unparked it");
+        assert!(world.unparked_by.lock().expect("unparked_by").is_empty(), "{what}");
+    };
+
+    // A confirmation the person declines: the device is resolved before the question, and stays parked.
+    let args = json!({"device": "ci-2"});
+    let (_, state) = input_required(&call_as(&rig, "agent", asks(), "erase", args.clone()));
+    still_parked("asking to erase");
+    let declined = retry(&rig, args, &state, json!({"action": "decline"}));
+    assert!(is_error(&declined) && text(&declined).contains("the user declined"), "{declined}");
+    assert!(rig.fake.called("erase").is_empty());
+    still_parked("a declined erase");
+
+    // The policy's own lookups for park, unpark and a stream's stop.
+    for (tool, args) in [
+        ("park", json!({"device": "ci-2"})),
+        ("unpark", json!({"device": "ci-2", "ready": false})),
+        ("stream_stop", json!({"stream_id": "s1"})),
+        ("stream_status", json!({"stream_id": "s1"})),
+        ("info", json!({"device": "ci-2"})),
+    ] {
+        let done = call(&rig, tool, args);
+        assert!(!is_error(&done), "{tool}: {done}");
+        still_parked(tool);
+    }
+    // Resources: what the host answers is read; what needs the device says it is parked.
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("processes", Ok(json!([{"pid": 1, "name": "launchd"}])));
+    let read = |leaf: &str| {
+        let id = rig.send_raw("resources/read", json!({"uri": resources::device_uri(CI_2, leaf), "_meta": meta("agent", json!({}))}));
+        rig.response(id)
+    };
+    for leaf in ["", "processes", "screenshot"] {
+        let read = read(leaf);
+        assert!(read["result"]["contents"].is_array(), "{leaf}: {read}");
+    }
+    for leaf in ["apps", "logs"] {
+        let read = read(leaf);
+        let refusal = format!("{read}");
+        assert!(refusal.contains("is parked"), "{leaf}: {read}");
+    }
+    still_parked("resource reads");
+
+    // Subscriptions poll without asking: they leave it parked too.
+    let init = rig.send_raw("initialize", json!({"protocolVersion": "2025-11-25"}));
+    rig.response(init);
+    for leaf in ["processes", "screenshot", "apps", "logs"] {
+        let id = rig.send_raw("resources/subscribe", json!({"uri": resources::device_uri(CI_2, leaf)}));
+        rig.response(id);
+    }
+    let polled = rig.fake.called("processes").len();
+    let deadline = Instant::now() + WAIT;
+    while rig.fake.called("processes").len() < polled + 3 {
+        assert!(Instant::now() < deadline, "the subscriptions weren't polled within {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    still_parked("subscription polls");
+
+    // The agent asking for something that needs the device unparks it, once.
+    let launched = call(&rig, "launch", json!({"device": "ci-2", "bundle_id": "com.example"}));
+    assert!(!is_error(&launched), "{launched}");
+    assert_eq!(*world.unparked_by.lock().expect("unparked_by"), ["launch"]);
 }

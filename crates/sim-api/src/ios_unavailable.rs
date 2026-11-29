@@ -40,8 +40,8 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, _: &dyn crate::progre
 }
 
 /// No simulator is ever parked here: nothing to continue before a method.
-pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<bool, String> {
-    Ok(false)
+pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<crate::park::Prior, String> {
+    Ok(crate::park::Prior::Untouched)
 }
 
 /// Nothing to sweep: no simulator runs here.

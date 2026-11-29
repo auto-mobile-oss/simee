@@ -169,13 +169,69 @@ pub struct Parked {
 /// Stops every descendant of `ledger.root` not recorded yet, pass after pass until one finds none
 /// new (at most `max_passes`), recording each in `ledger` and calling `save` before the pass's
 /// signals. A park and a sweep are this; a sweep of a ledger with nothing new makes one pass.
-/// Fails, stopping nothing more, when the root is no longer the recorded `launchd_sim` (the device
-/// shut down) or `save` fails.
+///
+/// Fails when the root is no longer the recorded `launchd_sim` (the device shut down) or `save`
+/// fails. A failure after this call has stopped anything rolls back: what this call stopped is
+/// continued (a fresh read first, as for every signal) and dropped from `ledger`, which is saved
+/// once more, so the ledger names what an earlier call stopped and nothing of this one. That save
+/// may fail too (a full disk): the record then names processes that run again, which an unpark
+/// skips or continues harmlessly, never a stop nobody knows of.
 pub fn park<H: Host>(
     host: &mut H,
     ledger: &mut Ledger,
     max_passes: usize,
     mut save: impl FnMut(&Ledger) -> Result<(), String>,
+) -> Result<Parked, String> {
+    let mut mine: Vec<Proc> = Vec::new();
+    match stop_passes(host, ledger, max_passes, &mut save, &mut mine) {
+        Ok(parked) => Ok(parked),
+        Err(e) if mine.is_empty() => Err(e),
+        Err(e) => {
+            let continued = roll_back(host, ledger, &mine);
+            let saved = match save(ledger) {
+                Ok(()) => String::new(),
+                Err(again) => format!(" (and the record couldn't be saved again: {again})"),
+            };
+            Err(format!("{e}; continued {continued} of the {} processes this call had stopped{saved}", mine.len()))
+        }
+    }
+}
+
+/// Continues `mine` (what a failed park stopped), newest first, dropping each from `ledger`;
+/// returns how many were continued. A process is signalled only when a fresh read shows its start
+/// time and a parent in the root's tree; with the root gone, none is (they went with the device).
+/// One that can't be continued but still runs under its pid and start time (reparented out of
+/// the tree) stays recorded, so its stop is never one nobody knows of.
+fn roll_back<H: Host>(host: &mut H, ledger: &mut Ledger, mine: &[Proc]) -> usize {
+    let root = ledger.root;
+    let alive = root_alive(host, root);
+    let tree: HashSet<i32> = if alive { descendants(&host.table(), root.pid).iter().map(|r| r.pid).collect() } else { HashSet::new() };
+    let mut continued = 0;
+    for &p in mine.iter().rev() {
+        if alive && verified(host, p, root, &tree) {
+            match host.signal(p.pid, Signal::Cont) {
+                Ok(()) => {
+                    continued += 1;
+                    ledger.forget(p);
+                }
+                Err(SignalError::Gone) => ledger.forget(p),
+                // Still stopped: kept in the record.
+                Err(SignalError::Other(_)) => {}
+            }
+        } else if host.row(p.pid).is_none_or(|r| r.start != p.start) {
+            ledger.forget(p);
+        }
+    }
+    continued
+}
+
+/// [`park`]'s passes; `mine` collects what this call stopped.
+fn stop_passes<H: Host>(
+    host: &mut H,
+    ledger: &mut Ledger,
+    max_passes: usize,
+    save: &mut impl FnMut(&Ledger) -> Result<(), String>,
+    mine: &mut Vec<Proc>,
 ) -> Result<Parked, String> {
     let root = ledger.root;
     let mut out = Parked::default();
@@ -195,7 +251,13 @@ pub fn park<H: Host>(
         // Recorded first: a crash between the save and a signal leaves a record of a process
         // that may run, never a stopped process with no record.
         ledger.stopped.extend(&new);
-        save(ledger)?;
+        if let Err(e) = save(ledger) {
+            // Never signalled: not this ledger's to name.
+            for &p in &new {
+                ledger.forget(p);
+            }
+            return Err(e);
+        }
         let mut dropped = false;
         for p in new {
             if !verified(host, p, root, &tree) {
@@ -205,7 +267,10 @@ pub fn park<H: Host>(
                 continue;
             }
             match host.signal(p.pid, Signal::Stop) {
-                Ok(()) => out.stopped += 1,
+                Ok(()) => {
+                    out.stopped += 1;
+                    mine.push(p);
+                }
                 Err(SignalError::Gone) => {
                     ledger.forget(p);
                     dropped = true;
@@ -318,14 +383,28 @@ pub fn state(table: &[Row], root: i32) -> State {
 pub enum Before {
     /// Nothing: it doesn't reach a device's processes, or it names no single device.
     Nothing,
+    /// Leave the device parked and answer from the host: the read works on a stopped device, and
+    /// its result (an object) says `parked: true`.
+    Answer,
     /// Continue the tree, without waiting for readiness: the method stops the device anyway.
     Continue,
     /// Continue the tree and wait until the device answers (`unpark`'s `ready`).
     Ready,
 }
 
-/// Methods that never unpark: listings and the host, those that name no device or several, and
-/// `park` and `unpark` themselves. `devices` and `devices_usage` read a parked device as it is.
+impl Before {
+    /// Whether the method needs the device's processes running: it unparks first (or, in a call
+    /// that mustn't unpark, is refused), and a `park` of its device waits until it is done.
+    pub fn reaches(self) -> bool {
+        matches!(self, Before::Continue | Before::Ready)
+    }
+}
+
+/// Methods that never unpark: listings and the host, those that name no device or several, those
+/// that name a stream or a capture by its id and no device (`stream_status`, `stream_stop`,
+/// `audio_capture_stop`: host-side work, which the default `booted` would otherwise resolve to
+/// the only booted simulator), and `park` and `unpark` themselves. `devices` and
+/// `devices_usage` read a parked device as it is.
 const NEVER: &[&str] = &[
     "help",
     "identity",
@@ -341,6 +420,9 @@ const NEVER: &[&str] = &[
     "boot_many",
     "camera_sources",
     "streams",
+    "stream_status",
+    "stream_stop",
+    "audio_capture_stop",
     "link",
     "unlink",
     "links",
@@ -348,6 +430,12 @@ const NEVER: &[&str] = &[
     "park",
     "unpark",
 ];
+
+/// Reads answered from the host, which work on a stopped device, so they leave it parked:
+/// `info` (CoreSimulatorService, which keeps answering because `launchd_sim` runs; the MCP
+/// server's confirmations and device policies call it on their own), `processes` (libproc reads
+/// a stopped process), and `screen` and `screenshot` (the display's surface: its last frame).
+const ANSWER: &[&str] = &["info", "processes", "screen", "screenshot"];
 
 /// Methods that stop or remove the device: continued first (a stopped process can't exit in
 /// order), with no wait for readiness.
@@ -357,6 +445,8 @@ const CONTINUE_ONLY: &[&str] = &["shutdown", "erase", "delete"];
 pub fn before(method: &str) -> Before {
     if NEVER.contains(&method) {
         Before::Nothing
+    } else if ANSWER.contains(&method) {
+        Before::Answer
     } else if CONTINUE_ONLY.contains(&method) {
         Before::Continue
     } else {
@@ -587,6 +677,59 @@ mod tests {
         assert!(host.sent.is_empty());
     }
 
+    /// A save that fails on its `n`th call (from 1), as a full disk would.
+    fn failing_save(n: usize) -> impl FnMut(&Ledger) -> Result<(), String> {
+        let mut saves = 0;
+        move |_| {
+            saves += 1;
+            if saves == n { Err("disk full".into()) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn a_park_that_fails_after_stopping_continues_what_it_stopped() {
+        // The second save (after a pass that dropped a refused process) fails.
+        let mut host = Fake::device();
+        host.refuse.push(102);
+        let mut l = ledger();
+        let err = park(&mut host, &mut l, MAX_PASSES, failing_save(2)).expect_err("the save failed");
+        assert!(err.starts_with("disk full; continued 3 of the 3 processes this call had stopped"), "{err}");
+        assert!(host.stopped().is_empty(), "nothing is left stopped: {:?}", host.stopped());
+        assert!(l.stopped.is_empty(), "the ledger names nothing of this call");
+        let continued: HashSet<i32> = host.sent.iter().filter(|(_, s)| *s == Signal::Cont).map(|(p, _)| *p).collect();
+        assert_eq!(continued, HashSet::from([101, 103, 104]));
+
+        // One reparented out of the tree before the roll-back can't be continued: it stays recorded.
+        let mut host = Fake::device();
+        let mut l = ledger();
+        park_all(&mut host, &mut l);
+        host.rows.iter_mut().find(|r| r.pid == 104).expect("104").ppid = 1;
+        let mine = l.stopped.clone();
+        assert_eq!(roll_back(&mut host, &mut l, &mine), 3);
+        assert_eq!(l.stopped, [Proc { pid: 104, start: start(104) }]);
+        assert_eq!(host.stopped(), [104]);
+
+        // A later pass's save fails: the passes before it are continued too.
+        let mut host = Fake::device();
+        host.spawns.push((104, Row { pid: 105, ppid: ROOT, start: start(105), stopped: false }));
+        let mut l = ledger();
+        let err = park(&mut host, &mut l, MAX_PASSES, failing_save(2)).expect_err("the second pass's save failed");
+        assert!(err.contains("continued 4 of the 4"), "{err}");
+        assert!(host.stopped().is_empty() && l.stopped.is_empty());
+
+        // A sweep's failure undoes only the sweep: an earlier park's stops stay stopped and recorded.
+        let mut host = Fake::device();
+        let mut l = ledger();
+        park(&mut host, &mut l, 1, |_| Ok(())).expect("first park");
+        host.rows.push(Row { pid: 107, ppid: ROOT, start: start(107), stopped: false });
+        host.rows.push(Row { pid: 108, ppid: ROOT, start: start(108), stopped: false });
+        host.exit_on_signal.push(107);
+        let err = park(&mut host, &mut l, 3, failing_save(2)).expect_err("the sweep's save failed");
+        assert!(err.contains("continued 1 of the 1"), "{err}");
+        assert_eq!(host.stopped(), [101, 102, 103, 104]);
+        assert_eq!(l.stopped.len(), 4);
+    }
+
     #[test]
     fn a_failed_save_signals_nothing() {
         let mut host = Fake::device();
@@ -669,14 +812,36 @@ mod tests {
 
     #[test]
     fn which_methods_unpark_first() {
-        for m in ["devices", "devices_usage", "park", "unpark", "help", "create", "boot_many", "links"] {
+        let never = [
+            "devices",
+            "devices_usage",
+            "park",
+            "unpark",
+            "help",
+            "create",
+            "boot_many",
+            "links",
+            "streams",
+            "stream_status",
+            "stream_stop",
+            "audio_capture_stop",
+        ];
+        for m in never {
             assert_eq!(before(m), Before::Nothing, "{m}");
+            assert!(!before(m).reaches(), "{m}");
+        }
+        // Answered from the host: the MCP server's own `info` calls never unpark.
+        for m in ["info", "processes", "screen", "screenshot"] {
+            assert_eq!(before(m), Before::Answer, "{m}");
+            assert!(!before(m).reaches(), "{m}");
         }
         for m in ["shutdown", "erase", "delete"] {
             assert_eq!(before(m), Before::Continue, "{m}");
+            assert!(before(m).reaches(), "{m}");
         }
-        for m in ["launch", "tap", "exec", "logs", "install", "settle", "screenshot", "info", "processes"] {
+        for m in ["launch", "tap", "exec", "logs", "apps", "install", "uninstall", "settle", "prefs_read"] {
             assert_eq!(before(m), Before::Ready, "{m}");
+            assert!(before(m).reaches(), "{m}");
         }
     }
 

@@ -1866,7 +1866,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
         "unsettled": unsettled});
     if spares > 0 {
-        r["parked"] = json!(park_spares(&mut results, spares));
+        r["parked"] = json!(park_spares(&mut results, spares, |udid| park::park_now(s, udid)));
     }
     r["devices"] = Value::Array(results);
     Ok(r)
@@ -1885,9 +1885,14 @@ fn park_spare(p: &Value, devices: usize) -> Result<usize, String> {
     }
 }
 
-/// Parks the last `n` of `results`' devices that booted and settled, putting each park's result
-/// (`parked`) or why it failed (`park_error`) in its entry; returns how many parked.
-fn park_spares(results: &mut [Value], n: usize) -> usize {
+/// Parks (with `park`) the last `n` of `results`' devices that booted and settled, putting each
+/// park's result (`parked`) or why it failed (`park_error`) in its entry; returns how many parked.
+///
+/// A spare parks as soon as it settles, deliberately, not after the post-boot deferred burst
+/// (about 10 minutes after boot): `boot_many` returns with its spares at about 0 CPU, and the
+/// burst lands in the first lease's unpark, whose readiness wait absorbs it (docs/farm.md
+/// "Parking spares" says so, and how to park later instead).
+fn park_spares(results: &mut [Value], n: usize, mut park: impl FnMut(&str) -> Result<Value, String>) -> usize {
     let first = results.len().saturating_sub(n);
     let mut parked = 0;
     for r in &mut results[first..] {
@@ -1897,7 +1902,7 @@ fn park_spares(results: &mut [Value], n: usize) -> usize {
             continue;
         }
         let Some(udid) = r["device"].as_str().map(str::to_owned) else { continue };
-        match park::park_udid(&udid) {
+        match park(&udid) {
             Ok(done) => {
                 r["parked"] = done;
                 parked += 1;
@@ -3128,10 +3133,24 @@ mod tests {
             json!({"device": "C", "settled": false}),
         ];
         // Neither of the last two can park: one didn't boot, one didn't settle (nothing signalled).
-        assert_eq!(park_spares(&mut results, 2), 0);
+        let mut asked = Vec::new();
+        assert_eq!(
+            park_spares(&mut results, 2, |u| {
+                asked.push(u.to_owned());
+                Ok(json!({}))
+            }),
+            0
+        );
+        assert!(asked.is_empty());
         assert_eq!(results[1]["park_error"], "didn't boot, so not parked");
         assert_eq!(results[2]["park_error"], "not settled, so not parked");
         assert!(results[0].get("park_error").is_none() && results[0].get("parked").is_none(), "the first isn't a spare");
+        // Settled spares park, each with its result or its refusal (a call in flight on it).
+        let mut results = vec![json!({"device": "A", "settled": true}), json!({"device": "B", "settled": true})];
+        let parked =
+            park_spares(&mut results, 2, |u| if u == "A" { Ok(json!({"stopped": 3})) } else { Err("busy: `launch` running on it".into()) });
+        assert_eq!(parked, 1);
+        assert_eq!((&results[0]["parked"]["stopped"], &results[1]["park_error"]), (&json!(3), &json!("busy: `launch` running on it")));
         assert_eq!(park_options(&json!({})), Ok(false));
         assert_eq!(unpark_options(&json!({})), Ok((true, Duration::from_secs(30))));
         assert!(unpark_options(&json!({"ready_timeout_s": -1})).is_err());

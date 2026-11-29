@@ -763,9 +763,21 @@ mod tests {
 
     #[test]
     fn a_stopped_child_reads_as_stopped_with_its_start_time() {
+        /// Our own child, continued and killed however the test ends: a failed assertion between
+        /// the SIGSTOP and the SIGCONT never leaves it stopped.
+        struct Child(std::process::Child);
+
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = signal(self.0.id() as i32, libc::SIGCONT);
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
         // Our own child only: stopped and continued by pid, then killed.
-        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().expect("spawn sleep");
-        let pid = child.id() as i32;
+        let child = Child(std::process::Command::new("/bin/sleep").arg("30").spawn().expect("spawn sleep"));
+        let pid = child.0.id() as i32;
         let row = park_row(pid).expect("row");
         assert_eq!((row.pid, row.ppid, row.stopped), (pid, std::process::id() as i32, false));
         let task = task(pid).expect("task");
@@ -783,8 +795,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(!park_row(pid).expect("row").stopped, "running after SIGCONT");
-        child.kill().ok();
-        child.wait().ok();
+        drop(child);
         // A pid no process has (above the kernel's PID_MAX): ESRCH.
         assert_eq!(park_signal(i32::MAX, sim_core::park::Signal::Cont), Err(sim_core::park::SignalError::Gone));
     }
