@@ -918,8 +918,9 @@ simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `~/.sim
   a raw sample is a point of count 1 (the series' `raw` says so). Metric names are shared across platforms (`frames.fps`,
   `frames.long`, `cpu.pct`, `mem.footprint`, `energy.w`, each with its `unit`), and
   platform-specific detail goes under `native.`.
-- **Records**: a capture artifact (a Perfetto or xctrace trace, an hprof, a memgraph) or a
-  detailed event (a long-frame burst, a hang, an app death, an audit run, a budget breach), each a
+- **Records**: a capture artifact (a Perfetto or xctrace trace, an hprof, a memgraph), a
+  detailed event (a long-frame burst, a hang, an app death, an audit run, a budget breach) or a
+  measurement whose answer is the artifact (a `ui_updates` window, as `ui_updates.json`), each a
   directory with a `manifest.json` (`id`, `kind`, `device`, `platform`, `app`, `t0`, `t1`, `tool`,
   `tool_version`, `format`, `bytes`, `path`, `open_with`, `summary`) listed in an append-only
   `records/index.jsonl`. A record links to the series by `device` and `[t0, t1]`: `perf_series`

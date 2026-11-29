@@ -23,8 +23,9 @@ use crate::platform::Platform;
 
 use super::{private_dir, private_file, replace_file, valid_device};
 
-/// The kinds of record the store keeps: capture artifacts, then detailed events.
-pub const KINDS: &[&str] = &["trace", "hprof", "memgraph", "long_frames", "hang", "app_death", "audit", "budget_breach"];
+/// The kinds of record the store keeps: capture artifacts, then detailed events, then measurements
+/// whose result is the artifact (`ui_updates`: one window of recompositions, its JSON answer).
+pub const KINDS: &[&str] = &["trace", "hprof", "memgraph", "long_frames", "hang", "app_death", "audit", "budget_breach", "ui_updates"];
 
 /// What one record is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

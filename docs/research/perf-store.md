@@ -93,6 +93,12 @@ rewritten as full blocks, so the short blocks cost bytes only while their hour i
 answered by the 10 s or 1 min tier rolls the hour not yet closed up from its raw samples, so a
 24 h chart's last hour is never blank.
 
+A record's `kind` is one of `sim_core::perf::record::KINDS`: capture artifacts (`trace`, `hprof`,
+`memgraph`), detailed events (`long_frames`, `hang`, `app_death`, `audit`, `budget_breach`), and
+measurements whose result is the artifact (`ui_updates`: one window's JSON answer, added with
+`Store::commit_artifact`, which writes the artifact and commits it or leaves nothing). A commit of
+any other kind is refused.
+
 The store is private: its directories are made 0700, or repaired to 0700 when they exist looser,
 and its files 0600, since records hold heap dumps and traces. A record's `path` must be one plain
 file name. That is checked when the record is committed and again when its index line is read.

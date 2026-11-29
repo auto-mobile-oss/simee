@@ -9,10 +9,11 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::perf::record::{Filter, Manifest};
+use sim_core::perf::record::{Filter, Manifest, Records};
 use sim_core::perf::store::{Store, Window};
 use sim_core::perf::tier::{self, Retention};
 use sim_core::perf::{unit, valid_metric};
+use sim_core::platform::Platform;
 
 use crate::params::{err, need_str, str_param, strings};
 
@@ -33,11 +34,79 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// The host's store: `$SIMEE_PERF_DIR`, else `~/.simee/perf`.
+pub(crate) fn host_store() -> Result<Store, String> {
+    Store::default_root(|k| std::env::var(k).ok())
+        .map(Store::new)
+        .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
+}
+
 /// Runs `method` on the host's store.
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
-    let root =
-        Store::default_root(|k| std::env::var(k).ok()).ok_or("no performance store: set SIMEE_PERF_DIR or HOME to an absolute path")?;
-    call_in(&Store::new(root), method, p, now_ms(), &mut open_with_host)
+    call_in(&host_store()?, method, p, now_ms(), &mut open_with_host)
+}
+
+/// The artifact's name in a `ui_updates` record's directory.
+pub(crate) const UI_UPDATES_FILE: &str = "ui_updates.json";
+
+/// Keeps one `ui_updates` window (`result`, in the shared shape of docs/api.md's `ui_updates`) as a
+/// record of kind `ui_updates` in `store`, for every platform's source: `device` is its id in the
+/// store, `app` is the result's `app`, `[t0, t1]` the window in Unix ms and `tool` what measured it
+/// (`simee` for its own agents, `xctrace`). The result itself is the artifact (`ui_updates.json`,
+/// with `record` its own id), and the manifest's `summary` holds its totals.
+///
+/// Sets `result["record"]` to the record's id. The measurement answers whatever the store does:
+/// when there is no store, or it refuses the record (`records_gb`), `record` is null and a line of
+/// `limits` says why.
+pub(crate) fn keep_ui_updates(
+    store: Result<Store, String>,
+    device: &str,
+    platform: Platform,
+    tool: &str,
+    (t0, t1): (i64, i64),
+    result: &mut Value,
+) {
+    let kept = store.and_then(|store| {
+        let id = Records::new_id("ui_updates", t0);
+        result["record"] = json!(id);
+        let bytes = serde_json::to_vec_pretty(result).map_err(err)?;
+        let top: Vec<Value> = result["nodes"]
+            .as_array()
+            .map(|nodes| nodes.iter().take(3).map(|n| json!({"name": n["name"], "updates": n["updates"]})).collect())
+            .unwrap_or_default();
+        let manifest = Manifest {
+            id,
+            kind: "ui_updates".into(),
+            device: device.to_owned(),
+            platform,
+            app: result["app"].as_str().map(str::to_owned),
+            t0,
+            t1: t1.max(t0),
+            tool: tool.to_owned(),
+            tool_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            format: "json".into(),
+            bytes: 0,
+            path: UI_UPDATES_FILE.into(),
+            open_with: None,
+            summary: json!({
+                "framework": result["framework"], "source": result["source"], "duration_ms": result["duration_ms"],
+                "updates": result["updates"], "skips": result["skips"], "frames": result["frames"], "exact": result["exact"],
+                "top": top,
+            }),
+        };
+        store.commit_artifact(manifest, &bytes).map(|m| m.id).map_err(err)
+    });
+    match kept {
+        Ok(id) => result["record"] = json!(id),
+        Err(why) => {
+            result["record"] = Value::Null;
+            let line = json!(format!("record: this window wasn't kept in the performance store: {why}"));
+            match result["limits"].as_array_mut() {
+                Some(limits) => limits.push(line),
+                None => result["limits"] = json!([line]),
+            }
+        }
+    }
 }
 
 fn opt_i64(p: &Value, key: &str) -> Result<Option<i64>, String> {

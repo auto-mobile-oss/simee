@@ -519,6 +519,27 @@ impl Store {
         }
         Ok(m)
     }
+
+    /// Adds a record whose artifact is `bytes`: writes them (0600) as `m.path` in the record's new
+    /// directory, then [`Store::commit_record`]s it. When either fails the directory is removed, so
+    /// nothing the index doesn't list is left behind. For a measurement whose result is the
+    /// artifact (a `ui_updates` window's JSON).
+    pub fn commit_artifact(&self, m: super::record::Manifest, bytes: &[u8]) -> io::Result<super::record::Manifest> {
+        if !super::record::valid_path(&m.path) {
+            return Err(invalid(format!("a record's path is one file name in its directory, not `{}`", m.path)));
+        }
+        let dir = self.records().create_dir(&m.device, &m.id)?;
+        let written = (|| {
+            let mut f = private_file().write(true).create(true).truncate(true).open(dir.join(&m.path))?;
+            f.write_all(bytes)?;
+            f.sync_all()
+        })();
+        let committed = written.and_then(|()| self.commit_record(m));
+        if committed.is_err() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        committed
+    }
 }
 
 /// The one writer of a device's series.
@@ -1249,6 +1270,47 @@ mod tests {
         // No budget at all refuses every record: that is what `records_gb: 0` says.
         s.set_retention(&Retention { records_gb: 0.0, ..Retention::default() }).expect("0");
         assert!(add_record(&s, T0 + 20, 1).is_err());
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn an_artifact_is_written_and_committed_or_nothing_is_left() {
+        use super::super::record::{Manifest, Records};
+        let s = temp("artifact");
+        let manifest = |t0: i64| Manifest {
+            id: Records::new_id("ui_updates", t0),
+            kind: "ui_updates".into(),
+            device: "pixel".into(),
+            platform: crate::platform::Platform::Android,
+            app: Some("com.example.app".into()),
+            t0,
+            t1: t0 + 5_000,
+            tool: "simee".into(),
+            tool_version: None,
+            format: "json".into(),
+            bytes: 0,
+            path: "ui_updates.json".into(),
+            open_with: None,
+            summary: serde_json::json!({}),
+        };
+        let m = s.commit_artifact(manifest(T0), b"{\"updates\": 6}").expect("committed");
+        assert_eq!(fs::read(s.records().artifact(&m).expect("artifact")).expect("read"), b"{\"updates\": 6}");
+        assert_eq!(s.records().all().expect("all"), std::slice::from_ref(&m));
+        #[cfg(unix)]
+        {
+            use crate::hostfs::PermissionsExt;
+            let mode = fs::metadata(s.records().artifact(&m).expect("artifact")).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Refused by the budget: no directory stays behind.
+        s.set_retention(&Retention { records_gb: 0.0, ..Retention::default() }).expect("0");
+        let refused = manifest(T0 + 10);
+        let dir = s.records().dir("pixel", &refused.id).expect("dir");
+        assert!(s.commit_artifact(refused, b"{}").is_err());
+        assert!(!dir.exists());
+        let mut bad = manifest(T0 + 20);
+        bad.path = "../x".into();
+        assert!(s.commit_artifact(bad, b"{}").is_err());
         let _ = fs::remove_dir_all(s.root());
     }
 
