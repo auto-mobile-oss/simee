@@ -65,10 +65,23 @@ pub struct Settings {
     pub sidebar: Pane,
     /// The platform panel on the right (iOS: debug tabs; Android: the guest log).
     pub inspector: Pane,
-    /// Device-list groups shown collapsed (a platform or runtime id).
+    /// Device-list groups shown collapsed, by group id (`booted`, `not-running`, `platform:ios`,
+    /// `runtime:<runtime id>`; [`crate::list`]).
     pub collapsed_groups: Vec<String>,
-    /// Devices left out of the list, by UDID or AVD name.
+    /// Devices left out of the list, by UDID or AVD name: they are under "Hidden".
     pub hidden_devices: Vec<String>,
+    /// Platform and runtime groups ([`Settings::collapsed_groups`]'s ids) left out of the list
+    /// with every device in them, those scanned later included.
+    pub hidden_groups: Vec<String>,
+    /// Whether the list's "Hidden" section shows its devices; it starts closed.
+    pub hidden_open: bool,
+    /// The device list's sort, by [`crate::list::SortKey::id`] (`recent`, `name`, `os`,
+    /// `platform`); empty is the default, most recently focused. An id this build doesn't offer
+    /// (a resource key saved while resource mode was on) sorts as the default and is kept.
+    pub device_sort: String,
+    /// When each device was last focused (selected), as a count that only grows: the larger,
+    /// the more recent ([`crate::list::note_focus`]). By UDID or AVD name.
+    pub device_focus: BTreeMap<String, u64>,
     /// Toolbar controls left out, by key (`rotate-button`).
     pub hidden_tools: Vec<String>,
     /// The device list's order, by UDID; devices not named follow in scan order.
@@ -106,6 +119,10 @@ impl Default for Settings {
             inspector: Pane::default(),
             collapsed_groups: Vec::new(),
             hidden_devices: Vec::new(),
+            hidden_groups: Vec::new(),
+            hidden_open: false,
+            device_sort: String::new(),
+            device_focus: BTreeMap::new(),
             hidden_tools: Vec::new(),
             device_order: Vec::new(),
             favorites: Vec::new(),

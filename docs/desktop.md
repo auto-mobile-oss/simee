@@ -492,6 +492,40 @@ again leaves the field. The highlight belongs to a device, the first match as it
 shown until an arrow moves it, so a rescan that lists a better match (a farm's new AVD) before
 Return doesn't change what Return boots.
 
+### Many devices (#277)
+
+A farm host lists dozens or hundreds of devices, and the list holds up:
+
+- **Groups collapse.** Every header (Booted, Not running, each platform and runtime, Hidden) has a
+  chevron; a click, Return, → and ← expand and collapse it. A header shows how many devices are
+  under it, collapsed or not. A search ignores collapsed groups: it lists every match.
+- **Hide.** A device's eye button (it shows while the row has the pointer or focus) and a
+  platform's or runtime's take it out of the list. A hidden group hides the devices scanned into
+  it later too. Everything hidden is under the **Hidden (n)** header at the end of the list, closed
+  until opened; its devices and hidden-group lines each have a button that lists them again. A
+  search finds hidden devices too, last, under "Hidden".
+- **Order.** Devices keep an order that doesn't depend on the scan: by name, then UDID, within
+  Booted, each runtime and Hidden. A rescan, or a device boot elsewhere, moves nothing else.
+- **Sort.** The button beside the search field sorts those lists: most recently focused (the
+  default: selecting a device moves it to the top of its group), alphabetical, OS version (newest
+  runtime first, runtimes included) or platform. The choice and each device's last focus are
+  kept in the settings (`device_sort`, `device_focus`), so they come back at the next start. Search
+  results stay ranked by match.
+- **Names.** A row shows the device's name; one with none, or only its UDID as its name, shows its
+  device type ("iPhone 17 Pro"), and the UDID only when nothing else is known.
+- **Virtualized.** Only the rows in and near the viewport are built (Rune's `virtual_rows`, as the
+  Network view's table does), so 200 devices cost a screenful. A row's key names its device
+  (`device-row:<udid>`), never its place, so focus, ↑ and ↓ (which scroll the row into view), the
+  right-click menu and Return act on the device meant.
+
+Collapsed and hidden groups and devices are in the settings (`collapsed_groups`, `hidden_groups`,
+`hidden_devices`, `hidden_open`). Group ids are `booted`, `not-running`, `platform:<id>` and
+`runtime:<runtime id>`. The headless scenes `list-many` and `list-many-light` draw 200 devices with
+groups collapsed and hidden.
+
+Sort keys are a table (`list::SORTS`, `SortKey`); resource mode adds its CPU, memory, network and
+energy keys through `list::extra_keys`, and its per-row sparklines through `list::row_extras`.
+
 One click on a shut-down device, or Return on its row, selects it and boots it. The boot goes
 through [admission](#admission-before-a-boot) as the Boot button's does. ⌥-click selects
 without booting. Boot on a device that is already booting (started elsewhere) says so on the
@@ -621,8 +655,8 @@ The window keeps its layout in a small versioned JSON file (`desktop/src/setting
 `~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
 another file. It holds the panes' widths and visibility, the last selected device, the panel's
 section (`last_tab`), the stage split of the main window and of each pop-out, the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
-or missing), and the device list's collapsed groups, hidden devices and tools, order and
-favorites for the organization work that follows. It is read at start and written half a second
+or missing), and the device list's collapsed and hidden groups, hidden devices, sort and focus
+history, and the hidden tools, order and favorites for the organization work that follows. It is read at start and written half a second
 after changes stop, and again as the window closes, through a temporary file renamed over it.
 A file that can't be read, isn't valid, or comes from a newer version falls back to the
 defaults with one line in the status bar. It is copied aside first
