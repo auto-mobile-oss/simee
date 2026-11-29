@@ -89,13 +89,11 @@ options:
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
-<<<<<<< HEAD
   -prop NAME=VALUE  a boot property for the guest's qemu-props, as stock's (repeatable; after the
                     AVD's boot.prop, and a repeated NAME replaces the earlier value). Recent images'
                     qemu-props set most names as vendor.NAME and SELinux decides which it may set,
                     so the image's own properties (debug.sf.*, ro.surface_flinger.*) can't be
                     changed this way (docs/research/idle-vsync.md)
-=======
   -sensors-on-change
                     send a sensor's value once when the guest enables it and then only when it
                     changes (console `sensor set`, rotation, the hinge), at most once per the
@@ -105,7 +103,6 @@ options:
                     magnetometer) at the app's rate from the last value and already drops
                     repeated on-change values, so apps see little difference; on older images
                     emu prints a notice and keeps stock's feed
->>>>>>> origin/main
 Other SDK emulator flags are accepted.
 ";
 
@@ -218,13 +215,10 @@ pub struct Opts {
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
-<<<<<<< HEAD
     /// `-prop NAME=VALUE`, in order: boot properties handed to the guest's `qemu-props`.
     pub props: Vec<(String, String)>,
-=======
     /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
     pub sensors_on_change: bool,
->>>>>>> origin/main
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
 }
