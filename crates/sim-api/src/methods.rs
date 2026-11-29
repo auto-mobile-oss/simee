@@ -229,6 +229,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          watch; for a headset-phone on iOS the host network; for net-forward whether each forward is still the adb server's and \
          whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending)",
     ),
+    // The performance store (#664, perf.rs): history by device id, not resolved against running devices.
+    (
+        "perf_series",
+        "device, metrics, from?, to?, last_s?, step_s?",
+        "A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records",
+    ),
+    ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
+    ("perf_records", "device?, kind?, app?, from?, to?", "List performance records (traces, hangs, audits)"),
+    ("perf_record", "id", "One performance record's manifest"),
+    ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
+    ("perf_record_delete", "id", "Delete a performance record"),
+    ("perf_retention", "raw_h?, mid_d?, long_d?, records_gb?", "Read or set how long performance data is kept; setting prunes"),
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?",
@@ -874,7 +886,7 @@ const ANDROID_ONLY: &[&str] =
 
 /// The platforms whose devices `method` works on.
 pub fn platforms(method: &str) -> &'static [Platform] {
-    if ALL_PLATFORMS.contains(&method) {
+    if ALL_PLATFORMS.contains(&method) || crate::perf::is_method(method) {
         &Platform::ALL
     } else if ANDROID_ONLY.contains(&method) {
         &[Platform::Android]
@@ -1754,6 +1766,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
+        m if crate::perf::is_method(m) => crate::perf::call(m, p),
         "help" => Ok(METHODS
             .iter()
             .map(|(m, params, doc)| {
