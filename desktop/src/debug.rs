@@ -81,6 +81,8 @@ pub enum Tag {
     Logs,
     NetState,
     Flows,
+    /// One proxied request's bodies (`network_flows {seq}`), for the row selected.
+    Bodies(u64),
     RecordStarted,
     /// A command; the label goes to the status line.
     Done(&'static str),
@@ -184,7 +186,7 @@ impl Tag {
     /// Commands (and the cheap overlay state) are quick; listings are slow.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) => Lane::Quick,
+            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) | Tag::Bodies(_) => Lane::Quick,
             Tag::Processes | Tag::Connections | Tag::Traffic | Tag::Containers | Tag::Logs | Tag::NetState | Tag::Flows => Lane::Slow,
         }
     }
@@ -215,6 +217,7 @@ impl Debug {
     }
 
     fn start_with(&mut self, waker: rune::Waker, call: Call) {
+        self.requests.connect_images(waker.clone());
         let results: Results = Arc::default();
         let quick = spawn_lane("simee-debug", call, results.clone(), waker.clone());
         let slow = spawn_lane("simee-debug-lists", call, results.clone(), waker);
@@ -329,9 +332,9 @@ impl Debug {
             Some(View::Logs) if self.android => {}
             Some(View::Logs) => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
             Some(View::Network) => {
-                if !self.android {
-                    self.submit(udid, Tag::Flows, "network_flows", json!({}));
-                }
+                // Both platforms: the device's proxy (iOS's shaping proxy; on Android the one
+                // Inspect HTTPS starts). With none, the listing fails and lists nothing.
+                self.submit(udid, Tag::Flows, "network_flows", json!({}));
                 if !sockets {
                     self.submit(udid, Tag::Connections, "connections", json!({}));
                 }
@@ -345,6 +348,10 @@ impl Debug {
     pub fn stream_due(&mut self, udid: &str, now: f64) -> Option<f64> {
         if self.stream != Some(View::Network) || self.worker.is_none() {
             return None;
+        }
+        // A selected request's bodies, as soon as it is selected.
+        if let Some(seq) = self.requests.take_body_request() {
+            self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq}));
         }
         if now >= self.next_stream {
             if self.sockets_pending == 0 {
@@ -461,6 +468,12 @@ impl Debug {
                     self.flows.clear();
                     continue;
                 }
+                Err(e) if matches!(tag, Tag::Bodies(_)) => {
+                    if let Tag::Bodies(seq) = tag {
+                        self.requests.attach_bodies(seq, Err(e));
+                    }
+                    continue;
+                }
                 // The Network requests stream says so itself, with Retry.
                 Err(e) if tag == Tag::Connections && self.stream == Some(View::Network) => {
                     self.requests.error = Some(e);
@@ -505,6 +518,10 @@ impl Debug {
                 Tag::Flows => {
                     self.flows = parse(value);
                     self.requests.merge_flows(&self.flows);
+                }
+                Tag::Bodies(seq) => {
+                    let flows: Vec<sim_netshape::proxy::Flow> = parse(value);
+                    self.requests.attach_bodies(seq, Ok(flows.first()));
                 }
                 Tag::Done(label) => status = Some(format!("{label}: done")),
             }
@@ -801,6 +818,18 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
+/// One line for HTTPS inspection's state in `network_state`.
+pub fn inspect_summary(v: &Value) -> String {
+    if v["inspecting"] != true {
+        return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
+    }
+    match v["pinned"].as_array().map_or(0, Vec::len) {
+        0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
+        1 => "on: decrypting · 1 pinned host tunnelled".into(),
+        n => format!("on: decrypting · {n} pinned hosts tunnelled"),
+    }
+}
+
 /// The panel's Network section: shaping presets and state, traffic totals and sockets. Each
 /// request is in the canvas's Network requests stream.
 fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
@@ -843,6 +872,28 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
             .self_start(),
         );
     }
+    // HTTPS inspection (#182): the same toggle on both platforms; the device trusts the host's
+    // simee CA only while it is on.
+    let inspecting = d.net_state["inspecting"] == true;
+    c = c
+        .child(section("HTTPS INSPECTION", t))
+        .child(text(inspect_summary(&d.net_state)).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate())
+        .child(
+            icon_button(
+                "net-inspect",
+                &icons::LOCK,
+                if inspecting { "Stop inspecting HTTPS" } else { "Inspect HTTPS" },
+                true,
+                t,
+                act::<S>(DebugAction::Api {
+                    label: "HTTPS inspection",
+                    method: "network_inspect",
+                    params: json!({"on": !inspecting}),
+                    then: Some(Tag::NetState),
+                }),
+            )
+            .self_start(),
+        );
     c = c.child(section(&format!("TRAFFIC ({})", d.traffic.len()), t));
     for (i, tr) in d.traffic.iter().take(60).enumerate() {
         c = c.child(mono_row(

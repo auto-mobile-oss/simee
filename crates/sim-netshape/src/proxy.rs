@@ -23,7 +23,7 @@ use crate::Profile;
 use crate::capture::{Body, Watcher};
 
 /// One proxied connection, or (with inspection on) one request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
     /// Unix seconds when it started.
     pub started: u64,

@@ -323,30 +323,41 @@ Its rows and columns follow AutoMobile's desktop network table:
   Retry.
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
-  process id, protocol, category, local and remote ends, and the API method it came from),
-  Headers, Request and Response. Run (replay) is there, dimmed with its reason. With no row
-  selected it says "Select a request to inspect headers and timing".
+  process id, protocol, content type, time to first byte, how inspection saw it, category, local
+  and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
+  Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
+  other text as it is, binary as its size, with a line giving its type, size, a gzip or deflate
+  undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
+  Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
+  request to inspect headers and timing".
+- **Inspect HTTPS** (#182) is a toggle in the panel's Network section, under shaping, with a line
+  saying whether it is on and how many hosts are pinned. It calls `network_inspect`: the device
+  trusts this host's simee CA and its proxy decrypts HTTPS until it is turned off
+  ([api.md](api.md#https-inspection-network_inspect)). The macOS desktop is built with inspection;
+  a Linux build says it has none when pressed.
 
-The layout, columns, tabs and controls are the same on both platforms. A field simee can't fill
-yet shows "—", and its tooltip says why. What fills each row:
+The layout, columns, tabs and controls are the same on both platforms, and so are the words for a
+field simee can't fill: "—", with a tooltip saying why. What fills each row:
 
 | Field | iOS | Android |
 |-------|-----|---------|
 | Sockets as rows (`connections`) | each socket with a remote end, by process, while open; closed when gone, timed by when it was last seen | the same, by app; a socket no process could be matched to has no app |
-| Proxied requests (`network_flows`) | with the shaping proxy on: each plain HTTP request, HTTPS tunnel (`CONNECT`) and SOCKS tunnel, with method, host, port, bytes each way, duration and outcome | none: the emulator's NAT keeps no per-flow history (#646) |
-| Category | HTTP, HTTPS, SOCKS from the proxy; DNS (port 53), TCP, UDP from sockets | DNS, TCP, UDP |
-| Status | the outcome (ok, refused, failed, open, closed); no HTTP status (#645) | the socket's outcome; no HTTP status (#646) |
-| Host | the proxy's host name; a socket's address (#651) | a socket's address (#651) |
-| Path | — (#645) | — (#646) |
-| Size | the proxy's bytes; — for a socket (#649) | — (#649) |
-| Duration | the proxy's; a socket's ≈ time seen open | ≈ time seen open |
-| App | the socket's process; — for a proxied request (#650) | the socket's app |
-| Headers, bodies | — (#645; HTTPS needs #182) | — (#646, #647) |
+| Proxied requests (`network_flows`) | through the shaping proxy (shaping or Inspect HTTPS on): each plain HTTP request, HTTPS tunnel (`CONNECT`) and SOCKS tunnel; with Inspect HTTPS, each decrypted request instead of its tunnel | with Inspect HTTPS on, the same, through the proxy the guest is pointed at; none with it off: the emulator's NAT keeps no per-flow history |
+| Category | HTTP, HTTPS, SOCKS from the proxy; DNS (port 53), TCP, UDP from sockets | the same |
+| Status | a decrypted request's HTTP status; else the outcome (ok, refused, failed, open, closed) | the same |
+| Host | the request's host; a socket's address (#651) | the same |
+| Path | a decrypted request's path and query; — for a tunnel or socket | the same |
+| Size | a decrypted request's body sizes; a tunnel's bytes; — for a socket (#649) | the same |
+| Duration | the proxy's; a socket's ≈ time seen open | the same |
+| App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
+| Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | dimmed (#648) | dimmed (#648) |
 
-Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied
-requests and sockets of every category, an HTTPS request selected) and `network-android` (an
-Android phone's sockets, a DNS lookup selected) show it.
+A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
+Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
+decrypted requests and sockets of every category, an HTTPS tunnel selected), `network-inspected`
+(a decrypted request's JSON response) and `network-android` (an Android phone's rows, the same
+ones, a DNS lookup selected) show it.
 
 ### Android tools
 

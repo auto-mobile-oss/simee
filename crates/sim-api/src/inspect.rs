@@ -30,6 +30,7 @@ pub(crate) fn with_proxies<T>(f: impl FnOnce(&mut HashMap<String, Proxy>) -> T) 
 }
 
 /// Whether `network_inspect` started the proxy for `key`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn owned(key: &str) -> bool {
     OWNED.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.contains(key))
 }
@@ -152,6 +153,7 @@ mod on {
 }
 
 /// What a device's network state says of inspection.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn state_json(key: &str) -> Value {
     let (inspecting, pinned) = state(key);
     json!({"inspecting": inspecting, "pinned": pinned})

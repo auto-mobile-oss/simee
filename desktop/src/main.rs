@@ -986,6 +986,30 @@ fn network_android_scene(s: &mut State) {
     s.debug.stream = Some(split::View::Network);
 }
 
+/// `network-inspected` (#182): a decrypted HTTPS request selected, its JSON response body loaded
+/// and pretty-printed in the Response tab.
+fn network_inspected_scene(s: &mut State) {
+    network_scene(s);
+    let st = &mut s.debug.requests;
+    let feed = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).map(|r| (r.id, r.seq()));
+    if let Some((id, Some(seq))) = feed {
+        st.selected = None;
+        st.select(id);
+        let _ = st.take_body_request();
+        let body = sim_netshape::capture::Body {
+            content_type: Some("application/json".into()),
+            size: 9_412,
+            encoding: "utf8".into(),
+            data: r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":42,"title":"Tide tables"}],"next":3}"#.into(),
+            ..Default::default()
+        };
+        let flow = sim_netshape::proxy::Flow { seq, response_body: Some(body), ..Default::default() };
+        st.attach_bodies(seq, Ok(Some(&flow)));
+        st.detail = requests::Detail::Response;
+    }
+    s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
+}
+
 /// `panel-network` (#641): the device alone, the panel's Network section showing shaping, traffic
 /// totals and sockets.
 fn panel_network_scene(s: &mut State) {
@@ -1799,6 +1823,7 @@ fn main() {
             ("network", network_scene),
             ("network-light", network_light_scene),
             ("network-android", network_android_scene),
+            ("network-inspected", network_inspected_scene),
             ("panel-network", panel_network_scene),
             ("panel-network-light", panel_network_light_scene),
             ("panel-storage", panel_storage_scene),

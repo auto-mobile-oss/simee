@@ -1132,6 +1132,10 @@ mod tests {
         press(&mut rt, "section-device");
         press(&mut rt, "tool-connections");
         assert!(info(&rt, "panel-network").is_some() && info(&rt, "net-lte").is_some(), "shaping, in the panel");
+        assert!(
+            info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Inspect HTTPS")),
+            "and HTTPS inspection beside it (#182)"
+        );
         press(&mut rt, "section-device");
         press(&mut rt, "tool-containers");
         assert!(info(&rt, "panel-storage").is_some());

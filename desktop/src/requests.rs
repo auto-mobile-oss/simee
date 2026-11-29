@@ -8,18 +8,22 @@
 //! - **Sockets** (`connections`, both platforms): every socket with a remote end, as it opens.
 //!   A row stays open while the listing still has it, and closes with the time it was seen open.
 //!   A socket to port 53 is DNS.
-//! - **Proxied connections** (`network_flows`, iOS with the shaping proxy on): each plain HTTP
-//!   request or HTTPS tunnel through the proxy, with its method, bytes each way, duration and
-//!   outcome. HTTPS isn't decrypted.
+//! - **Proxied requests** (`network_flows`): each plain HTTP request or HTTPS tunnel through the
+//!   device's proxy (iOS's shaping proxy; on Android the proxy Inspect HTTPS points the guest at),
+//!   with its method, bytes each way, duration and outcome. With Inspect HTTPS on (#182, the
+//!   panel's Network section) HTTPS is decrypted, and each request is a row with its status, path,
+//!   protocol, headers and bodies; the bodies load when the row is selected (`network_flows
+//!   {seq}`), JSON pretty-printed and images drawn.
 //!
 //! Every column is on both platforms. A field simee can't fill yet shows "—", with a tooltip
 //! saying why ([`Gap`]); the table, the detail's tabs and the controls never change by platform.
 //! Listening sockets are left out: they aren't traffic.
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, GrowthSpec, ScrollSpec, TextEdit, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
 use serde_json::Value;
 use sim_debug::net::Connection;
+use sim_netshape::capture::Body;
 use sim_netshape::proxy::Flow;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -135,13 +139,27 @@ pub struct Request {
     pub pid: Option<i32>,
     /// GET, POST, CONNECT, SOCKS; a socket's transport (TCP, UDP).
     pub method: String,
-    /// The transport under it.
+    /// The HTTP version (`h2`, `http/1.1`) of a decrypted request, else the transport under it.
     pub protocol: String,
     pub host: String,
     pub port: Option<u16>,
-    /// The HTTP path and status, which no API returns yet.
+    /// The HTTP path and status: a decrypted (or plain, with inspection on) request's.
     pub path: Option<String>,
     pub status: Option<u16>,
+    /// The request's whole URL, as the proxy saw it.
+    pub full_url: Option<String>,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
+    pub content_type: Option<String>,
+    /// Milliseconds to the response's head.
+    pub ttfb_ms: Option<u64>,
+    /// How inspection saw it (`decrypted`, `plain`, `pinned`, `passthrough`), and why.
+    pub inspect: Option<String>,
+    pub inspect_note: Option<String>,
+    /// The bodies, once the row's selection loaded them.
+    pub request_body: Option<Body>,
+    pub response_body: Option<Body>,
+    pub bodies: Bodies,
     pub outcome: Outcome,
     /// A socket's TCP state, or the proxy's outcome as it logged it.
     pub state: String,
@@ -159,9 +177,31 @@ pub struct Request {
     last_seen_ms: u64,
 }
 
+/// Where a row's bodies are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Bodies {
+    /// It has none to load (no body bytes, or not decrypted).
+    #[default]
+    None,
+    /// The proxy has them: selecting the row loads them.
+    Unloaded,
+    Loading,
+    Loaded,
+    /// The load failed, or the proxy no longer has them (its log moved on).
+    Failed(String),
+}
+
 impl Request {
+    /// The proxy's sequence number for a proxied row.
+    pub fn seq(&self) -> Option<u64> {
+        self.flow_key.map(|(_, seq)| seq).filter(|s| s & (1 << 63) == 0 && *s > 0)
+    }
+
     /// What the row's URL column shows: the scheme, host and port where simee knows them.
     pub fn url(&self) -> String {
+        if let Some(u) = &self.full_url {
+            return u.clone();
+        }
         let port = self.port.map(|p| format!(":{p}")).unwrap_or_default();
         match self.category {
             Category::Https if self.port == Some(443) => format!("https://{}", self.host),
@@ -206,29 +246,29 @@ pub enum Gap {
 }
 
 impl Gap {
-    /// The tooltip for this gap on a row from `source`, on Android or iOS.
-    pub fn why(self, source: Source, android: bool) -> &'static str {
-        match (self, source, android) {
-            (Gap::App, Source::Proxy, _) => "The shaping proxy sees connections, not the process that opened them",
-            (Gap::App, Source::Socket, _) => "No process owns this socket that simee could read (another user's, without root)",
-            (Gap::Path | Gap::Status, Source::Proxy, _) => {
-                "The shaping proxy tunnels HTTPS without decrypting it and logs no HTTP response, so there's no path or status yet"
+    /// The tooltip for this gap on a row from `source`, on Android or iOS. The words are the same
+    /// on both platforms: each fills these fields the same way (the proxy, with Inspect HTTPS).
+    pub fn why(self, source: Source, _android: bool) -> &'static str {
+        match (self, source) {
+            (Gap::App, Source::Proxy) => "The proxy sees connections, not the process that opened them",
+            (Gap::App, Source::Socket) => "No process owns this socket that simee could read (another user's, without root)",
+            (Gap::Path | Gap::Status, Source::Proxy) => {
+                "Not decrypted: turn on Inspect HTTPS in the panel's Network section (a pinned host stays tunnelled), so there's no path or status"
             }
-            (Gap::Path | Gap::Status, Source::Socket, true) => {
-                "Android: simee sees sockets, not HTTP requests, so there's no path or status yet"
+            (Gap::Path | Gap::Status, Source::Socket) => {
+                "A socket, not a request: requests show with Inspect HTTPS on (the panel's Network section)"
             }
-            (Gap::Path | Gap::Status, Source::Socket, false) => {
-                "A socket, not a request: HTTP requests show with the shaping proxy on (Shape in the panel), without path or status yet"
+            (Gap::Size, Source::Socket) => "Bytes aren't counted per socket: the panel's Network section has bytes per app",
+            (Gap::Size, Source::Proxy) => "The proxy logged no byte counts for this connection",
+            (Gap::Duration, _) => "Still open",
+            (Gap::Protocol, _) => "The HTTP version is known for decrypted requests (Inspect HTTPS in the panel's Network section)",
+            (Gap::Headers, Source::Proxy) => "Not decrypted: Inspect HTTPS (the panel's Network section) captures each request's headers",
+            (Gap::Headers, Source::Socket) => {
+                "A socket, not a request: Inspect HTTPS (the panel's Network section) captures requests' headers"
             }
-            (Gap::Size, Source::Socket, _) => "Bytes aren't counted per socket: the panel's Network section has bytes per app",
-            (Gap::Size, Source::Proxy, _) => "The proxy logged no byte counts for this connection",
-            (Gap::Duration, _, _) => "Still open",
-            (Gap::Protocol, _, _) => "The HTTP version isn't captured yet",
-            (Gap::Headers, _, true) => "Android: simee doesn't capture HTTP requests yet, so there are no headers",
-            (Gap::Headers, _, false) => "iOS: the shaping proxy doesn't read headers (HTTPS isn't decrypted), so there are none yet",
-            (Gap::Body, _, true) => "Android: simee doesn't capture HTTP requests yet, so there are no bodies",
-            (Gap::Body, _, false) => "iOS: the shaping proxy doesn't keep bodies (HTTPS isn't decrypted), so there are none yet",
-            (Gap::Replay, _, _) => "Replay needs a captured request (method, URL, headers and body), which simee doesn't keep yet",
+            (Gap::Body, Source::Proxy) => "Not decrypted: Inspect HTTPS (the panel's Network section) keeps each request's bodies",
+            (Gap::Body, Source::Socket) => "A socket, not a request: Inspect HTTPS (the panel's Network section) keeps requests' bodies",
+            (Gap::Replay, _) => "Replay isn't built yet (#648): it will re-send a captured request",
         }
     }
 }
@@ -290,6 +330,12 @@ pub struct Stream {
     /// Bumped whenever the rows change, so the shown list is worked out once per change.
     rev: u64,
     shown_cache: RefCell<Option<ShownCache>>,
+    /// Decodes image bodies off the UI thread (none in headless scenes: no image is drawn).
+    images: Option<ImageCache>,
+    /// The decoded image bodies of the selected row: (row id, request side, pixels).
+    pixels: Vec<(u64, bool, Pixels)>,
+    /// The proxy sequence number whose bodies the next poll asks for.
+    want_bodies: Option<u64>,
 }
 
 /// The rows the filter and search leave, as indexes, for one state of the stream.
@@ -417,16 +463,28 @@ impl Stream {
                 continue;
             }
             self.flow_keys.insert(key);
-            let category = match f.method.as_str() {
-                m if m.eq_ignore_ascii_case("CONNECT") => Category::Https,
-                "SOCKS" => Category::Socks,
+            let category = match (f.method.as_str(), f.scheme.as_deref()) {
+                (_, Some("https")) => Category::Https,
+                (_, Some("http")) => Category::Http,
+                (m, _) if m.eq_ignore_ascii_case("CONNECT") => Category::Https,
+                ("SOCKS", _) => Category::Socks,
                 _ => Category::Http,
             };
-            let (outcome, error) = match f.outcome.as_str() {
+            let (outcome, mut error) = match f.outcome.as_str() {
                 "ok" => (Outcome::Ok, None),
                 "refused" => (Outcome::Refused, Some("refused by the shaping profile".to_owned())),
                 other => (Outcome::Failed, Some(other.strip_prefix("failed: ").unwrap_or(other).to_owned())),
             };
+            if f.inspect.as_deref() == Some("pinned") && error.is_none() {
+                error = Some(format!("pinned: {}", f.inspect_note.as_deref().unwrap_or("tunnelled undecrypted")));
+            }
+            // A decrypted request's sizes are its bodies' (as AutoMobile's), else the bytes moved.
+            let (sent, received) = match (f.request_body_size, f.response_body_size) {
+                (None, None) => (Some(f.bytes_up), Some(f.bytes_down)),
+                (up, down) => (up.or(Some(0)), down),
+            };
+            let bodies =
+                if f.request_body_size.unwrap_or(0) + f.response_body_size.unwrap_or(0) > 0 { Bodies::Unloaded } else { Bodies::None };
             let id = self.next();
             self.rows.push(Request {
                 id,
@@ -437,15 +495,25 @@ impl Stream {
                 app: None,
                 pid: None,
                 method: f.method.clone(),
-                protocol: "TCP".into(),
+                protocol: f.protocol.clone().unwrap_or_else(|| "TCP".into()),
                 host: f.host.clone(),
                 port: Some(f.port),
-                path: None,
-                status: None,
+                path: f.path.clone(),
+                status: f.status,
+                full_url: f.url.clone(),
+                request_headers: f.request_headers.clone(),
+                response_headers: f.response_headers.clone(),
+                content_type: f.content_type.clone(),
+                ttfb_ms: f.ttfb_ms,
+                inspect: f.inspect.clone(),
+                inspect_note: f.inspect_note.clone(),
+                request_body: None,
+                response_body: None,
+                bodies,
                 outcome,
                 state: f.outcome.clone(),
-                sent: Some(f.bytes_up),
-                received: Some(f.bytes_down),
+                sent,
+                received,
                 duration_ms: Some(f.millis),
                 approximate: false,
                 error,
@@ -507,6 +575,16 @@ impl Stream {
                 port,
                 path: None,
                 status: None,
+                full_url: None,
+                request_headers: Vec::new(),
+                response_headers: Vec::new(),
+                content_type: None,
+                ttfb_ms: None,
+                inspect: None,
+                inspect_note: None,
+                request_body: None,
+                response_body: None,
+                bodies: Bodies::None,
                 outcome: Outcome::Open,
                 state: c.state.clone(),
                 sent: None,
@@ -590,9 +668,67 @@ impl Stream {
         self.selected.and_then(|id| self.rows.iter().find(|r| r.id == id))
     }
 
-    /// A row's press: selects it, or clears the selection when it's the one selected.
+    /// A row's press: selects it, or clears the selection when it's the one selected. A
+    /// decrypted request's bodies load then ([`Stream::take_body_request`]).
     pub fn select(&mut self, id: u64) {
         self.selected = if self.selected == Some(id) { None } else { Some(id) };
+        self.pixels.clear();
+        let Some(r) = self.selected.and_then(|id| self.rows.iter_mut().find(|r| r.id == id)) else { return };
+        if r.bodies == Bodies::Unloaded
+            && let Some(seq) = r.seq()
+        {
+            r.bodies = Bodies::Loading;
+            self.want_bodies = Some(seq);
+        } else if r.bodies == Bodies::Loaded {
+            let (id, req, resp) = (r.id, r.request_body.clone(), r.response_body.clone());
+            self.decode_images(id, req.as_ref(), resp.as_ref());
+        }
+    }
+
+    /// Wakes the window when an image body finishes decoding.
+    pub fn connect_images(&mut self, waker: rune::Waker) {
+        self.images = Some(ImageCache::new(waker));
+    }
+
+    /// The flow whose bodies the window should ask for now (`network_flows {seq}`), once.
+    pub fn take_body_request(&mut self) -> Option<u64> {
+        self.want_bodies.take()
+    }
+
+    /// The answer to a body request: the flow with its bodies, or why there is none.
+    pub fn attach_bodies(&mut self, seq: u64, flow: Result<Option<&Flow>, String>) {
+        let Some(r) = self.rows.iter_mut().find(|r| r.seq() == Some(seq)) else { return };
+        match flow {
+            Ok(Some(f)) => {
+                r.request_body = f.request_body.clone();
+                r.response_body = f.response_body.clone();
+                r.bodies = Bodies::Loaded;
+            }
+            Ok(None) => r.bodies = Bodies::Failed("the proxy's log no longer has this request's bodies".into()),
+            Err(e) => r.bodies = Bodies::Failed(e),
+        }
+        let (id, req, resp) = (r.id, r.request_body.clone(), r.response_body.clone());
+        self.rev += 1;
+        if self.selected == Some(id) {
+            self.decode_images(id, req.as_ref(), resp.as_ref());
+        }
+    }
+
+    /// Starts decoding the selected row's image bodies.
+    fn decode_images(&mut self, id: u64, req: Option<&Body>, resp: Option<&Body>) {
+        let Some(cache) = &self.images else { return };
+        self.pixels.clear();
+        for (side, body) in [(true, req), (false, resp)] {
+            if let Some(b) = body.filter(|b| is_image(b)) {
+                let px = cache.load_mime(b.bytes(), b.content_type.as_deref().unwrap_or("image/png"), 240.0, 2.0).pixels().clone();
+                self.pixels.push((id, side, px));
+            }
+        }
+    }
+
+    /// The decoded image of row `id`'s request (`true`) or response body.
+    fn image(&self, id: u64, request: bool) -> Option<&Pixels> {
+        self.pixels.iter().find(|(i, side, _)| *i == id && *side == request).map(|(_, _, p)| p)
     }
 
     /// A category tab's press: shows only it (or everything), and marks its rows seen.
@@ -758,10 +894,116 @@ fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: 
 /// What the view says above the table: what this platform's rows are.
 pub fn coverage(android: bool) -> &'static str {
     if android {
-        "Sockets, by app. No HTTP capture on Android yet: no status, path, headers or bodies."
+        "Sockets, by app, and requests through the device's proxy. Inspect HTTPS (the panel's Network section) decrypts them: status, path, headers and bodies."
     } else {
-        "Sockets, by process, and requests through the shaping proxy. HTTPS isn't decrypted: no status, path, headers or bodies yet."
+        "Sockets, by process, and requests through the device's proxy. Inspect HTTPS (the panel's Network section) decrypts them: status, path, headers and bodies."
     }
+}
+
+/// Whether a body is an image the view can draw.
+fn is_image(b: &Body) -> bool {
+    b.content_type.as_deref().is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("image/"))
+}
+
+/// A body's text as shown: JSON pretty-printed, other text as it is; `None` for binary.
+pub fn body_text(b: &Body) -> Option<String> {
+    if b.encoding != "utf8" {
+        return None;
+    }
+    let json = b.content_type.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("json"))
+        || matches!(b.data.trim_start().chars().next(), Some('{' | '['));
+    if json && let Some(pretty) = pretty_json(&b.data) {
+        return Some(pretty);
+    }
+    Some(b.data.clone())
+}
+
+/// `text` re-indented two spaces a level, its keys in the order the server sent them (a parsed
+/// `Value` would sort them); `None` when it isn't JSON.
+fn pretty_json(text: &str) -> Option<String> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
+    let mut out = String::with_capacity(text.len() * 2);
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    let mut chars = text.trim().chars().peekable();
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.extend(std::iter::repeat_n("  ", depth));
+    };
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '{' | '[' => {
+                out.push(c);
+                // An empty object or array stays on its line.
+                while chars.peek().is_some_and(|n| n.is_whitespace()) {
+                    chars.next();
+                }
+                if chars.peek().is_some_and(|&n| n == '}' || n == ']') {
+                    out.extend(chars.next());
+                } else {
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c if c.is_whitespace() => {}
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// What a body is, in one line: its type, size, and what simee did to it.
+fn body_summary(b: &Body) -> String {
+    let mut parts = vec![b.content_type.clone().unwrap_or_else(|| "no Content-Type".into()), bytes(b.size)];
+    if let Some(d) = &b.decoded {
+        parts.push(format!("{d} decoded"));
+    }
+    if b.truncated {
+        parts.push(format!("first {} kept", bytes(b.bytes().len() as u64)));
+    }
+    parts.join(" · ")
+}
+
+/// A Headers tab list: each `name: value`, or that none were captured, with why.
+fn header_list(key: &str, headers: &[(String, String)], why: &'static str, t: Theme) -> El {
+    if headers.is_empty() {
+        return note(key, "No headers captured", t).help(why.to_owned());
+    }
+    let mut c = col().key(key.to_owned()).w_full().gap(1.0);
+    for (i, (n, v)) in headers.iter().enumerate() {
+        c = c.child(
+            row()
+                .key(format!("{key}-{i}"))
+                .w_full()
+                .gap(6.0)
+                .child(text(format!("{n}:")).font(type_::MONO_CAPTION).color(t.text_secondary).selectable(true))
+                .child(text(v.clone()).font(type_::MONO_CAPTION).color(t.text).selectable(true).grow(1.0).min_w(0.0).wrap()),
+        );
+    }
+    c
 }
 
 fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
@@ -875,7 +1117,7 @@ pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
         col().key("requests-scroll").w_full().grow(1.0).min_h(0.0).child(table).scroll(ScrollSpec { stick_bottom: true }).scroll_xy(),
     );
     let below = match st.selection() {
-        Some(r) => detail::<S>(r, st.detail, st.utc_offset, android, t),
+        Some(r) => detail::<S>(r, st.detail, st.utc_offset, android, [st.image(r.id, true), st.image(r.id, false)], t),
         None => note("requests-hint", "Select a request to inspect headers and timing", t).font(type_::LABEL),
     };
     c.child(el().w_full().h(1.0).fill(t.separator)).child(below)
@@ -895,7 +1137,33 @@ fn field(key: &str, label: &str, value: Option<String>, why: &'static str, t: Th
     })
 }
 
-fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, t: Theme) -> El {
+/// A body tab's contents under its title: the body (an image drawn, JSON pretty-printed, text,
+/// or what binary it is), loading, none, or why none was captured.
+fn body_view(c: El, r: &Request, body: Option<&Body>, size: Option<u64>, image: Option<&Pixels>, why: &'static str, t: Theme) -> El {
+    let Some(b) = body else {
+        let line = match &r.bodies {
+            Bodies::Loading | Bodies::Unloaded => "Loading the body…".to_owned(),
+            Bodies::Failed(e) => format!("Couldn't load the body: {e}"),
+            Bodies::Loaded | Bodies::None if r.inspect.as_deref().is_some_and(|i| i == "decrypted" || i == "plain") => "No body".to_owned(),
+            _ => format!("No body captured{}", size.map_or_else(String::new, |n| format!(" ({} moved)", bytes(n)))),
+        };
+        let mut c = c.child(note("detail-body", &line, t).help(why.to_owned()));
+        if r.inspect.as_deref().is_none_or(|i| i == "pinned" || i == "passthrough") {
+            c = c.child(note("detail-body-why", why, t).font(type_::LABEL));
+        }
+        return c;
+    };
+    let c = c.child(note("detail-body-summary", &body_summary(b), t).font(type_::LABEL));
+    if let Some(px) = image.filter(|_| is_image(b)) {
+        return c.child(el().key("detail-body-image").w_full().h(160.0).pixels_fit(px, SurfaceFit::Fit));
+    }
+    match body_text(b) {
+        Some(text_) => c.child(text(text_).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap()),
+        None => c.child(note("detail-body", &format!("{} of binary data", bytes(b.bytes().len() as u64)), t)),
+    }
+}
+
+fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, images: [Option<&Pixels>; 2], t: Theme) -> El {
     let mut tabs = row().key("detail-tabs").w_full().gap(4.0).center_y();
     for d in Detail::ALL {
         let on = d == tab;
@@ -951,30 +1219,47 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
                 .child(field("response-size", "Response size", r.received.map(bytes), why(Gap::Size), t))
                 .child(field("app", "App", r.app.clone(), why(Gap::App), t))
                 .child(field("pid", "Process id", r.pid.map(|p| p.to_string()), why(Gap::App), t))
-                .child(field("protocol", "Protocol", Some(format!("{} · HTTP version not captured", r.protocol)), why(Gap::Protocol), t))
+                .child(match r.inspect.as_deref() {
+                    Some("decrypted" | "plain") => field("protocol", "Protocol", Some(r.protocol.clone()), "", t),
+                    _ => field("protocol", "Protocol", Some(format!("{} · HTTP version not captured", r.protocol)), why(Gap::Protocol), t),
+                })
+                .child(field("content-type", "Content type", r.content_type.clone(), why(Gap::Headers), t))
+                .child(field("ttfb", "First byte", r.ttfb_ms.map(duration), why(Gap::Status), t))
+                .child(field(
+                    "inspect",
+                    "Inspection",
+                    r.inspect.clone().map(|i| match &r.inspect_note {
+                        Some(n) => format!("{i} · {n}"),
+                        None => i,
+                    }),
+                    "Off: Inspect HTTPS in the panel's Network section decrypts the device's HTTPS",
+                    t,
+                ))
                 .child(field("category", "Category", Some(r.category.label().to_owned()), "", t))
                 .child(field("state", "State", Some(r.state.clone()), "No state", t))
                 .child(field("local", "Local", r.local.clone(), "The proxy doesn't see the device's end", t))
                 .child(field("remote", "Remote", r.remote.clone(), "", t))
                 .child(field("source", "From", Some(format!("simee {}", r.source.method().replace('_', "-"))), "", t))
         }
-        Detail::Headers => col()
-            .w_full()
-            .gap(4.0)
-            .child(text("REQUEST HEADERS").font(type_::SECTION).color(t.text_secondary))
-            .child(note("detail-request-headers", "No headers captured", t).help(why(Gap::Headers).to_owned()))
-            .child(text("RESPONSE HEADERS").font(type_::SECTION).color(t.text_secondary).pt(4.0))
-            .child(note("detail-response-headers", "No headers captured", t).help(why(Gap::Headers).to_owned()))
-            .child(note("detail-headers-why", why(Gap::Headers), t).font(type_::LABEL)),
-        Detail::Request | Detail::Response => {
-            let (title, size) = if tab == Detail::Request { ("REQUEST BODY", r.sent) } else { ("RESPONSE BODY", r.received) };
-            let moved = size.map_or_else(String::new, |n| format!(" ({} moved)", bytes(n)));
-            col()
+        Detail::Headers => {
+            let mut c = col()
                 .w_full()
                 .gap(4.0)
-                .child(text(title).font(type_::SECTION).color(t.text_secondary))
-                .child(note("detail-body", &format!("No body captured{moved}"), t).help(why(Gap::Body).to_owned()))
-                .child(note("detail-body-why", why(Gap::Body), t).font(type_::LABEL))
+                .child(text("REQUEST HEADERS").font(type_::SECTION).color(t.text_secondary))
+                .child(header_list("detail-request-headers", &r.request_headers, why(Gap::Headers), t))
+                .child(text("RESPONSE HEADERS").font(type_::SECTION).color(t.text_secondary).pt(4.0))
+                .child(header_list("detail-response-headers", &r.response_headers, why(Gap::Headers), t));
+            if r.request_headers.is_empty() && r.response_headers.is_empty() {
+                c = c.child(note("detail-headers-why", why(Gap::Headers), t).font(type_::LABEL));
+            }
+            c
+        }
+        Detail::Request | Detail::Response => {
+            let request = tab == Detail::Request;
+            let (title, size, kept) =
+                if request { ("REQUEST BODY", r.sent, &r.request_body) } else { ("RESPONSE BODY", r.received, &r.response_body) };
+            let c = col().w_full().gap(4.0).child(text(title).font(type_::SECTION).color(t.text_secondary));
+            body_view(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
         }
     };
     col().key("request-detail").w_full().h(230.0).min_h(0.0).gap(6.0).child(tabs).child(
@@ -1001,15 +1286,54 @@ pub fn demo(st: &mut Stream, android: bool) {
         bytes_up: up,
         bytes_down: down,
         millis,
+        ..Flow::default()
     };
-    if !android {
-        st.merge_flows(&[
-            flow(0, "CONNECT", "api.example.com", 443, "ok", 2_400, 48_200, 312),
-            flow(1, "GET", "images.example.com", 80, "ok", 410, 182_000, 840),
-            flow(3, "CONNECT", "telemetry.example.net", 443, "refused", 0, 0, 0),
-            flow(4, "CONNECT", "cdn.example.org", 443, "failed: connection reset by peer", 512, 0, 1_204),
-        ]);
-    }
+    // Requests HTTPS inspection decrypted (#182): the same on both platforms.
+    let decrypted = |f: Flow, path: &str, status: u16, protocol: &str, content_type: &str, req: u64, resp: u64| Flow {
+        scheme: Some("https".into()),
+        url: Some(format!("https://{}{path}", f.host)),
+        path: Some(path.into()),
+        status: Some(status),
+        protocol: Some(protocol.into()),
+        request_headers: vec![("accept".into(), "application/json".into()), ("user-agent".into(), "Playground/1.0".into())],
+        response_headers: vec![("content-type".into(), content_type.into()), ("cache-control".into(), "no-store".into())],
+        content_type: Some(content_type.into()),
+        request_body_size: Some(req),
+        response_body_size: Some(resp),
+        ttfb_ms: Some(f.millis / 2),
+        inspect: Some("decrypted".into()),
+        ..f
+    };
+    let pinned = Flow {
+        inspect: Some("pinned".into()),
+        inspect_note: Some("the TLS handshake with the app failed: later tunnels to pinned.example.com pass through undecrypted".into()),
+        ..flow(7, "CONNECT", "pinned.example.com", 443, "failed: the app refused simee's certificate", 517, 0, 41)
+    };
+    st.merge_flows(&[
+        flow(0, "CONNECT", "api.example.com", 443, "ok", 2_400, 48_200, 312),
+        flow(1, "GET", "images.example.com", 80, "ok", 410, 182_000, 840),
+        flow(3, "CONNECT", "telemetry.example.net", 443, "refused", 0, 0, 0),
+        flow(4, "CONNECT", "cdn.example.org", 443, "failed: connection reset by peer", 512, 0, 1_204),
+        decrypted(
+            flow(5, "GET", "api.example.com", 443, "ok", 620, 9_800, 188),
+            "/v1/feed?page=2",
+            200,
+            "h2",
+            "application/json",
+            0,
+            9_412,
+        ),
+        decrypted(
+            flow(6, "POST", "api.example.com", 443, "ok", 1_310, 260, 96),
+            "/v1/events",
+            422,
+            "http/1.1",
+            "application/json",
+            812,
+            74,
+        ),
+        pinned,
+    ]);
     let sock = |pid: i32, process: &str, protocol: &str, local: &str, remote: &str, state: &str| Connection {
         pid,
         process: process.into(),
@@ -1079,6 +1403,7 @@ mod tests {
             bytes_up: 1,
             bytes_down: 2,
             millis: 30,
+            ..Flow::default()
         };
         let mut st = Stream::default();
         let log = [flow("CONNECT", "ok"), flow("GET", "refused"), flow("SOCKS", "failed: timed out")];
@@ -1100,16 +1425,21 @@ mod tests {
         let all = st.rows.len();
         assert!(all >= 7, "{all}");
         let n = |st: &Stream, c| st.counts().into_iter().find(|(k, _)| *k == c).map_or(0, |(_, n)| n);
-        assert!(n(&st, Category::Https) == 3 && n(&st, Category::Http) == 1 && n(&st, Category::Dns) == 1, "{:?}", st.counts());
+        assert!(n(&st, Category::Https) == 6 && n(&st, Category::Http) == 1 && n(&st, Category::Dns) == 1, "{:?}", st.counts());
         assert!(st.unseen(Category::Dns), "never looked at");
         st.set_filter(Some(Category::Dns));
         assert_eq!(st.shown().len(), 1);
         st.set_filter(None);
         assert!(!st.unseen(Category::Dns), "looked at");
         st.search = TextEdit::new("example.com");
-        assert_eq!(st.shown().iter().map(|r| r.host.as_str()).collect::<Vec<_>>(), ["api.example.com", "images.example.com"]);
+        assert_eq!(
+            st.shown().iter().map(|r| r.host.as_str()).collect::<Vec<_>>(),
+            ["api.example.com", "images.example.com", "api.example.com", "api.example.com", "pinned.example.com"]
+        );
+        st.search = TextEdit::new("/v1/feed");
+        assert_eq!(st.shown().len(), 1, "a decrypted request's URL is searched");
         st.search = TextEdit::new("REFUSED");
-        assert_eq!(st.shown().len(), 1, "the outcome and error are searched");
+        assert_eq!(st.shown().len(), 2, "the outcome and error are searched (the refusal, and the app that refused simee)");
         let id = st.rows[2].id;
         st.select(id);
         assert_eq!(st.selection().map(|r| r.id), Some(id));
@@ -1141,16 +1471,87 @@ mod tests {
                         assert!(why.is_some_and(|w| !w.is_empty()), "{r:?}");
                     }
                 }
-                // No status yet anywhere: the outcome stands in, with the reason.
-                assert!(c[STATUS].1.is_some() && c[STATUS].0 == r.outcome.label());
+                // A request with no status (a tunnel, a socket): the outcome stands in, with the reason.
+                match r.status {
+                    Some(code) => assert!(c[STATUS].1.is_none() && c[STATUS].0 == code.to_string()),
+                    None => assert!(c[STATUS].1.is_some() && c[STATUS].0 == r.outcome.label()),
+                }
                 assert_eq!(COLUMNS.map(|(n, _)| n)[..7], ["Time", "Method", "Status", "Host", "Path", "Size", "Duration"]);
             }
         }
+        // The same rows, and the same words for what's missing, on both platforms.
+        let (mut ios, mut android) = (Stream::default(), Stream::default());
+        demo(&mut ios, false);
+        demo(&mut android, true);
+        let proxied =
+            |st: &Stream| st.rows.iter().filter(|r| r.source == Source::Proxy).map(|r| (r.method.clone(), r.status)).collect::<Vec<_>>();
+        assert_eq!(proxied(&ios), proxied(&android));
+        for g in [Gap::Path, Gap::Status, Gap::Headers, Gap::Body, Gap::Protocol] {
+            for source in [Source::Proxy, Source::Socket] {
+                assert_eq!(g.why(source, true), g.why(source, false), "{g:?}");
+            }
+        }
+        assert!(Gap::Headers.why(Source::Proxy, false).contains("Inspect HTTPS"));
+    }
+
+    /// Decrypted requests fill Status, Path, Size, protocol and the Headers tab from their flow;
+    /// selecting one asks for its bodies once, and they come in pretty-printed (#182).
+    #[test]
+    fn decrypted_requests_fill_the_columns_and_load_their_bodies_on_selection() {
         let mut st = Stream::default();
-        demo(&mut st, true);
-        assert!(st.rows.iter().all(|r| r.source == Source::Socket), "Android has sockets only");
-        assert!(Gap::Headers.why(Source::Socket, true).starts_with("Android"));
-        assert!(Gap::Headers.why(Source::Proxy, false).starts_with("iOS"));
+        demo(&mut st, false);
+        let feed = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).expect("feed").clone();
+        let c = cells(&feed, 0, false);
+        assert_eq!((c[STATUS].0.as_str(), c[4].0.as_str(), c[5].0.as_str()), ("200", "/v1/feed?page=2", "↑0 B ↓9 KB"));
+        assert_eq!((feed.protocol.as_str(), feed.url()), ("h2", "https://api.example.com/v1/feed?page=2".to_owned()));
+        assert_eq!(feed.response_headers[0], ("content-type".to_owned(), "application/json".to_owned()));
+        assert_eq!(feed.bodies, Bodies::Unloaded);
+        // A failed 422 is coloured as one.
+        let events = st.rows.iter().find(|r| r.method == "POST").expect("post");
+        assert_eq!(outcome_color(events, tok::theme(true)), red());
+        // Pinned: the error says so.
+        let pinned = st.rows.iter().find(|r| r.host == "pinned.example.com").expect("pinned");
+        assert!(pinned.error.as_deref().is_some_and(|e| e.contains("refused simee's certificate")), "{pinned:?}");
+        st.select(feed.id);
+        let seq = feed.seq().expect("seq");
+        assert_eq!(st.take_body_request(), Some(seq));
+        assert_eq!(st.take_body_request(), None, "asked once");
+        assert_eq!(st.selection().map(|r| r.bodies.clone()), Some(Bodies::Loading));
+        let body = Body {
+            content_type: Some("application/json".into()),
+            size: 26,
+            encoding: "utf8".into(),
+            data: r#"{"items":[1,2],"next":3}"#.into(),
+            ..Body::default()
+        };
+        let flow = Flow { seq, response_body: Some(body.clone()), ..Flow::default() };
+        st.attach_bodies(seq, Ok(Some(&flow)));
+        let r = st.selection().expect("selected");
+        assert_eq!((r.bodies.clone(), r.response_body.clone()), (Bodies::Loaded, Some(body.clone())));
+        assert_eq!(body_text(&body).as_deref(), Some("{\n  \"items\": [\n    1,\n    2\n  ],\n  \"next\": 3\n}"));
+        let png = Body {
+            content_type: Some("image/png".into()),
+            encoding: "base64".into(),
+            data: "iVBORw0KGgo=".into(),
+            size: 8,
+            ..Body::default()
+        };
+        assert!(is_image(&png) && body_text(&png).is_none());
+        assert_eq!(
+            body_summary(&Body { truncated: true, decoded: Some("gzip".into()), ..body }),
+            "application/json · 26 B · gzip decoded · first 24 B kept"
+        );
+        // Keys keep the server's order; strings with brackets, commas and escapes stay as they are.
+        assert_eq!(
+            pretty_json(r#"{"z":1,"a":{"s":"a,{b}: \"c\"","e":[],"o":{}},"l":[true,null]}"#).as_deref(),
+            Some(
+                "{\n  \"z\": 1,\n  \"a\": {\n    \"s\": \"a,{b}: \\\"c\\\"\",\n    \"e\": [],\n    \"o\": {}\n  },\n  \"l\": [\n    true,\n    null\n  ]\n}"
+            )
+        );
+        assert_eq!(pretty_json("not json"), None);
+        // A flow the log no longer has says so.
+        st.attach_bodies(seq, Ok(None));
+        assert!(matches!(st.selection().map(|r| r.bodies.clone()), Some(Bodies::Failed(_))));
     }
 
     #[test]
@@ -1178,6 +1579,7 @@ mod tests {
             bytes_up: 0,
             bytes_down: 0,
             millis: 0,
+            ..Flow::default()
         };
         let mut log: Vec<Flow> = (1..=5).map(refused).collect();
         let mut st = Stream::default();
@@ -1382,7 +1784,22 @@ mod tests {
             assert!(built(&rt) < 150);
         }
 
-        /// Android: the same columns, tabs and controls, its gaps explained in Android's words.
+        /// A decrypted request (#182): its Response tab shows the JSON body pretty-printed, with
+        /// a line saying what it is, and its Headers tab lists both sides' headers.
+        #[test]
+        fn a_decrypted_requests_body_and_headers_show() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            let el = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+            let body = el(&rt, "detail-body").expect("the body");
+            assert!(body.text.as_deref().is_some_and(|t| t.contains("\"page\": 2,\n")), "{:?}", body.text);
+            assert!(el(&rt, "detail-body-summary").and_then(|e| e.text).is_some_and(|t| t.starts_with("application/json · 9 KB")));
+            press(&mut rt, "detail-tab-headers");
+            let first = el(&rt, "detail-response-headers-0").expect("a response header");
+            assert!(first.path.contains("detail-response-headers"), "{}", first.path);
+            assert!(el(&rt, "detail-headers-why").is_none(), "nothing to explain");
+        }
+
+        /// Android: the same columns, tabs and controls, its gaps explained in the same words.
         #[test]
         fn android_has_the_same_view() {
             let rt = runtime(crate::network_android_scene);
@@ -1399,7 +1816,7 @@ mod tests {
             ] {
                 assert!(rt.find(key).is_some(), "{key}");
             }
-            assert!(help(&rt, "detail-path").is_some_and(|h| h.starts_with("Android")));
+            assert!(help(&rt, "detail-path").is_some_and(|h| h.contains("Inspect HTTPS")));
         }
 
         /// Nothing captured yet, and a listing that failed: each says so, the failure with Retry.
