@@ -34,6 +34,7 @@ pub mod catalog;
 mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
+mod farm;
 mod forward;
 pub mod frames;
 mod inspect;

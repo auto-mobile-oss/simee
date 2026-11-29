@@ -828,6 +828,16 @@ impl Backend for Guard {
                         rows.retain(|r| self.visible(r, "id"));
                     }
                 }
+                // The farm's devices as `devices_usage`'s, and a queued boot only when the client
+                // may see every device it boots (`running` still counts them all: the ceiling does).
+                "farm_status" => {
+                    if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "id"));
+                    }
+                    if let Some(rows) = result.get_mut("queue").and_then(Value::as_array_mut) {
+                        rows.retain(|q| q["devices"].as_array().into_iter().flatten().all(|d| self.visible(&json!({"id": d}), "id")));
+                    }
+                }
                 // A link shows both its members: one the client may not see hides it.
                 "links" => {
                     if let Some(rows) = result.as_array_mut() {

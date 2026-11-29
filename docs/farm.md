@@ -444,3 +444,43 @@ Per settled device at idle the bench also records `footprint_mb` (`footprint` of
 its dirty memory, the guest pages it has touched included) and `idle_wakeups_s` (`top -l 2 -s
 IDLE_S -stats pid,idlew`: how often the process woke a core out of idle), with their medians, beside
 the host CPU and vCPU exits. On a loaded host few cores are idle, so the wakeup count reads low.
+
+## Queued boots and the ceiling
+
+Both platforms (#207). Admission ([api.md](api.md#admission)) judges each boot by measured
+headroom; two more things are shared by every simee process on the host (a `simee serve`, CLI
+calls, `simee mcp`, the desktop): a queue for boots that wait, and an optional ceiling on how many
+devices run.
+
+```sh
+# Through a running `simee serve` (or the MCP tools of the same names):
+simee call farm_ceiling '{"ceiling": 8}'   # at most 8 devices running on this host; 0 clears it
+simee call farm_status                     # the ceiling, devices running, the queue, headroom
+```
+
+- **The queue.** A `boot` or `boot_many` with `admission: "wait"` joins the queue at its end and
+  only the head may start: the others wait behind it, first come, first served, whichever process
+  they run in, with the boot ahead in their reason (`queue: 1 boot ahead of this one (first: pid
+  4242's boot_many of a, b, booting for 31 s)`). The head keeps its place until its boot is over
+  (a `boot_many` until its last chunk has booted), so admission judges the next boot with the last
+  one's storm already on the host. Inside its turn `boot_many` still boots K at once (above): the
+  queue orders callers, it doesn't change K. `admission_timeout_s` counts the time spent behind
+  others too. `ignore` and `refuse` don't queue.
+- **The ceiling.** None by default, and then admission is exactly what it was. With one set,
+  every admission (`admission_check`, the `admission` of `boot`, `boot_many`, `create` and
+  `clone`) counts the devices running on the host (`devices_usage`'s: every simulator and
+  emulator, booting ones included, simee's or not; on Linux, the Android devices simee runs) and
+  holds a call that would pass it, with `ceiling: …` as the first reason and `admissible` capped
+  at the room left. `wait` waits for room, `refuse` fails, `ignore` reports it.
+- **`farm_status`**: `ceiling`, `running` and `devices` (each with its CPU and footprint), `queue`
+  in order (position, pid, method, devices, `waiting` or `booting`, `waited_s`, `booting_s`) and
+  `headroom`: per platform, how many more phones the host admits now booting one at a time,
+  ceiling included, and the verdict and reasons for one more.
+- **Where it lives**: `<state dir>/farm` (`$SIMEE_STATE_DIR`, else `~/Library/Application
+  Support/simee` on macOS). Each queued boot is a file held under an exclusive OS file lock for as
+  long as it waits and boots; the kernel drops the lock when its process exits, however it exits,
+  so a killed caller's entry is deleted at the next read and blocks nobody. The ceiling is the
+  file `ceiling`. Without a state directory there is no queue and no ceiling.
+- **Not measured yet**: whether the host admits more than four devices at once when headroom
+  allows is a device measurement still to run; until then the numbers above (K) are the measured
+  ones.

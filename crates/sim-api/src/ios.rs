@@ -3142,6 +3142,8 @@ mod tests {
         "host",
         "form_factors",
         "admission_check",
+        // The farm's ceiling: a file on the host (#207).
+        "farm_ceiling",
         // The performance store: files on the host, keyed by device id (#664).
         "perf_series",
         "perf_metrics",
@@ -3158,7 +3160,7 @@ mod tests {
 
     /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
     /// ones): either way is right, as long as a connection is on the call's set.
-    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage"];
+    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status"];
 
     /// The parameters every method needs to get as far as its device: a UDID nothing has, so even a
     /// method that reached the real service would find no device.
