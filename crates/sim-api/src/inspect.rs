@@ -117,7 +117,7 @@ mod on {
         if let Some(d) = super::tests::ca_dir() {
             return Ok(d);
         }
-        sim_core::hostfs::state_dir()
+        crate::state_dir()
             .map(|d| d.join("inspect"))
             .ok_or_else(|| "no state directory for the simee CA: set HOME or SIMEE_STATE_DIR".into())
     }

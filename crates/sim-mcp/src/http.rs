@@ -162,11 +162,10 @@ pub enum Tls {
     SelfSigned { dir: Option<PathBuf>, names: Vec<String> },
 }
 
-/// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
-/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere
-/// ([`sim_core::hostfs::state_dir`], which HTTPS inspection's CA shares).
+/// simee's state directory: [`sim_api::state_dir`] (`$SIMEE_STATE_DIR`, else
+/// `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` elsewhere).
 pub fn state_dir() -> Option<PathBuf> {
-    sim_core::hostfs::state_dir()
+    sim_api::state_dir()
 }
 
 /// The token file used when given none.

@@ -297,16 +297,28 @@ fn json_text(uri: &str, value: &Value) -> Value {
     json!({"uri": uri, "mimeType": "application/json", "text": serde_json::to_string_pretty(value).unwrap_or_default()})
 }
 
+/// A resource's read of a device: passive (`sim_api::PASSIVE`), so it never unparks a parked
+/// device (#653). A read the host answers (info, processes, the screen) still answers; one that
+/// needs the device running (apps, logs, preferences) fails saying the device is parked. Nobody
+/// asked for it to run: a client reads a resource, or a subscription polls it, every second or two.
+/// A listing names no device and is read as it is.
+fn passive_call(backend: &dyn Backend, method: &str, mut params: Value) -> Result<Value, String> {
+    if params.get("device").is_some() {
+        params[sim_api::PASSIVE] = Value::Bool(true);
+    }
+    backend.call(method, &params)
+}
+
 /// A device's screenshot at its own size, base64.
 fn screenshot_png(backend: &dyn Backend, uri: &str, device: &str) -> Result<String, RpcError> {
-    let shot = backend.call("screenshot", &json!({"device": device})).map_err(|e| failed(uri, e))?;
+    let shot = passive_call(backend, "screenshot", json!({"device": device})).map_err(|e| failed(uri, e))?;
     shot["png"].as_str().map(str::to_owned).ok_or_else(|| RpcError::new(INTERNAL_ERROR, "the screenshot has no image"))
 }
 
 /// A device's log lines as one text, the newest [`LOG_TAIL_LINES`].
 fn log_tail(backend: &dyn Backend, uri: &str, device: &str) -> Result<String, RpcError> {
     let params = json!({"device": device, "last": LOG_WINDOW, "stream": true});
-    let logs = backend.call("logs", &params).map_err(|e| failed(uri, e))?;
+    let logs = passive_call(backend, "logs", params).map_err(|e| failed(uri, e))?;
     let text = match &logs {
         Value::String(s) => s.clone(),
         Value::Array(lines) if lines.iter().all(Value::is_string) => lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
@@ -322,7 +334,7 @@ fn prefs_call(backend: &dyn Backend, uri: &str, device: &str, bundle_id: &str, s
     if let Some(store) = store {
         params["store"] = store.into();
     }
-    backend.call("prefs_read", &params).map_err(|e| failed(uri, e))
+    passive_call(backend, "prefs_read", params).map_err(|e| failed(uri, e))
 }
 
 fn not_found(uri: &str) -> RpcError {
@@ -344,7 +356,7 @@ pub fn read(backend: &dyn Backend, toolsets: &Toolsets, uri: &str) -> Result<Vec
 
 /// The contents of a resource, whatever the server serves.
 fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>, RpcError> {
-    let call = |method: &str, params: Value| backend.call(method, &params).map_err(|e| failed(uri, e));
+    let call = |method: &str, params: Value| passive_call(backend, method, params).map_err(|e| failed(uri, e));
     let content = match target {
         Target::View => app::contents(),
         Target::Devices => json_text(uri, &call("devices", json!({}))?),
@@ -384,7 +396,7 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
         Target::Screen(d) | Target::Screenshot(d) => screenshot_png(backend, uri, &d).ok().map(|png| hash_of(&png)),
         Target::Logs(d) => log_tail(backend, uri, &d).ok().map(|text| hash_of(text.lines().rev().find(|l| !l.is_empty()).unwrap_or(""))),
         Target::Processes(d) => {
-            let list = backend.call("processes", &json!({"device": d})).ok()?;
+            let list = passive_call(backend, "processes", json!({"device": d})).ok()?;
             let Some(rows) = list.as_array() else { return Some(hash_of(&list.to_string())) };
             let mut who: Vec<String> = rows
                 .iter()
@@ -539,7 +551,8 @@ mod tests {
         assert_eq!(fake.called("info").len(), 0);
         let info = read1("simee://devices/phone");
         assert!(info["text"].as_str().is_some_and(|t| t.contains("profile")));
-        assert_eq!(fake.called("info"), [json!({"device": "phone"})]);
+        // Every read of a device is passive: it never unparks one (#653).
+        assert_eq!(fake.called("info"), [json!({"device": "phone", sim_api::PASSIVE: true})]);
         // The full-size screenshot passes the API's bytes through untouched.
         assert_eq!(
             read1("simee://devices/phone/screenshot"),
@@ -547,19 +560,19 @@ mod tests {
         );
         assert_eq!(read1("simee://devices/phone/logs")["text"], "line one\nline two");
         // Through the device's log stream, so a poll doesn't spawn a `log show` each time.
-        assert_eq!(fake.called("logs"), [json!({"device": "phone", "last": "5s", "stream": true})]);
+        assert_eq!(fake.called("logs"), [json!({"device": "phone", "last": "5s", "stream": true, sim_api::PASSIVE: true})]);
         assert!(read1("simee://devices/phone/apps")["text"].as_str().is_some_and(|t| t.contains("com.example.app")));
         let procs = read1("simee://devices/phone/processes");
         assert!(procs["text"].as_str().is_some_and(|t| t.contains("/sbin/launchd")) && procs["mimeType"] == "application/json");
-        assert_eq!(fake.called("processes"), [json!({"device": "phone"})]);
+        assert_eq!(fake.called("processes"), [json!({"device": "phone", sim_api::PASSIVE: true})]);
         let prefs = read1("simee://devices/phone/prefs/com.example.app");
         assert!(prefs["text"].as_str().is_some_and(|t| t.contains("\"theme\"")));
         read1("simee://devices/phone/prefs/com.example.app/group.x");
         assert_eq!(
             fake.called("prefs_read"),
             [
-                json!({"device": "phone", "bundle_id": "com.example.app", "fresh": true}),
-                json!({"device": "phone", "bundle_id": "com.example.app", "fresh": true, "store": "group.x"})
+                json!({"device": "phone", "bundle_id": "com.example.app", "fresh": true, sim_api::PASSIVE: true}),
+                json!({"device": "phone", "bundle_id": "com.example.app", "fresh": true, "store": "group.x", sim_api::PASSIVE: true})
             ]
         );
         let page = read1(app::URI);
@@ -590,7 +603,8 @@ mod tests {
         assert_eq!(sim_core::frame::png_size(&bytes), Some((402, 874)));
         let shot = read(&fake, &Toolsets::all(), "simee://devices/phone/screenshot").expect("screenshot").remove(0);
         assert_eq!(shot["blob"], json!(full));
-        assert_eq!(fake.called("screenshot"), [json!({"device": "phone"}), json!({"device": "phone"})]);
+        let passive = json!({"device": "phone", sim_api::PASSIVE: true});
+        assert_eq!(fake.called("screenshot"), [passive.clone(), passive]);
         // Not a PNG: the server's error, not an empty image.
         fake.answer("screenshot", Ok(json!({"png": "iVBOR"})));
         assert_eq!(read(&fake, &Toolsets::all(), "simee://devices/phone/screen").expect_err("garbage").code, INTERNAL_ERROR);

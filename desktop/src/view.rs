@@ -920,6 +920,20 @@ mod tests {
         assert!(rt.find("toolbar-menu").is_none() && !rt.state.panes.toolbar_menu);
     }
 
+    /// #600: at the window's own minimum (the stage alone, both panes collapsed) the toolbar still
+    /// keeps the 3D toggle and its overflow menu, and nothing runs past the window.
+    #[test]
+    fn the_toolbar_fits_the_window_at_its_minimum() {
+        let size = crate::panes::MIN_WINDOW;
+        let rt = runtime(crowded_toolbar_scene, size);
+        let buttons = toolbar(&rt);
+        let keys: Vec<&str> = buttons.iter().filter_map(|e| e.key.as_deref()).collect();
+        assert!(keys.contains(&"view3d-button") && keys.last() == Some(&"toolbar-more"), "{keys:?}");
+        for b in &buttons {
+            assert!(b.rect[0] >= 0.0 && b.rect[0] + b.rect[2] <= size.0 + 0.5, "{:?} leaves the window: {:?}", b.key, b.rect);
+        }
+    }
+
     /// #633: a headless snap draws one frame, so the toolbar's room can't wait for a later
     /// frame's window width: on the first frame at the minimum width the buttons already end in
     /// the overflow menu, none cut by the panel's edge. The window's width is never told to the
