@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`xcode-select -p`, or `DEVELOPER_DIR`) with at
+- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app` in `/Applications` or `~/Applications`) with at
   least one simulator runtime for iOS; for Android, an SDK system image (`emu -provision` fetches
   one, no Java needed).
   Xcode 26 and 27 both work, and several can be installed side by side: `DEVELOPER_DIR` picks one

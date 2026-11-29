@@ -56,7 +56,8 @@ simee list --platform android                          # the same AVDs through s
 
 Flags: `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only` (all disk writes kept in
 memory, several instances per AVD), `-wipe-data`, `-show-kernel`, `-verbose` (prints vCPU exit
-counts at shutdown), `-no-boot-anim`. The rest of the SDK emulator's flags are accepted and
+counts at shutdown), `-no-boot-anim`, `-prop NAME=VALUE` (to the guest's `qemu-props`, as stock;
+recent images set most names as `vendor.NAME`, so it can't change the image's own properties). The rest of the SDK emulator's flags are accepted and
 ignored for now.
 
 ## Linux hosts with KVM
@@ -365,6 +366,11 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   `hw.lcd.vsync=30` in the AVD's `config.ini` (emu honours it as stock does) settles 0.12 cores
   lower, with no frames lost at software mode's rate
   ([benchmarks](benchmarks.md#software-mode-through-emu--avd)).
+  Under the hypervisor, vsync is not worth adapting: an idle API 36 device takes about 0.05 of a
+  host core, SurfaceFlinger and the composer about 0.01 of it, and the image's composer offers one
+  display mode, so SurfaceFlinger's idle timer has nothing to drop to. emu also can't set those
+  properties at boot (qemu-props' `vendor.` prefix and SELinux). Measured 2026-11-29 on a loaded
+  host, not publishable: [research/idle-vsync.md](research/idle-vsync.md).
 - **The software-lite profile** (`emu -create-avd NAME -sysdir system-images/android-36/default/x86_64
   -profile software-lite`, also with `-provision … -create-avd`): a 540x960 screen at 240 dpi and
   `hw.lcd.vsync=30` together, for hosts where the guest and SwiftShader share a few cores. Measured

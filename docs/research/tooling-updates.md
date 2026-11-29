@@ -113,16 +113,15 @@ don't show in `list_avds`). Goldens take 2.3 GB.
 
 | Dependency | How simee finds it | Where |
 |---|---|---|
-| Xcode (SimulatorKit, `simctl`, `xcrun swiftc` for the audio helper, the simulator SDKs for the network shaper) | `DEVELOPER_DIR` if set, else the `/var/db/xcode_select_link` target, else `xcode-select -p`; read once per process | `crates/sim-coresim/src/service.rs:23-56`; SimulatorKit candidates for Xcode 27 vs earlier at `service.rs:58-69` |
+| Xcode (SimulatorKit, `simctl`, `xcrun swiftc` for the audio helper, the simulator SDKs for the network shaper) | `DEVELOPER_DIR` if set, else the `/var/db/xcode_select_link` target or `xcode-select -p` when it has SimulatorKit, else the newest `Xcode*.app` in `/Applications` or `~/Applications` that has it (equal versions: not a beta app, then the smaller path); read once per process | `crates/sim-core/src/xcode.rs` (the choice), `crates/sim-core/src/xcode_host.rs` (the probe), `scripts/xcode-env.sh` (the same order for scripts); SimulatorKit candidates for Xcode 27 vs earlier in `xcode::simulator_kit_paths` |
 | CoreSimulator (system framework) | fixed path `/Library/Developer/PrivateFrameworks/CoreSimulator.framework` | `service.rs:21` |
 | Simulator runtimes | the service's runtime list (`Context::runtimes`) | `service.rs:438` |
 | Device sets | the default set, or a custom absolute `set` (#409) | `service.rs:288-330` |
-| A missing developer directory | `Error::Unavailable` says to check `xcode-select -p` / `DEVELOPER_DIR` | `crates/sim-coresim/src/error.rs:10` |
+| A missing developer directory | `Error::Unavailable` names what was tried and says to run `sudo xcode-select -s` or set `DEVELOPER_DIR` | `crates/sim-coresim/src/error.rs:10` |
 
 This host **[measured]**: `xcode-select -p` prints `/Library/Developer/CommandLineTools`. The only
-Xcode is `/Applications/Xcode-27.2.0.app` (3.4 GB), and lanes reach it with `DEVELOPER_DIR`. A
-simee run with no `DEVELOPER_DIR` therefore finds no SimulatorKit, and the error points at
-exactly that. 12 runtimes take 71.8 GB, from 3.7 GB (tvOS) to 10.6 GB (iOS 26.5), and all were
+Xcode is `/Applications/Xcode-27.2.0.app` (3.4 GB), and lanes reach it with `DEVELOPER_DIR`. Before
+#875 a simee run with no `DEVELOPER_DIR` found no SimulatorKit; it now falls back to the installed Xcode. 12 runtimes take 71.8 GB, from 3.7 GB (tvOS) to 10.6 GB (iOS 26.5), and all were
 used between 2026-11-19 and 2026-11-29. Two are iOS 27.2: the general `iOS-27-2` (24B8117) and a
 device-specific `iOS-27-2-iPhone19-4` (24B91016s). The default set has 56 devices using 65.1 GB of
 data. 32 of them have no `lastUsedAt` (0.3 GB together), and the largest is 8.7 GB.

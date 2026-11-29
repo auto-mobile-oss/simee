@@ -86,7 +86,8 @@ on:
 
 concurrency:
   group: software-mode-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

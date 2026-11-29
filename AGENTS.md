@@ -137,7 +137,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-core` — `platform.rs` (Android vs iOS, Apple and Android sub-platforms),
   `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with
   screen, density, shape, fold and inputs, inference from Apple device types and Android AVD
-  configs), device/runtime models (labelled with platform and form factor) and selection,
+  configs), `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's
+  create-device window), device/runtime models (labelled with platform and form factor) and selection,
   privacy service names, geometry,
   gesture planning, HID usages and buttons (per form factor: the Siri Remote, crown steps, watch
   gestures, orientations and the Purple orientation message), `carplay.rs` (StarkConfig, runtime
@@ -145,9 +146,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
-  framebuffer port is an Apple device's main display), BGRA→RGBA conversion,
+  framebuffer port is an Apple device's main display), `hinge.rs` (a foldable's drawn hinge: motion
+  profiles, postures, the `fold` throttle and when to ask a device its angle; #154), BGRA→RGBA conversion,
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
+  `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
   `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
   std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and

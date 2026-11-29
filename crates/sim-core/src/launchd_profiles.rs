@@ -5,8 +5,9 @@
 //! and what stops working without it (the "safe" note). [`KEPT`] is the other side: jobs that
 //! something simee or AutoMobile uses needs, which no profile may turn off. [`check`] rejects a
 //! table entry that isn't an Apple launchd label, one listed twice, one on the keep list, and one
-//! with no rationale or no safety note; it runs at compile time on [`SLIM`], so a bad entry never
-//! builds.
+//! with no rationale or no safety note; it runs at compile time on [`SLIM`] and [`AUTOMOBILE`], so a
+//! bad entry never builds. [`AUTOMOBILE`] is AutoMobile's own default set, copied rather than
+//! measured here (docs/research/automobile-ios-defaults.md).
 //!
 //! An entry is added with evidence only: a number from `scripts/bench/ios-slim.sh`, which boots a
 //! clone with one candidate job off at a time against a stock baseline (settle time, CPU after
@@ -159,7 +160,12 @@ pub const fn labels<const N: usize>(jobs: &[Job]) -> [&'static str; N] {
     out
 }
 
-const _: () = assert!(check(SLIM, KEPT).is_ok(), "the slim table fails its check: cargo test -p simee-core launchd_profiles says why");
+const _: () = assert!(
+    check(SLIM, KEPT).is_ok() && check(SLIM, SLIM_KEPT).is_ok(),
+    "the slim table fails its check: cargo test -p simee-core launchd_profiles says why"
+);
+const _: () =
+    assert!(check(AUTOMOBILE, KEPT).is_ok(), "the automobile table fails its check: cargo test -p simee-core launchd_profiles says why");
 
 const fn job(label: &'static str, why: &'static str, breaks: &'static str) -> Job {
     Job { label, why, saves: "", breaks }
@@ -301,6 +307,40 @@ pub const SLIM: &[Job] = &[
     measured("com.apple.familynotification", "Family Sharing alerts", LATE12, "Family Sharing alerts"),
 ];
 
+/// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
+/// before the first boot (its `minimal` pre-boot lean profile, the default of
+/// `AUTOMOBILE_IOS_PREBOOT_LEAN_PROFILE`; kaeawc/auto-mobile `SimulatorPrebootProfile.ts` and
+/// `iosDeviceResourceCatalog.ts`). Three jobs, the same labels in the same groups: a device simee
+/// provisions this way starts as one AutoMobile provisioned would. The savings are AutoMobile's
+/// measurements (iOS 27.0, iPhone 18 Pro, CPU-seconds over a first boot's 600 s; its devlog
+/// `2026-10-24-simulator-load-reduction-measurements.md`); docs/research/automobile-ios-defaults.md
+/// compares it with [`SLIM`], which holds two of the three.
+pub const AUTOMOBILE: &[Job] = &[
+    measured(
+        "com.apple.PosterBoard",
+        "Home and Lock Screen wallpaper rendering: PosterBoard and its poster extensions (AutoMobile's `wallpaperRendering`)",
+        "first boot 591 against 775 CPU-s, -25 % on its own (AutoMobile, iOS 27.0)",
+        "the wallpaper doesn't render (home and lock screen draw without it) and can't be edited; widgets and Live Activities are separate",
+    ),
+    measured(
+        "com.apple.chronod",
+        "widget timelines (AutoMobile's `widgets`)",
+        "-23 % of first-boot CPU-s on its own (AutoMobile, iOS 27.0)",
+        "home and lock screen widgets, app widgets included, don't refresh",
+    ),
+    measured(
+        "com.apple.liveactivitiesd",
+        "Live Activities and Dynamic Island updates (AutoMobile's `liveActivities`)",
+        "with the two above: first boot 442 against 775 CPU-s, -43 %, quiet 100 s sooner (AutoMobile, iOS 27.0)",
+        "Live Activities and the Dynamic Island don't update: leave this profile off to test them",
+    ),
+];
+
+/// Jobs `slim` leaves on though no simee method needs them, for app flows a test may drive; a
+/// profile that copies another tool's defaults may turn them off ([`AUTOMOBILE`] turns
+/// liveactivitiesd off, as AutoMobile does).
+pub const SLIM_KEPT: &[Kept] = &[Kept { label: "com.apple.liveactivitiesd", needed_by: "Live Activities (left on by `slim`)" }];
+
 /// Jobs no profile turns off: what simee's methods reach in the device (pinned per method in
 /// `sim-api`'s tests), what AutoMobile reads the screen through, and what common app flows need
 /// though a slim clone still spends CPU on them (docs/farm.md).
@@ -345,7 +385,6 @@ pub const KEPT: &[Kept] = &[
                     (~350 % of a core) and the device never settles (iOS 27.2, docs/farm.md)",
     },
     Kept { label: "com.apple.donotdisturbd", needed_by: "notification delivery and Focus" },
-    Kept { label: "com.apple.liveactivitiesd", needed_by: "Live Activities" },
     Kept {
         label: "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent",
         needed_by: "password AutoFill and passkeys (#223's keep-list idea would let a farm drop it)",
@@ -404,6 +443,22 @@ mod tests {
             Rejected::Kept("com.apple.sleepd").to_string(),
             "com.apple.sleepd is on the keep list: something simee or AutoMobile uses needs it"
         );
+    }
+
+    #[test]
+    fn the_automobile_table_is_automobiles_minimal_profile() {
+        assert_eq!(check(AUTOMOBILE, KEPT), Ok(()));
+        // AutoMobile's `minimal`: wallpaperRendering, widgets, liveActivities, one label each.
+        let labels: [&str; AUTOMOBILE.len()] = labels(AUTOMOBILE);
+        assert_eq!(labels, ["com.apple.PosterBoard", "com.apple.chronod", "com.apple.liveactivitiesd"]);
+        // Every entry is measured (by AutoMobile) and says what goes without it.
+        assert!(AUTOMOBILE.iter().all(|j| !j.why.is_empty() && !j.saves.is_empty() && !j.breaks.is_empty()));
+        // slim already holds the first two, and leaves Live Activities on.
+        assert!(labels[..2].iter().all(|l| SLIM.iter().any(|j| j.label == *l)));
+        assert_eq!(check(SLIM, SLIM_KEPT), Ok(()));
+        assert_eq!(check(AUTOMOBILE, SLIM_KEPT), Err(Rejected::Kept("com.apple.liveactivitiesd")));
+        // A job is kept by one list or the other, never both.
+        assert!(SLIM_KEPT.iter().all(|s| KEPT.iter().all(|k| k.label != s.label)));
     }
 
     #[test]

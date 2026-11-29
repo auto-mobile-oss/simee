@@ -250,6 +250,13 @@ table at compile time and rejects an entry that isn't an Apple launchd label (`c
 name), one listed twice, one on the keep list, and one with no `why` or no `breaks`. The profile's
 labels are the table's, in order; `sim-api` reads them from it.
 
+A second table, `AUTOMOBILE`, is what AutoMobile turns off in every simulator it creates
+(PosterBoard, chronod and liveactivitiesd: wallpaper, widgets and Live Activities), copied with
+AutoMobile's own measurements rather than measured here. `create {profile: "automobile"}` writes it
+before the first boot as AutoMobile does; `boot` and `profile` take it like `slim`. `slim` keeps
+liveactivitiesd (`SLIM_KEPT`). [research/automobile-ios-defaults.md](research/automobile-ios-defaults.md)
+has AutoMobile's defaults, the comparison and the device check.
+
 An entry is added only with evidence: its cost measured on its own, and the app flows a test needs
 (launch, the keyboard, push, the photos picker, the AutoMobile harness) checked on a device
 without it. `scripts/bench/ios-slim.sh` measures the cost. It makes a device set of its own,
