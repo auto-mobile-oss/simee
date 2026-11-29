@@ -5,8 +5,9 @@
 //! `Pixels`), or on the socket from an emulator without one. The emulator runs in its own process,
 //! so a crashed guest can't take the window down.
 //! While the window is hidden the frame stream pauses: the emulator is told to stop sending
-//! (`hello 0`, so it stops scaling frames for us too) and the frame thread reads nothing; shown
-//! again, it asks for frames and the emulator sends its newest at once.
+//! (`hello 0`, so it stops scaling frames for us too) and the frame thread reads nothing past a
+//! frame already on its way; shown again, it asks for frames and the emulator sends its newest
+//! at once, if it has one newer than the last it sent.
 //! Switched away from, a screen pauses the same way and keeps its last frame in its `Pixels`;
 //! resumed, the window shows that frame at once and the emulator's newest replaces it.
 //! A turned device's frames arrive as the panel lies, with how far to turn them (the stream's
@@ -84,10 +85,6 @@ struct Shown {
 }
 
 impl Shown {
-    fn get(&self) -> bool {
-        *lock(&self.visible)
-    }
-
     /// Whether it changed.
     fn set(&self, visible: bool) -> bool {
         let mut v = lock(&self.visible);
@@ -140,13 +137,15 @@ impl Screen {
             .name("simee-android-frames".into())
             .spawn(move || {
                 // Only the newest announced frame (the window shows nothing older), and none
-                // while the window is hidden: one announced just before it hid is passed over.
+                // asked for while the window is hidden. A frame already on its way as it hid is
+                // still read: emu counts it as sent and, shown again, sends only a newer one, so
+                // a guest that went still on that frame would otherwise stay stale (#567).
                 // Each frame is read into the buffer the previous one came back in, so a steady
                 // stream allocates nothing per frame (`spare` is empty only for the first frame,
                 // or while Rune is still copying the previous one out).
                 let mut spare = Vec::new();
                 while sh.wait(&a)
-                    && let Ok(header) = frames.newest_frame_into(&mut spare, || sh.get())
+                    && let Ok(header) = frames.newest_frame_into(&mut spare, || true)
                 {
                     r.fetch_add(1, Ordering::Relaxed);
                     d.0.store(header.device_width, Ordering::Relaxed);
@@ -584,11 +583,13 @@ mod tests {
     }
 
     /// What the fake emulator saw: the client's lines, frames it announced while asked for none
-    /// (only the one already on its way when the window hid), and the newest frame it made.
+    /// (only the one already on its way when the window hid) and the last of them, and the
+    /// newest frame it made.
     #[derive(Default)]
     struct Seen {
         lines: Mutex<Vec<String>>,
         sent_paused: AtomicU64,
+        paused_frame: AtomicU64,
         newest: AtomicU64,
     }
 
@@ -644,6 +645,7 @@ mod tests {
                     break;
                 }
                 if !asked {
+                    seen.paused_frame.store(frame, Ordering::Relaxed);
                     seen.sent_paused.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -664,8 +666,8 @@ mod tests {
         u64::from(u32::from_le_bytes(rgba[..4].try_into().expect("a frame")))
     }
 
-    /// #21: a hidden window reads no frames, and the emulator stops sending them; shown again,
-    /// the newest frame arrives at once.
+    /// #21: a hidden window reads no frames past the one already on its way, and the emulator
+    /// stops sending them; shown again, the newest frame arrives at once.
     #[test]
     fn a_hidden_window_reads_no_frames_and_catches_up_when_shown() {
         let dir = PathBuf::from("/tmp").join(format!("rs-hidden-{}", std::process::id()));
@@ -680,8 +682,10 @@ mod tests {
         screen.set_visible(false);
         screen.set_visible(false); // no change: nothing sent
         wait_until("the emulator to hear the window hid", || seen.lines.lock().expect("lines").len() == 4);
-        // The frame that was on its way goes out (and is passed over).
+        // The frame that was on its way goes out, and is read (#567): emu counts it as sent.
         wait_until("the frame on its way", || seen.sent_paused.load(Ordering::Relaxed) == 1);
+        let on_its_way = seen.paused_frame.load(Ordering::Relaxed);
+        wait_until("the frame on its way to show", || shown(&screen) == on_its_way);
         let (read, newest) = (screen.frames_read(), seen.newest.load(Ordering::Relaxed));
         // Counted in the guest's frames, not wall time: a busy CI runner oversleeps.
         wait_until("the guest to make frames while hidden", || seen.newest.load(Ordering::Relaxed) - newest >= 20);
@@ -700,6 +704,58 @@ mod tests {
 
         drop(screen);
         server.join().expect("server");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #567: emu counts a frame as sent once it is on the socket, and shown again it sends a
+    /// frame only if the guest made a newer one (`apps/emu`'s display server, `frames`). So the
+    /// frame on its way as the window hid is the window's to keep: when it was the guest's last
+    /// change (a still screen after Home or a turn), dropping it left the older frame up for good.
+    /// This fake does what emu does for a still guest: frame 1 on `hello`, frame 2 already on
+    /// its way after `hello 0`, and nothing on the second `hello`.
+    #[test]
+    fn the_frame_on_its_way_as_the_window_hid_shows_when_it_shows_again() {
+        let dir = PathBuf::from("/tmp").join(format!("rs-last-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let (written, on_its_way) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let mut out = conn.try_clone().expect("clone");
+            let frame = |n: u32| {
+                let mut msg = Record::Frame(FrameHeader::new(2, 1, 2, 1, u64::from(n)).expect("size")).encode().to_vec();
+                msg.extend(n.to_le_bytes().repeat(2));
+                msg
+            };
+            let mut lines: Vec<String> = Vec::new();
+            for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                let first = !lines.iter().any(|l| l.starts_with("hello"));
+                match line.as_str() {
+                    "hello 1080" if first => out.write_all(&frame(1)).expect("frame 1"),
+                    "hello 0" => {
+                        out.write_all(&frame(2)).expect("frame 2");
+                        written.send(()).expect("written");
+                    }
+                    // Shown again: nothing newer than frame 2, so nothing is sent.
+                    _ => {}
+                }
+                lines.push(line);
+            }
+            lines
+        });
+        let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
+        wait_until("frame 1", || screen.pixels.size() == (2, 1) && shown(&screen) == 1);
+
+        screen.set_visible(false);
+        on_its_way.recv_timeout(Duration::from_secs(5)).expect("frame 2 on its way");
+        // Give the frame thread, blocked on the socket, time to take frame 2 while hidden.
+        std::thread::sleep(Duration::from_millis(200));
+        screen.set_visible(true);
+        wait_until("the guest's last frame after showing", || shown(&screen) == 2);
+
+        drop(screen);
+        assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080", "hello 0", "hello 1080"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
