@@ -4,8 +4,8 @@
 //!
 //! It holds the panes' widths and visibility, the device list's organization (collapsed groups,
 //! hidden devices and tools, order, favorites), the last selected device, the window's frame,
-//! each popped-out device window's frame ([`crate::popout`]), the stage split of the main window
-//! and of each pop-out ([`crate::split`]) and the screenshot folder. It is read once at start; changes are written a
+//! each popped-out device window's frame ([`crate::popout`]), the sidebar's pane in the main window
+//! and in each pop-out ([`crate::sidebar`]) and the screenshot folder. It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
 //! to a temporary file beside it that is then renamed over it, so a crash never leaves half a
 //! file.
@@ -75,8 +75,9 @@ pub struct Settings {
     /// Devices pinned to the top of the list.
     pub favorites: Vec<String>,
     pub last_device: Option<String>,
-    /// The debug panel's tab from before the stage split (#603), which now keeps the data views
-    /// in [`Settings::split`]: read and left as it is, so an older build finds its own.
+    /// The debug panel's section from before the sidebar's panes (#662): read once to choose
+    /// [`Settings::pane`] ([`crate::sidebar::migrate`]) and left as it is, so an older build finds
+    /// its own.
     pub last_tab: Option<String>,
     pub window: Option<WindowFrame>,
     /// Where each device's pop-out window was last ([`crate::popout`]), by UDID or AVD name:
@@ -84,14 +85,22 @@ pub struct Settings {
     pub popouts: BTreeMap<String, WindowFrame>,
     /// Where ⌘S saves; the Desktop when unset.
     pub screenshot_dir: Option<PathBuf>,
-    /// The resource view's sort ([`crate::resources`]). Its `visible`, from before the stage split,
-    /// opens Resources in the split once and is cleared ([`crate::panes::restore`]).
+    /// The resource view's sort ([`crate::resources`]). Its `visible`, from before Resources was a
+    /// pane, chooses the pane once and is cleared ([`crate::sidebar::migrate`]).
     pub resources: crate::resources::Prefs,
-    /// The main window's stage split (#603): its tabs, the view in front, the device's share and
-    /// the orientation ([`crate::split`]).
-    pub split: crate::split::Prefs,
-    /// Each pop-out's split, by the device's UDID or AVD name.
-    pub popout_splits: BTreeMap<String, crate::split::Prefs>,
+    /// The main window's sidebar pane (#662, [`crate::sidebar`]); none in a file from before the
+    /// panes, which [`crate::sidebar::migrate`] chooses one for.
+    #[serde(deserialize_with = "crate::sidebar::lenient_pane")]
+    pub pane: Option<crate::sidebar::PaneId>,
+    /// Each pop-out's sidebar, by the device's UDID or AVD name.
+    pub popout_panes: BTreeMap<String, crate::sidebar::Popout>,
+    /// The main window's stage split from #603's and #652's builds: read to choose
+    /// [`Settings::pane`], never written.
+    #[serde(rename = "split", skip_serializing)]
+    pub legacy_split: crate::sidebar::LegacySplit,
+    /// Each pop-out's split from those builds, the same way.
+    #[serde(rename = "popout_splits", skip_serializing)]
+    pub legacy_popout_splits: BTreeMap<String, crate::sidebar::LegacySplit>,
 }
 
 impl Default for Settings {
@@ -111,17 +120,19 @@ impl Default for Settings {
             popouts: BTreeMap::new(),
             screenshot_dir: None,
             resources: crate::resources::Prefs::default(),
-            split: crate::split::Prefs::default(),
-            popout_splits: BTreeMap::new(),
+            pane: None,
+            popout_panes: BTreeMap::new(),
+            legacy_split: crate::sidebar::LegacySplit::default(),
+            legacy_popout_splits: BTreeMap::new(),
         }
     }
 }
 
 impl Settings {
-    /// Forgets the pop-out frames and splits of devices `exists` says are gone.
+    /// Forgets the pop-out frames and sidebars of devices `exists` says are gone.
     pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
         self.popouts.retain(|u, _| exists(u));
-        self.popout_splits.retain(|u, _| exists(u));
+        self.popout_panes.retain(|u, _| exists(u));
     }
 }
 
@@ -405,15 +416,8 @@ mod tests {
             window: Some(WindowFrame { x: -1200, y: 40, width: 1300.0, height: 900.0 }),
             popouts: BTreeMap::from([("A".into(), WindowFrame { x: 1600, y: 80, width: 430.0, height: 900.0 })]),
             screenshot_dir: Some(PathBuf::from("/tmp/shots")),
-            split: crate::split::Prefs { tabs: vec![crate::split::View::Logs], ratio: 0.5, ..crate::split::Prefs::default() },
-            popout_splits: BTreeMap::from([(
-                "A".into(),
-                crate::split::Prefs {
-                    tabs: vec![crate::split::View::Network],
-                    orientation: crate::split::Orientation::Stacked,
-                    ..Default::default()
-                },
-            )]),
+            pane: Some(crate::sidebar::PaneId::Network),
+            popout_panes: BTreeMap::from([("A".into(), crate::sidebar::Popout { open: true, pane: crate::sidebar::PaneId::Logs })]),
             ..Settings::default()
         }
     }

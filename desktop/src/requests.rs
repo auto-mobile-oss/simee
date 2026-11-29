@@ -1,5 +1,5 @@
-//! The canvas's Network requests stream (#641): one row per request or connection simee can see
-//! on the device, streaming while the view is in front of the stage split ([`crate::split`]),
+//! The Network pane's requests stream (#641, #662): one row per request or connection simee can
+//! see on the device, streaming while the pane is on screen in the right sidebar ([`crate::sidebar`]),
 //! with a detail view for the row selected. Its rows and columns follow AutoMobile's desktop
 //! network table.
 //!
@@ -1275,7 +1275,7 @@ mod tests {
     mod window {
         use crate::State;
         use crate::requests::{Category, MAX_ROWS};
-        use crate::split::View;
+        use crate::sidebar::PaneId;
         use rune::{Env, Runtime};
         use sim_debug::net::Connection;
 
@@ -1305,12 +1305,12 @@ mod tests {
             rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help)
         }
 
-        /// One row per request, in the canvas beside the device; a press opens its detail with
+        /// One row per request, in the sidebar's Network pane; a press opens its detail with
         /// the four tabs, "—" fields saying why, and Run dimmed with the reason.
         #[test]
         fn rows_select_into_a_detail_with_four_tabs() {
             let mut rt = runtime(crate::network_scene);
-            assert_eq!(rt.state.prefs.current.split.tabs, [View::Network]);
+            assert_eq!(crate::sidebar::on_screen(&rt.state), Some(PaneId::Network));
             let n = rt.state.debug.requests.rows.len();
             let ids: Vec<u64> = rt.state.debug.requests.rows.iter().map(|r| r.id).collect();
             let id = move |i: usize| ids[i];
@@ -1407,7 +1407,7 @@ mod tests {
         fn the_empty_and_error_states() {
             fn open(s: &mut State) {
                 crate::demo(s);
-                s.prefs.current.split.open(View::Network);
+                s.prefs.current.pane = Some(PaneId::Network);
             }
             let mut rt = runtime(open);
             assert!(rt.find("requests-empty").is_some() && rt.find("requests-header").is_none());

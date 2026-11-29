@@ -1,17 +1,16 @@
-//! The right panel and the canvas's streams (#641). The panel, on iOS and Android alike, has the
-//! device's summary, the toggles for the two streams the canvas can show beside the device
-//! ([`crate::split`]: Logs and Network requests), and its sections: Device (iOS's controls,
-//! Android's tools), Network (shaping, traffic totals and sockets), Storage and Processes. The
-//! streams' data loads here too: the log, and the sockets and proxied connections the Network
-//! requests stream ([`crate::requests`]) is built from. Every operation goes through the same API
-//! methods the unix socket serves, run on a worker thread so the UI never waits on the device or
-//! host tools.
+//! The data behind the right sidebar's device panes (#662, [`crate::sidebar`]): iOS's controls
+//! and switches, the log, the network (shaping, traffic, sockets, and the proxied connections the
+//! Network pane's requests stream ([`crate::requests`]) is built from), storage, processes,
+//! preferences and the memory tools ([`crate::data`]). Only the pane on screen loads
+//! ([`Debug::pane`]): another pane, a closed sidebar or a hidden window asks for nothing. Every
+//! operation goes through the same API methods the unix socket serves, run on a worker thread so
+//! the UI never waits on the device or host tools.
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, Icon, col, el, icon, row, text};
 use serde_json::{Value, json};
 use sim_api::{Session, call_method};
 use sim_core::debug::{CA_OPTIONS, CONTENT_SIZES};
@@ -20,53 +19,8 @@ use sim_debug::process::Process;
 use sim_debug::storage::App;
 
 use crate::icons;
-use crate::split::View;
+use crate::sidebar::PaneId;
 use crate::{Action, State};
-
-/// The panel's sections.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Tab {
-    /// iOS's controls; Android's tools and the log's last lines.
-    #[default]
-    Device,
-    /// Shaping, traffic totals and the socket list.
-    Network,
-    /// App containers.
-    Storage,
-    Processes,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Device, Tab::Network, Tab::Storage, Tab::Processes];
-
-    /// Its name in the settings (`last_tab`) and in element keys.
-    pub fn id(self) -> &'static str {
-        match self {
-            Tab::Device => "device",
-            Tab::Network => "network",
-            Tab::Storage => "storage",
-            Tab::Processes => "processes",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Tab::Device => "Device",
-            Tab::Network => "Network",
-            Tab::Storage => "Storage",
-            Tab::Processes => "Processes",
-        }
-    }
-
-    fn icon(self) -> &'static Icon {
-        match self {
-            Tab::Device => &icons::ISLAND,
-            Tab::Network => &icons::GLOBE,
-            Tab::Storage => &icons::FOLDER,
-            Tab::Processes => &icons::CPU,
-        }
-    }
-}
 
 /// What a finished job updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +35,14 @@ pub enum Tag {
     Logs,
     NetState,
     Flows,
+    /// `apps`, for the Preferences pane's picker.
+    Apps,
+    /// `prefs_read` of the chosen app.
+    Prefs,
+    /// `prefs_watch`'s changes since the cursor.
+    PrefsWatch,
+    /// A memory tool's answer.
+    Mem,
     RecordStarted,
     /// A command; the label goes to the status line.
     Done(&'static str),
@@ -89,10 +51,8 @@ pub enum Tag {
 /// A panel interaction, queued by handlers and performed in `poll`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugAction {
-    /// The panel's section.
-    Tab(Tab),
-    /// The stream in front of the canvas's split, or none: its listing loads.
-    Stream(Option<View>),
+    /// The sidebar's pane on screen, or none (closed, hidden): its data loads.
+    Showing(Option<PaneId>),
     Reload,
     /// Calls an API method for the selected device, then reloads `then` if given.
     Api {
@@ -110,19 +70,34 @@ pub enum DebugAction {
     TextSize(i32),
     Logs(&'static str),
     Reveal(String),
+    /// The Preferences pane's app.
+    PrefsApp(String),
+    /// Writes one key, then reads the app's stores again.
+    PrefsWrite {
+        store: String,
+        key: String,
+        ty: String,
+        value: Value,
+    },
+    /// Writes the key being edited, from its field.
+    PrefsCommit,
+    /// Runs a memory tool on a process (iOS).
+    Mem(crate::data::Tool, i32),
 }
 
-/// Everything the panel shows.
+/// Everything the device panes show.
 #[derive(Default)]
 pub struct Debug {
-    /// The panel's section, whose listing loads with it.
-    pub tab: Tab,
-    /// The stream in front of the canvas's split, whose listing loads too.
-    pub stream: Option<View>,
-    /// The Network requests stream's rows ([`crate::requests`]).
+    /// The sidebar's pane on screen, whose data loads; none while the sidebar is closed.
+    pub pane: Option<PaneId>,
+    /// The Network pane's request rows ([`crate::requests`]).
     pub requests: crate::requests::Stream,
-    /// When the Network requests stream next lists, in the window's clock.
+    /// When the Network pane next lists, in the window's clock.
     next_stream: f64,
+    /// The Preferences pane ([`crate::data`]).
+    pub prefs: crate::data::Prefs,
+    /// The Memory pane's last tool run.
+    pub mem: crate::data::Memory,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// The device the listings are for, and whether it's an Android device: Android has no
@@ -184,8 +159,17 @@ impl Tag {
     /// Commands (and the cheap overlay state) are quick; listings are slow.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) => Lane::Quick,
-            Tag::Processes | Tag::Connections | Tag::Traffic | Tag::Containers | Tag::Logs | Tag::NetState | Tag::Flows => Lane::Slow,
+            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) | Tag::PrefsWatch => Lane::Quick,
+            Tag::Processes
+            | Tag::Connections
+            | Tag::Traffic
+            | Tag::Containers
+            | Tag::Logs
+            | Tag::NetState
+            | Tag::Flows
+            | Tag::Apps
+            | Tag::Prefs
+            | Tag::Mem => Lane::Slow,
         }
     }
 }
@@ -281,90 +265,94 @@ impl Debug {
             self.logs.clear();
             self.flows.clear();
             self.requests.clear();
+            self.prefs.clear();
+            self.mem = crate::data::Memory::default();
             self.net_state = Value::Null;
         }
         self.android = android;
     }
 
-    /// Loads what the panel and the canvas show: the panel's switches and section, and the
-    /// stream in front.
+    /// Loads what the pane on screen shows; nothing while no pane is.
     pub fn reload(&mut self, udid: &str) {
-        let sockets = self.reload_panel(udid);
-        self.reload_stream(udid, sockets);
-    }
-
-    /// The panel's switches (iOS's overlays, Android's mute) and its section's listing; returns
-    /// whether that asked for the sockets.
-    fn reload_panel(&mut self, udid: &str) -> bool {
-        if !self.android {
-            self.submit(udid, Tag::CaState, "ca_debug_state", json!({}));
-        } else {
-            self.submit(udid, Tag::Audio, "audio_state", json!({}));
-        }
-        match self.tab {
-            Tab::Device => false,
-            Tab::Network => {
+        let Some(pane) = self.pane else { return };
+        match pane {
+            PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
+            PaneId::Tools => self.submit(udid, Tag::Audio, "audio_state", json!({})),
+            // Android's is the guest's console and logcat, which the scan reads.
+            PaneId::Logs if self.android => {}
+            PaneId::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
+            PaneId::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
-                self.submit(udid, Tag::Connections, "connections", json!({}));
                 self.submit(udid, Tag::Traffic, "traffic", json!({}));
-                true
+                self.list_requests(udid);
             }
-            Tab::Storage => {
-                self.submit(udid, Tag::Containers, "containers", json!({"sizes": true}));
-                false
+            PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
+            PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
+            PaneId::Memory if !self.android => self.submit(udid, Tag::Processes, "processes", json!({})),
+            PaneId::Preferences => {
+                self.submit(udid, Tag::Apps, "apps", json!({}));
+                self.read_prefs(udid);
             }
-            Tab::Processes => {
-                self.submit(udid, Tag::Processes, "processes", json!({}));
-                false
-            }
+            PaneId::Database | PaneId::Certificates | PaneId::Memory => {}
         }
     }
 
-    /// The stream in front's listing: iOS's log (Android's is the guest's console and logcat,
-    /// which the scan reads), or the Network requests stream's sockets and, on iOS, the shaping
-    /// proxy's log. `sockets`: already asked for.
-    fn reload_stream(&mut self, udid: &str, sockets: bool) {
-        match self.stream {
-            None => {}
-            Some(View::Logs) if self.android => {}
-            Some(View::Logs) => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
-            Some(View::Network) => {
-                if !self.android {
-                    self.submit(udid, Tag::Flows, "network_flows", json!({}));
-                }
-                if !sockets {
-                    self.submit(udid, Tag::Connections, "connections", json!({}));
-                }
-            }
+    /// The Network pane's request rows: the sockets and, on iOS, the shaping proxy's log.
+    fn list_requests(&mut self, udid: &str) {
+        if !self.android {
+            self.submit(udid, Tag::Flows, "network_flows", json!({}));
+        }
+        self.submit(udid, Tag::Connections, "connections", json!({}));
+    }
+
+    /// Reads the chosen app's preference stores, if one is chosen.
+    fn read_prefs(&mut self, udid: &str) {
+        if let Some(app) = self.prefs.app.clone() {
+            self.submit(udid, Tag::Prefs, "prefs_read", json!({"bundle_id": app, "fresh": true}));
         }
     }
 
-    /// While the Network requests stream is in front: whether its next listing is due at `now`
-    /// (and, if so, asks for it); returns the seconds until the next one, for the window's wake.
-    /// A listing still running holds the next one back. `None`: nothing streams.
-    pub fn stream_due(&mut self, udid: &str, now: f64) -> Option<f64> {
-        if self.stream != Some(View::Network) || self.worker.is_none() {
-            return None;
-        }
-        if now >= self.next_stream {
-            if self.sockets_pending == 0 {
-                self.reload_stream(udid, false);
+    /// While a live pane is on screen (Network, or Preferences with an app chosen): whether its
+    /// next listing is due at `now` (and, if so, asks for it); returns the seconds until the next
+    /// one, for the window's wake. A listing still running holds the next one back. `None`:
+    /// nothing streams, and no wake is asked for.
+    pub fn due(&mut self, udid: &str, now: f64) -> Option<f64> {
+        self.worker.as_ref()?;
+        match self.pane {
+            Some(PaneId::Network) => {
+                if now >= self.next_stream {
+                    if self.sockets_pending == 0 {
+                        self.list_requests(udid);
+                    }
+                    self.next_stream = now + crate::requests::INTERVAL;
+                }
+                Some((self.next_stream - now).max(0.0))
             }
-            self.next_stream = now + crate::requests::INTERVAL;
+            Some(PaneId::Preferences) => {
+                let app = self.prefs.app.clone()?;
+                if now >= self.prefs.next_watch {
+                    if !self.prefs.watching {
+                        let mut p = json!({"bundle_id": app, "wait_ms": 0});
+                        if let Some(c) = &self.prefs.cursor {
+                            p["cursor"] = json!(c);
+                        }
+                        self.prefs.watching = true;
+                        self.submit(udid, Tag::PrefsWatch, "prefs_watch", p);
+                    }
+                    self.prefs.next_watch = now + crate::requests::INTERVAL;
+                }
+                Some((self.prefs.next_watch - now).max(0.0))
+            }
+            _ => None,
         }
-        Some((self.next_stream - now).max(0.0))
     }
 
     /// Performs one panel action; returns a status line for actions that finish immediately.
     pub fn perform(&mut self, udid: &str, action: DebugAction) -> Option<String> {
         match action {
-            DebugAction::Tab(tab) => {
-                self.tab = tab;
-                self.reload_panel(udid);
-            }
-            DebugAction::Stream(view) => {
-                self.stream = view;
-                self.reload_stream(udid, false);
+            DebugAction::Showing(pane) => {
+                self.pane = pane;
+                self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
             DebugAction::Api { label, method, params, then } => {
@@ -374,6 +362,7 @@ impl Debug {
                         Tag::Containers => ("containers", json!({"sizes": true})),
                         Tag::Processes => ("processes", json!({})),
                         Tag::NetState => ("network_state", json!({})),
+                        Tag::Prefs => ("prefs_read", json!({"bundle_id": self.prefs.app.clone()?, "fresh": true})),
                         _ => ("ca_debug_state", json!({})),
                     };
                     // Behind the command it reloads after, on the same lane.
@@ -428,6 +417,32 @@ impl Debug {
                     Err(_) => format!("could not reveal {path}"),
                 });
             }
+            DebugAction::PrefsApp(app) => {
+                self.prefs.pick(app);
+                self.read_prefs(udid);
+            }
+            DebugAction::PrefsWrite { store, key, ty, value } => {
+                let app = self.prefs.app.clone()?;
+                self.prefs.editing = None;
+                self.prefs.error = None;
+                let params = json!({"bundle_id": app, "store": store, "key": key, "type": ty, "value": value});
+                return self.perform(
+                    udid,
+                    DebugAction::Api { label: "preference written", method: "prefs_write", params, then: Some(Tag::Prefs) },
+                );
+            }
+            DebugAction::PrefsCommit => {
+                let ed = self.prefs.editing.clone()?;
+                match crate::data::typed(&ed.ty, &self.prefs.edit.text) {
+                    Ok(value) => return self.perform(udid, DebugAction::PrefsWrite { store: ed.store, key: ed.key, ty: ed.ty, value }),
+                    Err(e) => self.prefs.error = Some(e),
+                }
+            }
+            DebugAction::Mem(tool, pid) => {
+                self.mem.running = Some((tool, pid));
+                self.mem.error = None;
+                self.submit(udid, Tag::Mem, tool.method(), json!({"pid": pid}));
+            }
         }
         None
     }
@@ -461,9 +476,20 @@ impl Debug {
                     self.flows.clear();
                     continue;
                 }
-                // The Network requests stream says so itself, with Retry.
-                Err(e) if tag == Tag::Connections && self.stream == Some(View::Network) => {
+                // The Network pane says so itself, with Retry.
+                Err(e) if tag == Tag::Connections && self.pane == Some(PaneId::Network) => {
                     self.requests.error = Some(e);
+                    continue;
+                }
+                // The Preferences and Memory panes say so themselves.
+                Err(e) if matches!(tag, Tag::Prefs | Tag::PrefsWatch | Tag::Apps) => {
+                    self.prefs.watching = false;
+                    self.prefs.error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Mem => {
+                    self.mem.running = None;
+                    self.mem.error = Some(e);
                     continue;
                 }
                 Err(e) => {
@@ -505,6 +531,23 @@ impl Debug {
                 Tag::Flows => {
                     self.flows = parse(value);
                     self.requests.merge_flows(&self.flows);
+                }
+                Tag::Apps => self.prefs.apps = parse(value),
+                Tag::Prefs => {
+                    self.prefs.stores = crate::data::stores(&value);
+                    self.prefs.error = None;
+                }
+                // Something changed: read the stores again, on this device (`drain` has checked
+                // it is the one the panes show).
+                Tag::PrefsWatch => {
+                    if self.prefs.watched(&value) {
+                        self.read_prefs(&device);
+                    }
+                }
+                Tag::Mem => {
+                    if let Some((tool, pid)) = self.mem.running.take() {
+                        self.mem.result = Some((tool, pid, value));
+                    }
                 }
                 Tag::Done(label) => status = Some(format!("{label}: done")),
             }
@@ -611,11 +654,27 @@ fn wrap_row(children: Vec<El>) -> El {
     rows
 }
 
-/// The iOS panel's controls: overlays, accessibility, hardware, audio, biometrics, the status bar
-/// and location.
-fn device_tab(s: &State, t: Theme) -> El {
+/// The device's summary: kind, runtime and screen, keyed `<prefix>-kind` and so on.
+pub fn facts(s: &State, prefix: &str, t: Theme) -> El {
+    let mut facts = col().key(format!("{prefix}-facts")).w_full().gap(4.0);
+    if let Some(d) = s.selected_info() {
+        let (w, h) = s.screen_size();
+        for (key, line) in [
+            (format!("{prefix}-kind"), d.label()),
+            (format!("{prefix}-runtime"), crate::view::runtime_label(&d.runtime_id)),
+            (format!("{prefix}-screen"), format!("{w}×{h} px")),
+        ] {
+            facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+        }
+    }
+    facts
+}
+
+/// The Tools pane on iOS (`ios-tools`): `head`, the device's summary, then its controls:
+/// overlays, accessibility, hardware, audio, biometrics, the status bar and location.
+pub fn ios_tools(s: &State, head: El, t: Theme) -> El {
     let d = &s.debug;
-    let mut c = col().w_full().gap(6.0).child(section("RENDER OVERLAYS", t));
+    let mut c = col().key("ios-tools").w_full().gap(6.0).child(head).child(facts(s, "ios", t)).child(section("RENDER OVERLAYS", t));
     for (id, key, label) in CA_OPTIONS {
         let on = d.overlays.iter().any(|&(i, on)| i == *id && on);
         c = c.child(toggle_row(format!("overlay-{key}"), &icons::LAYERS, label, on, t, DebugAction::ToggleOverlay(*id)));
@@ -801,9 +860,9 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
-/// The panel's Network section: shaping presets and state, traffic totals and sockets. Each
-/// request is in the canvas's Network requests stream.
-fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
+/// The top of the Network pane: shaping presets and state, and the traffic totals of the busiest
+/// processes or apps. Each request and socket is a row of the requests table under it.
+fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
     let boot = d.net_state["boot_injected"] == true;
     let android = d.android;
     let shape = |preset: &'static str| {
@@ -811,63 +870,100 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
         let params = if android { json!({"preset": preset}) } else { json!({"preset": preset, "proxy": !boot}) };
         act::<S>(DebugAction::Api { label: "network", method: "network_shape", params, then: Some(Tag::NetState) })
     };
-    let mut c = col()
+    // Compact chips, so the requests table under them keeps its room in a short window.
+    let chip = |key: &str, label: &str, help: &str, on: Box<dyn Fn(&mut S)>| {
+        row()
+            .key(key.to_owned())
+            .role("button")
+            .label(label.to_owned())
+            .help(help.to_owned())
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .hover(t.hover)
+            .on_press(on)
+            .child(text(label.to_owned()).font(type_::LABEL).color(t.text))
+    };
+    let presets = [
+        ("net-none", "None", "none"),
+        ("net-offline", "Offline", "offline"),
+        ("net-lossy", "Lossy", "lossy"),
+        ("net-3g", "3G", "3g"),
+        ("net-edge", "Edge", "edge"),
+        ("net-lte", "LTE", "lte"),
+    ];
+    let mut buttons = row().key("net-presets").w_full().gap(4.0).flex_wrap();
+    for (key, label, preset) in presets {
+        buttons = buttons.child(chip(key, label, &format!("Shape the network: {label}"), Box::new(shape(preset))));
+    }
+    if !boot && !android {
+        let boot = act::<S>(DebugAction::Api {
+            label: "reboot shaped",
+            method: "network_shape",
+            params: json!({"inject": "boot", "proxy": false}),
+            then: Some(Tag::NetState),
+        });
+        buttons = buttons.child(chip(
+            "net-boot",
+            "Shape every process (reboots)",
+            "Inject the shaper into every process: the device reboots",
+            Box::new(boot),
+        ));
+    }
+    let c = col()
         .key("panel-network")
         .w_full()
-        .gap(2.0)
-        .child(section("SHAPING", t))
-        .child(text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate())
-        .child(wrap_row(vec![
-            icon_button("net-none", &icons::GLOBE, "None", true, t, shape("none")),
-            icon_button("net-offline", &icons::WIFI_OFF, "Offline", true, t, shape("offline")),
-            icon_button("net-lossy", &icons::ALERT, "Lossy", true, t, shape("lossy")),
-            icon_button("net-3g", &icons::SIGNAL, "3G", true, t, shape("3g")),
-            icon_button("net-edge", &icons::GAUGE, "Edge", true, t, shape("edge")),
-            icon_button("net-lte", &icons::SIGNAL, "LTE", true, t, shape("lte")),
-        ]));
-    if !boot && !android {
-        c = c.child(
-            icon_button(
-                "net-boot",
-                &icons::POWER,
-                "Shape every process (reboots)",
-                true,
-                t,
-                act::<S>(DebugAction::Api {
-                    label: "reboot shaped",
-                    method: "network_shape",
-                    params: json!({"inject": "boot", "proxy": false}),
-                    then: Some(Tag::NetState),
-                }),
+        .gap(4.0)
+        .child(row().w_full().gap(6.0).center_y().child(section("SHAPING", t)).child(
+            text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate().grow(1.0).min_w(0.0),
+        ))
+        .child(buttons);
+    let mut busiest: Vec<&Traffic> = d.traffic.iter().collect();
+    busiest.sort_by_key(|tr| std::cmp::Reverse(tr.bytes_in + tr.bytes_out));
+    let line = busiest
+        .iter()
+        .take(3)
+        .map(|tr| format!("{} ↓{} ↑{}", tr.process, bytes(tr.bytes_in), bytes(tr.bytes_out)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let line = if line.is_empty() { "No traffic yet".to_owned() } else { line };
+    c.child(
+        row()
+            .key("net-traffic")
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .help(
+                busiest
+                    .iter()
+                    .map(|tr| format!("{}: ↓{} ↑{}", tr.process, bytes(tr.bytes_in), bytes(tr.bytes_out)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
             )
-            .self_start(),
-        );
-    }
-    c = c.child(section(&format!("TRAFFIC ({})", d.traffic.len()), t));
-    for (i, tr) in d.traffic.iter().take(60).enumerate() {
-        c = c.child(mono_row(
-            format!("traffic-{i}"),
-            vec![(tr.process.clone(), 0.0), (format!("↓{}", bytes(tr.bytes_in)), 70.0), (format!("↑{}", bytes(tr.bytes_out)), 70.0)],
-            t,
-            None,
-        ));
-    }
-    c = c.child(section(&format!("SOCKETS ({})", d.connections.len()), t));
-    for (i, cn) in d.connections.iter().take(200).enumerate() {
-        let peer = if cn.remote.is_empty() { cn.local.clone() } else { cn.remote.clone() };
-        c = c.child(mono_row(
-            format!("socket-{i}"),
-            vec![(cn.process.clone(), 100.0), (format!("{} {peer}", cn.protocol), 0.0), (cn.state.clone(), 84.0)],
-            t,
-            None,
-        ));
-    }
-    c
+            .child(section(&format!("TRAFFIC ({})", d.traffic.len()), t))
+            .child(text(line).key("net-traffic-top").font(type_::MONO_CAPTION).color(t.text_secondary).truncate().grow(1.0).min_w(0.0)),
+    )
+}
+
+/// The Network pane (#662): its header, shaping at its top, then the requests table
+/// ([`crate::requests::view`]), which scrolls itself both ways.
+pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
+    col()
+        .key("network-pane")
+        .w_full()
+        .h_full()
+        .gap(8.0)
+        .child(crate::sidebar::header(PaneId::Network, view_trailing::<S>(d, t), t))
+        .child(shaping::<S>(d, t))
+        .child(el().w_full().h(1.0).fill(t.separator))
+        .child(crate::requests::view::<S>(&d.requests, d.android, t).grow(1.0).min_h(0.0))
 }
 
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
 /// clearing an app's data.
-fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
+pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut apps: Vec<&App> = d.containers.iter().filter(|a| a.data.is_some()).collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.data_bytes + a.bundle_bytes));
     let mut c = col().key("panel-storage").w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
@@ -905,7 +1001,7 @@ fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
 }
 
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
-fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
+pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
     for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
@@ -929,8 +1025,8 @@ fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// The Logs stream on iOS: the unified log's last 30 seconds or 2 minutes.
-fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
+/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes.
+pub fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut c = col().w_full().gap(2.0).child(
         row()
             .gap(6.0)
@@ -943,124 +1039,14 @@ fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// A stream's body in the canvas's split, for the device the window shows: iOS's log, or the
-/// Network requests stream. Android's log is the caller's (the guest's console and logcat).
-pub fn stream_body<S: crate::requests::Streams>(d: &Debug, view: View, t: Theme) -> El {
-    match view {
-        View::Logs => logs_view::<S>(d, t),
-        View::Network => crate::requests::view::<S>(&d.requests, d.android, t),
-    }
-}
-
-/// The split pane's reload button and busy mark for a stream.
+/// A pane header's busy mark and reload button.
 pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
     let mut out = Vec::new();
     if d.busy > 0 {
-        out.push(text("…").key("split-busy").font(type_::BODY).color(t.text_secondary));
+        out.push(text("…").key("pane-busy").font(type_::BODY).color(t.text_secondary));
     }
-    out.push(icon_button("split-reload", &icons::REFRESH, "Reload", false, t, act::<S>(DebugAction::Reload)));
+    out.push(icon_button("pane-reload", &icons::REFRESH, "Reload", false, t, act::<S>(DebugAction::Reload)));
     out
-}
-
-/// The panel's toggles for the canvas's two streams (#641): each pressed while it is in front of
-/// the split, with its shortcut in the tooltip.
-fn stream_toggles(s: &State, t: Theme) -> El {
-    let shown = s.prefs.current.split.shown();
-    let mut r = row().key("stream-toggles").w_full().gap(6.0).center_y();
-    for view in View::ALL {
-        let on = shown == Some(view);
-        r = r.child(
-            row()
-                .key(format!("stream-{}", view.id()))
-                .role("button")
-                .label(view.label())
-                .help(view.help())
-                .checked(on)
-                .h(28.0)
-                .px(10.0)
-                .gap(6.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(if on { tok::accent(0, true) } else { t.control_off })
-                .on_press(move |s: &mut State| crate::split::toggle(s, view))
-                .child(icon(view.icon(), 15.0).color(t.text))
-                .child(text(view.label()).font(type_::LABEL).color(t.text)),
-        );
-    }
-    r
-}
-
-/// The panel's section tabs, then its busy mark and reload.
-fn section_tabs(s: &State, t: Theme) -> El {
-    let mut r = row().key("debug-tabs").w_full().gap(4.0).center_y();
-    for tab in Tab::ALL {
-        let on = s.debug.tab == tab;
-        let mut b = row()
-            .key(format!("section-{}", tab.id()))
-            .role("tab")
-            .label(tab.label())
-            .help(tab.label())
-            .checked(on)
-            .h(28.0)
-            .px(7.0)
-            .gap(5.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(if on { tok::accent(0, true) } else { t.control_off })
-            .on_press(act::<State>(DebugAction::Tab(tab)))
-            .child(icon(tab.icon(), 15.0).color(t.text));
-        // The section shown says its name; the others are their icons.
-        if on {
-            b = b.child(text(tab.label()).font(type_::LABEL).color(t.text));
-        }
-        r = r.child(b);
-    }
-    r = r.child(el().grow(1.0));
-    if s.debug.busy > 0 {
-        r = r.child(text("…").font(type_::BODY).color(t.text_secondary));
-    }
-    r.child(icon_button("debug-reload", &icons::REFRESH, "Reload", false, t, act::<State>(DebugAction::Reload)))
-}
-
-/// The right panel, the same on iOS and Android (#641): `key`, the device summary (`facts`), the
-/// toggles for the canvas's streams, the section tabs, and the section: `device` (iOS's controls,
-/// Android's tools) for Device, else Network (shaping, traffic, sockets), Storage or Processes;
-/// then `footer` (Android's log tail) under every section.
-pub fn panel_with(s: &State, t: Theme, key: &str, facts: El, device: El, footer: Option<El>) -> El {
-    let body = match s.debug.tab {
-        Tab::Device => device,
-        Tab::Network => network_view::<State>(&s.debug, t),
-        Tab::Storage => storage_view::<State>(&s.debug, t),
-        Tab::Processes => processes_view::<State>(&s.debug, t),
-    };
-    col()
-        .key(key.to_owned())
-        .w(340.0)
-        .min_w(340.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .fill(crate::panes::pane_fill(t))
-        .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
-        .child(facts)
-        .child(stream_toggles(s, t))
-        .child(section_tabs(s, t))
-        .child(col().key("panel-section").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
-        .children(footer)
-}
-
-/// The iOS panel: the summary, the streams' toggles, and the sections, Device being the controls.
-pub fn panel(s: &State, t: Theme) -> El {
-    let mut facts = col().w_full().gap(4.0);
-    if let Some(d) = s.selected_info() {
-        let (w, h) = s.screen_size();
-        for (key, line) in
-            [("ios-kind", d.label()), ("ios-runtime", crate::view::runtime_label(&d.runtime_id)), ("ios-screen", format!("{w}×{h} px"))]
-        {
-            facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
-        }
-    }
-    panel_with(s, t, "debug-panel", facts, device_tab(s, t), None)
 }
 
 #[cfg(test)]
@@ -1176,7 +1162,7 @@ mod tests {
         }
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), call);
-        d.tab = Tab::Processes;
+        d.pane = Some(PaneId::Processes);
         d.aim("A", false);
         d.reload("A");
         d.aim("B", true);
@@ -1205,5 +1191,126 @@ mod tests {
         assert!(d.muted && d.contrast && !d.hardware_keyboard);
         d.aim("B", true);
         assert!(d.hardware_keyboard && !d.muted);
+    }
+
+    static CALLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the API that records each method it's asked for.
+    fn recording_call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+        CALLED.lock().map_err(|e| e.to_string())?.push(method.to_owned());
+        Ok(json!([]))
+    }
+
+    fn wait_idle(d: &mut Debug) {
+        let start = std::time::Instant::now();
+        while d.busy > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// #662: only the pane on screen loads. The Network pane lists sockets every interval while it
+    /// shows; selecting Logs or Tools, or closing the sidebar (no pane), stops it: no listing, and
+    /// no wake asked for.
+    #[test]
+    fn only_the_pane_on_screen_loads_and_network_polls_only_while_shown() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), recording_call);
+        d.aim("A", false);
+        let take = || std::mem::take(&mut *CALLED.lock().expect("calls"));
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        let first = take();
+        for m in ["network_state", "traffic", "network_flows", "connections"] {
+            assert!(first.iter().any(|c| c == m), "{m}: {first:?}");
+        }
+        assert!(d.due("A", 0.0).is_some(), "the Network pane streams");
+        wait_idle(&mut d);
+        assert!(take().contains(&"connections".to_owned()), "a listing at its interval");
+        assert_eq!(d.due("A", 0.5), Some(crate::requests::INTERVAL - 0.5), "the next one waits for its interval");
+        for pane in [Some(PaneId::Logs), Some(PaneId::Tools), None] {
+            d.perform("A", DebugAction::Showing(pane));
+            wait_idle(&mut d);
+            take();
+            assert_eq!(d.due("A", 10.0), None, "{pane:?}: no listing, no wake");
+            wait_idle(&mut d);
+            assert!(take().is_empty(), "{pane:?}: nothing asked for");
+        }
+        // Each pane loads its own data, and nothing else.
+        for (pane, want) in [
+            (PaneId::Logs, &["logs"][..]),
+            (PaneId::Tools, &["ca_debug_state"]),
+            (PaneId::Storage, &["containers"]),
+            (PaneId::Processes, &["processes"]),
+            (PaneId::Preferences, &["apps"]),
+            (PaneId::Memory, &["processes"]),
+            (PaneId::Database, &[]),
+            (PaneId::Certificates, &[]),
+        ] {
+            d.perform("A", DebugAction::Showing(Some(pane)));
+            wait_idle(&mut d);
+            assert_eq!(take(), want, "{pane:?}");
+        }
+        // Android's log is the scan's: its Logs pane asks the API for nothing.
+        d.aim("B", true);
+        d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
+        wait_idle(&mut d);
+        assert!(take().is_empty());
+    }
+
+    /// The Preferences pane: an app picked reads its stores, the live feed polls `prefs_watch`
+    /// while it shows, and a change reads them again; a commit writes the typed value.
+    #[test]
+    fn preferences_read_watch_and_write() {
+        static PREFS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            PREFS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+            match method {
+                "prefs_watch" if p.get("cursor").is_none() => Ok(json!({"cursor": "1:0", "events": []})),
+                "prefs_watch" => {
+                    Ok(json!({"cursor": "1:1", "events": [{"store": "s", "key": "k", "old": null, "new": null, "at": "now"}]}))
+                }
+                "prefs_read" => {
+                    Ok(json!([{"store": {"id": "s", "kind": "domain", "name": "s"}, "values": {"k": {"type": "long", "value": 3}}}]))
+                }
+                _ => Ok(Value::Null),
+            }
+        }
+        let methods = || PREFS.lock().expect("calls").drain(..).collect::<Vec<_>>();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        assert_eq!(d.due("A", 0.0), None, "no app picked: no feed");
+        d.perform("A", DebugAction::PrefsApp("com.example".into()));
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.stores.len(), 1);
+        assert_eq!(d.prefs.stores[0].entries[0].key, "k");
+        methods();
+        assert!(d.due("A", 0.0).is_some());
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.cursor.as_deref(), Some("1:0"), "the feed started");
+        assert!(d.due("A", 5.0).is_some());
+        wait_idle(&mut d);
+        let calls: Vec<String> = methods().into_iter().map(|(m, _)| m).collect();
+        assert_eq!(calls, ["prefs_watch", "prefs_watch", "prefs_read"], "a change reads the stores again");
+        assert_eq!(d.prefs.changes, 1);
+        d.prefs.editing = Some(crate::data::Editing { store: "s".into(), key: "k".into(), ty: "long".into() });
+        d.prefs.edit = rune::TextEdit::new("42");
+        d.perform("A", DebugAction::PrefsCommit);
+        wait_idle(&mut d);
+        let calls = methods();
+        let write = calls.iter().find(|(m, _)| m == "prefs_write").expect("a write");
+        assert_eq!(write.1["value"], json!(42));
+        assert_eq!(write.1["type"], json!("long"));
+        assert!(calls.iter().any(|(m, _)| m == "prefs_read"), "then a read");
+        // A value that isn't its type says so, and writes nothing.
+        d.prefs.editing = Some(crate::data::Editing { store: "s".into(), key: "k".into(), ty: "long".into() });
+        d.prefs.edit = rune::TextEdit::new("lots");
+        d.perform("A", DebugAction::PrefsCommit);
+        assert!(d.prefs.error.as_deref().is_some_and(|e| e.contains("whole number")));
+        wait_idle(&mut d);
+        assert!(methods().is_empty());
     }
 }
