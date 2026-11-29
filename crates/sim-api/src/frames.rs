@@ -100,24 +100,27 @@ fn app_stats_json(device: &str, s: &AppFrameStats, age: Duration) -> Result<Valu
 }
 
 type StatsKey = (String, Option<String>);
+type StatsResult = Result<AppFrameStats, String>;
 
-/// The last report per (device, app asked for), and when it was read.
-fn stats_cache() -> &'static Mutex<HashMap<StatsKey, (Instant, AppFrameStats)>> {
-    static CACHE: OnceLock<Mutex<HashMap<StatsKey, (Instant, AppFrameStats)>>> = OnceLock::new();
+/// The last report (or failure) per (device, app asked for), and when it was read.
+fn stats_cache() -> &'static Mutex<HashMap<StatsKey, (Instant, StatsResult)>> {
+    static CACHE: OnceLock<Mutex<HashMap<StatsKey, (Instant, StatsResult)>>> = OnceLock::new();
     CACHE.get_or_init(Mutex::default)
 }
 
 /// The report for `key` if one was read within [`STATS_TTL`], else `read`'s (kept), with its age.
-fn cached(key: StatsKey, read: impl FnOnce() -> Result<AppFrameStats, String>) -> Result<(AppFrameStats, Duration), String> {
+/// A failure (no app in the foreground, not running) is kept for the same time: clients poll, and
+/// each read is two adb shells.
+fn cached(key: StatsKey, read: impl FnOnce() -> StatsResult) -> Result<(AppFrameStats, Duration), String> {
     let now = Instant::now();
     if let Some((at, s)) = lock(stats_cache()).get(&key).filter(|(at, _)| now.duration_since(*at) < STATS_TTL) {
-        return Ok((s.clone(), now.duration_since(*at)));
+        return s.clone().map(|s| (s, now.duration_since(*at)));
     }
-    let fresh = read()?;
+    let fresh = read();
     let mut cache = lock(stats_cache());
     cache.retain(|_, (at, _)| now.duration_since(*at) < STATS_TTL);
     cache.insert(key, (now, fresh.clone()));
-    Ok((fresh, Duration::ZERO))
+    fresh.map(|s| (s, Duration::ZERO))
 }
 
 /// The store's sink (#664), once installed.
@@ -210,10 +213,10 @@ pub mod ios {
     }
 
     fn monitor(udid: &str, open: crate::ios::Opener, set: Option<String>) -> Result<(Arc<Mutex<FrameMonitor>>, bool), String> {
-        let mut w = lock(watches());
-        if let Some(watch) = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
+        if let Some(watch) = lock(watches()).get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
             return Ok((watch.monitor.clone(), false));
         }
+        // Register outside the shared lock (it waits up to 10 s): other devices' calls go on.
         let monitor = Arc::new(Mutex::new(FrameMonitor::new(DEFAULT_VSYNC_HZ, now_ns())));
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -227,6 +230,12 @@ pub mod ios {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(format!("{udid}: the frame callback didn't register within 10 s")),
+        }
+        let mut w = lock(watches());
+        if let Some(watch) = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
+            // A concurrent call registered first: keep its monitor and stop ours.
+            alive.store(false, Ordering::Relaxed);
+            return Ok((watch.monitor.clone(), false));
         }
         w.insert(udid.to_owned(), Watch { monitor: monitor.clone(), alive });
         Ok((monitor, true))
@@ -264,7 +273,7 @@ pub mod ios {
                 return;
             }
         };
-        while sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted {
+        while alive.load(Ordering::Relaxed) && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted {
             std::thread::sleep(CHECK);
         }
         alive.store(false, Ordering::Relaxed);
@@ -373,6 +382,9 @@ mod tests {
         // Another app on the same device is read on its own.
         let e = cached(("dev-ttl".into(), None), || Err("no app is in the foreground".into())).expect_err("fails");
         assert!(e.contains("foreground"));
+        // The failure is kept for the TTL too: no second read.
+        let again = cached(("dev-ttl".into(), None), || panic!("a failed read ran again within the TTL")).expect_err("cached failure");
+        assert_eq!(again, e);
         let v = app_stats_json("dev-ttl", &first, Duration::from_millis(1200)).expect("json");
         assert_eq!((v["age_ms"].as_u64(), v["platform"].as_str()), (Some(1200), Some("android")));
     }

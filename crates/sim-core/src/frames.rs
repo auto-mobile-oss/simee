@@ -16,8 +16,9 @@
 //! and so is the wait before the first frame after a tap. The [`Jank`] levels that colour it are
 //! shared by the framerate HUD (#667) and the budgets (#670).
 //!
-//! **Idle.** A screen that presented nothing in the last second reads [`Rollup::idle`], not
-//! `0 fps`; `idle_s` is the window's time outside animations.
+//! **Idle.** A screen that animated nothing in the last second reads [`Rollup::idle`], not
+//! `0 fps`: nothing presented, or only a slow steady tick (iOS 26.5's 10 Hz still-screen
+//! callback, a caret) with no interval within [`BURST_GAP_MS`]; `idle_s` is the window's time outside animations.
 //!
 //! **Series.** [`Rollup::samples`] names the metrics the time-series store (#664) records
 //! (`frames.fps`, `frames.interval_p95_ms`, `frames.long`, `frames.idle_s`), and [`SeriesSink`] is
@@ -38,8 +39,9 @@ pub const MAX_WINDOW_S: f64 = 10.0;
 /// An interval over this many vsync intervals is a long frame (within an animation).
 pub const LONG_FACTOR: f64 = 1.5;
 /// An interval at most this long belongs to an animation: the frames on either side of a long
-/// frame next to one were moving.
-pub const BURST_GAP_MS: f64 = 100.0;
+/// frame next to one were moving. Under iOS 26.5's 10 Hz still-screen callback (100 ms), so a
+/// still screen's ticks are neither animation nor long frames; an animation runs at 20 fps or more.
+pub const BURST_GAP_MS: f64 = 50.0;
 /// The longest interval that still counts as a (very) long frame; longer is a still screen.
 pub const STALL_MAX_MS: f64 = 1000.0;
 /// The refresh rate assumed when the device doesn't say (both platforms' default).
@@ -101,7 +103,7 @@ pub struct Rollup {
     pub long: u32,
     /// Seconds of the window outside animations.
     pub idle_s: f64,
-    /// Nothing was presented in the last second: a still screen.
+    /// No animation in the last second (nothing presented, or only slow ticks): a still screen.
     pub idle: bool,
     /// The refresh rate long frames are judged against.
     pub vsync_hz: f64,
@@ -214,6 +216,8 @@ impl FrameMonitor {
             *iv = b.saturating_sub(a) as f64 / NS_PER_MS;
         }
         let ivs = &ivs[..count];
+        // Idle: no interval in the last second was within an animation.
+        let moving = (0..last_second as usize).any(|i| i + 1 < self.len && self.newest(i).saturating_sub(self.newest(i + 1)) as f64 / NS_PER_MS <= BURST_GAP_MS);
         let long_ms = LONG_FACTOR * 1000.0 / self.vsync_hz;
         let mut active = [0f64; RING];
         let (mut na, mut long, mut busy_ms) = (0usize, 0u32, 0f64);
@@ -246,7 +250,7 @@ impl FrameMonitor {
             interval_p99_ms: pct(0.99),
             long,
             idle_s: (window - busy_ms / 1000.0).max(0.0),
-            idle: last_second == 0,
+            idle: !moving,
             vsync_hz: self.vsync_hz,
             total: self.total,
             since_s: since as f64 / NS_PER_S,
@@ -483,7 +487,7 @@ mod tests {
         times.push(5 * S + 300 * MS);
         let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
         assert_eq!(r.long, 0, "{r:?}");
-        assert!(!r.idle);
+        assert!(r.idle, "a caret is not animation: {r:?}");
         assert!(r.fps <= 2.0);
         assert!(r.idle_s > 4.9, "{r:?}");
         // The first frame after a quiet spell, then an animation: the wait isn't a long frame.
@@ -491,6 +495,31 @@ mod tests {
         times.extend((1..=60).map(|i| 3 * S + i * VSYNC));
         let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
         assert_eq!(r.long, 0, "{r:?}");
+    }
+
+    #[test]
+    fn a_10_hz_still_screen_tick_is_idle_with_no_long_frames_and_a_real_animation_still_counts() {
+        // iOS 26.5's framebuffer callback ticks at 10 Hz on a still screen, exact and jittered.
+        for jitter in [0u64, 7] {
+            let times: Vec<u64> = (1..=100).map(|i| i * 100 * MS + if i % 2 == 0 { jitter * MS } else { 0 }).collect();
+            let now = *times.last().expect("frames");
+            let r = fed(times).rollup(now, 5.0);
+            assert_eq!(r.long, 0, "{r:?}");
+            assert!(r.idle, "{r:?}");
+            assert_eq!(r.jank(), Jank::Smooth);
+            assert!(r.idle_s > 4.9, "{r:?}");
+        }
+        // A real 60 fps animation after the ticks: counted, with its dropped frame long.
+        let mut times: Vec<u64> = (1..=20).map(|i| i * 100 * MS).collect();
+        let mut t = 2 * S;
+        for i in 0..120 {
+            t += if i == 60 { 3 * VSYNC } else { VSYNC };
+            times.push(t);
+        }
+        let r = fed(times).rollup(t, 5.0);
+        assert!(!r.idle, "{r:?}");
+        assert_eq!(r.long, 1, "{r:?}");
+        assert!(close(r.fps, 60.0, 3.0), "{r:?}");
     }
 
     #[test]

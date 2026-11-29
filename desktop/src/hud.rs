@@ -220,7 +220,8 @@ impl Hud {
 /// The main window's poll: its HUD follows the screen it shows (none for a device out in its own
 /// window). Returns whether the view needs rebuilding.
 pub fn poll_main(s: &mut crate::State, t: f64, tx: &mut Tx) -> bool {
-    let on = s.prefs.current.frame_rate && s.showing_screen();
+    // A hidden or minimised window samples nothing (and its Android feed thread stops).
+    let on = s.prefs.current.frame_rate && s.visible && s.showing_screen();
     let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
     let source = match (&s.live, &s.screen) {
         _ if popped => Source::Nothing,
@@ -447,6 +448,24 @@ mod tests {
         let saved = serde_json::to_string(&rt.state.prefs.current).expect("settings");
         let back: crate::settings::Settings = serde_json::from_str(&saved).expect("read back");
         assert!(back.frame_rate);
+    }
+
+    #[test]
+    fn hidden_or_minimised_it_samples_nothing_and_resumes_on_show() {
+        let mut rt = window(scene, (1240.0, 870.0));
+        run(&mut rt, 1.5);
+        assert_eq!(rt.state.hud.readout().rate(), "60 fps");
+        rt.update(|s, tx| crate::on_visibility(s, false, tx));
+        run(&mut rt, 1.5);
+        assert_eq!(rt.state.hud.readout(), Readout::Waiting, "dropped while hidden");
+        assert!(!rt.state.hud.reading(), "and the Android feed's console thread with it");
+        // A change to the scene while hidden is not read.
+        rt.state.hud_scene = Some(scene_rollup(0.0, 0));
+        run(&mut rt, 2.0);
+        assert_eq!(rt.state.hud.readout(), Readout::Waiting);
+        rt.update(|s, tx| crate::on_visibility(s, true, tx));
+        run(&mut rt, 0.5);
+        assert_eq!(rt.state.hud.readout().rate(), "idle", "sampled again on show");
     }
 
     #[test]

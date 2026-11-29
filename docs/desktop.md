@@ -567,7 +567,8 @@ frame callback); on Android emu stamps every guest post, and while the readout s
 asks emu's console for its rollup once a second and stops when it's hidden. Where the monitor
 can't be read (a stock emulator, an emu from before it, no running device) the readout says `—`
 and why on its second line, in the same place and size. On iOS 26.5 the frame callback ticks
-10 times a second on a still screen, so a still screen there reads about 10 fps.
+10 times a second on a still screen: it reads about 10 fps, but `idle` (no animation in the last
+second) and no long frames, since those ticks are slower than an animation's (over 50 ms apart).
 
 It is drawn by the window over the stage, never into the device's frames: screenshots, streams
 and recordings don't have it. It is inert: touches, drags and keys go through it to the device.

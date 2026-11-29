@@ -557,7 +557,7 @@ fn menu(frame_rate: bool) -> Vec<rune::MenuItem<Window>> {
 /// A pop-out's framerate HUD (#667): sampled from its own device while on; a change goes to the
 /// settings through the main window, and to its menu's checkmark.
 fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
-    let on = w.frame_rate && w.device.as_ref().is_some_and(|d| !d.stopped());
+    let on = w.frame_rate && !w.hidden && w.device.as_ref().is_some_and(|d| !d.stopped());
     let source = match w.device.as_ref() {
         _ if !on => crate::hud::Source::Nothing,
         Some(Popped { live: Some(l), .. }) => crate::hud::Source::Ios {
@@ -815,8 +815,12 @@ fn on_close(w: &mut Window, _: &mut Tx) {
 fn on_quit(_: &mut Window, _: &mut Tx) {}
 
 /// A hidden or minimised pop-out's Android screen reads no frames, as the main window's doesn't.
-fn on_visibility(w: &mut Window, visible: bool, _: &mut Tx) {
+fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
     w.hidden = !visible;
+    if visible && w.frame_rate {
+        // Its HUD resumes sampling at once.
+        tx.wake_after(std::time::Duration::from_millis(1));
+    }
     if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
         sc.set_visible(visible);
     }

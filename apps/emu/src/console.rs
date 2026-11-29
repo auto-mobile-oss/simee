@@ -845,14 +845,15 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             }
         }
         // `frames`: the frame count; `frames stats [window_s]`: the frame monitor's rollup (#665),
-        // one `key=value` line (`sim_core::frames::Rollup::to_line`).
+        // one `key=value` line (`sim_core::frames::Rollup::to_line`). A window over `MAX_WINDOW_S` is
+        // clamped to it (the ring holds 10 s); the answer's `window_s` says what it covered.
         "frames" => match (&info.display, &words[1..]) {
             (None, _) => "KO: no display".to_string(),
             (Some(d), []) => format!("{}\r\nOK", d.frames()),
             (Some(d), ["stats", rest @ ..]) if rest.len() <= 1 => {
                 match rest.first().map_or(Ok(sim_core::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
                     Ok(w) if w > 0.0 && w.is_finite() => format!("{}\r\nOK", d.frame_rollup(w).to_line()),
-                    _ => format!("KO: usage: frames stats [window_s], window_s in (0, {}]", sim_core::frames::MAX_WINDOW_S),
+                    _ => format!("KO: usage: frames stats [window_s], window_s > 0, windows over {} s are clamped to {} s (the ring holds that much)", sim_core::frames::MAX_WINDOW_S, sim_core::frames::MAX_WINDOW_S),
                 }
             }
             _ => "KO: usage: frames | frames stats [window_s]".to_string(),

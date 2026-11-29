@@ -1091,8 +1091,12 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 /// The window went off screen or came back: a hidden window's Android screen reads no frames.
-fn on_visibility(s: &mut State, visible: bool, _: &mut Tx) {
+fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     s.visible = visible;
+    if visible && s.prefs.current.frame_rate {
+        // Its framerate HUD resumes sampling at once.
+        tx.wake_after(std::time::Duration::from_millis(1));
+    }
     if let Some(sc) = &s.screen {
         sc.set_visible(visible);
     }
