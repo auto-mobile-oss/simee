@@ -37,6 +37,13 @@ Give `command` the full path of the binary if `simee` isn't on the agent's `PATH
 (`cargo run -p simee -- mcp` works too). The SDK and AVD home come from the environment
 (`ANDROID_HOME`, `ANDROID_AVD_HOME`), as for the CLI; add them under `"env"` to pin them.
 
+What the server keeps on disk (its audit log, the HTTP token and a development certificate) lives
+in simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS
+and `$XDG_STATE_HOME/simee` or `~/.local/state/simee` elsewhere. `SIMEE_MCP_AUDIT_DIR` moves only
+the audit log; `--audit-log PATH` comes before both ([mcp-safety.md](mcp-safety.md#the-audit-log)).
+A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
+its calls stay out of the user's own log.
+
 To look at the protocol by hand, one line per message:
 
 ```bash

@@ -81,11 +81,21 @@ impl Config {
     }
 }
 
-/// The log's default place: [`FILE`] in simee's state directory.
+/// The environment variable naming the directory the log goes in, ahead of the state directory.
+pub const DIR_ENV: &str = "SIMEE_MCP_AUDIT_DIR";
+
+/// The log's default place: [`FILE`] in `$SIMEE_MCP_AUDIT_DIR`, else in simee's state directory
+/// (`$SIMEE_STATE_DIR`, else the platform's). `--audit-log` comes before all of them.
 pub fn default_path() -> io::Result<PathBuf> {
-    crate::http::state_dir()
-        .map(|d| d.join(FILE))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME or SIMEE_STATE_DIR, or pass --audit-log"))
+    path_in(std::env::var_os(DIR_ENV), crate::http::state_dir)
+}
+
+/// [`default_path`] given the audit directory variable's value and the state directory: an empty
+/// value counts as unset, and the state directory is looked up only when it is needed.
+fn path_in(audit_dir: Option<std::ffi::OsString>, state_dir: impl FnOnce() -> Option<PathBuf>) -> io::Result<PathBuf> {
+    audit_dir.filter(|d| !d.is_empty()).map(PathBuf::from).or_else(state_dir).map(|d| d.join(FILE)).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME, SIMEE_STATE_DIR or SIMEE_MCP_AUDIT_DIR, or pass --audit-log")
+    })
 }
 
 /// The open log.

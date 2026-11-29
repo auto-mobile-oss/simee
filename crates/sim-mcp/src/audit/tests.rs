@@ -243,3 +243,15 @@ fn an_entry_is_one_line_a_person_can_read() {
     );
     assert!(!std::fs::read_to_string(&path).expect("log").contains("hunter2"), "a detail is scrubbed too");
 }
+
+#[test]
+fn the_audit_directory_variable_comes_before_the_state_directory() {
+    let state = || Some(PathBuf::from("/state"));
+    assert_eq!(path_in(Some("/audit".into()), state).expect("a path"), PathBuf::from("/audit").join(FILE));
+    assert_eq!(path_in(None, state).expect("a path"), PathBuf::from("/state").join(FILE));
+    assert_eq!(path_in(Some("".into()), state).expect("a path"), PathBuf::from("/state").join(FILE), "empty is unset");
+    // With the variable set, no state directory is needed.
+    assert_eq!(path_in(Some("/audit".into()), || None).expect("a path"), PathBuf::from("/audit").join(FILE));
+    let none = path_in(None, || None).expect_err("no place");
+    assert!(none.to_string().contains("SIMEE_MCP_AUDIT_DIR"), "{none}");
+}

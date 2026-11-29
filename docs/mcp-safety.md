@@ -200,9 +200,17 @@ a loaded host by not asking:
 
 ## The audit log
 
-Every `tools/call` is one JSON line in `mcp-audit.log` in simee's state directory (`$SIMEE_STATE_DIR`,
-else `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` or
-`~/.local/state/simee` elsewhere), or in `--audit-log PATH`:
+Every `tools/call` is one JSON line in `mcp-audit.log`. The first of these that is set says where:
+
+1. `--audit-log PATH` (that file; `--no-audit-log` keeps none);
+2. `$SIMEE_MCP_AUDIT_DIR` (`mcp-audit.log` in that directory, which moves the log alone);
+3. `$SIMEE_STATE_DIR` (simee's state directory, which moves the token, the certificate and the
+   other state too);
+4. `~/Library/Application Support/simee` on macOS, `$XDG_STATE_HOME/simee` or
+   `~/.local/state/simee` elsewhere.
+
+An empty variable counts as unset. `simee mcp-audit` reads from the same place. Set one of them in
+test and smoke runs, so their calls stay out of the user's own log. One call's line:
 
 ```json
 {"ts_ms":1795830000123,"client":"claude-code","tool":"erase","args":{"device":"ci-1","confirm":true},"status":"ok","duration_ms":4120}
