@@ -979,6 +979,19 @@ pub(crate) struct Feeds {
 /// This process's feeds, made on first use (a process that never links serves none).
 static FEEDS: OnceLock<Arc<Feeds>> = OnceLock::new();
 
+/// Whether this process keeps the simulator camera feeds it starts though it may not serve the
+/// API ([`hold_camera_feeds`]).
+static HOLDS_FEEDS: AtomicBool = AtomicBool::new(false);
+
+/// Declares this process long-lived, so it serves a booted simulator's camera feed itself (the
+/// feed only, not the socket API) when no server of this build answers, instead of refusing the
+/// link with "start `simee serve`". The desktop calls it at startup (#690): its camera pane links
+/// in the window's own process, whether or not its API socket is up. A feed it serves ends with
+/// the process, like a server's.
+pub fn hold_camera_feeds() {
+    HOLDS_FEEDS.store(true, Ordering::Relaxed);
+}
+
 impl Feeds {
     pub(crate) fn new(serve: impl Fn(&Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
         Feeds {
@@ -1080,12 +1093,27 @@ const SOCKET_ENV: &str = "SIMEE_CAMERA_SOCKET";
 type Shim = dyn Fn() -> Result<PathBuf, String>;
 type Server = dyn Fn(&str, &Value) -> Option<Result<Value, String>>;
 
+/// Where a booted simulator's live camera call runs ([`Env::route`]).
+#[derive(Debug)]
+enum Route {
+    /// In this process: it serves the feed.
+    Here,
+    /// A running server took it: its answer.
+    Server(Result<Value, String>),
+    /// Nowhere: no server answers, and this process's feeds would end with the call.
+    Nowhere,
+}
+
 /// What an iOS link needs of this process: its feeds, the shim, whether it is a server (whose
-/// feeds outlive the call), and the server to hand a call to when it isn't one.
+/// feeds outlive the call), whether it holds feeds without being one, and the server to hand a
+/// call to when it isn't one.
 pub(crate) struct Env {
     feeds: Arc<Feeds>,
     shim: Box<Shim>,
     serving: bool,
+    /// This process outlives the call though it doesn't serve the API (the desktop,
+    /// [`hold_camera_feeds`]): with no server answering, it serves a simulator's feed itself.
+    holds: bool,
     /// Calls a running server of this build (`None`: none answers).
     server: Box<Server>,
 }
@@ -1097,6 +1125,7 @@ impl Env {
             feeds: Feeds::host(),
             shim: Box::new(|| find_shim(std::env::var_os(SHIM_ENV).map(PathBuf::from), std::env::current_exe().ok())),
             serving: crate::serving(),
+            holds: HOLDS_FEEDS.load(Ordering::Relaxed),
             server: Box::new(|method, params| {
                 let mut client = crate::Client::handshake(&crate::default_socket(), crate::HANDSHAKE_TIMEOUT).ok()?;
                 Some(client.call(method, params))
@@ -1111,7 +1140,33 @@ impl Env {
         serving: bool,
         server: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static,
     ) -> Env {
-        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server) }
+        Env { feeds, shim: Box::new(shim), serving, holds: false, server: Box::new(server) }
+    }
+
+    /// The same, in a process that holds its feeds ([`hold_camera_feeds`]).
+    #[cfg(all(test, unix))]
+    pub(crate) fn holding(self) -> Env {
+        Env { holds: true, ..self }
+    }
+
+    /// Where a live call for booted simulator `udid` runs ([`Route`]). A server serves it. A
+    /// process holding feeds serves it when it holds that device's feed already (whoever serves
+    /// the feed relinks and stops it: a server's feed would take the same socket path), and
+    /// otherwise when no server answers. Anything else hands it to the server that answers.
+    fn route(&self, udid: &str, method: &str, p: &Value) -> Route {
+        if self.serving || (self.holds && self.feeds.source(udid).is_some()) {
+            return Route::Here;
+        }
+        match (self.server)(method, p) {
+            Some(r) => Route::Server(r),
+            None if self.holds => Route::Here,
+            None => Route::Nowhere,
+        }
+    }
+
+    /// Whether this process can serve a feed past the call: a server, or a process holding feeds.
+    fn keeps_feeds(&self) -> bool {
+        self.serving || self.holds
     }
 
     /// Whether a server answers that a call can be handed to.
@@ -1376,10 +1431,12 @@ fn ios_link(
         notes.push(SHARED);
     }
     let applied = if t.booted {
-        if !env.serving {
-            let mut p = p.clone();
-            p["device"] = json!(t.udid);
-            return (env.server)("camera_link", &p).unwrap_or_else(|| Err(needs_server(&t)));
+        let mut p = p.clone();
+        p["device"] = json!(t.udid);
+        match env.route(&t.udid, "camera_link", &p) {
+            Route::Here => {}
+            Route::Server(r) => return r,
+            Route::Nowhere => return Err(needs_server(&t)),
         }
         if on {
             if serve_live(ios, env, &t, &resolved.id)? {
@@ -1391,7 +1448,7 @@ fn ios_link(
         }
         "live"
     } else {
-        if !env.serving {
+        if !env.keeps_feeds() {
             notes.push(
                 "the boot hands the link to the simee server, which serves the camera feed: have `simee serve` running when it boots",
             );
@@ -1419,15 +1476,16 @@ fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p
     let lock = env.feeds.device(&t.udid);
     let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if t.booted {
-        if env.serving {
-            env.feeds.stop(&t.udid);
-        } else {
-            // The server holds the feed: it stops it. With none, there is no feed to stop.
-            let mut p = p.clone();
-            p["device"] = json!(t.udid);
-            if let Some(r) = (env.server)("camera_unlink", &p) {
-                return r;
+        let mut p = p.clone();
+        p["device"] = json!(t.udid);
+        match env.route(&t.udid, "camera_unlink", &p) {
+            Route::Here => {
+                env.feeds.stop(&t.udid);
             }
+            // The server holds the feed: it stops it.
+            Route::Server(r) => return r,
+            // No feed is served anywhere: there is none to stop.
+            Route::Nowhere => {}
         }
         uninject(ios, &t.udid)?;
     }
@@ -1451,7 +1509,7 @@ fn ios_before_boot(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &st
     if asked.iter().any(|(_, s)| *s != source) {
         return Err(format!("{SHARED}: give camera_back and camera_front the same source, or one of them"));
     }
-    if !env.serving && !env.server_answers() {
+    if !env.keeps_feeds() && !env.server_answers() {
         return Err(
             "an iOS device's camera feed is served by the simee server, and no server of this build answers: start `simee serve`, \
              then boot again (nothing was linked or saved)"
@@ -1482,14 +1540,14 @@ fn reapply(ios: &mut dyn IosHost, env: &Env, udid: &str) -> Result<Option<Value>
     if source == "none" || !t.booted {
         return Ok(None);
     }
-    if env.serving {
-        let injected = serve_live(ios, env, &t, &source)?;
-        return Ok(Some(json!({"device": t.udid, "source": source, "injected": injected})));
-    }
     let p = json!({"device": t.udid, "facing": "both", "source": source});
-    match (env.server)("camera_link", &p) {
-        Some(r) => r.map(Some),
-        None => Err("no simee server (`simee serve`) of this build answers to serve its feed: start one, then link again".into()),
+    match env.route(&t.udid, "camera_link", &p) {
+        Route::Here => {
+            let injected = serve_live(ios, env, &t, &source)?;
+            Ok(Some(json!({"device": t.udid, "source": source, "injected": injected})))
+        }
+        Route::Server(r) => r.map(Some),
+        Route::Nowhere => Err("no simee server (`simee serve`) of this build answers to serve its feed: start one, then link again".into()),
     }
 }
 
@@ -1539,7 +1597,7 @@ fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) ->
                     }
                 }
                 None => {
-                    row["fix"] = json!(if env.serving {
+                    row["fix"] = json!(if env.keeps_feeds() {
                         "no feed is served for it now (the device booted outside simee, or the server restarted): link it again, or \
                          reboot it with `simee boot`"
                     } else {
@@ -2255,6 +2313,79 @@ mod tests {
         run(&mut s, "camera_unlink", json!({"device": UDID})).expect("unlink");
         assert_eq!(ios.take_calls(), ["unsetenv SIMEE_CAMERA_SOCKET"]);
         assert_eq!(ios.saved(), "");
+    }
+
+    #[test]
+    fn a_process_holding_feeds_serves_a_booted_ios_link_itself_when_no_server_answers() {
+        // The desktop (#690): it isn't the API server, but it outlives the call.
+        let ios = Ios::new("holds", true);
+        let mut s = ios.session(ios.env(false, false, true).holding());
+        let r = run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:x"})).expect("served here");
+        assert_eq!(r["applied"], "live");
+        assert_eq!(ios.take_log(), [format!("serve qr:x on {}", ios.socket())]);
+        assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET"), Some(ios.socket()));
+        assert_eq!(ios.saved(), "back=qr:x\nfront=qr:x\n");
+        assert!(ios.forwarded.lock().expect("forwarded").is_empty());
+        assert_eq!(r["links"][0]["state"], "linked");
+
+        // It holds the device's feed now: a running server doesn't take the relink or the
+        // unlink from it (the server's feed would take the same socket).
+        let mut s = ios.session(ios.env(false, true, true).holding());
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:y"})).expect("relinked here");
+        assert_eq!(ios.take_log(), ["relink qr:y"]);
+        run(&mut s, "camera_unlink", json!({"device": UDID})).expect("unlinked here");
+        assert_eq!(ios.take_log(), ["stop"]);
+        assert!(ios.forwarded.lock().expect("forwarded").is_empty());
+        assert_eq!((ios.launchd("SIMEE_CAMERA_SOCKET"), ios.saved()), (None, String::new()));
+
+        // Holding no feed for it, the call goes to the server that answers, as the CLI's does.
+        let r = run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:x"})).expect("forwarded");
+        assert_eq!(r, json!({"forwarded": "camera_link"}));
+        assert!(ios.take_log().is_empty(), "no feed here");
+
+        // A shut-down device's link carries no "have `simee serve` running" note: the boot's
+        // reapply serves it here, and a boot isn't refused for want of a server.
+        ios.sim.target.lock().expect("target").booted = false;
+        let mut s = ios.session(ios.env(false, false, true).holding());
+        let r = run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:x"})).expect("saved");
+        assert!(r.get("note").is_none(), "{r}");
+        let mut sim = ios.sim.clone();
+        super::ios_before_boot(&ios.f.host, &mut sim, &ios.env(false, false, true).holding(), UDID, &[("back", "qr:x")])
+            .expect("a boot is allowed");
+        ios.sim.target.lock().expect("target").booted = true;
+        let r = super::reapply(&mut sim, &ios.env(false, false, true).holding(), UDID).expect("reapply").expect("a saved link");
+        assert_eq!(r["injected"], true);
+        assert_eq!(ios.take_log(), [format!("serve qr:x on {}", ios.socket())]);
+    }
+
+    #[test]
+    fn where_a_live_ios_call_runs() {
+        let ios = Ios::new("route", true);
+        let p = json!({"device": UDID});
+        let route = |env: Env| match env.route(UDID, "camera_link", &p) {
+            super::Route::Here => "here",
+            super::Route::Server(_) => "server",
+            super::Route::Nowhere => "nowhere",
+        };
+        // (serving, a server answers, holds feeds) → where.
+        for (serving, server, holds, want) in [
+            (true, false, false, "here"),
+            (true, true, false, "here"),
+            (true, true, true, "here"),
+            (false, true, false, "server"),
+            (false, false, false, "nowhere"),
+            (false, true, true, "server"),
+            (false, false, true, "here"),
+        ] {
+            let env = ios.env(serving, server, true);
+            let env = if holds { env.holding() } else { env };
+            assert_eq!(route(env), want, "serving {serving}, server {server}, holds {holds}");
+        }
+        // A process holding the device's feed already keeps the call, server or not.
+        let socket = PathBuf::from(ios.socket());
+        ios.feeds.link(UDID, &socket, sim_camera::SourceSpec::parse("qr:x").expect("spec")).expect("feed");
+        assert_eq!(route(ios.env(false, true, true).holding()), "here");
+        assert_eq!(route(ios.env(false, true, true)), "server", "a process that doesn't hold feeds hands it on");
     }
 
     #[test]

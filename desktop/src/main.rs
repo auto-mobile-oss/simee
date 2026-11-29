@@ -1001,6 +1001,9 @@ fn setup(s: &mut State, waker: Waker) {
         s.offline = true;
         return;
     }
+    // The window outlives each call, so the Camera pane's links serve a booted simulator's feed
+    // here when no simee server answers, whether or not the API socket below came up (#690).
+    sim_api::hold_camera_feeds();
     s.android_backend = Some(sim_android::Android::from_env());
     s.booter = Some(live_booter(s.android_backend.clone()));
     // Devices are listed on the scanner thread, so the window paints before the simulator
