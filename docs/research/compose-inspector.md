@@ -199,22 +199,31 @@ process exits.
 - The table holds 12,288 distinct composables and 4,096 lambda classes per process; past that
   events are counted as `dropped` and the result says it is not exact.
 
-## What was read to build it
+## What it relies on
 
-Apache-2.0 sources, for the mechanism only (no code is copied): androidx
-`compose/ui/ui-inspection` (`RecompositionHandler`: which runtime methods mark a recomposition
-and a skip), androidx `compose/runtime` (`Composer.kt`, `ComposableLambda.kt`: what the compiler
-emits and what `ComposableLambdaImpl` holds), AOSP `art/openjdkjvmti` (which capabilities a
-non-debuggable runtime gives, `kArtTiVersion`) and `frameworks/base` (`ActivityThread`'s
-`attach-agent` handling, the zygote's JDWP flag). The JVMTI and JNI slot numbers are from their
-specifications and were checked against a JDK's `jvmti.h` and the NDK's `jni.h`, neither of which
-is shipped or compiled against.
+No code is copied from anywhere, and no Android Studio binary is used or shipped. The mechanism
+rests on how these Apache-2.0 projects behave, each point confirmed on the device as described
+above rather than taken on trust:
+
+- androidx `compose/runtime`: the compiler makes a restartable composable call
+  `Composer.startRestartGroup(key)` first and `skipToGroupEnd()` when it skips;
+  `ComposableLambdaImpl.invoke` starts a lambda's group and holds the lambda in `_block`.
+- androidx `compose/ui/ui-inspection` (the Layout Inspector's side in the app): it marks
+  recompositions and skips at those same two runtime methods, through App Inspection's entry and
+  exit hooks.
+- AOSP `art/openjdkjvmti`: agents are loaded only where debugging is allowed; a non-debuggable
+  runtime gives the best-effort environment under `kArtTiVersion`.
+- AOSP `frameworks/base`: `cmd activity attach-agent` runs `Agent_OnAttach` on the app's main
+  thread, and the zygote reads `persist.debug.dalvik.vm.jdwp.enabled` once.
+
+The JVMTI and JNI function-table slot numbers are from their specifications and were checked
+against a JDK's `jvmti.h` and the NDK's `jni.h`; the agent is compiled against neither.
 
 ## Reproduce
 
 ```sh
 # The sample app (Gradle 9.9, JDK 21, compileSdk 37.1); -PcomposeVersion=1.8.1
-# -PactivityComposeVersion=1.10.1 for the older runtime.
+# -PcomposeActivityVersion=1.10.1 for the older runtime.
 cd tests/compose-sample && gradle :app:assembleDebug :app:assembleRelease :app:assembleMinified
 adb -s emulator-5720 install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s emulator-5720 shell am start -n dev.simee.composesample.debug/dev.simee.composesample.MainActivity

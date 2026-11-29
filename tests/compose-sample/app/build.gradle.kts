@@ -4,7 +4,7 @@ plugins {
 }
 
 val composeVersion: String by project
-val activityComposeVersion: String by project
+val composeActivityVersion: String by project
 
 android {
     namespace = "dev.simee.composesample"
@@ -50,7 +50,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.activity:activity-compose:$activityComposeVersion")
+    implementation("androidx.activity:activity-compose:$composeActivityVersion")
     implementation("androidx.compose.runtime:runtime:$composeVersion")
     implementation("androidx.compose.ui:ui:$composeVersion")
     implementation("androidx.compose.foundation:foundation:$composeVersion")
