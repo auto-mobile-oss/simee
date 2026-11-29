@@ -120,9 +120,10 @@ fn why_not(c: &Candidate) -> &'static str {
 pub fn not_found(candidates: &[Candidate]) -> String {
     let tried: Vec<String> = candidates.iter().map(|c| format!("{} {} ({})", c.source.label(), c.dir, why_not(c))).collect();
     let tried = if tried.is_empty() { "nothing was selected and no Xcode*.app is installed".to_owned() } else { tried.join("; ") };
+    // Only an Xcode `choose` would pick: it exists, has SimulatorKit, and isn't a beta.
     let hint = candidates
         .iter()
-        .filter(|c| c.source == Source::Installed)
+        .filter(|c| c.source == Source::Installed && c.exists && c.simulator_kit && !is_beta(&c.dir))
         .max_by_key(|c| c.version)
         .and_then(|c| crate::support::xcode_app(&c.dir))
         .map_or_else(|| "/Applications/Xcode-<version>.app".to_owned(), str::to_owned);
@@ -216,6 +217,15 @@ mod tests {
         assert!(msg.contains("Xcode.app/Contents/Developer (missing)"), "{msg}");
         assert!(msg.contains(&format!("{CLT} (no SimulatorKit)")), "{msg}");
         assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-27.2.0.app"), "{msg}");
+        // The hint skips an Xcode without SimulatorKit (X27 above) and a beta.
+        let cs = [
+            c(X27, Source::Installed, true, false, Some((27, 2, 0))),
+            c("/Applications/Xcode-28.0-beta.app/Contents/Developer", Source::Installed, true, true, Some((28, 0, 0))),
+            c(X26, Source::Installed, true, true, Some((26, 6, 0))),
+        ];
+        assert!(not_found(&cs[..2]).contains("sudo xcode-select -s /Applications/Xcode-<version>.app"));
+        let hint = not_found(&cs);
+        assert!(hint.contains("sudo xcode-select -s /Applications/Xcode-26.6.app "), "{hint}");
         assert!(not_found(&[]).contains("sudo xcode-select -s /Applications/Xcode-<version>.app"));
     }
 
