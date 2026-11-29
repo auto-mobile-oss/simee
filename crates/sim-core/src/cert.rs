@@ -64,6 +64,15 @@ impl Cert {
         Err("not a certificate: give a PEM block (-----BEGIN CERTIFICATE-----) or DER".into())
     }
 
+    /// What `cert_install` is given: PEM text, DER, or base64 DER with any whitespace.
+    pub fn parse_text(text: &str) -> Result<Cert, String> {
+        Cert::parse(text.as_bytes()).or_else(|e| {
+            let der =
+                base64::engine::general_purpose::STANDARD.decode(text.split_whitespace().collect::<String>()).map_err(|_| e.clone())?;
+            Cert::from_der(&der).map_err(|_| e)
+        })
+    }
+
     /// The certificate `der` (exactly one element, nothing after it).
     pub fn from_der(der: &[u8]) -> Result<Cert, String> {
         let bad = |what: &str| format!("not a certificate: {what}");

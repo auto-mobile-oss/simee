@@ -553,6 +553,81 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
     }
 }
 
+/// The library `launch {ui_trace: true}` inserts into an app so `ui_updates` can have SwiftUI
+/// trace its updates (built on first use for the device's simulator SDK).
+fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
+    sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
+        .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
+}
+
+/// Adds `library` to a launch environment's `DYLD_INSERT_LIBRARIES`, after whatever is already
+/// inserted (the shaper).
+fn insert_library(env: &mut Vec<(String, String)>, library: &std::path::Path) -> Result<(), String> {
+    let path = library
+        .to_str()
+        .filter(|p| !p.contains(':'))
+        .ok_or_else(|| format!("{} can't be inserted: dyld splits the list at `:`", library.display()))?;
+    match env.iter_mut().find(|(k, _)| k == "DYLD_INSERT_LIBRARIES") {
+        Some((_, list)) if list.is_empty() => *list = path.to_owned(),
+        Some((_, list)) => {
+            list.push(':');
+            list.push_str(path);
+        }
+        None => env.push(("DYLD_INSERT_LIBRARIES".into(), path.to_owned())),
+    }
+    Ok(())
+}
+
+/// `ui_updates`: SwiftUI view body evaluations of one running app over a window. Source `trace`
+/// (the default) has the app's AttributeGraph trace itself (`ui_trace.rs`); `instruments` records
+/// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`).
+fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
+    use crate::ui_trace;
+    use sim_core::perf::store::wall_ms;
+    let app = need_str(p, "app").or_else(|_| need_str(p, "bundle_id"))?.to_owned();
+    let window = ui_trace::window(p)?;
+    let top = ui_trace::top(p)?;
+    let source = str_param(p, "source").unwrap_or("trace");
+    let default_set = s.set()?.is_none();
+    let device = s.device(p)?;
+    let info = device.info();
+    let pid = app_pid(&device_tree(&info.udid)?, &json!({"bundle_id": app}))?;
+    match source {
+        "trace" => {
+            let tmpdir = sim_coresim::procs::procargs(pid)
+                .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+                .and_then(|a| a.var("TMPDIR").map(str::to_owned))
+                .ok_or_else(|| format!("`{app}` (pid {pid}) has no TMPDIR to read: it exited, or it isn't a process of yours"))?;
+            let control = ui_trace::Control::new(ui_trace::dir(&tmpdir), pid);
+            if !control.ready()? {
+                return Err(ui_trace::not_traced(&app));
+            }
+            control.sweep(|other| sim_coresim::procs::proc(other).is_some());
+            let called = wall_ms();
+            let summary = ui_trace::measure(&control, window, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
+            let mut result = ui_trace::trace_result(&app, &summary, top);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), &mut result);
+            Ok(result)
+        }
+        "instruments" => {
+            let tool = crate::xctrace::Xctrace::default();
+            let runtime = sim_core::xctrace::runtime_version(&info.runtime_id);
+            if let Some(why) = sim_core::xctrace::refusal(tool.version(), runtime, default_set) {
+                return Err(why);
+            }
+            let seconds = window.as_secs_f64().ceil() as u64;
+            let called = wall_ms();
+            let summary = crate::xctrace::swiftui(&tool, &info.udid, pid, seconds)?;
+            let mut result = ui_trace::result("instruments", &app, &summary, seconds as f64 * 1000.0, top, crate::xctrace::LIMITS);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "xctrace", (called, wall_ms()), &mut result);
+            Ok(result)
+        }
+        other => Err(format!(
+            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) or `instruments` (xctrace's SwiftUI template; a device in the default set)"
+        )),
+    }
+}
+
 /// `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`: the host's tool on one app of the device,
 /// within `timeout_s`.
 fn mem_tool(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -2578,6 +2653,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
                 env.push(("MallocStackLogging".into(), "1".into()));
             }
+            if opt_bool(p, "ui_trace")?.unwrap_or(false) {
+                insert_library(&mut env, &ui_tracer(&d)?)?;
+            }
             let pid = d
                 .launch_with(bundle, &strings(p, "args"), &env, launch_restart(p)?)
                 .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
@@ -2691,6 +2769,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "traffic" => serde_json::to_value(sim_debug::net::traffic(&device_tree(&s.device(p)?.info().udid)?)?).map_err(err),
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => mem_tool(s, method, p),
+        "ui_updates" => ui_updates(s, p),
         "containers" => {
             let root = s.device(p)?.data_path();
             serde_json::to_value(sim_debug::storage::apps(Path::new(&root), p.get("sizes").and_then(Value::as_bool).unwrap_or(false)))
@@ -3339,6 +3418,8 @@ mod tests {
         "host",
         "form_factors",
         "admission_check",
+        // The farm's ceiling: a file on the host (#207).
+        "farm_ceiling",
         // The performance store: files on the host, keyed by device id (#664).
         "perf_series",
         "perf_metrics",
@@ -3358,7 +3439,7 @@ mod tests {
 
     /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
     /// ones): either way is right, as long as a connection is on the call's set.
-    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage"];
+    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status"];
 
     /// The parameters every method needs to get as far as its device: a UDID nothing has, so even a
     /// method that reached the real service would find no device.
@@ -3866,6 +3947,83 @@ mod tests {
             assert_eq!(args.var("FOO"), Some("bar"), "{args:?}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_tracer_is_inserted_after_what_a_launch_already_inserts() {
+        let lib = Path::new("/cache/uitrace-00.dylib");
+        let mut env = vec![("A".to_owned(), "b".to_owned())];
+        insert_library(&mut env, lib).expect("insert");
+        assert_eq!(env[1], ("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/uitrace-00.dylib".to_owned()));
+        // With the shaper (`shaped`), both are inserted, the shaper first.
+        let mut env = vec![("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/netshape.dylib".to_owned())];
+        insert_library(&mut env, lib).expect("insert");
+        assert_eq!(env, [("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/netshape.dylib:/cache/uitrace-00.dylib".to_owned())]);
+        let mut env = vec![("DYLD_INSERT_LIBRARIES".to_owned(), String::new())];
+        insert_library(&mut env, lib).expect("insert");
+        assert_eq!(env[0].1, "/cache/uitrace-00.dylib");
+        // dyld would split a path with a colon into two.
+        assert!(insert_library(&mut env, Path::new("/a:b/x.dylib")).expect_err("colon").contains("dyld splits"));
+    }
+
+    /// `ui_updates` against a booted device: launches `SIMEE_UI_UPDATES_APP` (a SwiftUI app
+    /// installed on `SIMEE_UI_UPDATES_UDID`, in the device set `SIMEE_UI_UPDATES_SET` when given)
+    /// with the tracer, measures `SIMEE_UI_UPDATES_SECONDS` (2), and prints the result.
+    /// `SIMEE_UI_UPDATES_ARGS` are the app's arguments, `SIMEE_UI_UPDATES_SOURCE` the source.
+    /// `SIMEE_UI_UPDATES_EXPECT=View:n,…` checks counts (the research note's sample app with
+    /// `-autodrive 1` evaluates `CounterLabel` 4 times a second).
+    #[test]
+    #[ignore = "measures a SwiftUI app on a booted device (SIMEE_UI_UPDATES_UDID, SIMEE_UI_UPDATES_APP)"]
+    fn ui_updates_on_a_device() {
+        let (Ok(udid), Ok(app)) = (std::env::var("SIMEE_UI_UPDATES_UDID"), std::env::var("SIMEE_UI_UPDATES_APP")) else { return };
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let seconds: f64 = var("SIMEE_UI_UPDATES_SECONDS").map_or(2.0, |s| s.parse().expect("seconds"));
+        let source = var("SIMEE_UI_UPDATES_SOURCE").unwrap_or_else(|| "trace".to_owned());
+        let args: Vec<String> = var("SIMEE_UI_UPDATES_ARGS").map(|a| a.split(' ').map(str::to_owned).collect()).unwrap_or_default();
+        let mut s = Session::default();
+        s.use_set(Ok(var("SIMEE_UI_UPDATES_SET")));
+
+        // Not launched with the tracer: refused, with the fix.
+        call(&mut s, "launch", &json!({"device": udid, "bundle_id": app, "args": args})).expect("launch");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if source == "trace" {
+            let e = call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": 0.2})).expect_err("no tracer");
+            assert!(e.contains("ui_trace: true"), "{e}");
+        }
+
+        let launched = call(&mut s, "launch", &json!({"device": udid, "bundle_id": app, "args": args, "ui_trace": true})).expect("launch");
+        assert!(launched["pid"].as_i64().is_some_and(|p| p > 0), "{launched}");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let began = Instant::now();
+        let r =
+            call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": seconds, "source": source})).expect("ui_updates");
+        let took = began.elapsed();
+        println!("UI_UPDATES {}", serde_json::to_string(&r).expect("json"));
+        println!("UI_UPDATES_CALL_MS {}", took.as_millis());
+        assert_eq!(
+            (r["platform"].as_str(), r["framework"].as_str(), r["source"].as_str()),
+            (Some("ios"), Some("swiftui"), Some(source.as_str()))
+        );
+        let window = r["duration_ms"].as_f64().expect("duration_ms");
+        assert!((window - seconds * 1000.0).abs() < 1500.0, "window {window} ms of {seconds} s");
+        if let Some(expect) = var("SIMEE_UI_UPDATES_EXPECT") {
+            for pair in expect.split(',') {
+                let (name, per_second) = pair.split_once(':').expect("View:n");
+                let per_second: f64 = per_second.parse().expect("n");
+                let got = r["nodes"]
+                    .as_array()
+                    .expect("nodes")
+                    .iter()
+                    .find(|n| n["name"] == name)
+                    .map_or(0.0, |n| n["updates"].as_f64().expect("updates"));
+                let want = per_second * window / 1000.0;
+                assert!((got - want).abs() <= 1.0 + want * 0.02, "{name}: {got} updates in {window} ms, {per_second}/s expected ({want})");
+            }
+        }
+        // A second window right away works, and leaves nothing behind.
+        let again = call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": 0.3, "source": source})).expect("again");
+        assert!(again["duration_ms"].as_u64().is_some());
+        call(&mut s, "terminate", &json!({"device": udid, "bundle_id": app})).expect("terminate");
     }
 
     /// Records sim-debug's libproc fixtures from a booted device: its tree read through libproc

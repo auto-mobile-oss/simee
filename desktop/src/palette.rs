@@ -224,7 +224,7 @@ fn input_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Enter => {
             if let Some(item) = items(s).into_iter().nth(s.palette.highlight) {
-                run(s, &item, k.mods.alt);
+                crate::panes::sliding(s, tx, |s| run(s, &item, k.mods.alt));
             }
         }
         _ => return false,
@@ -314,11 +314,13 @@ fn row_el(item: &Item, index: usize, on: bool, dark: bool, t: Theme) -> El {
     if item.pinned {
         r = r.child(icon(&icons::STAR, 12.0).color(accent));
     }
-    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press(move |s: &mut State| {
-        if let Some(item) = items(s).into_iter().nth(index) {
-            run(s, &item, false);
-        }
-    })
+    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press_tx(
+        move |s: &mut State, tx: &mut Tx| {
+            if let Some(item) = items(s).into_iter().nth(index) {
+                crate::panes::sliding(s, tx, |s| run(s, &item, false));
+            }
+        },
+    )
 }
 
 fn palette(s: &State, t: Theme) -> El {

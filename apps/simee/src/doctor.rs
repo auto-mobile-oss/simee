@@ -24,7 +24,7 @@ fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value
         .collect();
     match r.chosen {
         Ok(c) => (Some((c.dir, c.source.label())), Some(c.reason), tried),
-        // An empty message is an explicit DEVELOPER_DIR that is no Xcode: nothing more to say.
+        // Never an explicit DEVELOPER_DIR (that is always accepted): the message says what was tried.
         Err(e) => (None, Some(e).filter(|e| !e.is_empty()), tried),
     }
 }

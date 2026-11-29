@@ -500,6 +500,8 @@ pub struct Model {
     next_refresh: Option<f64>,
     /// Set by the prompt's thread when the user has answered.
     answered: Arc<AtomicBool>,
+    /// Why the prompt wasn't shown (a bundle without a usage description), set by that thread.
+    refusal: Arc<std::sync::Mutex<Option<String>>>,
     waker: Option<rune::Waker>,
 }
 
@@ -512,9 +514,11 @@ impl Model {
     /// Shows the host's camera prompt, on a thread (it waits for the answer): the next
     /// [`crate::debug::Debug::camera_tick`] then lists the cameras and the permission again.
     pub fn request_access(&mut self) {
-        let (answered, waker) = (self.answered.clone(), self.waker.clone());
+        let (answered, waker, refusal) = (self.answered.clone(), self.waker.clone(), self.refusal.clone());
         let asked = std::thread::Builder::new().name("simee-camera-access".into()).spawn(move || {
-            let _ = sim_camera::tcc::request_access();
+            if let Err(e) = sim_camera::tcc::request_access() {
+                *refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+            }
             answered.store(true, Ordering::SeqCst);
             if let Some(wake) = waker {
                 wake();
@@ -526,7 +530,10 @@ impl Model {
     }
 
     /// Whether the prompt has been answered since the last call.
-    pub fn answered(&self) -> bool {
+    pub fn answered(&mut self) -> bool {
+        if let Some(why) = self.refusal.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            self.error = Some(why);
+        }
         self.answered.swap(false, Ordering::SeqCst)
     }
 

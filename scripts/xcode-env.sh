@@ -6,6 +6,14 @@
 # ~/Applications Xcode*.app that has SimulatorKit (equal versions: not a beta app, then the
 # lexically smaller path, as in sim_core::xcode). Changes nothing system-wide.
 
+# A version as `major.minor.patch`, as sim_core::support::xcode_version reads it: a missing part
+# is 0 (27.2 is 27.2.0) and a fourth part is dropped (27.2.0.1 is 27.2.0).
+_simee_xcode_norm() {
+  local a b c
+  IFS=. read -r a b c _ <<<"$1"
+  printf '%s.%s.%s' "${a:-0}" "${b:-0}" "${c:-0}"
+}
+
 # Is app A (version VA) a better pick than app B (version VB)? Newer version wins; at equal
 # versions the app without "beta" in its name, then the lexically smaller path (sim_core::xcode).
 _simee_xcode_better() {
@@ -37,10 +45,10 @@ simee_xcode_env() {
     return 0
   fi
   local best="" best_v="" app v
-  for app in /Applications/Xcode*.app "$HOME"/Applications/Xcode*.app; do
+  for app in /Applications/Xcode*.app "${HOME:-/nonexistent}"/Applications/Xcode*.app; do
     [ -e "$app/Contents/SharedFrameworks/SimulatorKit.framework/SimulatorKit" ] ||
       [ -e "$app/Contents/Developer/Library/PrivateFrameworks/SimulatorKit.framework/SimulatorKit" ] || continue
-    v=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents/version.plist" 2>/dev/null || echo 0)
+    v=$(_simee_xcode_norm "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents/version.plist" 2>/dev/null || echo 0)")
     if [ -z "$best" ] || _simee_xcode_better "$app" "$v" "$best" "$best_v"; then
       best=$app best_v=$v
     fi
