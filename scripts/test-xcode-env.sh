@@ -93,6 +93,26 @@ app Xcode-27.2.0.app 27.2 shared
 # shellcheck disable=SC2016 # the script text expands in the child shell
 got=$(env DEVELOPER_DIR=/pinned FAKE_SELECTION="" HOME="$work/home" bash -c '. "$1"; simee_xcode_env 2>/dev/null; printf %s "$DEVELOPER_DIR"' bash "$work/xcode-env.sh")
 check "an explicit DEVELOPER_DIR wins" "$(is test "$got" = /pinned)"
+# 7. Version spelling: 27.2 and 27.2.0 are equal (so the lexically smaller path decides), and a
+#    fourth part is dropped, as in sim_core::support::xcode_version.
+reset
+app Xcode-a.app 27.2 shared
+app Xcode-b.app 27.2.0 shared
+check "27.2 equals 27.2.0" "$(is test "$(run "")" = "Applications/Xcode-a.app/Contents/Developer")"
+reset
+app Xcode-a.app 27.2.0.1 shared
+app Xcode-b.app 27.2 shared
+check "a fourth version part is ignored" "$(is test "$(run "")" = "Applications/Xcode-a.app/Contents/Developer")"
+reset
+app Xcode-a.app 27.2 shared
+app Xcode-b.app 27.2.1 shared
+check "27.2.1 beats 27.2" "$(is test "$(run "")" = "Applications/Xcode-b.app/Contents/Developer")"
+# 8. An unset HOME doesn't abort a `set -u` caller.
+reset
+app Xcode-27.2.0.app 27.2 shared
+# shellcheck disable=SC2016 # the script text expands in the child shell
+got=$(env -u HOME FAKE_SELECTION="" bash -c 'set -u; . "$1"; simee_xcode_env 2>/dev/null; printf %s "${DEVELOPER_DIR:-}"' bash "$work/xcode-env.sh" | sed "s#$work/##")
+check "an unset HOME survives set -u" "$(is test "$got" = "Applications/Xcode-27.2.0.app/Contents/Developer")"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"
