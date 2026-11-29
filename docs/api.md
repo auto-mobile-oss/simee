@@ -420,6 +420,10 @@ app (a proxy's, simee's own) goes in the system store. Changing it needs root, s
 image (no `su`) lists its system CAs but takes no CA. HTTPS inspection uses the same tmpfs:
 simee lists the names it added in `/data/local/tmp/simee-ca.added`, so turning inspection off
 removes only its own CA and leaves one `cert_install` added.
+The list is stamped with the guest's `/proc/sys/kernel/random/boot_id` (as is the inspection
+record). A reboot drops the tmpfs but not the list, so a list or record from an earlier boot is
+stale: simee clears it and unmounts nothing, because a tmpfs over the store now is another tool's.
+The user store survives a reboot and is still cleaned by its SHA-checked removal.
 
 ## HTTPS inspection (`network_inspect`)
 
