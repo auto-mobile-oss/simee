@@ -4090,6 +4090,7 @@ dependencies = [
  "ring",
  "rustls",
  "serde",
+ "simee-core",
  "webpki-roots",
 ]
 

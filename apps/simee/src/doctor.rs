@@ -9,27 +9,20 @@ use std::process::Command;
 use serde_json::{Value, json};
 use sim_core::support::{self, Host, Version};
 
-/// Where `xcode-select -s` records the selected developer directory.
-const XCODE_SELECT_LINK: &str = "/var/db/xcode_select_link";
-
-/// The developer directory and who chose it: `DEVELOPER_DIR`, else `xcode-select`'s link, else
-/// `xcode-select -p` (as `sim-coresim` resolves it).
-fn developer_dir() -> Option<(String, &'static str)> {
-    if let Some(dir) = std::env::var("DEVELOPER_DIR").ok().filter(|d| !d.is_empty()) {
-        return Some((dir, "DEVELOPER_DIR"));
+/// The developer directory and who chose it (`sim_core::xcode_host`: `DEVELOPER_DIR`, the selection
+/// link, `xcode-select -p`, else the newest installed Xcode with SimulatorKit), with the reason and
+/// what was tried.
+fn developer_dir() -> (Option<(String, &'static str, String)>, Vec<Value>) {
+    if !cfg!(target_os = "macos") && std::env::var_os("DEVELOPER_DIR").is_none() {
+        return (None, Vec::new());
     }
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    if let Ok(target) = std::fs::read_link(XCODE_SELECT_LINK)
-        && target.is_absolute()
-        && target.is_dir()
-    {
-        return Some((target.display().to_string().trim_end_matches('/').to_owned(), "xcode-select"));
-    }
-    let out = Command::new("/usr/bin/xcode-select").arg("-p").output().ok()?;
-    let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (out.status.success() && !dir.is_empty()).then_some((dir, "xcode-select -p"))
+    let r = sim_core::xcode_host::resolve();
+    let tried = r
+        .tried
+        .iter()
+        .map(|c| json!({"developer_dir": c.dir, "source": c.source.label(), "exists": c.exists, "simulator_kit": c.simulator_kit, "version": c.version}))
+        .collect();
+    (r.chosen.ok().map(|c| (c.dir, c.source.label(), c.reason)), tried)
 }
 
 /// The selected Xcode: its version and build, read from `Contents/version.plist`.
@@ -66,8 +59,8 @@ fn has_hypervisor_entitlement(xml: &str) -> bool {
 /// Everything `doctor` prints, as JSON. `health` is the `host` method's report, if it answered.
 pub fn report(health: Option<&Value>) -> Value {
     let m = sim_host::machine();
-    let dev = developer_dir();
-    let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
+    let (dev, tried) = developer_dir();
+    let xc = dev.as_ref().and_then(|(d, _, _)| xcode(d));
     let emu = emu();
     let emu_entitled = emu.as_deref().and_then(entitled);
     let host = Host {
@@ -87,6 +80,8 @@ pub fn report(health: Option<&Value>) -> Value {
             "build": xc.as_ref().and_then(|x| x.1.clone()),
             "developer_dir": dev.as_ref().map(|d| &d.0),
             "selected_by": dev.as_ref().map(|d| d.1),
+            "reason": dev.as_ref().map(|d| &d.2),
+            "tried": tried,
         },
         "hypervisor": {
             "hv_support": m.hv_support,
