@@ -917,6 +917,7 @@
       "inputSchema": {
         "properties": {
           "bundle_id": {
+            "description": "Android: the package name (`package` is an alias)",
             "type": "string"
           },
           "confirm": {
@@ -925,6 +926,10 @@
           },
           "device": {
             "description": "A device's UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "description": "Android only; an alias of `bundle_id`, the package name (give one, not both)",
             "type": "string"
           },
           "set": {
@@ -969,6 +974,7 @@
             "type": "array"
           },
           "bundle_id": {
+            "description": "Android: the package name (`package` is an alias)",
             "type": "string"
           },
           "device": {
@@ -985,6 +991,10 @@
           "malloc_stack_logging": {
             "description": "iOS only",
             "type": "boolean"
+          },
+          "package": {
+            "description": "Android only; an alias of `bundle_id`, the package name (give one, not both)",
+            "type": "string"
           },
           "restart": {
             "type": "boolean"
@@ -1036,10 +1046,15 @@
       "inputSchema": {
         "properties": {
           "bundle_id": {
+            "description": "Android: the package name (`package` is an alias)",
             "type": "string"
           },
           "device": {
             "description": "A device's UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "description": "Android only; an alias of `bundle_id`, the package name (give one, not both)",
             "type": "string"
           },
           "set": {
