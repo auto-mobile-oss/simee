@@ -69,6 +69,11 @@ pub const SURFACE_VERSION: u32 = 2;
 /// The longest Mach name a version-2 reader sends.
 pub const MAX_NAME: usize = 128;
 
+/// The prefix of every name the shim checks in. The feed sends surface messages only to a name
+/// with it: any process in the device can connect to the feed's socket, and it mustn't be able to
+/// point the feed at another process's service. A reader that names anything else gets bytes.
+pub const SURFACE_NAME_PREFIX: &str = "dev.simee.camera.";
+
 /// A [`Reply`]'s transport: frames as bytes on the socket (version 1's framing).
 pub const TRANSPORT_BYTES: u32 = 1;
 
@@ -568,7 +573,7 @@ fn serve(shared: &Shared, stream: &mut UnixStream) {
     let mut out = Out::Socket;
     if version == SURFACE_VERSION {
         let Ok(name) = read_name(stream) else { return };
-        let sink = shared.surfaces.as_ref().and_then(|link| link.open(&name).ok());
+        let sink = shared.surfaces.as_ref().filter(|_| name.starts_with(SURFACE_NAME_PREFIX)).and_then(|link| link.open(&name).ok());
         let transport = if sink.is_some() { TRANSPORT_SURFACES } else { TRANSPORT_BYTES };
         if stream.write_all(&Reply { transport }.to_bytes()).is_err() {
             return;
@@ -1004,7 +1009,7 @@ mod tests {
         busy: AtomicBool,
     }
 
-    /// A surface link that finds every name but those starting with `missing`.
+    /// A surface link that finds every name but those ending in `missing`.
     struct FakeLink(Arc<Handoffs>);
 
     struct FakeSink {
@@ -1014,7 +1019,7 @@ mod tests {
 
     impl SurfaceLink for FakeLink {
         fn open(&self, name: &str) -> Result<Box<dyn SurfaceSink>> {
-            if name.starts_with("missing") {
+            if name.ends_with("missing") {
                 return Err(Error::Missing(format!("no {name} in the device")));
             }
             Ok(Box::new(FakeSink { name: name.into(), handoffs: self.0.clone() }))
@@ -1112,10 +1117,11 @@ mod tests {
 
     #[test]
     fn a_version_2_reader_gets_bytes_when_surfaces_cant_reach_it() {
-        // No link at all (a feed served the version-1 way), and a name the link can't find.
+        // No link at all (a feed served the version-1 way), a name the link can't find, and a name
+        // the link would find but that isn't one the shim checks in (another process's service).
         let (plain, _) = feed("v2plain", text("c"), 30);
         let (linked, handoffs) = surface_feed("v2missing", text("c"));
-        for (feed, name) in [(&plain, "dev.simee.camera.2"), (&linked, "missing.name")] {
+        for (feed, name) in [(&plain, "dev.simee.camera.2"), (&linked, "dev.simee.camera.missing"), (&linked, "com.apple.springboard")] {
             let (mut s, reply) = surface_reader(feed, name);
             assert_eq!(reply.transport, TRANSPORT_BYTES, "{name}");
             let (h, px) = read_frame(&mut s).unwrap_or_else(|e| panic!("{e}"));

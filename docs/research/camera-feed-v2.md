@@ -123,5 +123,19 @@ of value:
 - Only iOS 27.2 was probed. `-[SimDevice lookup:error:]` and `bootstrap_check_in` in launchd_sim
   are old and widely used (Xcode's own tools), and a device where either is missing gets bytes, but
   older runtimes weren't run.
+- Memory: the ring holds up to 8 surfaces per reader (`CAMERA_SURFACES` in `sim-api`'s
+  `ios.rs`), so host IOSurface memory per reader is bounded at 8 x w x h x 4 bytes, about 66 MB at
+  1080p. Steady state is 2-3 surfaces (the one the shim keeps plus those in flight); more are made
+  only while an app holds buffers. docs/farm.md "Linked cameras" says the same for farm sizing.
+- The feed sends surface messages only to names starting `dev.simee.camera.` (the names the shim
+  checks in); any other name gets bytes, so a process in the device can't point the feed at
+  another process's service.
+- The shim falls back to bytes (once per process, logged) when 5 surfaces in a row can't be used
+  (no lookup, or no `CVPixelBuffer` from it), and when it can't read the feed's pid
+  (`LOCAL_PEERPID`): it never takes surfaces from an unknown sender.
+  `SIMEE_CAMERA_TEST_UNUSABLE_SURFACES=1` forces the first case for testing.
+- A feed that closes before replying to a version-2 hello is taken as protocol 1 only, for the rest
+  of the process: a feed stopped or a server restarted mid-handshake also leaves that app on bytes
+  until it relaunches. It keeps working, at protocol 1's cost.
 - A shim that stops reading while its queue holds frames keeps up to five surfaces of that
   connection in use until it frees them (it does when it stops) or exits.

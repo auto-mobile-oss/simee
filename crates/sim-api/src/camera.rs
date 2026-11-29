@@ -108,11 +108,6 @@ pub struct Session {
 }
 
 impl Session {
-    #[cfg(all(test, unix))]
-    pub fn with(host: impl Host + 'static) -> Session {
-        Session { host: Some(Box::new(host)), ..Session::default() }
-    }
-
     /// A session whose host has these cameras, (id, name, virtual) each, and whose camera
     /// permission is authorized or denied.
     pub fn fixed(cameras: &[(&str, &str, bool)], authorized: bool) -> Session {
@@ -1650,9 +1645,14 @@ mod tests {
             Fixture { root, android, host: host() }
         }
 
-        /// A fresh session (a server restart: nothing in memory carries over).
+        /// A fresh session (a server restart: nothing in memory carries over). It sees no
+        /// simulators and no running server: the host's own (a developer's simulators with saved
+        /// links, a simee server) never reach these tests.
         fn session(&self) -> Session {
-            Session { camera: super::Session::with(self.host.clone()), ..Session::with_android(self.android.clone()) }
+            let env =
+                Env::fake(Feeds::host(), || Err("no iOS camera shim in these tests".into()), crate::serving(), |_: &str, _: &Value| None);
+            let camera = super::Session { host: Some(Box::new(self.host.clone())), ios: Some(Box::new(NoSims)), env: Some(env) };
+            Session { camera, ..Session::with_android(self.android.clone()) }
         }
 
         fn running(&self) -> FakeEmulator {
@@ -1958,6 +1958,21 @@ mod tests {
     const SHAPER: &str = "/opt/netshape/libsimee-netshape.dylib";
 
     /// One simulator: its state, and the environment its launchd holds; every launchctl call.
+    /// A host with no simulators.
+    struct NoSims;
+
+    impl IosHost for NoSims {
+        fn target(&mut self, query: &str) -> Result<IosTarget, String> {
+            Err(format!("no device matches `{query}`"))
+        }
+        fn targets(&mut self) -> Result<Vec<IosTarget>, String> {
+            Ok(Vec::new())
+        }
+        fn launchctl(&mut self, udid: &str, _: &[String], _: &[(String, String)]) -> Result<(String, String), String> {
+            panic!("launchctl on {udid}, with no simulators")
+        }
+    }
+
     #[derive(Clone)]
     struct FakeIos {
         target: Arc<Mutex<IosTarget>>,

@@ -493,7 +493,7 @@ impl Surface {
         // SAFETY: while locked, the base address maps `height` rows of `stride` bytes each; the
         // stride is at least `row` (the surface is `width` BGRA pixels wide, checked above), and
         // `bgra` holds `height` rows of `row` bytes.
-        unsafe {
+        let (base, stride) = unsafe {
             let base = IOSurfaceGetBaseAddress(raw).cast::<u8>();
             let stride = IOSurfaceGetBytesPerRow(raw);
             if !base.is_null() && stride >= row {
@@ -506,6 +506,15 @@ impl Surface {
                 }
             }
             IOSurfaceUnlock(raw, 0, std::ptr::null_mut());
+            (base, stride)
+        };
+        // Nothing copied: an error, so the caller doesn't send the surface's stale pixels as a
+        // new frame.
+        if base.is_null() || stride < row {
+            return Err(Error::Service {
+                op: "IOSurfaceGetBaseAddress",
+                message: format!("nothing written: base {base:p}, {stride} bytes a row for rows of {row}"),
+            });
         }
         Ok(())
     }
@@ -769,8 +778,11 @@ mod tests {
         while ring.free(8, 8).expect("free").map(Surface::id) != Some(first) {
             assert!(std::time::Instant::now() < deadline, "released");
         }
-        // A new size starts over.
-        assert_ne!(ring.free(16, 8).expect("free").map(Surface::id), Some(first));
+        // A new size starts over: the 8x8 surfaces go, and the one offered is a new 16x8 one. (Not
+        // checked by ID: the first is released here, and IOSurface IDs are reused once freed, so
+        // the new surface may well get the first's ID.)
+        let resized = ring.free(16, 8).expect("free").expect("a new one");
+        assert_eq!((resized.size(), resized.in_use()), ((16, 8), false));
         assert_eq!(ring.len(), 1);
     }
 

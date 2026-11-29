@@ -51,6 +51,11 @@ kern_return_t bootstrap_check_in(mach_port_t bp, const char *name, mach_port_t *
 static mach_port_t SCInbox = MACH_PORT_NULL;
 static char SCInboxName[SCMaxName + 1];
 static BOOL SCBytesOnly;
+// Surfaces in a row this process couldn't use (no lookup, no pixel buffer) before it asks for
+// bytes instead. SIMEE_CAMERA_TEST_UNUSABLE_SURFACES=1 treats every surface as unusable, to test
+// that fallback on a device.
+enum { SCMaxUnusable = 5 };
+static BOOL SCTestUnusable;
 
 static char SCSocketPath[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static uint32_t SCWantWidth, SCWantHeight, SCWantFps;
@@ -584,6 +589,17 @@ static int SCConnect(uint32_t *transport, pid_t *feed) {
     BOOL surfaces = !SCBytesOnly && SCCheckIn();
     int fd = SCOpen();
     if (fd < 0) return -1;
+    // Surfaces are taken only from the feed's process: one we can't name gets bytes, never
+    // surfaces from any sender.
+    socklen_t size = sizeof *feed;
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, feed, &size) != 0 || *feed <= 0) {
+        *feed = 0;
+        if (surfaces) {
+            SCLog(@"can't tell the feed's process (%d): reading its frames as bytes", errno);
+            SCBytesOnly = YES;
+            surfaces = NO;
+        }
+    }
     uint8_t hello[SCHelloLen + 4 + SCMaxName];
     size_t len = SCHelloLen;
     memcpy(hello, "SIMC", 4);
@@ -602,8 +618,6 @@ static int SCConnect(uint32_t *transport, pid_t *feed) {
         return -1;
     }
     *transport = SCTransportBytes;
-    socklen_t size = sizeof *feed;
-    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, feed, &size) != 0) *feed = 0;
     if (!surfaces) return fd;
     uint8_t reply[SCReplyLen];
     if (SCReadFull(fd, reply, sizeof reply, NO) != SCReadOK) {
@@ -717,6 +731,7 @@ typedef struct {
 // One connection's frames as surfaces, until the feed goes away or no session runs.
 static SCEnd SCReadSurfaces(int fd, pid_t feed) {
     BOOL logged = NO;
+    int unusable = 0;
     SCEnd end = SCEndedWithoutFrames;
     const mach_msg_option_t receive = MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
                                       MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
@@ -737,24 +752,32 @@ static SCEnd SCReadSurfaces(int fd, pid_t feed) {
         BOOL ours = msg->header.msgh_id == SCSurfaceMsgID && (msg->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
                     msg->header.msgh_size == sizeof *msg && msg->body.msgh_descriptor_count == 1 &&
                     msg->port.type == MACH_MSG_PORT_DESCRIPTOR && msg->port.disposition == MACH_MSG_TYPE_PORT_SEND &&
-                    (feed == 0 || (pid_t)m.trailer.msgh_audit.val[5] == feed) && memcmp(msg->frame, "SIMF", 4) == 0;
+                    feed > 0 && (pid_t)m.trailer.msgh_audit.val[5] == feed && memcmp(msg->frame, "SIMF", 4) == 0;
         if (!ours) {
             mach_msg_destroy(&msg->header);
             continue;
         }
-        IOSurfaceRef surface = IOSurfaceLookupFromMachPort(msg->port.name);
+        IOSurfaceRef surface = SCTestUnusable ? NULL : IOSurfaceLookupFromMachPort(msg->port.name);
         mach_port_deallocate(mach_task_self(), msg->port.name);
-        if (!surface) continue;
         uint32_t w = SCU32(msg->frame + 4), h = SCU32(msg->frame + 8), generation = SCU32(msg->frame + 12);
         uint64_t seq = SCU64(msg->frame + 16);
         CVPixelBufferRef pixels = NULL;
-        if (IOSurfaceGetWidth(surface) == w && IOSurfaceGetHeight(surface) == h && IOSurfaceGetPixelFormat(surface) == kCVPixelFormatType_32BGRA) {
+        if (surface && IOSurfaceGetWidth(surface) == w && IOSurfaceGetHeight(surface) == h && IOSurfaceGetPixelFormat(surface) == kCVPixelFormatType_32BGRA) {
             // The buffer marks the surface in use until it's freed, so the feed doesn't reuse it.
             NSDictionary *attrs = @{(id)kCVPixelBufferCGImageCompatibilityKey : @YES};
             CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, (__bridge CFDictionaryRef)attrs, &pixels);
         }
-        CFRelease(surface);
-        if (!pixels) continue;
+        if (surface) CFRelease(surface);
+        if (!pixels) {
+            // Surfaces keep coming but none can be used: without this the connection never ends
+            // (frames arrive well inside the receive timeout) and the app never sees a frame.
+            if (++unusable < SCMaxUnusable) continue;
+            SCLog(@"%d surfaces in a row couldn't be used: reading the feed's frames as bytes", unusable);
+            SCBytesOnly = YES;
+            end = SCEndedIdle; // reconnect at once, now asking for bytes
+            break;
+        }
+        unusable = 0;
         CVBufferSetAttachment(pixels, CFSTR("SimeeCameraSeq"), (__bridge CFTypeRef) @(seq), kCVAttachmentMode_ShouldNotPropagate);
         CVBufferSetAttachment(pixels, CFSTR("SimeeCameraGeneration"), (__bridge CFTypeRef) @(generation),
                               kCVAttachmentMode_ShouldNotPropagate);
@@ -1054,6 +1077,8 @@ __attribute__((constructor)) static void SCActivate(void) {
         strlcpy(SCSocketPath, socket, sizeof SCSocketPath);
         const char *protocol = getenv("SIMEE_CAMERA_PROTOCOL");
         SCBytesOnly = protocol && strcmp(protocol, "1") == 0;
+        const char *unusable = getenv("SIMEE_CAMERA_TEST_UNUSABLE_SURFACES");
+        SCTestUnusable = unusable && strcmp(unusable, "1") == 0;
         SCParseSize(getenv("SIMEE_CAMERA_SIZE"));
         SCRunning = [NSHashTable weakObjectsHashTable];
         SCInstallObjects();
