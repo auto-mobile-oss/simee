@@ -14,6 +14,7 @@
 //! whose guests rotate ([`turns`]) are followed.
 
 use crate::form_factor::FormFactor;
+use crate::gesture::ScreenEdge;
 
 /// Quarter turns clockwise, from the device's natural orientation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -95,6 +96,15 @@ impl Rotation {
         let (sx, sy) = (pixel(x, sw), pixel(y, sh));
         // Undoing the turn on the screen's own size gives the panel pixel.
         self.inverse().panel_to_screen((sx, sy), (sw, sh))
+    }
+
+    /// The panel's edge shown along the screen's `edge`: a drag in from the screen's top of a
+    /// device turned a quarter clockwise comes in from its panel's left.
+    pub fn screen_edge_to_panel(self, edge: ScreenEdge) -> ScreenEdge {
+        // Clockwise round the screen; the turn carries each panel edge that many places on.
+        const ROUND: [ScreenEdge; 4] = [ScreenEdge::Top, ScreenEdge::Right, ScreenEdge::Bottom, ScreenEdge::Left];
+        let at = ROUND.iter().position(|e| *e == edge).unwrap_or(0) as u32;
+        ROUND[((at + 4 - self.quarters()) % 4) as usize]
     }
 }
 
@@ -182,6 +192,32 @@ pub fn rotate_rgba_into(src: &[u8], width: u32, height: u32, rotation: Rotation,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each screen edge maps to the panel edge whose middle shows there ([`Rotation::panel_to_screen`]).
+    #[test]
+    fn screen_edges_map_to_the_panel_edge_shown_there() {
+        let (w, h) = (10, 20);
+        let middle = |e: ScreenEdge, (w, h): (u32, u32)| match e {
+            ScreenEdge::Top => (w / 2, 0),
+            ScreenEdge::Bottom => (w / 2, h - 1),
+            ScreenEdge::Left => (0, h / 2),
+            ScreenEdge::Right => (w - 1, h / 2),
+        };
+        let on_edge = |e: ScreenEdge, (x, y): (u32, u32), (sw, sh): (u32, u32)| match e {
+            ScreenEdge::Top => y == 0,
+            ScreenEdge::Bottom => y == sh - 1,
+            ScreenEdge::Left => x == 0,
+            ScreenEdge::Right => x == sw - 1,
+        };
+        for turn in Rotation::ALL {
+            for edge in [ScreenEdge::Top, ScreenEdge::Right, ScreenEdge::Bottom, ScreenEdge::Left] {
+                let panel = turn.screen_edge_to_panel(edge);
+                let shown = turn.panel_to_screen(middle(panel, (w, h)), (w, h));
+                assert!(on_edge(edge, shown, turn.turned((w, h))), "{turn:?}: panel {panel:?} shows at {shown:?}, not on {edge:?}");
+            }
+        }
+        assert_eq!(Rotation::Deg90.screen_edge_to_panel(ScreenEdge::Top), ScreenEdge::Left);
+    }
 
     /// A frame whose every pixel is its own index, so a turned frame says where each came from.
     fn indexed(w: u32, h: u32) -> Vec<u8> {
