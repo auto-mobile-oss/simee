@@ -99,7 +99,12 @@ const WINDOW_METHODS: &[&str] = &[
 /// What the question says of a tool that destroys something.
 pub const UNDONE: &str = "This can't be undone.";
 /// What the question says of a tool that reboots the device.
-pub const REBOOTS: &str = "The device reboots: its apps quit and it is unusable until it is back.";
+pub const REBOOTS: &str = "It reboots: its apps quit and it is unusable until it is back.";
+/// What the rebooting network shape's confirmation says, in the palette, its pane button, its pin
+/// and a pop-out alike (#811: once, not twice).
+#[cfg(test)]
+pub const REBOOTED_SHAPE_QUESTION: &str =
+    "Shape every process of the device. It reboots: its apps quit and it is unusable until it is back.";
 
 /// The methods that destroy something on the device: the ones a press runs ask first, from the
 /// pane, the palette or a pin; the rest select a pane or say how to reach them, and don't ask.
@@ -365,6 +370,12 @@ impl Tool {
         self
     }
 
+    /// What its confirmation says: its description, then what it does past that ([`REBOOTS`],
+    /// [`UNDONE`]), each said once (#811).
+    pub fn question(&self) -> String {
+        format!("{}. {}", self.about, self.consequence)
+    }
+
     /// It asks before it runs: it is destructive and a press runs it (a pane's tool only shows
     /// the pane, which destroys nothing).
     pub fn asks_first(&self) -> bool {
@@ -419,7 +430,7 @@ pub fn shaping(platform: Option<Platform>, boot_injected: bool) -> Vec<Tool> {
     // Only where a restart is what changes it: iOS, with nothing injected at boot yet.
     if !android && !boot_injected {
         let mut t = Tool::new("network_shape:boot", "net-boot", "Shape every process (reboots)")
-            .about("Shape every process of the device: it reboots")
+            .about("Shape every process of the device")
             .section("shaping", &icons::POWER)
             .look(Look::Wide)
             .acts(DebugAction::Api {
@@ -1159,6 +1170,9 @@ mod tests {
         // #720: the iOS action that reboots the device asks first, and says it reboots.
         let boot = tool(&c, "network_shape:boot");
         assert!(boot.asks_first() && boot.consequence == REBOOTS, "{boot:?}");
+        // #811: its question says it reboots once.
+        assert_eq!(boot.question(), REBOOTED_SHAPE_QUESTION);
+        assert_eq!(boot.question().matches("reboot").count(), 1, "{}", boot.question());
         assert!(boot.help().contains("asks first"));
         assert!(!tool(&c, "network_shape:lte").asks_first());
         // #720: a destructive method that only selects a pane or says how to reach it doesn't ask:

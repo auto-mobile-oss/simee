@@ -29,6 +29,10 @@ const SWEEP_PASSES: usize = 3;
 /// passes take milliseconds; this bounds a stuck one).
 const PARK_WAIT: Duration = Duration::from_secs(60);
 
+/// Passes a park makes checking calls aboard outside the board's lock before it checks what
+/// boarded meanwhile under it ([`Board::begin_park`]).
+const UNLOCKED_PASSES: usize = 3;
+
 /// Where ledgers live: `<simee state>/parked`.
 pub(crate) fn default_dir() -> Result<PathBuf, String> {
     crate::state_dir().map(|d| d.join(PARKED_DIR)).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
@@ -245,19 +249,45 @@ fn parked_refusal(udid: &str, method: &str) -> String {
 
 /// Before `method` runs on `udid`: what `sim_core::park::before` says, for a device with a ledger.
 /// A method that reaches the device continues it first, unless the call is `passive`, which is
-/// refused instead. The caller waits for readiness ([`Prior::Unparked`]'s `wait`).
+/// refused instead. The caller waits for readiness ([`Prior::Unparked`]'s `wait`). A read the host
+/// answers says `parked` only while the ledger's root is still the device's running `launchd_sim`:
+/// a stale ledger (the device shut down or rebooted outside simee, with no sweeper to drop it) is
+/// removed instead, and nothing is signalled.
 pub(crate) fn before_call<T: Tree>(t: &mut T, store: &Store, udid: &str, method: &str, passive: bool) -> Result<Prior, String> {
     let before = park::before(method);
-    if before == Before::Nothing || matches!(store.read(udid), Ok(None)) {
+    if before == Before::Nothing {
         return Ok(Prior::Untouched);
     }
+    let ledger = match store.read(udid) {
+        Ok(None) => return Ok(Prior::Untouched),
+        Ok(Some(l)) => Some(l),
+        Err(_) => None,
+    };
     match before {
-        Before::Answer => Ok(Prior::Parked),
+        Before::Answer => match ledger {
+            Some(l) if !t.is_root(udid, l.root) => {
+                drop_stale(t, store, udid);
+                Ok(Prior::Untouched)
+            }
+            _ => Ok(Prior::Parked),
+        },
         _ if passive => Err(parked_refusal(udid, method)),
         _ => {
             unpark_device(t, store, udid).map_err(|e| format!("{udid} is parked and couldn't be unparked for `{method}`: {e}"))?;
             Ok(Prior::Unparked { wait: before == Before::Ready })
         }
+    }
+}
+
+/// Removes `udid`'s ledger when, under its lock, its root still isn't the device's running
+/// `launchd_sim` (what a sweep does; a park that replaced it meanwhile is kept). Best effort: a
+/// ledger that can't be removed now is the next sweep's or unpark's.
+fn drop_stale<T: Tree>(t: &mut T, store: &Store, udid: &str) {
+    let Ok(_lock) = store.lock(udid) else { return };
+    if let Ok(Some(l)) = store.read(udid)
+        && !t.is_root(udid, l.root)
+    {
+        let _ = store.remove(udid);
     }
 }
 
@@ -322,11 +352,33 @@ impl Board {
     }
 
     /// Starts a park, unless a call that `names` the device is in flight: then `Err` says which
-    /// ("busy: ..."). Calls that board meanwhile wait until the guard drops. `names` runs under the
-    /// board's lock, so no call can board between the check and the park.
+    /// ("busy: ..."). Calls that board meanwhile wait until the guard drops. `names` (which may
+    /// resolve a device name, a listing) runs outside the board's lock, so boarding never stalls
+    /// on it; the park starts only once every call aboard has been checked under the lock, so no
+    /// call can board between the check and the park.
     pub(crate) fn begin_park(&self, mut names: impl FnMut(&Flight) -> bool) -> Result<Parking<'_>, String> {
+        let mut checked: BTreeMap<u64, bool> = BTreeMap::new();
         let mut f = self.lock();
-        let mut busy: Vec<&str> = f.aboard.values().filter(|fl| names(fl)).map(|fl| fl.method.as_str()).collect();
+        for _ in 0..UNLOCKED_PASSES {
+            let unchecked: Vec<(u64, Flight)> =
+                f.aboard.iter().filter(|(id, _)| !checked.contains_key(id)).map(|(id, fl)| (*id, fl.clone())).collect();
+            if unchecked.is_empty() {
+                break;
+            }
+            drop(f);
+            for (id, fl) in unchecked {
+                checked.insert(id, names(&fl));
+            }
+            f = self.lock();
+        }
+        // Calls still boarding after those passes (a busy server) are checked under the lock, so
+        // a park never chases them indefinitely.
+        let late: Vec<u64> = f.aboard.keys().filter(|id| !checked.contains_key(id)).copied().collect();
+        for id in late {
+            checked.insert(id, names(&f.aboard[&id]));
+        }
+        let mut busy: Vec<&str> =
+            f.aboard.iter().filter(|(id, _)| checked.get(id) == Some(&true)).map(|(_, fl)| fl.method.as_str()).collect();
         if !busy.is_empty() {
             busy.sort_unstable();
             busy.dedup();
@@ -344,6 +396,12 @@ impl Board {
     #[cfg(test)]
     fn aboard(&self) -> usize {
         self.lock().aboard.len()
+    }
+
+    /// Whether a call of `method` on `query` is aboard.
+    #[cfg(test)]
+    pub(crate) fn flying(&self, method: &str, query: &str) -> bool {
+        self.lock().aboard.values().any(|f| f.method == method && f.query == query)
     }
 }
 
@@ -726,6 +784,47 @@ mod tests {
         assert_eq!((u["stale_record"].as_bool(), u["parked"].as_bool()), (Some(true), Some(false)), "{u}");
         assert!(!host.sent.iter().any(|(p, _)| *p == 301), "outside the device's tree");
         assert_eq!(store.read(UDID), Ok(None));
+    }
+
+    #[test]
+    fn a_read_on_a_device_whose_ledger_is_stale_doesnt_say_parked() {
+        let (_scratch, store) = Scratch::new("stale-read");
+        let mut host = Fake::device();
+        park_device(&mut host, &store, UDID).expect("park");
+        host.sent.clear();
+        // Shut down outside simee, with no server to sweep: no launchd_sim, the ledger left.
+        host.root = None;
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false), Ok(Prior::Untouched));
+        assert_eq!(store.read(UDID), Ok(None), "the stale ledger is dropped");
+        // Booted again: a new launchd_sim, and the earlier boot's ledger still names the old one.
+        park_device(&mut Fake::device(), &store, UDID).expect("park");
+        host.root = Some(Proc { pid: 300, start: start(300) });
+        assert_eq!(before_call(&mut host, &store, UDID, "screenshot", true), Ok(Prior::Untouched));
+        assert_eq!(store.read(UDID), Ok(None));
+        assert!(host.sent.is_empty(), "nothing was signalled: {:?}", host.sent);
+    }
+
+    #[test]
+    fn a_park_checks_calls_outside_the_boards_lock() {
+        let board = Board::new();
+        let call = |q: &str| Flight { method: "launch".into(), query: q.into(), set: None };
+        let other = board.board(call("another"), PARK_WAIT);
+        // Checking a call boards another (it would deadlock under the lock); the park still sees
+        // the call that boarded during its check, and it names the device.
+        let mut late = Vec::new();
+        let err = board
+            .begin_park(|f| {
+                if late.is_empty() {
+                    late.push(board.board(call(UDID), PARK_WAIT));
+                }
+                f.query == UDID
+            })
+            .err()
+            .expect("busy");
+        assert!(err.starts_with("busy: `launch` running on it"), "{err}");
+        drop(late);
+        drop(other);
+        assert_eq!(board.aboard(), 0);
     }
 
     #[test]

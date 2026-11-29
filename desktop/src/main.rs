@@ -1388,7 +1388,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // widen or narrow the fit.
         if first {
             if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-                let to = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+                // Held to the display like a refit (#809): a landscape phone's fit is wider than
+                // most displays.
+                let fit = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+                let to = fit_on_display(fit, placement.as_ref());
                 s.fitted_to = Some(to);
                 tx.resize_window(to);
             } else {
@@ -3838,6 +3841,31 @@ mod tests {
         let to = rt.state.fitted_to.expect("refit");
         assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
         panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// #809: a phone shown in landscape is fitted within a small display on its first fit, not
+    /// only on a refit, on iOS and Android.
+    #[test]
+    fn a_landscape_phone_s_first_fit_is_held_to_its_display() {
+        fn landscape_iphone(s: &mut State) {
+            demo(s);
+            s.offline_size = (874, 402);
+        }
+        // A display 1440 by 900 points at 2x.
+        let small = (2880, 1800);
+        for (name, scene) in [("iOS", landscape_iphone as fn(&mut State)), ("Android", turned_scene)] {
+            FIT_OFFLINE.with(|c| c.set(true));
+            let mut rt = polled_runtime(scene);
+            let size = rt.state.screen_size();
+            assert!(size.0 > size.1, "{name}: landscape {size:?}");
+            let unbounded = fit_window(size, Some(FormFactor::Phone), false, scene::fit_bleed(&rt.state), false);
+            assert!(unbounded.0 > 1440.0, "{name}: the unbounded fit passes the display: {unbounded:?}");
+            panes::set_test_placement(Some((800.0, 600.0)), small);
+            rt.frame(1.0 / 60.0);
+            let to = rt.state.fitted_to.expect("the first fit sized the window");
+            panes::set_test_placement(None, DISPLAY);
+            assert!(to.0 <= 1440.0 - 120.0 + 0.01 && to.1 <= 900.0 - 120.0 + 0.01, "{name}: {to:?}");
+        }
     }
 
     #[test]

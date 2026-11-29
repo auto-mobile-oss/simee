@@ -410,7 +410,7 @@ pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(format!("{}. {}", tool.about, tool.consequence)).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(text(tool.question()).key("tool-confirm-body").font(type_::BODY).color(t.text_secondary).wrap())
         .child(buttons);
     col()
         .key("tool-confirm-scrim")
@@ -785,6 +785,8 @@ mod tests {
         key(&mut rt, Key::Enter);
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
         assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.consequence == tools::REBOOTS));
+        let body = |rt: &rune::Runtime<State>| info(rt, "tool-confirm-body").and_then(|e| e.text);
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION), "#811: says it reboots once");
         press(&mut rt, "tool-confirm-yes");
         assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
         rt.state.actions.clear();
@@ -793,6 +795,7 @@ mod tests {
         settle(&mut rt);
         press(&mut rt, "net-boot");
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "the pane's button asks, runs nothing");
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
         press(&mut rt, "tool-confirm-cancel");
         assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel runs nothing");
         press(&mut rt, "net-boot");
@@ -810,6 +813,7 @@ mod tests {
         settle(&mut rt);
         press(&mut rt, "pin-net-boot");
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "a pin asks, runs nothing");
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
         press(&mut rt, "tool-confirm-yes");
         assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
     }
