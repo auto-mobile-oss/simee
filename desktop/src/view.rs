@@ -737,7 +737,7 @@ pub fn turned(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, cor
     turned_with(device, |e| e.key("device-pixels").pixels_fit(pixels, SurfaceFit::Fill), turn, ratio, corners)
 }
 
-/// A live iOS device's framebuffer, presented zero-copy ([`crate::surface`]), in `device`'s box:
+/// A live iOS device's framebuffer, presented zero-copy (`crate::surface`), in `device`'s box:
 /// turned as the device is ([`crate::device::Shared::rotation`]), as an iPhone rotated from
 /// anywhere shows (#800).
 pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32) -> El {
