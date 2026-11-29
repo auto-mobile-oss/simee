@@ -22,8 +22,11 @@ name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` prof
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
-`desktop`, `emu` and `macos` (desktop or emu) as true/false: whether the change can affect the
-macOS lint-test job, the desktop workspace (macOS and Linux), or the macOS release build of emu.
+`desktop`, `emu`, `streaming` and `macos` (desktop or emu) as true/false: whether the change can
+affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS release build
+of emu, or the streaming tests (the Chromium WHEP playback tests and the MediaMTX job: the
+workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts that
+fetch MediaMTX and Chrome, Cargo.lock, and what every job reads).
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -620,6 +623,10 @@ def cmd_check():
         if derived[n] and n not in listed:
             errors.append("%s: %s can behave differently on macOS (%s) but the macOS job doesn't test it: add it"
                           % (LIST, n, "; ".join(derived[n][:3])))
+    ci = read(".github/workflows/ci.yml")
+    for k in JOBS:
+        if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
+            errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
     sw_errors, sw_crates = software_errors(crates)
     errors += sw_errors
     profile_errors, local = desktop_profile_errors(crates)
@@ -911,7 +918,12 @@ def script_scopes(rust_refs):
     return out, unresolved
 
 
-JOBS = ("lint", "desktop", "emu")
+JOBS = ("lint", "desktop", "emu", "streaming")
+
+# The files outside the crates that the streaming tests read: MediaMTX's test config and the
+# scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
+STREAMING_PATHS = re.compile(r"^(tests/mediamtx/|scripts/(?:chrome-fetch|mediamtx-fetch|mediamtx)\.sh$)")
+STREAMING_CRATE = "simee-whep-tests"
 
 
 def tree_scopes(paths):
@@ -921,6 +933,9 @@ def tree_scopes(paths):
     by_dir = sorted(((c.dir + "/", n) for n, c in crates.items()), key=lambda t: -len(t[0]))
     emu = closure(crates, "simee-emu" if "simee-emu" in crates else "emu")
     desk = desktop_deps(crates)
+    # What the streaming tests build and run, dev dependencies included (the encoder's tests
+    # read the publisher's parser, and its examples the AVD directory).
+    stream = closure(crates, STREAMING_CRATE, dev=True)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
     for n, c in crates.items():
         on_mac.update(compiled(c, MAC))
@@ -959,10 +974,12 @@ def tree_scopes(paths):
         owner = next((n for d, n in by_dir if p.startswith(d)), None)
         if p in refs:
             hit.add("lint")
+        if STREAMING_PATHS.match(p):
+            hit.add("streaming")
         if EVERYTHING.match(p):
             hit |= set(JOBS)
         elif p == "Cargo.lock" or p.startswith(".config/"):
-            hit |= {"lint", "emu"} if p == "Cargo.lock" else {"lint"}
+            hit |= {"lint", "emu", "streaming"} if p == "Cargo.lock" else {"lint", "streaming"}
         elif p in used_scripts:
             hit |= used_scripts[p]
         elif p.startswith("desktop/"):
@@ -975,6 +992,8 @@ def tree_scopes(paths):
                         hit.add("lint")
                 else:
                     hit.add("lint")
+                if owner in stream:
+                    hit.add("streaming")
                 rel = p[len(crates[owner].dir) + 1:]
                 outside_build = rel.split("/")[0] in ("tests", "examples", "benches")
                 # A Rust file no module tree reaches (not declared yet) counts; one the trees

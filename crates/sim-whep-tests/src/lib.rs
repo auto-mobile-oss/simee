@@ -1,0 +1,125 @@
+//! Chromium WHEP playback tests (#268): a headless Chromium plays what simee publishes.
+//!
+//! The pieces, each testable alone:
+//!
+//! - [`display`]: a synthetic device, an emulator's display socket serving a screen the test
+//!   controls (a colour that can change, a bar that can animate, or stillness).
+//! - [`publish`]: the stream under test: that display through `AndroidSource`, the host's H.264
+//!   encoder and `simee-rtc`'s WHIP publisher into MediaMTX, the loop `stream_start` runs, with
+//!   its stages timed and a way to stall the network.
+//! - [`mediamtx`]: the MediaMTX harness of `simee-rtc`'s tests (its source file, included).
+//! - [`chrome`], [`cdp`]: Chromium on a temporary profile and a blocking DevTools client.
+//! - [`viewer`]: a WHEP player page (`player.js`) and what it reports.
+//! - [`timeline`]: stage percentiles, freeze detection and colour comparison.
+//!
+//! `docs/streaming.md` "Chromium playback tests" says how to run them and what they check. They
+//! print `SKIP` where a piece is missing, unless `SIMEE_REQUIRE_CHROME` or
+//! `SIMEE_REQUIRE_MEDIAMTX` is set (CI sets both), which turns the skip into a failure.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+pub mod cdp;
+pub mod chrome;
+pub mod display;
+pub mod publish;
+pub mod timeline;
+pub mod viewer;
+
+/// `simee-rtc`'s MediaMTX harness, from its test directory: one copy of how MediaMTX is found,
+/// started on free ports, waited for and cleaned up.
+#[path = "../../sim-rtc/tests/common/mediamtx.rs"]
+pub mod mediamtx;
+
+use chrome::Chrome;
+use display::FakeDisplay;
+use mediamtx::MediaMtx;
+use publish::{Options, Publishing};
+
+/// Prints why a test is skipped, or fails it when CI said everything must be there.
+pub fn skip(reason: &str) {
+    for var in ["SIMEE_REQUIRE_CHROME", "SIMEE_REQUIRE_MEDIAMTX"] {
+        assert!(std::env::var_os(var).is_none(), "{var} is set, but: {reason}");
+    }
+    eprintln!("SKIP: {reason}");
+}
+
+/// One rig at a time per process: the tests measure timings, and several browsers decoding at
+/// once would measure each other. (`cargo nextest` runs a test per process: `.config/nextest.toml`
+/// puts these in a group of one.)
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// A running MediaMTX and Chromium, and where a test saves what it measured.
+pub struct Rig {
+    pub mediamtx: MediaMtx,
+    pub chrome: Chrome,
+    pub artifacts: Artifacts,
+    _serial: MutexGuard<'static, ()>,
+}
+
+impl Rig {
+    /// Starts both, or prints why the test can't run here and returns `None`: no encoder or DTLS
+    /// backend in this build, no MediaMTX, no Chromium. `artifacts` is the directory results go
+    /// under (`SIMEE_WHEP_ARTIFACTS` replaces it); `test` names the subdirectory.
+    pub fn start(artifacts: &str, test: &str) -> Option<Rig> {
+        if let Some(why) = publish::unavailable() {
+            skip(&why);
+            return None;
+        }
+        let mediamtx_bin = MediaMtx::find_or_skip()?;
+        let Some(chrome_bin) = chrome::find() else {
+            skip("no Chromium (set CHROME_BIN, or put chrome or chromium on PATH; scripts/chrome-fetch.sh fetches the pinned build)");
+            return None;
+        };
+        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mediamtx = MediaMtx::start(&mediamtx_bin).unwrap_or_else(|e| panic!("MediaMTX: {e}"));
+        let chrome = Chrome::launch(&chrome_bin).unwrap_or_else(|e| panic!("Chromium: {e}"));
+        eprintln!("{} against MediaMTX (pid {})", chrome.version(), mediamtx.pid());
+        let root = std::env::var_os("SIMEE_WHEP_ARTIFACTS").map_or_else(|| PathBuf::from(artifacts), PathBuf::from);
+        Some(Rig { mediamtx, chrome, artifacts: Artifacts { dir: root.join(test) }, _serial: serial })
+    }
+
+    /// Publishes a synthetic device's screen to the path `name` and waits until MediaMTX has the
+    /// stream ready to play.
+    pub fn publish(&self, name: &str, size: (u32, u32), options: Options) -> Stream {
+        let display = FakeDisplay::start(size.0, size.1, options.fps, display::BLUE);
+        let publishing = Publishing::start(display.dir(), &self.mediamtx.whip_url(name), options);
+        publishing.wait_connected(Duration::from_secs(30)).unwrap_or_else(|e| panic!("publishing {name}: {e}"));
+        let path = self.mediamtx.wait_ready_path(name, Duration::from_secs(15));
+        assert!(path.is_some(), "MediaMTX never made {name} ready: {:?}", publishing.marks());
+        Stream { display, publishing, whep_url: self.mediamtx.whep_url(name) }
+    }
+}
+
+/// One synthetic device being published.
+pub struct Stream {
+    pub display: FakeDisplay,
+    pub publishing: Publishing,
+    pub whep_url: String,
+}
+
+/// Where a test saves what it measured: JSON beside the test's name, for CI to upload.
+pub struct Artifacts {
+    dir: PathBuf,
+}
+
+impl Artifacts {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Writes `contents` to `<dir>/<name>`.
+    pub fn save(&self, name: &str, contents: &str) {
+        std::fs::create_dir_all(&self.dir).unwrap_or_else(|e| panic!("{}: {e}", self.dir.display()));
+        let path = self.dir.join(name);
+        std::fs::write(&path, contents).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        eprintln!("artifact: {}", path.display());
+    }
+
+    /// Writes `value` as indented JSON.
+    pub fn save_json(&self, name: &str, value: &serde_json::Value) {
+        self.save(name, &serde_json::to_string_pretty(value).unwrap_or_default());
+    }
+}
