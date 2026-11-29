@@ -175,25 +175,44 @@ impl Default for Decoder {
     }
 }
 
-/// The most a table size update may set: far above any real peer's, and what bounds the memory a
-/// watched connection's tables can take.
-const MAX_TABLE: usize = 1 << 20;
+/// The most a table size update may set: far above what real peers use (4 KiB is the default),
+/// and what bounds the memory a watched connection's tables can take.
+const MAX_TABLE: usize = 64 << 10;
+
+/// The most a decoded header block may hold, counted as HTTP/2 does for
+/// `SETTINGS_MAX_HEADER_LIST_SIZE` (RFC 9113 6.5.2): each field's name and value lengths plus 32.
+/// A block past it is refused, so a few indexed bytes can't expand into gigabytes.
+pub const MAX_LIST: usize = 256 << 10;
+
+/// A header list's size by `SETTINGS_MAX_HEADER_LIST_SIZE`'s count.
+pub fn list_size(fields: &[Field]) -> usize {
+    fields.iter().map(|(n, v)| n.len() + v.len() + 32).sum()
+}
 
 impl Decoder {
     /// Decodes one complete header block (a HEADERS or PUSH_PROMISE fragment and its
     /// CONTINUATIONs), updating the dynamic table as the peer does.
     pub fn decode(&mut self, mut block: &[u8]) -> Result<Vec<Field>, Error> {
         let mut fields = Vec::new();
+        let mut total = 0usize;
         while let Some(&first) = block.first() {
             if first & 0x80 != 0 {
-                // Indexed field.
+                // Indexed field. Its size is checked before it's cloned.
                 let (i, rest) = integer(block, 7)?;
                 block = rest;
+                total += self.size_of(i)?;
+                if total > MAX_LIST {
+                    return Err(Error("header list too large"));
+                }
                 fields.push(self.get(i)?);
             } else if first & 0x40 != 0 {
                 // Literal with incremental indexing.
                 let (field, rest) = self.literal(block, 6)?;
                 block = rest;
+                total += field.0.len() + field.1.len() + 32;
+                if total > MAX_LIST {
+                    return Err(Error("header list too large"));
+                }
                 self.insert(field.clone());
                 fields.push(field);
             } else if first & 0x20 != 0 {
@@ -209,10 +228,23 @@ impl Decoder {
                 // Literal without indexing, or never indexed: 4-bit prefix.
                 let (field, rest) = self.literal(block, 4)?;
                 block = rest;
+                total += field.0.len() + field.1.len() + 32;
+                if total > MAX_LIST {
+                    return Err(Error("header list too large"));
+                }
                 fields.push(field);
             }
         }
         Ok(fields)
+    }
+
+    /// The size of entry `i` by the header list's count, without cloning it.
+    fn size_of(&self, i: usize) -> Result<usize, Error> {
+        match i {
+            0 => Err(Error("index 0")),
+            1..=61 => Ok(STATIC[i - 1].0.len() + STATIC[i - 1].1.len() + 32),
+            _ => self.table.get(i - 62).map(|(n, v)| n.len() + v.len() + 32).ok_or(Error("index past the table")),
+        }
     }
 
     fn get(&self, i: usize) -> Result<Field, Error> {
@@ -301,6 +333,53 @@ mod tests {
     fn hex(s: &str) -> Vec<u8> {
         let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex")).collect()
+    }
+
+    /// A prefixed integer's bytes.
+    fn int(prefix_bits: u8, flags: u8, mut n: usize) -> Vec<u8> {
+        let max = (1usize << prefix_bits) - 1;
+        if n < max {
+            return vec![flags | n as u8];
+        }
+        let mut out = vec![flags | max as u8];
+        n -= max;
+        while n >= 128 {
+            out.push((n % 128) as u8 | 0x80);
+            n /= 128;
+        }
+        out.push(n as u8);
+        out
+    }
+
+    #[test]
+    fn a_hostile_header_block_is_refused_before_it_grows() {
+        // A table update past the clamp is refused.
+        let mut d = Decoder::default();
+        assert!(d.decode(&int(5, 0x20, MAX_TABLE + 1)).is_err());
+        // The table at its largest, one big entry, then a block of nothing but its index: about
+        // 1M bytes would clone ~60 KiB each (tens of GB) without a cap.
+        let mut d = Decoder::default();
+        let mut hostile = int(5, 0x20, MAX_TABLE);
+        let value = vec![b'a'; MAX_TABLE - 100];
+        hostile.extend(int(6, 0x40, 0));
+        hostile.extend(int(7, 0, 1)); // name "x"
+        hostile.push(b'x');
+        hostile.extend(int(7, 0, value.len()));
+        hostile.extend(&value);
+        assert_eq!(d.decode(&hostile).expect("the setup block").len(), 1);
+        let block = vec![0xbe_u8; 1 << 20];
+        let err = d.decode(&block).expect_err("refused");
+        assert_eq!(err.0, "header list too large");
+        // Literals past the limit are refused too, and a list at the limit's edge passes.
+        let mut d = Decoder::default();
+        let mut many = Vec::new();
+        for _ in 0..8 {
+            many.extend([0x00, 1, b'h']);
+            many.extend(int(7, 0, 40_000));
+            many.extend(vec![b'v'; 40_000]);
+        }
+        assert!(d.decode(&many).is_err());
+        assert_eq!(d.decode(&many[..many.len() / 8 * 6]).expect("under the limit").len(), 6);
     }
 
     fn pairs(fields: &[Field]) -> Vec<(&str, &str)> {

@@ -384,8 +384,10 @@ undo what it says from any simee process, a build without `inspect` included: ev
 never held that proxy. The record goes once all of it is undone; what failed stays recorded.
 `network_state` reports a record whose process has exited as `stale` (with `trusted`: whether the
 device's store still has one of its CAs) and one held by another live simee process as
-`inspected_by: <pid>`; on Android a guest proxy at `10.0.2.2:<port>` that nothing listens on is
-`stale` too. The desktop offers **Clean up** for it.
+`inspected_by: <pid>`. A pid alone isn't trusted: the record also holds the process's start time,
+so a reused pid reads as stale. Off clears an Android guest proxy only when it still reads as the
+one the record (or this process) set, so a person's own proxy at `10.0.2.2:8888` stays, and
+`network_clear` with no record leaves it. The desktop offers **Clean up** for a stale record.
 
 **What the device trusts, and only while inspection is on.**
 
@@ -447,12 +449,18 @@ none of them. `since: <seq>` lists only newer flows.
 
 **Secrets are redacted unless revealed.** A listing replaces the value of every credential header
 with `[redacted]` (the name stays): `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
-`Authentication-Info`, `X-Amz-Security-Token`, `DPoP`, and any header whose name has `token`,
-`secret`, `password`, `session`, `credential`, `signature` or an API key (`apikey`, `api-key`) in
-it. Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
+`Authentication-Info`, `X-Amz-Security-Token`, `DPoP`, and any header whose name has `auth`
+(`X-Authorization`, `X-Auth`), `token`, `secret`, `password`, `session`, `credential`,
+`signature`, `jwt`, `appcheck` (`X-Firebase-AppCheck`) or an API key (`apikey`, `api-key`) in it,
+and any header whose value is a JWT (three base64url parts). The values of secret query
+parameters (`key`, `api_key`, `access_token`, `token`, `code`, `signature`, `sig`, `secret`,
+`password`, `auth`, and names holding `token`, `credential` or `signature`, which covers presigned
+S3 and GCS URLs: `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`), in `url`, `path`, a
+fragment and the `Location`, `Referer` and `Content-Location` headers, read `[redacted]` too.
+Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
 `bodies: true` (a listing; refused without `reveal`), the bodies (`request_body`, `response_body`:
 `content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
-gzip or deflate `Content-Encoding` was undone). URLs (and their query strings) aren't redacted.
+gzip or deflate `Content-Encoding` was undone). Only `reveal: true` shows URLs as sent.
 In MCP a `reveal` call isn't a read: a read-only client is refused it and any other confirms it
 ([mcp-safety.md](mcp-safety.md)). The desktop passes it: the person at it sees their own app's.
 
@@ -463,7 +471,12 @@ bodies, and when none are left it stops keeping bytes (`truncated`) but still co
 The log keeps 500 flows. A connection watches at most 256 open HTTP/2 streams (more aren't
 logged) and 64 pipelined HTTP/1.1 requests, and buffers no frame over 1 MiB (past either the
 watching stops and the relay goes on). Bodies may hold secrets: they stay in the proxy's memory,
-never on disk, and go when inspection goes off or the proxy stops.
+never on disk, and go when inspection goes off or the proxy stops. Turning inspection off also
+redacts what the log kept of each decrypted flow (credential headers and secret query values), so
+`reveal` can't read them afterwards, and a request that finishes after off isn't logged. Each
+decoded HTTP/2 header block is limited to 256 KiB (by HTTP/2's header list size count: name and
+value lengths plus 32 per field) and the HPACK table to 64 KiB; a peer past either stops the
+watching, and the relay goes on.
 
 **Which devices.** The API has no list of devices it won't inspect: `network_inspect` acts on any
 booted simulator or rooted AVD it is given. Through MCP, a client's `devices` policy limits it

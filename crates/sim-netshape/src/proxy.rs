@@ -136,9 +136,12 @@ impl Flow {
 
     /// The flow as a listing that doesn't reveal secrets shows it: no bodies, and every
     /// credential header's value ([`crate::capture::secret_header`]) replaced by
-    /// [`crate::capture::REDACTED`].
+    /// [`crate::capture::REDACTED`], and the secret query values in its URL, path, `Location` and
+    /// `Referer` ([`crate::capture::redact_url`]).
     pub fn redacted(&self) -> Flow {
         Flow {
+            path: self.path.as_deref().map(crate::capture::redact_url),
+            url: self.url.as_deref().map(crate::capture::redact_url),
             request_headers: crate::capture::redact(&self.request_headers),
             response_headers: crate::capture::redact(&self.response_headers),
             ..self.without_bodies()
@@ -233,9 +236,19 @@ impl Shared {
         std::thread::sleep(wait);
     }
 
-    pub(crate) fn record(&self, mut flow: Flow) {
+    pub(crate) fn record(&self, flow: Flow) {
+        self.record_at(flow, None);
+    }
+
+    /// Logs `flow`, unless it was captured under inspector `generation` and that has changed:
+    /// the check is under the log's lock, so a flow can't land after turning inspection off
+    /// has purged the log.
+    pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut log) = self.log.lock() {
+            if generation.is_some_and(|g| g != self.generation()) {
+                return;
+            }
             if log.flows.len() >= MAX_FLOWS
                 && let Some(old) = log.flows.pop_front()
             {
@@ -275,11 +288,16 @@ impl Shared {
         }
     }
 
-    /// Drops every logged body (their sizes and headers stay).
+    /// Drops every logged body, and redacts what an inspected flow kept of credentials (headers,
+    /// secret query values): sizes, status and the rest stay, so `reveal` can't read the secrets
+    /// once inspection is off.
     #[cfg(feature = "inspect")]
     fn drop_bodies(&self) {
         if let Ok(mut log) = self.log.lock() {
             for f in &mut log.flows {
+                if f.inspect.is_some() {
+                    *f = f.redacted();
+                }
                 f.request_body = None;
                 f.response_body = None;
             }
@@ -745,7 +763,7 @@ impl Watch {
         let n = done.len();
         self.logged.fetch_add(n as u64, Ordering::Relaxed);
         for x in done {
-            s.record(x.into_flow(&self.host, self.port, self.inspect, now));
+            s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
         }
         n
     }
@@ -763,7 +781,7 @@ impl Watch {
         }
         let n = done.len();
         for x in done {
-            s.record(x.into_flow(&self.host, self.port, self.inspect, now));
+            s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
         }
         n + self.logged.load(Ordering::Relaxed) as usize
     }
@@ -885,6 +903,35 @@ mod tests {
         assert!(proxy.flow(all[MAX_FLOWS - 1].seq).is_some_and(|f| f.response_body.is_some()));
         assert_eq!(proxy.flows_since(all[MAX_FLOWS - 2].seq, false).len(), 1);
         assert!(!proxy.inspecting() && proxy.pinned().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Turning inspection off leaves no credentials in what the log kept of decrypted flows, and
+    /// a flow captured under the earlier inspector can't be logged after it.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn off_redacts_what_the_log_kept_and_a_late_flow_is_dropped() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut f = Flow::connection("GET", "a.test", 443);
+        f.inspect = Some("decrypted".into());
+        f.url = Some("https://a.test/x?api_key=SECRET&q=1".into());
+        f.request_headers = vec![("Authorization".into(), "Bearer SECRET".into()), ("Accept".into(), "*/*".into())];
+        proxy.record_flow(f);
+        let before = proxy.shared.generation();
+        let shown = proxy.flow(1).expect("flow");
+        assert_eq!(shown.request_headers[0].1, "Bearer SECRET");
+        proxy.set_inspector(None);
+        let after = proxy.flow(1).expect("flow");
+        assert_eq!(after.request_headers[0].1, crate::capture::REDACTED);
+        assert_eq!(after.request_headers[1].1, "*/*");
+        assert_eq!(after.url.as_deref(), Some("https://a.test/x?api_key=[redacted]&q=1"));
+        // A flow from before the change: dropped under the log's lock.
+        let mut late = Flow::connection("GET", "a.test", 443);
+        late.inspect = Some("decrypted".into());
+        proxy.shared.record_at(late, Some(before));
+        assert_eq!(proxy.flows_since(0, false).len(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -248,8 +248,12 @@ impl H2 {
         if from_client {
             let full = self.streams.len() >= MAX_STREAMS;
             match self.streams.get_mut(&stream) {
-                // Request trailers.
-                Some(x) => x.request_headers.extend(block.fields),
+                // Request trailers, kept while the list stays within the header list limit.
+                Some(x) => {
+                    if crate::hpack::list_size(&x.request_headers) + crate::hpack::list_size(&block.fields) <= crate::hpack::MAX_LIST {
+                        x.request_headers.extend(block.fields);
+                    }
+                }
                 None if full => self.skipped += 1,
                 None => {
                     let scheme = pseudo(&block, ":scheme").unwrap_or("https");
@@ -274,7 +278,11 @@ impl H2 {
                 x.response_headers = block.fields;
             }
             // Trailers.
-            None => x.response_headers.extend(block.fields),
+            None => {
+                if crate::hpack::list_size(&x.response_headers) + crate::hpack::list_size(&block.fields) <= crate::hpack::MAX_LIST {
+                    x.response_headers.extend(block.fields);
+                }
+            }
         }
         if end_stream {
             done.extend(self.streams.remove(&stream));

@@ -48,7 +48,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             let port = crate::inspect::with_proxies(|m| m.get(&key).map(|px| px.port));
             let mut out =
                 json!({"profile": profile, "proxy_port": port, "injected": false, "boot_injected": false, "network_status": lines});
-            if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(android, d, port)) {
+            if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(android, d)) {
                 o.extend(i);
             }
             Ok(out)
@@ -66,14 +66,11 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             // the first failure is reported afterwards.
             let mut failures: Vec<String> = Vec::new();
             // Inspection first: the guest's proxy setting and its trust of the CA go with it,
-            // this process's or what a record left by one that exited says. With neither, a
-            // guest proxy still pointing at the host (an older simee's) is cleared too.
+            // this process's or what a record left by one that exited says. With neither, the
+            // guest's proxy isn't simee's to clear (a person's own Charles or mitmproxy at
+            // 10.0.2.2:8888 stays).
             if crate::inspect::with_proxies(|m| m.contains_key(&key(d))) || crate::inspect::read_record(&key(d)).is_some() {
                 failures.extend(inspect_off(android, d).err());
-            } else if let Ok(adb) = d.adb(android)
-                && adb.http_proxy().ok().flatten().is_some_and(|v| v.starts_with(HOST_PREFIX))
-            {
-                failures.extend(adb.set_http_proxy(None).err());
             }
             // Loss only where the console reports any: the stock emulator and an emu built
             // before `network loss` print no loss lines and answer the command `KO`.
@@ -159,11 +156,7 @@ fn key(d: &Device) -> String {
 }
 
 /// Where the guest reaches the host's loopback (simee's emu and the stock emulator alike).
-#[cfg(feature = "inspect")]
 const HOST_ALIAS: &str = "10.0.2.2";
-
-/// A guest proxy setting that points at the host's loopback: inspection's.
-const HOST_PREFIX: &str = "10.0.2.2:";
 
 /// `network_inspect {on: true}` on Android: a proxy for the AVD on the host's loopback (with an
 /// empty profile: the emulator's NAT still shapes), an inspector on it, the simee CA in the
@@ -243,16 +236,27 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
 /// is undone.
 fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
     let key = key(d);
+    let live_port = crate::inspect::with_proxies(|m| m.get(&key).map(|px| px.port));
     let was = crate::inspect::stop(&key);
     let rec = crate::inspect::read_record(&key);
     let adb = d.adb(android)?;
     let mut failures: Vec<String> = Vec::new();
-    let cleared = match adb.set_http_proxy(None) {
-        Ok(()) => true,
-        Err(e) => {
+    // Only a proxy simee set: the one this process points the guest at, or the one the record
+    // says an earlier process did. A guest proxy that is anything else is the person's.
+    let owned = live_port.map(|p| format!("{HOST_ALIAS}:{p}")).or_else(|| rec.as_ref().and_then(|r| r.guest_proxy.clone()));
+    let cleared = match (adb.http_proxy(), owned) {
+        (Ok(Some(now)), Some(mine)) if now == mine => match adb.set_http_proxy(None) {
+            Ok(()) => true,
+            Err(e) => {
+                failures.push(e);
+                false
+            }
+        },
+        (Err(e), Some(_)) => {
             failures.push(e);
             false
         }
+        _ => false,
     };
     let names = crate::inspect::known_android_names(rec.as_ref());
     let mut removed = false;
@@ -283,30 +287,22 @@ fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
 }
 
 /// `network_state`'s inspection fields on Android: what [`crate::inspect::state_json`] says, and
-/// `stale` when the guest's proxy points at the host's loopback on a port nothing in this
-/// process serves and nothing listens on (a simee that exited set it), or a record says a simee
-/// that exited left it inspected; `stale.trusted` says whether its CA is still in the store.
-fn inspect_state(android: &Android, d: &Device, port: Option<u16>) -> Value {
+/// for a `stale` record (a simee that exited left the device inspected) the guest's proxy as it
+/// is now and whether the CA is still in the store. A guest proxy no record names isn't simee's,
+/// so it isn't reported as stale.
+fn inspect_state(android: &Android, d: &Device) -> Value {
     let key = key(d);
     let mut v = crate::inspect::state_json(&key);
-    if v["inspecting"] == true || v.get("inspected_by").is_some() {
+    if v["inspecting"] == true || v.get("inspected_by").is_some() || v.get("stale").is_none() {
         return v;
     }
     let Ok(adb) = d.adb(android) else { return v };
-    let guest = adb.http_proxy().ok().flatten().filter(|g| g.starts_with(HOST_PREFIX));
-    let dead = guest.as_deref().and_then(|g| g[HOST_PREFIX.len()..].parse::<u16>().ok()).filter(|p| {
-        Some(*p) != port
-            && std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, *p).into(), std::time::Duration::from_millis(200))
-                .is_err()
-    });
-    if v.get("stale").is_none() && dead.is_some() {
-        v["stale"] = json!({"note": "the guest's HTTP proxy points at a simee proxy that is gone: call network_inspect {on: false} (or network_clear) to clear it"});
-    }
-    if v.get("stale").is_some() {
-        v["stale"]["guest_proxy"] = guest.into();
-        let names = crate::inspect::read_record(&key).map(|r| r.android_names).unwrap_or_default();
-        v["stale"]["trusted"] = names.iter().any(|n| adb.trusts_ca(n).unwrap_or(false)).into();
-    }
+    let rec = crate::inspect::read_record(&key);
+    let current = adb.http_proxy().ok().flatten();
+    // Reported when it is the one the record says simee set.
+    v["stale"]["guest_proxy"] = current.filter(|c| rec.as_ref().and_then(|r| r.guest_proxy.as_ref()) == Some(c)).into();
+    let names = rec.map(|r| r.android_names).unwrap_or_default();
+    v["stale"]["trusted"] = names.iter().any(|n| adb.trusts_ca(n).unwrap_or(false)).into();
     v
 }
 
@@ -470,21 +466,41 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// A guest proxy pointing at a host port nothing serves (an older simee's, with no record)
-    /// is reported stale, and off clears it.
+    /// A guest proxy simee didn't set (a person's Charles or mitmproxy at 10.0.2.2:8888) is left
+    /// alone by `network_clear` and `network_inspect {on: false}`, and isn't reported stale; one a
+    /// record names is cleared only while it still reads as recorded.
+    #[cfg(feature = "inspect")]
     #[test]
-    fn a_dead_guest_proxy_is_stale_and_off_clears_it() {
-        let (mut s, root, adb, _emulator) = session_named("inspect-dead", Emu::Simee, "deadproxy");
-        let run = |s: &mut Session, method: &str, p: Value| run_on(s, "deadproxy", method, p);
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
-        let d = s.android.backend().device("deadproxy").expect("device");
-        d.adb(s.android.backend()).expect("adb").set_http_proxy(Some(("10.0.2.2", closed))).expect("proxy");
+    fn only_a_proxy_simee_set_is_cleared() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-foreign", Emu::Simee, "foreignproxy");
+        let run = |s: &mut Session, method: &str, p: Value| run_on(s, "foreignproxy", method, p);
+        let d = s.android.backend().device("foreignproxy").expect("device");
+        let a = d.adb(s.android.backend()).expect("adb");
+        a.set_http_proxy(Some(("10.0.2.2", 8888))).expect("proxy");
         let state = run(&mut s, "network_state", json!({})).expect("state");
-        assert_eq!(state["stale"]["guest_proxy"], json!(format!("10.0.2.2:{closed}")), "{state}");
+        assert!(state.get("stale").is_none(), "{state}");
+        assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
+        assert_eq!(adb.http_proxy().as_deref(), Some("10.0.2.2:8888"), "no record: not simee's");
         let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
-        assert_eq!(off["proxy_cleared"], json!(true));
+        assert_eq!(off["proxy_cleared"], json!(false));
+        assert_eq!(adb.http_proxy().as_deref(), Some("10.0.2.2:8888"));
+        // A record that names another port: the person changed it since, so it stays.
+        let key = "android:foreignproxy";
+        let rec = crate::inspect::Record {
+            platform: "android".into(),
+            device: "foreignproxy".into(),
+            pid: 1,
+            guest_proxy: Some("10.0.2.2:49999".into()),
+            ..Default::default()
+        };
+        crate::inspect::write_record(key, &rec).expect("record");
+        assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
+        assert_eq!(adb.http_proxy().as_deref(), Some("10.0.2.2:8888"), "the record's proxy isn't the current one");
+        // The recorded proxy is cleared.
+        a.set_http_proxy(Some(("10.0.2.2", 49999))).expect("proxy");
+        crate::inspect::write_record(key, &rec).expect("record");
+        assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
         assert!(adb.http_proxy().is_none());
-        assert!(run(&mut s, "network_state", json!({})).expect("state").get("stale").is_none());
         std::fs::remove_dir_all(root).ok();
     }
 

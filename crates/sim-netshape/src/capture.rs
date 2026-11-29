@@ -264,8 +264,11 @@ pub const REDACTED: &str = "[redacted]";
 
 /// Whether a header carries a credential, so a listing redacts its value unless asked to reveal
 /// it: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, the common API-key and
-/// token headers, and any name with `token`, `secret`, `password`, `session`, `credential`,
-/// `signature` or an API key in it. Pseudo-headers (`:path`, `:authority`) are never secrets.
+/// token headers, and any name with `auth` (`X-Authorization`, `X-Auth`), `token`, `secret`,
+/// `password`, `session`, `credential`, `signature`, `jwt`, `appcheck` (Firebase's
+/// `X-Firebase-AppCheck`) or an API key in it. A few false positives (`X-Goog-AuthUser`) are
+/// fine for a redaction list. Pseudo-headers (`:path`, `:authority`) are never secrets; a value
+/// that is a JWT is ([`looks_like_jwt`]), whatever its header's name.
 pub fn secret_header(name: &str) -> bool {
     const EXACT: &[&str] = &[
         "authorization",
@@ -280,8 +283,21 @@ pub fn secret_header(name: &str) -> bool {
         "x-goog-iap-jwt-assertion",
         "dpop",
     ];
-    const PARTS: &[&str] =
-        &["token", "secret", "password", "passwd", "session", "credential", "signature", "apikey", "api-key", "api_key", "auth-key"];
+    const PARTS: &[&str] = &[
+        "auth",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "session",
+        "credential",
+        "signature",
+        "jwt",
+        "appcheck",
+        "apikey",
+        "api-key",
+        "api_key",
+    ];
     let n = name.trim().to_ascii_lowercase();
     if n.starts_with(':') {
         return false;
@@ -289,9 +305,98 @@ pub fn secret_header(name: &str) -> bool {
     EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p))
 }
 
-/// The headers with every credential's value replaced by [`REDACTED`]; the names stay.
+/// Whether `v` is a JSON Web Token, bare or after `Bearer `: three base64url parts, the first a
+/// JSON object's (`eyJ`), the last (the signature) possibly empty.
+pub fn looks_like_jwt(v: &str) -> bool {
+    let v = v.trim();
+    let v = v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).unwrap_or(v).trim();
+    let mut parts = v.split('.');
+    let (Some(h), Some(p), Some(s), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
+    let b64 = |x: &str| x.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'=');
+    h.starts_with("eyJ") && !p.is_empty() && b64(h) && b64(p) && b64(s)
+}
+
+/// Whether a query or fragment parameter's name marks its value as a secret: `key`, `api_key`,
+/// `access_token`, `token`, `code`, `signature`, `sig`, `secret`, `password`, `auth` and names
+/// holding `token`, `secret`, `password`, `signature`, `credential`, `auth` or an API key, which
+/// covers presigned URLs (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`,
+/// `X-Goog-Signature`). Case-insensitive.
+pub fn secret_param(name: &str) -> bool {
+    let n = percent_decode(name).to_ascii_lowercase();
+    const EXACT: &[&str] = &["key", "code", "sig", "pwd", "sas", "jwt"];
+    const PARTS: &[&str] = &["token", "secret", "password", "passwd", "signature", "credential", "apikey", "api-key", "api_key", "auth"];
+    EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p)) || n.ends_with("_key") || n.ends_with("-key")
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `a=b&c=d` with each secret parameter's value replaced by [`REDACTED`].
+fn redact_params(params: &str) -> String {
+    params
+        .split('&')
+        .map(|p| match p.split_once('=') {
+            Some((k, _)) if secret_param(k) => format!("{k}={REDACTED}"),
+            _ => p.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A URL or request target (`/path?query`) with the values of its secret query parameters, and of
+/// a fragment's, replaced by [`REDACTED`] ([`secret_param`]): presigned signatures, API keys and
+/// OAuth codes and tokens. The rest of it stays.
+pub fn redact_url(url: &str) -> String {
+    let (head, fragment) = match url.split_once('#') {
+        Some((h, f)) => (h, Some(f)),
+        None => (url, None),
+    };
+    let mut out = match head.split_once('?') {
+        Some((base, q)) => format!("{base}?{}", redact_params(q)),
+        None => head.to_owned(),
+    };
+    if let Some(f) = fragment {
+        out.push('#');
+        out.push_str(&if f.contains('=') { redact_params(f) } else { f.to_owned() });
+    }
+    out
+}
+
+/// The headers with every credential's value replaced by [`REDACTED`], and the URLs in `Location`,
+/// `Referer` and `Content-Location` (and `:path`) with their secret query values replaced; the
+/// names stay. A value that is a JWT is replaced whatever its header.
 pub fn redact(headers: &[(String, String)]) -> Vec<(String, String)> {
-    headers.iter().map(|(n, v)| (n.clone(), if secret_header(n) { REDACTED.to_owned() } else { v.clone() })).collect()
+    headers
+        .iter()
+        .map(|(n, v)| {
+            let lower = n.trim().to_ascii_lowercase();
+            let v = if secret_header(n) || looks_like_jwt(v) {
+                REDACTED.to_owned()
+            } else if matches!(lower.as_str(), "location" | "referer" | "referrer" | "content-location" | ":path") {
+                redact_url(v)
+            } else {
+                v.clone()
+            };
+            (n.clone(), v)
+        })
+        .collect()
 }
 
 /// Unix milliseconds now.
@@ -469,6 +574,15 @@ mod tests {
         for name in [":authority", ":path", "Content-Type", "Accept", "User-Agent", "Host"] {
             assert!(!secret_header(name), "{name}");
         }
+        for name in ["X-Authorization", "X-Auth", "X-JWT-Assertion", "X-Firebase-AppCheck", "X-Firebase-Appcheck"] {
+            assert!(secret_header(name), "{name}");
+        }
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln";
+        assert!(looks_like_jwt(jwt) && looks_like_jwt(&format!("Bearer {jwt}")));
+        assert!(!looks_like_jwt("a.b.c") && !looks_like_jwt("1.2.3") && !looks_like_jwt("text/html"));
+        let odd = vec![("X-Whatever".to_owned(), jwt.to_owned()), ("X-Version".to_owned(), "1.2.3".to_owned())];
+        assert_eq!(redact(&odd)[0].1, REDACTED);
+        assert_eq!(redact(&odd)[1].1, "1.2.3");
         let h = vec![("Authorization".to_owned(), "Bearer abc".to_owned()), ("Accept".to_owned(), "*/*".to_owned())];
         assert_eq!(redact(&h), vec![("Authorization".to_owned(), REDACTED.to_owned()), ("Accept".to_owned(), "*/*".to_owned())]);
     }
@@ -494,5 +608,37 @@ mod tests {
         let mut b = BodyBuf::new(100);
         b.push(b"plain");
         assert_eq!(b.finish(&[("content-encoding".into(), "gzip".into())]).expect("body").data, "plain");
+    }
+
+    #[test]
+    fn secret_query_values_are_redacted() {
+        let presigned = "https://b.s3.amazonaws.com/o?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F2026&X-Amz-Signature=abcd&X-Amz-Security-Token=tok&X-Amz-Expires=60";
+        let r = redact_url(presigned);
+        assert!(r.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256") && r.contains("X-Amz-Expires=60"), "{r}");
+        for leak in ["AKIA", "abcd", "=tok"] {
+            assert!(!r.contains(leak), "{r}");
+        }
+        assert_eq!(
+            redact_url("https://x.test/g?X-Goog-Signature=dead&X-Goog-Date=1"),
+            "https://x.test/g?X-Goog-Signature=[redacted]&X-Goog-Date=1"
+        );
+        assert_eq!(
+            redact_url("/v1?KEY=k&api_key=a&access_token=t&code=c&sig=s&secret=x&password=p&auth=z&page=2&token=q"),
+            "/v1?KEY=[redacted]&api_key=[redacted]&access_token=[redacted]&code=[redacted]&sig=[redacted]&secret=[redacted]&password=[redacted]&auth=[redacted]&page=2&token=[redacted]"
+        );
+        assert_eq!(redact_url("https://app/cb#access_token=t&state=s"), "https://app/cb#access_token=[redacted]&state=s");
+        assert_eq!(redact_url("/plain?q=1&limit=5"), "/plain?q=1&limit=5");
+        assert_eq!(redact_url("/nothing"), "/nothing");
+        let h = vec![
+            ("Location".to_owned(), "https://app/cb?code=abc&state=1".to_owned()),
+            ("referer".to_owned(), "https://x/?key=k".to_owned()),
+            ("Content-Location".to_owned(), "/a?sig=1".to_owned()),
+            ("Accept".to_owned(), "a?code=1".to_owned()),
+        ];
+        let r = redact(&h);
+        assert_eq!(
+            r.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(),
+            ["https://app/cb?code=[redacted]&state=1", "https://x/?key=[redacted]", "/a?sig=[redacted]", "a?code=1"]
+        );
     }
 }

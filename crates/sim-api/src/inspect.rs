@@ -147,6 +147,10 @@ pub(crate) struct Record {
     pub device: String,
     /// The process that turned inspection on (its proxy lives and dies with it).
     pub pid: u32,
+    /// The process's start time as `ps` prints it, so a reused pid isn't taken for it; empty
+    /// when it couldn't be read (the pid alone is trusted then).
+    #[serde(default)]
+    pub pid_start: String,
     /// Unix milliseconds when it did.
     pub since_ms: u64,
     /// SHA-256 (hex) of each CA certificate the device was given and not yet shown to be removed:
@@ -177,6 +181,7 @@ impl Record {
             platform: platform.to_owned(),
             device: device.to_owned(),
             pid: std::process::id(),
+            pid_start: process_start(std::process::id()).unwrap_or_default(),
             since_ms: sim_netshape::capture::now_ms(),
             ca_sha256: old.ca_sha256,
             android_names: old.android_names,
@@ -258,6 +263,33 @@ fn alive(pid: u32) -> bool {
         let _ = pid;
         true
     }
+}
+
+/// When process `pid` started, as `ps -o lstart=` prints it (the C locale, so it reads the same
+/// from any process); `None` when `ps` can't say.
+fn process_start(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .env("LC_ALL", "C")
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+        (out.status.success() && !s.is_empty()).then_some(s)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Whether the process a record names is still running: its pid exists and, when the record has
+/// its start time, started then (a reused pid is another process).
+fn record_alive(r: &Record) -> bool {
+    alive(r.pid) && (r.pid_start.is_empty() || process_start(r.pid).is_none_or(|now| now == r.pid_start))
 }
 
 /// The SHA-256s of the simee CAs a device may still trust: the record's, the CA this process
@@ -382,7 +414,7 @@ pub(crate) fn state_json(key: &str) -> Value {
     let (inspecting, pinned) = state(key);
     let mut v = json!({"inspecting": inspecting, "pinned": pinned});
     if !inspecting && let Some(r) = read_record(key) {
-        if r.pid != std::process::id() && alive(r.pid) {
+        if r.pid != std::process::id() && record_alive(&r) {
             v["inspected_by"] = r.pid.into();
         } else {
             v["stale"] = stale_json(&r);
@@ -484,10 +516,19 @@ pub(crate) mod tests {
         // Written by this process, which isn't inspecting: a leftover.
         assert!(super::state_json(key).get("stale").is_some());
         // Written by a process that is alive: not ours to call stale.
-        let parent = super::Record { pid: std::os::unix::process::parent_id(), ..r.clone() };
+        let ppid = std::os::unix::process::parent_id();
+        let parent = super::Record { pid: ppid, pid_start: super::process_start(ppid).unwrap_or_default(), ..r.clone() };
         super::write_record(key, &parent).expect("write");
         assert!(super::state_json(key).get("stale").is_none());
         assert_eq!(super::state_json(key)["inspected_by"], serde_json::json!(parent.pid));
+        // Written by a process that is alive under that pid, but started at another time: a
+        // reused pid, so the record is a leftover.
+        let reused = super::Record { pid_start: "Thu Jan  1 00:00:00 1970".into(), ..parent.clone() };
+        super::write_record(key, &reused).expect("write");
+        assert_eq!(super::state_json(key)["stale"]["pid"], serde_json::json!(parent.pid));
+        // Its own start time: still it.
+        super::write_record(key, &parent).expect("write");
+        assert!(super::state_json(key).get("stale").is_none());
         // Written by one that has exited.
         let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().expect("child");
         let gone = child.id();
