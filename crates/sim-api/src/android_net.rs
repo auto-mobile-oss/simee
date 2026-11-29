@@ -102,7 +102,10 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 false => Err(format!("network_clear: {}", failures.join("; "))),
             }
         }
-        "connections" => Ok(d.adb(android)?.sockets()?.sockets.iter().map(connection).collect()),
+        "connections" => {
+            let bytes = crate::params::opt_bool(p, "bytes")?.unwrap_or(false);
+            Ok(d.adb(android)?.sockets(bytes)?.sockets.iter().map(connection).collect())
+        }
         "traffic" => Ok(d
             .adb(android)?
             .traffic()?
@@ -351,9 +354,18 @@ fn connection(s: &sim_android::net::Socket) -> Value {
         local: s.local,
         remote: s.remote,
         tcp_state: s.tcp_state,
+        bytes_in: s.bytes_in,
+        bytes_out: s.bytes_out,
+        opened: None,
     });
-    json!({"pid": s.pid, "process": row.process, "protocol": row.protocol, "local": row.local, "remote": row.remote, "state": row.state,
-        "uid": s.uid})
+    let mut out = json!({"pid": s.pid, "process": row.process, "protocol": row.protocol, "local": row.local, "remote": row.remote,
+        "state": row.state, "uid": s.uid});
+    for (key, value) in [("bytes_in", row.bytes_in), ("bytes_out", row.bytes_out), ("opened", row.opened)] {
+        if let Some(n) = value {
+            out[key] = json!(n);
+        }
+    }
+    out
 }
 
 #[cfg(all(test, unix))]
@@ -782,6 +794,34 @@ mod tests {
             udp,
             &json!({"pid": null, "process": "uid 1021", "protocol": "UDP", "local": "*:5353", "remote": "", "state": "", "uid": 1021})
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `bytes` is asked for: the guest's `ss` runs in the same adb call, and a TCP socket it lists
+    /// has its counters, joined on its inode. Every other row (a listener, UDP, a socket `ss`
+    /// doesn't list) has none of the keys; and without `bytes` no row does, and `ss` isn't run.
+    #[test]
+    fn connections_carry_bytes_only_when_asked() {
+        let (mut s, root, adb, _emulator) = session("connbytes");
+        let plain = run(&mut s, "connections", json!({})).expect("connections");
+        let plain = plain.as_array().expect("rows");
+        assert!(plain.iter().all(|r| r.get("bytes_in").is_none() && r.get("bytes_out").is_none()), "{plain:?}");
+        assert_eq!(run(&mut s, "connections", json!({"bytes": false})), Ok(Value::Array(plain.clone())));
+        let rows = run(&mut s, "connections", json!({"bytes": true})).expect("connections");
+        let rows = rows.as_array().expect("rows");
+        assert_eq!(rows.len(), plain.len());
+        assert_eq!((&rows[1]["bytes_in"], &rows[1]["bytes_out"]), (&json!(51_200), &json!(1_900)));
+        for (i, row) in rows.iter().enumerate().filter(|(i, _)| *i != 1) {
+            assert_eq!(row, &plain[i], "row {i} has no counters to add");
+            assert!(row.get("opened").is_none(), "no source on Android reports a socket's open time");
+        }
+        let mut with = rows[1].clone();
+        with.as_object_mut().expect("object").retain(|k, _| k != "bytes_in" && k != "bytes_out");
+        assert_eq!(with, plain[1], "the counters are the only difference");
+        let calls = adb.calls();
+        assert_eq!(calls.iter().filter(|c| c.contains("@net:ss")).count(), 1, "ss ran in the one call that asked: {calls:?}");
+        assert_eq!(calls.len(), 3, "one adb call per listing: {calls:?}");
+        run(&mut s, "connections", json!({"bytes": "yes"})).expect_err("a bool");
         std::fs::remove_dir_all(root).ok();
     }
 

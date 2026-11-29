@@ -225,7 +225,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{pid: number, ppid: number, cpu: number, rss_kb: number, elapsed: string, name: string, path: string, package?: string|null}]",
     ),
     ("kill", "null"),
-    ("connections", "[{pid: number|null, process: string, protocol: string, local: string, remote: string, state: string, uid?: number}]"),
+    (
+        "connections",
+        "[{pid: number|null, process: string, protocol: string, local: string, remote: string, state: string, uid?: number, bytes_in?: number, bytes_out?: number, opened?: number}]",
+    ),
     ("traffic", "[{pid: number|null, process: string, bytes_in: number, bytes_out: number, uid?: number}]"),
     (
         "mem_leaks",

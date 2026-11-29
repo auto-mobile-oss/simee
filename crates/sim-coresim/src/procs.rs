@@ -5,7 +5,8 @@
 //! a host-wide `ps` (~38 ms of CPU per listing of ~1200 processes, measured by `poll_cost`).
 //!
 //! A device's process tree ([`tree`], [`task`], [`path`]) and its internet sockets ([`sockets`])
-//! come from the same calls, so `processes`, `connections` and `kill` spawn no `ps` or `lsof`.
+//! come from the same calls, so `processes`, `connections` and `kill` spawn no `ps` or `lsof`. (`connections`
+//! with `bytes` adds one `nettop` spawn for the per-flow byte counts, which libproc doesn't have.)
 //!
 //! Every call is a plain query of the kernel: a process that has exited (or that this user may not
 //! inspect) is `None` or left out, never an error.

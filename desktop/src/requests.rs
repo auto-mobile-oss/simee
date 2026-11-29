@@ -6,8 +6,10 @@
 //! What fills the rows, the same way on iOS and Android:
 //!
 //! - **Sockets** (`connections`, both platforms): every socket with a remote end, as it opens.
-//!   A row stays open while the listing still has it, and closes with the time it was seen open.
-//!   A socket to port 53 is DNS.
+//!   A row stays open while the listing still has it, and closes with the time it was seen open
+//!   (from the open time the device reports, when its row has one). A TCP socket's row carries
+//!   the bytes the device counted for it; a socket with none (UDP) shows "—". A socket to port 53
+//!   is DNS.
 //! - **Proxied requests** (`network_flows`): each plain HTTP request or HTTPS tunnel through the
 //!   device's proxy (iOS's shaping proxy; on Android the proxy Inspect HTTPS points the guest at),
 //!   with its method, bytes each way, duration and outcome. With Inspect HTTPS on (#182, the
@@ -130,8 +132,11 @@ pub struct Request {
     pub id: u64,
     pub source: Source,
     pub category: Category,
-    /// Unix milliseconds when it started (a proxied connection) or was first seen (a socket).
+    /// Unix milliseconds when it started (a proxied connection), when the device says the socket
+    /// opened (`opened_ms`), or else when it was first seen (a socket).
     pub started_ms: u64,
+    /// When the device says a socket opened, if its `connections` row had it.
+    pub opened_ms: Option<u64>,
     /// The proxy logs whole seconds.
     pub whole_seconds: bool,
     /// The process that owns it; the proxy can't tell.
@@ -258,7 +263,9 @@ impl Gap {
             (Gap::Path | Gap::Status, Source::Socket) => {
                 "A socket, not a request: requests show with Inspect HTTPS on (the panel's Network section)"
             }
-            (Gap::Size, Source::Socket) => "Bytes aren't counted per socket: the panel's Network section has bytes per app",
+            (Gap::Size, Source::Socket) => {
+                "No byte count for this socket (UDP sockets have none, and a TCP socket can close before it's read): the panel's Network section has bytes per app"
+            }
             (Gap::Size, Source::Proxy) => "The proxy logged no byte counts for this connection",
             (Gap::Duration, _) => "Still open",
             (Gap::Protocol, _) => "The HTTP version is known for decrypted requests (Inspect HTTPS in the panel's Network section)",
@@ -491,6 +498,7 @@ impl Stream {
                 source: Source::Proxy,
                 category,
                 started_ms,
+                opened_ms: None,
                 whole_seconds: f.started_ms == 0,
                 app: None,
                 pid: None,
@@ -540,6 +548,8 @@ impl Stream {
                 && r.method == c.protocol
                 && r.local.as_deref() == Some(c.local.as_str())
                 && r.remote.as_deref() == Some(c.remote.as_str())
+                // The same ends opened again are another socket, when the device times them apart.
+                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a == b)
         };
         for r in self.rows.iter_mut().filter(|r| r.source == Source::Socket && r.outcome == Outcome::Open) {
             if !live.iter().any(|c| same(r, c)) {
@@ -551,6 +561,9 @@ impl Stream {
             if let Some(r) = self.rows.iter_mut().find(|r| same(r, c)) {
                 r.last_seen_ms = now;
                 r.state = c.state.clone();
+                // The counters only grow while it is open, so a row that closes keeps its last.
+                r.sent = c.bytes_out.or(r.sent);
+                r.received = c.bytes_in.or(r.received);
                 continue;
             }
             let (host, port) = split_addr(&c.remote);
@@ -565,7 +578,9 @@ impl Stream {
                 id,
                 source: Source::Socket,
                 category,
-                started_ms: now,
+                // A device-reported open time can't be after the listing that first has the socket.
+                started_ms: c.opened.map_or(now, |o| o.min(now)),
+                opened_ms: c.opened,
                 whole_seconds: false,
                 app: Some(c.process.clone()).filter(|p| !p.is_empty()),
                 pid: Some(c.pid).filter(|p| *p > 0),
@@ -587,10 +602,10 @@ impl Stream {
                 bodies: Bodies::None,
                 outcome: Outcome::Open,
                 state: c.state.clone(),
-                sent: None,
-                received: None,
+                sent: c.bytes_out,
+                received: c.bytes_in,
                 duration_ms: None,
-                approximate: true,
+                approximate: c.opened.is_none(),
                 error: None,
                 local: Some(c.local.clone()),
                 remote: Some(c.remote.clone()),
@@ -829,6 +844,9 @@ fn cells(r: &Request, utc_offset: i64, android: bool) -> [(String, Option<&'stat
     };
     let took = match r.duration_ms {
         Some(ms) if r.approximate => (format!("≈{}", duration(ms)), Some("How long the socket was seen open, to the listing's 2 seconds")),
+        Some(ms) if r.opened_ms.is_some() => {
+            (duration(ms), Some("From the open time the device reports to the last 2-second listing that had the socket"))
+        }
         Some(ms) => (duration(ms), None),
         None => gap(Gap::Duration),
     };
@@ -1341,18 +1359,23 @@ pub fn demo(st: &mut Stream, android: bool) {
         local: local.into(),
         remote: remote.into(),
         state: state.into(),
+        ..Default::default()
     };
     let app = if android { "com.example.playground" } else { "Playground" };
-    let first = [
+    let mut first = [
         sock(980, app, "TCP", "10.0.2.15:51000", "17.253.4.125:443", "ESTABLISHED"),
         sock(412, if android { "netd" } else { "mDNSResponder" }, "UDP", "10.0.2.15:61000", "10.0.2.3:53", ""),
         sock(980, app, "TCP", "10.0.2.15:51002", "142.250.72.14:443", "ESTABLISHED"),
         sock(1, "launchd", "TCP", "*:8080", "", "LISTEN"),
     ];
+    // The TCP sockets carry the bytes the device counted; UDP has none.
+    (first[0].bytes_in, first[0].bytes_out) = (Some(18_400), Some(2_100));
+    (first[2].bytes_in, first[2].bytes_out) = (Some(412_000), Some(9_800));
     st.merge_sockets(&first, T0 + 500);
     st.merge_sockets(&first[..3], T0 + 2_500);
-    // The DNS socket closes; a new UDP one opens.
-    st.merge_sockets(&[first[0].clone(), first[2].clone(), sock(980, app, "UDP", "10.0.2.15:62000", "17.57.146.10:4500", "")], T0 + 4_600);
+    // The DNS socket closes; a new UDP one opens, and the first TCP socket has moved more.
+    let grown = Connection { bytes_in: Some(52_600), bytes_out: Some(3_300), ..first[0].clone() };
+    st.merge_sockets(&[grown, first[2].clone(), sock(980, app, "UDP", "10.0.2.15:62000", "17.57.146.10:4500", "")], T0 + 4_600);
 }
 
 #[cfg(test)]
@@ -1367,6 +1390,7 @@ mod tests {
             local: format!("10.0.0.2:{pid}"),
             remote: remote.into(),
             state: "ESTABLISHED".into(),
+            ..Default::default()
         }
     }
 
@@ -1388,6 +1412,58 @@ mod tests {
         // The same socket opening again later is a new row.
         st.merge_sockets(&[sock(7, "TCP", "1.2.3.4:443"), sock(8, "UDP", "10.0.0.1:53")], 7_000);
         assert_eq!(st.rows.len(), 3);
+    }
+
+    #[test]
+    fn a_sockets_bytes_follow_its_listings_and_a_closed_row_keeps_the_last() {
+        let counted = |pid, i: Option<u64>, o: Option<u64>| Connection { bytes_in: i, bytes_out: o, ..sock(pid, "TCP", "1.2.3.4:443") };
+        let mut st = Stream::default();
+        st.merge_sockets(&[counted(7, Some(100), Some(10)), counted(8, None, None)], 1_000);
+        let size = |st: &Stream, pid| st.rows.iter().find(|r| r.pid == Some(pid)).map(|r| (r.sent, r.received)).expect("row");
+        assert_eq!((size(&st, 7), size(&st, 8)), ((Some(10), Some(100)), (None, None)));
+        st.merge_sockets(&[counted(7, Some(900), Some(60)), counted(8, Some(5), Some(6))], 3_000);
+        assert_eq!((size(&st, 7), size(&st, 8)), ((Some(60), Some(900)), (Some(6), Some(5))), "counters grow while open");
+        // A listing that has no counters for an open socket keeps what the row had.
+        st.merge_sockets(&[counted(7, None, None)], 5_000);
+        assert_eq!((size(&st, 7), st.rows[1].outcome), ((Some(60), Some(900)), Outcome::Closed), "pid 8 closed with its last counters");
+        assert_eq!(size(&st, 8), (Some(6), Some(5)));
+        let rows: Vec<_> = st.rows.iter().map(|r| cells(r, 0, false)[5].0.clone()).collect();
+        assert_eq!(rows, ["↑60 B ↓900 B", "↑6 B ↓5 B"]);
+        // No counters at all is the dash with its reason.
+        let mut udp = Stream::default();
+        udp.merge_sockets(&[sock(9, "UDP", "10.0.0.1:53")], 1_000);
+        let (text, why) = cells(&udp.rows[0], 0, false)[5].clone();
+        assert_eq!(text, DASH);
+        assert!(why.is_some_and(|w| w.contains("UDP")));
+    }
+
+    #[test]
+    fn a_device_reported_open_time_starts_the_row_and_times_it_exactly() {
+        let open = |opened| Connection { opened, ..sock(7, "TCP", "1.2.3.4:443") };
+        let mut st = Stream::default();
+        st.merge_sockets(&[open(Some(4_000))], 10_000);
+        assert_eq!((st.rows[0].started_ms, st.rows[0].opened_ms, st.rows[0].approximate), (4_000, Some(4_000), false));
+        st.merge_sockets(&[open(Some(4_000))], 12_000);
+        st.merge_sockets(&[], 14_000);
+        assert_eq!(
+            (st.rows[0].outcome, st.rows[0].duration_ms),
+            (Outcome::Closed, Some(8_000)),
+            "open time to the last listing that had it"
+        );
+        let (took, why) = cells(&st.rows[0], 0, false)[6].clone();
+        assert_eq!(took, duration(8_000), "no ≈: the start isn't a guess");
+        assert!(why.is_some());
+        // The same ends opened again, at another time, are another socket; a clock ahead of the host's is capped.
+        st.merge_sockets(&[open(Some(13_000))], 15_000);
+        assert_eq!(st.rows.len(), 2);
+        st.merge_sockets(&[open(Some(13_000)), Connection { opened: Some(99_000), ..sock(8, "TCP", "1.2.3.4:443") }], 16_000);
+        assert_eq!(st.rows.iter().find(|r| r.pid == Some(8)).map(|r| r.started_ms), Some(16_000));
+        // Without an open time the row is timed as before: when first seen, and approximately.
+        let mut old = Stream::default();
+        old.merge_sockets(&[open(None)], 10_000);
+        old.merge_sockets(&[], 14_000);
+        assert_eq!((old.rows[0].started_ms, old.rows[0].approximate, old.rows[0].duration_ms), (10_000, true, Some(0)));
+        assert!(cells(&old.rows[0], 0, false)[6].0.starts_with('≈'));
     }
 
     #[test]
@@ -1630,6 +1706,7 @@ mod tests {
             local: format!("10.0.0.2:{i}"),
             remote: "1.1.1.1:443".into(),
             state: "ESTABLISHED".into(),
+            ..Default::default()
         };
         let first: Vec<Connection> = (0..MAX_ROWS as i32).map(tcp).collect();
         st.merge_sockets(&first, 1);
@@ -1757,6 +1834,7 @@ mod tests {
                         local: format!("10.0.0.2:{}", 1000 + i),
                         remote: "1.1.1.1:443".into(),
                         state: "ESTABLISHED".into(),
+                        ..Default::default()
                     })
                     .collect();
                 s.debug.requests.clear();

@@ -303,6 +303,9 @@ pub fn tab_named(name: &str) -> Option<Tab> {
 pub fn restore(s: &mut State, mut store: Store) {
     sanitize(&mut store.current);
     let c = &store.current;
+    if let Err(why) = c.apply_emu_ports() {
+        eprintln!("simee: {why}");
+    }
     // What the saved settings change from the defaults, so the next "it hid on its own" can
     // tell a restored pane from one hidden this run.
     let restored = [
