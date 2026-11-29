@@ -1,7 +1,6 @@
 //! `-provision`, `-provision-renderer`, `-provision-dhu` and `-list-images`: install what simee needs
 //! (platform-tools, a system image and the gfxstream renderer) straight from Google's
 //! repository, with no Java, sdkmanager or avdmanager.
-use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use emu_avd::Env;
@@ -18,11 +17,7 @@ const DEFAULT_ABI: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
 fn sdk(env: &Env) -> Result<Sdk> {
-    let root = env.sdk_root.clone().unwrap_or_else(|| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join(emu_avd::DEFAULT_SDK)
-    });
-    Ok(Sdk::new(root)?)
+    Ok(Sdk::new(env.sdk_or_default())?)
 }
 
 pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
@@ -268,6 +263,7 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn opts(line: &str) -> Opts {
         crate::args::parse(line.split(' ').map(String::from)).expect("parse")

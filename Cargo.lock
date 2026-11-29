@@ -2135,6 +2135,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "openh264",
  "png",
  "qrcodegen",
  "serde",

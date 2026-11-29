@@ -434,8 +434,8 @@ fn resolve_source(host: &dyn Host, source: &str, target: &[&str]) -> Result<Reso
         SourceSpec::Image(path) | SourceSpec::Video(path) if !path.is_file() => {
             Err(format!("{}:{}: no such file", spec.kind(), path.display()))
         }
-        SourceSpec::Video(path) if !cfg!(target_os = "macos") => Err(format!(
-            "video:{}: video files are decoded with AVFoundation, so they play on macOS only; here, use image:<path> for a still",
+        SourceSpec::Video(path) if !cfg!(any(target_os = "macos", target_os = "linux")) => Err(format!(
+            "video:{}: video files play on macOS (AVFoundation) and Linux only; here, use image:<path> for a still",
             path.display()
         )),
         SourceSpec::Webcam(query) => {
@@ -1853,7 +1853,7 @@ mod tests {
         let clip = f.root.join("clip.mp4");
         std::fs::write(&clip, b"a movie").expect("clip");
         let linked = link(&mut s, &format!("video:{}", clip.display()));
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             linked.expect("an existing file links");
             assert_eq!(f.saved(), format!("back=video:{}\n", clip.display()));
             let p = json!({"device": "phone", "camera_front": format!("video:{}", clip.display()), "settle": true});
@@ -1862,12 +1862,12 @@ mod tests {
             assert_eq!(f.saved(), format!("back=video:{}\nfront=video:{}\n", clip.display(), clip.display()), "boot links it too");
         } else {
             let err = linked.expect_err("no decoder here");
-            assert!(err.contains("macOS"), "{err}");
+            assert!(err.contains("macOS") && err.contains("Linux"), "{err}");
             assert_eq!(f.saved(), "");
         }
         let sources = run(&mut s, "camera_sources", json!({"kind": "synthetic"})).expect("sources");
         let video = sources["sources"].as_array().expect("list").iter().find(|r| r["name"] == "video").cloned().expect("video row");
-        assert_eq!(video["supported"], cfg!(target_os = "macos"), "{video}");
+        assert_eq!(video["supported"], cfg!(any(target_os = "macos", target_os = "linux")), "{video}");
     }
 
     #[test]

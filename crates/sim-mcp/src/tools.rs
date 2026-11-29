@@ -24,6 +24,9 @@ pub const VIEW_TOOL: &str = "device_view";
 pub const LONG_RUNNING: &[&str] = &[
     "boot",
     "boot_many",
+    // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
+    "park",
+    "unpark",
     "create",
     "clone",
     "install",
@@ -351,10 +354,16 @@ fn output(tool: &str) -> Value {
     }
 }
 
+/// A result with nothing to report: `{}`, or `{unparked: true}` when its device was parked and
+/// the call unparked it first (#653).
+fn nothing() -> Value {
+    json!({"type": "object", "properties": {"unparked": {"type": "boolean"}}, "additionalProperties": false})
+}
+
 /// `schema` with a `null` result written as `{}`, which is what [`structured`] makes of one.
 fn without_null(mut schema: Value) -> Value {
     if schema == json!({"type": "null"}) {
-        return json!({"type": "object", "properties": {}, "additionalProperties": false});
+        return nothing();
     }
     if let Some(types) = schema["type"].as_array().filter(|t| t.contains(&json!("null"))) {
         let rest: Vec<Value> = types.iter().filter(|t| **t != "null").cloned().collect();
@@ -369,7 +378,7 @@ fn without_null(mut schema: Value) -> Value {
     }
     if let Some(alts) = schema.get_mut("anyOf").and_then(Value::as_array_mut) {
         for alt in alts.iter_mut().filter(|a| **a == json!({"type": "null"})) {
-            *alt = json!({"type": "object", "maxProperties": 0});
+            *alt = nothing();
         }
     }
     schema

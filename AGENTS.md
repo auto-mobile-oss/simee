@@ -149,7 +149,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
   `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
-  std's on unix, stand-ins on Windows), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
+  std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
   `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
@@ -261,7 +261,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (live iOS device, capture thread; macOS), `surface.rs` (zero-copy IOSurface bridge; macOS),
   `android.rs` (live Android device: frames and input over `display.sock`), `mark.rs` (the mark
   drawn live: the activity indicator and each device's state), `controls.rs` (the
-  toolbar each platform and form factor gets), `debug.rs` (debug panel: tabs, API worker thread, views), `icons.rs` (SVG
+  toolbar each platform and form factor gets), `debug.rs` (debug panel: tabs, API worker thread, views),
+  `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
+  layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
+  method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
+  tools, panes, sections and devices by name; destructive tools ask first), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's
   headless flags; off in the shipped build, +1.3 MB stripped):

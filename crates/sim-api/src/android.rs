@@ -50,6 +50,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
+    ("park_spare", "parking stops a simulator's process tree; an emulator's guest clock would jump"),
 ];
 
 /// `launch` parameters only iOS devices take, and why.

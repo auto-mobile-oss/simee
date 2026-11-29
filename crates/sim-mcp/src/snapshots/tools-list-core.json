@@ -48,6 +48,15 @@
             "name": {
               "type": "string"
             },
+            "parked": {
+              "type": "boolean"
+            },
+            "parked_since": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "platform": {
               "enum": [
                 "ios",
@@ -388,7 +397,11 @@
       "name": "shutdown",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "shutdown"
@@ -547,7 +560,11 @@
       "name": "tap",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "tap"
@@ -626,7 +643,11 @@
       "name": "swipe",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "swipe"
@@ -686,7 +707,11 @@
       "name": "button",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "button"
@@ -723,7 +748,11 @@
       "name": "type",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "type"
@@ -760,7 +789,11 @@
       "name": "key",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "key"
@@ -797,7 +830,11 @@
       "name": "open_url",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "open_url"
@@ -834,7 +871,11 @@
       "name": "install",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "install"
@@ -875,7 +916,11 @@
       "name": "uninstall",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "uninstall"
@@ -986,7 +1031,11 @@
       "name": "terminate",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "terminate"
@@ -1062,7 +1111,11 @@
       "name": "appearance",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "appearance"
@@ -1103,7 +1156,11 @@
       "name": "location",
       "outputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "unparked": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "title": "location"

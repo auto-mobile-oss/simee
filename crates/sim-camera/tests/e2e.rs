@@ -15,8 +15,8 @@
 //!   generation;
 //! - a relink mid-stream (`Feed::set_source`) moves every reader to the new source: frames go
 //!   old source, then new source, never back, and the generation never goes down;
-//! - a `video:` file (a clip the test writes; macOS only, where `video:` plays through
-//!   AVFoundation) shows, in every frame, exactly the clip frame due at the frame's timestamp, and
+//! - a `video:` file (a clip the test writes; macOS and Linux, where `video:` plays: through
+//!   AVFoundation, and through `movie.rs`) shows, in every frame, exactly the clip frame due at the frame's timestamp, and
 //!   loops.
 //!
 //! A host camera (a webcam or a virtual camera) runs only on a host that has one, named by
@@ -34,7 +34,7 @@ use simee_camera::feed::{Feed, FeedReader, FrameHeader, Hello};
 use simee_camera::synth::{self, testcard_seq};
 use simee_camera::{CameraFrame, FrameSpec, HostOpener, Hub, Opener, Pattern, Result, Source, SourceSpec, Tick};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "support/mov.rs"]
 mod mov;
 
@@ -442,12 +442,12 @@ fn a_host_camera_through_the_feed() {
     on_both(&mut cams, |cam| swap_to(cam, generation, &card, &not_card));
 }
 
-/// A `video:` file through the feed (macOS, where it plays): a 4-frame, 10 fps clip the test
+/// A `video:` file through the feed (macOS and Linux, where it plays): a 4-frame, 10 fps clip the test
 /// writes, uncompressed so every frame decodes to exactly its pixels. Every frame either camera
 /// gets is exactly the clip frame due at the frame's own timestamp (frame `pts / 100 ms`, modulo
 /// 4), drawn at the camera's size; reading on until the timestamps pass two whole passes shows the
 /// file looping.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_video_file_plays_at_its_own_rate_and_loops_on_both_cameras() {
     let clip = mov::write("simee-e2e-video");
@@ -490,15 +490,15 @@ fn a_video_file_plays_at_its_own_rate_and_loops_on_both_cameras() {
     });
 }
 
-/// A `video:` file that isn't there: an I/O error naming it on macOS, where `video:` plays; and
-/// Unsupported anywhere else, where no `video:` plays.
+/// A `video:` file that isn't there: an I/O error naming it on macOS and Linux, where `video:`
+/// plays; and Unsupported anywhere else.
 #[test]
-fn a_missing_video_file_is_an_io_error_on_macos_and_unsupported_elsewhere() {
+fn a_missing_video_file_is_an_io_error_where_video_plays_and_unsupported_elsewhere() {
     let path = PathBuf::from("/tmp").join(format!("simee-e2e-missing-{}.mov", std::process::id()));
     let err = synth::open(&SourceSpec::Video(path)).err();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(matches!(&err, Some(simee_camera::Error::Io(m)) if m.contains("simee-e2e-missing")), "{err:?}");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert!(matches!(&err, Some(simee_camera::Error::Unsupported(m)) if m.contains("macOS")), "{err:?}");
 }
 

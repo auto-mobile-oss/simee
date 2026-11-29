@@ -11,6 +11,7 @@ pub mod duo;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
+pub mod exe;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;
@@ -32,6 +33,7 @@ pub mod mark;
 pub mod net;
 pub mod network;
 pub mod pacing;
+pub mod park;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
