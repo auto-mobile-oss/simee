@@ -421,9 +421,9 @@ pub(crate) fn parse_packages(out: &str) -> Vec<String> {
     names
 }
 
-/// `name` in the PATH's directories.
+/// `name` in the PATH's directories (`bundletool.bat` and the like on Windows).
 fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+    sim_core::exe::find(name)
 }
 
 /// Run against `testing`'s fake adb and emulator, which are unix only.

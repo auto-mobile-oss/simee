@@ -78,11 +78,12 @@ fn in_environment(key: &str) -> bool {
     ENVIRONMENT.contains(&key) || ENVIRONMENT_PREFIXES.iter().any(|p| key.starts_with(p))
 }
 
-/// The first `name` on `path` that is an executable file.
+/// The first `name` on `path` that is an executable file (`name.exe` on Windows).
 fn on_path(path: &std::ffi::OsStr, name: &str) -> Option<std::path::PathBuf> {
     use sim_core::hostfs::PermissionsExt;
+    let file = sim_core::exe::file_name(name, sim_core::exe::Os::HOST);
     std::env::split_paths(path)
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&file))
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
