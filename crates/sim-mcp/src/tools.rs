@@ -155,7 +155,16 @@ fn effect(tool: &str) -> Option<Effect> {
 /// host, which a client that auto-approves read-only tools must not be able to ask for. The image
 /// comes back in the result instead.
 const WITHHELD: &[(&str, &str, &str)] = &[
-    ("screenshot", "path", "The device's screen as a PNG image, returned in the result"),
+    (
+        "screenshot",
+        "path",
+        "The device's screen as an image, returned in the result: full-size PNG by default. For reading the screen, ask for \
+         max_size 1024 and format jpeg, a small fraction of the full PNG's bytes (scale (0-1] or max_size shrinks it, quality \
+         1-100 for JPEG). width and height are the screenshot's own size at full resolution; a resized image adds \
+         image_width and image_height, so multiply image coordinates by width / image_width to get them. tap and swipe take the \
+         units of the `screen` tool, which equal width and height except on a folded Android foldable (screenshot: its outer \
+         screen as scanned out; screen: the size its guest lays out for)",
+    ),
     (
         "wait_idle",
         "path",
@@ -329,8 +338,10 @@ fn output(tool: &str) -> Value {
         VIEW_TOOL => {
             json!({"type": "object", "properties": {"device": {"type": "string"}, "screen": size}, "required": ["device", "screen"]})
         }
-        // The PNG is an image block; the structure is its size.
-        "screenshot" => size,
+        // The image is a block; the structure is the screen's size, and a shaped image's format
+        // and size.
+        "screenshot" => json!({"type": "object", "properties": {"width": number, "height": number, "format": {"type": "string"},
+            "image_width": number, "image_height": number}, "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
     if tool == "contrast_check" {
@@ -655,9 +666,17 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
         );
         return json!({"content": [{"type": "text", "text": text}], "structuredContent": value});
     }
-    if let (Some(png), true) = (value.get("png").and_then(Value::as_str), name == "screenshot") {
-        let meta = json!({"width": value["width"], "height": value["height"]});
-        return json!({"content": [{"type": "image", "data": png, "mimeType": "image/png"},
+    if name == "screenshot"
+        && let Some((data, mime)) = screenshot_image(&value)
+    {
+        // The structure is everything but the bytes: the screen's size, and a shaped image's
+        // format and size (#200).
+        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height"]
+            .into_iter()
+            .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
+            .collect();
+        let meta = Value::Object(meta);
+        return json!({"content": [{"type": "image", "data": data, "mimeType": mime},
             {"type": "text", "text": meta.to_string()}], "structuredContent": meta});
     }
     if name == "contrast_check" {
@@ -672,6 +691,11 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
     }
     let text = if value.is_null() { "ok".to_owned() } else { lifecycle_text(name, &value) };
     json!({"content": [{"type": "text", "text": text}], "structuredContent": structured(value, era)})
+}
+
+/// A screenshot result's inline image: its base64 and media type (`png`, or `jpeg` when asked for).
+fn screenshot_image(value: &Value) -> Option<(&str, &'static str)> {
+    [("png", "image/png"), ("jpeg", "image/jpeg")].into_iter().find_map(|(key, mime)| value.get(key)?.as_str().map(|d| (d, mime)))
 }
 
 /// A result's JSON as text. A lifecycle call's `admission` and `pacing` are in `structuredContent`

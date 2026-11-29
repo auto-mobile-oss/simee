@@ -25,7 +25,7 @@ use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientat
 
 use crate::params::{
     PointerRequest, button, crown_delta, display, err, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_form_factor, opt_orientation,
-    opt_u64, pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, str_param, strings,
+    opt_u64, pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, shot_shape, str_param, strings,
     swipe_samples, tap_samples, touch_sample,
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
@@ -1075,10 +1075,11 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
 /// `screenshot`. A built-in screen is looked up in its worker's cache (#114): an unchanged surface
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
-/// call, as before.
+/// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
+/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture.
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let which = display(p)?;
-    if which == duo::Display::CarPlay {
+    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() {
         return screenshot_result(&capture(s, p)?, p);
     }
     let shot = match on_display(s, p, which, |screens, d| screens.shot(d))? {

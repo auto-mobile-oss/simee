@@ -32,6 +32,8 @@ pub struct Live {
     capture: Option<JoinHandle<()>>,
     /// Set when input goes out, so the capture thread looks for its response at once.
     kicked: Arc<AtomicBool>,
+    /// Set while the window is hidden: the capture thread drops its frame watch and parks.
+    hidden: Arc<AtomicBool>,
     pub dark: bool,
     orientation: Orientation,
     /// Where the touch in progress goes, so a switch of screen mid-drag lifts the old one.
@@ -46,7 +48,8 @@ impl Live {
         let shared = Arc::new(Shared::default());
         shared.set_waker(waker);
         let kicked = Arc::new(AtomicBool::new(false));
-        let capture = spawn_capture(udid.to_owned(), native, shared.clone(), kicked.clone())?;
+        let hidden = Arc::new(AtomicBool::new(false));
+        let capture = spawn_capture(udid.to_owned(), native, shared.clone(), kicked.clone(), hidden.clone())?;
         Ok(Self {
             udid: udid.to_owned(),
             device,
@@ -54,6 +57,7 @@ impl Live {
             shared,
             capture: Some(capture),
             kicked,
+            hidden,
             dark: false,
             orientation: Orientation::Portrait,
             route: std::sync::Mutex::default(),
@@ -62,6 +66,13 @@ impl Live {
 
     fn screen(&self) -> Option<Size> {
         self.shared.size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
+    }
+
+    /// The window went off screen or came back (#205). Hidden, the capture thread drops its frame
+    /// watch and parks: no safety poll, no surface lookup, no present. Shown again, it looks at the
+    /// surface at once and presents the frame there now.
+    pub fn set_visible(&self, visible: bool) {
+        show(&self.hidden, self.capture.as_ref().map(JoinHandle::thread), visible);
     }
 
     /// Input went out: wake the capture thread to look for the response.
@@ -199,7 +210,17 @@ impl Drop for Live {
 /// contents' hash (read in place, never copied) is compared at the 250 ms check, and if they change
 /// under a still seed the hash tells its frames from then on ([`Change`]). Either way the view
 /// samples the surface itself: no pixel is copied to show it.
-fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicked: Arc<AtomicBool>) -> Result<JoinHandle<()>, String> {
+///
+/// While the window is hidden (`hidden`, [`Live::set_visible`]) the thread drops its frame watch
+/// and parks with no timeout ([`hold`]); shown again, it watches the screen presented again and
+/// looks at its surface and presents its frame at once ([`look_again`]).
+fn spawn_capture(
+    udid: String,
+    native: NativeSurface,
+    shared: Arc<Shared>,
+    kicked: Arc<AtomicBool>,
+    hidden: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("simee-capture".into())
         .spawn(move || {
@@ -231,6 +252,19 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
             let mut frame_id = 0u64;
             let mut next_check = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {
+                if hidden.load(Ordering::Acquire) {
+                    drop((watch, inner_watch));
+                    hold(&hidden, &shared.stop, std::thread::park);
+                    if shared.stop.load(Ordering::Relaxed) {
+                        shared.showing_carplay.store(false, Ordering::Relaxed);
+                        return native.clear();
+                    }
+                    watch = watch_frames(carplay.as_ref().unwrap_or(&main));
+                    inner_watch = if carplay.is_some() { None } else { inner.as_ref().and_then(|d| watch_frames(d).ok()) };
+                    pacer = pacer_for(&watch, Instant::now());
+                    look_again(&mut next_check, &mut last_seed);
+                    continue;
+                }
                 if kicked.swap(false, Ordering::Relaxed) {
                     pacer.kick(Instant::now());
                 }
@@ -327,6 +361,30 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
             native.clear();
         })
         .map_err(|e| e.to_string())
+}
+
+/// Marks the window hidden or shown and wakes the capture thread to act on it: drop its frame
+/// watch and park, or look at its screen again.
+fn show(hidden: &AtomicBool, capture: Option<&std::thread::Thread>, visible: bool) {
+    if hidden.swap(!visible, Ordering::AcqRel) == visible {
+        capture.inspect(|t| t.unpark());
+    }
+}
+
+/// Parks the capture thread, with no timeout, while its window is hidden and it isn't stopping.
+/// A wake for anything else (input's kick) parks it again.
+fn hold(hidden: &AtomicBool, stop: &AtomicBool, mut park: impl FnMut()) {
+    while hidden.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
+        park();
+    }
+}
+
+/// The window shows again: the next look checks the surface at once (it may have been swapped,
+/// by a rotation, while hidden) and presents its frame whatever its seed, so a frame that landed as
+/// the window hid shows.
+fn look_again(next_check: &mut Instant, last_seed: &mut Option<u32>) {
+    *next_check = Instant::now();
+    *last_seed = None;
 }
 
 /// A pacer for a screen whose frame callback is `watch`: trusting its announcements when it
@@ -641,6 +699,150 @@ mod tests {
         assert!(rate.allow(start + Duration::from_millis(8), true), "a verification reads");
         assert!(!rate.allow(start + Duration::from_millis(12), false), "and restarts the interval");
         assert!(rate.allow(start + Duration::from_millis(8) + HashRate::EVERY, false));
+    }
+
+    /// A stand-in for the capture thread: the same hold, show and look-again steps around a fake
+    /// surface whose seed the test moves. It counts surface lookups (the 250 ms check), loop turns
+    /// (the safety poll) and the seed of each frame it presents.
+    struct FakeCapture {
+        hidden: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+        seed: Arc<std::sync::atomic::AtomicU32>,
+        lookups: Arc<std::sync::atomic::AtomicU32>,
+        turns: Arc<std::sync::atomic::AtomicU32>,
+        presented: Arc<std::sync::Mutex<Vec<u32>>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl FakeCapture {
+        fn start() -> Self {
+            let mut fake = Self {
+                hidden: Arc::default(),
+                stop: Arc::default(),
+                seed: Arc::new(1.into()),
+                lookups: Arc::default(),
+                turns: Arc::default(),
+                presented: Arc::default(),
+                thread: None,
+            };
+            let (hidden, stop, seed) = (fake.hidden.clone(), fake.stop.clone(), fake.seed.clone());
+            let (lookups, turns, presented) = (fake.lookups.clone(), fake.turns.clone(), fake.presented.clone());
+            fake.thread = Some(std::thread::spawn(move || {
+                let mut next_check = Instant::now();
+                let mut last_seed: Option<u32> = None;
+                while !stop.load(Ordering::Relaxed) {
+                    if hidden.load(Ordering::Acquire) {
+                        hold(&hidden, &stop, std::thread::park);
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        look_again(&mut next_check, &mut last_seed);
+                        continue;
+                    }
+                    turns.fetch_add(1, Ordering::Relaxed);
+                    if Instant::now() >= next_check {
+                        next_check = Instant::now() + Duration::from_millis(250);
+                        lookups.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let now = seed.load(Ordering::Relaxed);
+                    if last_seed != Some(now) {
+                        last_seed = Some(now);
+                        presented.lock().unwrap().push(now);
+                    }
+                    std::thread::park_timeout(Duration::from_millis(10));
+                }
+            }));
+            fake
+        }
+
+        fn show(&self, visible: bool) {
+            show(&self.hidden, self.thread.as_ref().map(JoinHandle::thread), visible);
+        }
+
+        fn counts(&self) -> (u32, u32) {
+            (self.lookups.load(Ordering::Relaxed), self.turns.load(Ordering::Relaxed))
+        }
+
+        fn last_presented(&self) -> Option<u32> {
+            self.presented.lock().unwrap().last().copied()
+        }
+
+        /// Waits up to a second for `done`.
+        fn wait(&self, done: impl Fn(&Self) -> bool) -> bool {
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                if done(self) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done(self)
+        }
+    }
+
+    impl Drop for FakeCapture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                t.thread().unpark();
+                t.join().ok();
+            }
+        }
+    }
+
+    /// A hidden window's capture thread parks (#205): no safety poll, no surface lookup and no
+    /// present, however long it stays hidden, and input kicks don't start it again.
+    #[test]
+    fn a_hidden_window_does_no_capture_work() {
+        let fake = FakeCapture::start();
+        assert!(fake.wait(|f| f.last_presented() == Some(1)), "the first frame shows");
+        fake.show(false);
+        // The loop sees the hide at its next turn (one 10 ms wait at most).
+        std::thread::sleep(Duration::from_millis(50));
+        let parked = fake.counts();
+        fake.seed.store(2, Ordering::Relaxed);
+        for _ in 0..5 {
+            // A kick (input to the hidden window) wakes the thread, which parks again.
+            fake.thread.as_ref().unwrap().thread().unpark();
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert_eq!(fake.counts(), parked, "no lookups or polls while hidden");
+        assert_eq!(fake.last_presented(), Some(1), "nothing presented while hidden");
+    }
+
+    /// Shown again, the thread looks at the surface at once and presents the frame there now: one
+    /// that landed as the window hid shows, even when the seed is the one it last saw.
+    #[test]
+    fn a_window_shown_again_presents_the_current_frame_at_once() {
+        let fake = FakeCapture::start();
+        assert!(fake.wait(|f| f.last_presented() == Some(1)));
+        fake.show(false);
+        fake.seed.store(2, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        let (lookups, _) = fake.counts();
+        fake.show(true);
+        assert!(fake.wait(|f| f.last_presented() == Some(2)), "the frame that landed while hidden shows");
+        assert!(fake.counts().0 > lookups, "the surface is looked up again at once, not after 250 ms");
+        // The same seed as before the hide is still presented again: the view's frame is current.
+        let shown = fake.presented.lock().unwrap().len();
+        fake.show(false);
+        std::thread::sleep(Duration::from_millis(50));
+        fake.show(true);
+        assert!(fake.wait(|f| f.presented.lock().unwrap().len() > shown), "presented again on show");
+    }
+
+    /// Neighbouring behaviour: telling a shown window it shows, or a hidden one it hides, changes
+    /// nothing, and a stopping thread leaves its hold.
+    #[test]
+    fn repeated_visibility_is_a_no_op_and_stop_ends_the_hold() {
+        let fake = FakeCapture::start();
+        assert!(fake.wait(|f| f.last_presented() == Some(1)));
+        fake.show(true);
+        let (_, turns) = fake.counts();
+        assert!(fake.wait(|f| f.counts().1 > turns), "a shown window keeps polling");
+        fake.show(false);
+        fake.show(false);
+        drop(fake); // joins: the hold ends on stop
     }
 
     /// A drag that spans the switch to CarPlay (or back) lifts the old target's touch, and the rest

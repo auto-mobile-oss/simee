@@ -85,6 +85,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
+        // screenshot's format (#200): png, jpeg; and JPEG's quality.
+        "format" => Str,
+        "quality" => Int,
         "input" if method == "car_start" => Str,
         "input" => Bool,
         // car_start (#437)
