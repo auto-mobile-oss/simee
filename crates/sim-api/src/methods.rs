@@ -260,6 +260,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          changes seen), and with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),
     (
+        "frames",
+        "device, window_s?(5); iOS: set?",
+        "The always-on frame monitor (host-side, nothing runs in the device): frames presented per second over the last second \
+         (fps), and over the last window_s (at most 10) the frame count, interval percentiles within animations \
+         (interval_p50/p95/p99_ms), long frames (over 1.5 vsyncs while the screen kept changing), idle_s and jank (none, some: \
+         1 or more long frames, bad: 5 or more); idle is true when nothing was presented in the last second. Android: every \
+         frame the guest posts, stamped by emu (simee's emu only); iOS: the framebuffer's frame callback, monitored from the \
+         first call for the device (which waits 1 s) while it stays booted. On iOS 26.5 the callback ticks 10 times a second on \
+         a still screen",
+    ),
+    (
+        "frame_stats",
+        "device, bundle_id?; iOS: set?",
+        "An app's own frame report, read only when asked (at most every 5 s per app; repeated reads share it, age_ms says how \
+         old): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
+         vsyncs, slow UI thread, deadline missed, since the app's stats were last reset). iOS: unavailable until #676",
+    ),
+    (
         "stream_start",
         "device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false); iOS: set?",
         "Stream the screen as H.264 over WebRTC to a WHIP endpoint (plaintext http to a loopback host only, e.g. MediaMTX's \
@@ -824,6 +842,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "memory_warning",
     "screen",
     "screenshot",
+    // The frame monitor (#665): Android from emu's console, iOS from the frame callback.
+    "frames",
+    "frame_stats",
     "stream_start",
     "stream_status",
     "stream_stop",

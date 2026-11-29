@@ -558,16 +558,16 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     };
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
     // device's box, and the anchor a framerate HUD pins over it.
-    let mut below = col()
-        .key("stage-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(16.0)
-        .pt(4.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(col().key("stage-area").w_full().grow(1.0).min_h(0.0).child(body));
+    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+        col()
+            .key("stage-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body)
+            // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
+            .children(crate::hud::main_overlay(s)),
+    );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
         below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());

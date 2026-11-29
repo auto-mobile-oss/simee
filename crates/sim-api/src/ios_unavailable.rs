@@ -29,6 +29,11 @@ pub fn flush_input(_timeout: std::time::Duration) -> bool {
     true
 }
 
+/// No simulators to watch frames on.
+pub(crate) fn record_frames(_: &mut Session, _: u64, _: &dyn sim_core::frames::SeriesSink) -> usize {
+    0
+}
+
 /// No simulators to select from.
 pub fn selection_infos(_: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     Ok(Vec::new())
