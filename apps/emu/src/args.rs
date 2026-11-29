@@ -89,6 +89,11 @@ options:
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
+  -prop NAME=VALUE  a boot property for the guest's qemu-props, as stock's (repeatable; after the
+                    AVD's boot.prop, and a repeated NAME replaces the earlier value). Recent images'
+                    qemu-props set most names as vendor.NAME and SELinux decides which it may set,
+                    so the image's own properties (debug.sf.*, ro.surface_flinger.*) can't be
+                    changed this way (docs/research/idle-vsync.md)
 Other SDK emulator flags are accepted.
 ";
 
@@ -109,7 +114,6 @@ const IGNORED_WITH_VALUE: &[&str] = &[
     "http-proxy",
     "timezone",
     "shell-serial",
-    "prop",
     "datadir",
     "sdcard",
     "partition-size",
@@ -202,6 +206,8 @@ pub struct Opts {
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
+    /// `-prop NAME=VALUE`, in order: boot properties handed to the guest's `qemu-props`.
+    pub props: Vec<(String, String)>,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
 }
@@ -313,6 +319,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
+            "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
                 let v = value(flag)?;
                 if let Err(e) = emu_vmm::pipe::camera::parse_link(&v) {
@@ -390,9 +397,31 @@ fn parse_lcd(v: &str) -> Result<(u32, u32, u32)> {
     Ok((w.parse()?, h.parse()?, dpi.parse()?))
 }
 
+/// `-prop NAME=VALUE`: split at the first `=`. The name can't be empty or hold whitespace or
+/// another `=` (qemu-props reads `NAME=VALUE` lines); the value may be empty.
+fn parse_prop(v: &str) -> Result<(String, String)> {
+    match v.split_once('=') {
+        Some((name, value)) if !name.is_empty() && !name.contains(char::is_whitespace) => Ok((name.to_string(), value.to_string())),
+        _ => bail!("-prop wants NAME=VALUE, got '{v}'"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn props_are_name_value_pairs_in_order() {
+        let o = p("-avd x -prop ro.surface_flinger.set_idle_timer_ms=500 -prop debug.sf.x=a=b -prop empty= -port 5570");
+        let props: Vec<(&str, &str)> = o.props.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(props, [("ro.surface_flinger.set_idle_timer_ms", "500"), ("debug.sf.x", "a=b"), ("empty", "")]);
+        assert_eq!(o.port, Some(5570));
+        assert!(o.ignored.is_empty(), "-prop is acted on, not ignored: {:?}", o.ignored);
+        for bad in ["-prop novalue", "-prop =1", "-prop"] {
+            assert!(parse(bad.split_whitespace().map(String::from)).is_err(), "{bad}");
+        }
+        assert!(p("-avd x").props.is_empty());
+    }
 
     fn p(s: &str) -> Opts {
         parse(s.split_whitespace().map(String::from)).expect("parse")
