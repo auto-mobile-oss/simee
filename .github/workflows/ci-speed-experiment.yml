@@ -23,9 +23,8 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  # What the cargo runner (scripts/sign-run.sh) costs each test process on macOS: the script as it
-  # was, the script with its one-process already-signed path, and no script at all, over the
-  # tests lint-test runs, on one runner.
+  # More test threads than CPUs on macOS, over the tests lint-test runs: the first run on a fresh
+  # runner (what CI's is), then repeats at 6 and 9 threads to see whether any test fails.
   macos:
     runs-on: macos-26
     timeout-minutes: 45
@@ -74,135 +73,23 @@ jobs:
         run: |
           # shellcheck disable=SC2046
           t build cargo nextest run --locked --cargo-profile ci --no-run $(cat "$RUNNER_TEMP/packages")
-      - name: "one launch: no runner, env, the old script, the new script"
-        continue-on-error: true
+      - name: "the tests, first run on this runner: 6 test threads on 3 CPUs"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
         run: |
-          src=$(find target/ci/deps -maxdepth 1 -type f -perm +111 -name 'simee_host-*' | head -1)
-          cp "$src" "$RUNNER_TEMP/probe"
-          bin="$RUNNER_TEMP/probe"
-          launches() { i=0; while [ "$i" -lt 500 ]; do "$@" --exact no_such_test > /dev/null; i=$((i + 1)); done; }
-          export -f launches
-          for round in 1 2; do
-            scripts/sign-run-old.sh "$bin" --exact no_such_test > /dev/null
-            t "launch-x500 old-$round" bash -c 'launches "$@"' _ "$PWD/scripts/sign-run-old.sh" "$bin"
-            scripts/sign-run.sh "$bin" --exact no_such_test > /dev/null
-            t "launch-x500 new-$round" bash -c 'launches "$@"' _ "$PWD/scripts/sign-run.sh" "$bin"
-            t "launch-x500 env-$round" bash -c 'launches "$@"' _ /usr/bin/env "$bin"
-            t "launch-x500 direct-$round" bash -c 'launches "$@"' _ "$bin"
+          # shellcheck disable=SC2046
+          t tests-cold-threads-6 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 6 $(cat "$RUNNER_TEMP/packages")
+      - name: "the tests: 6 and 9 test threads, three times each"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          for n in 1 2 3; do
+            for threads in 9 6; do
+              # shellcheck disable=SC2046
+              t "tests-threads-$threads $n" cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads "$threads" $(cat "$RUNNER_TEMP/packages")
+            done
           done
-      - name: "the tests: old script"
-        env:
-          SIMEE_REQUIRE_MEDIAMTX: "1"
-        run: |
-          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$PWD/scripts/sign-run-old.sh"
-          # shellcheck disable=SC2046
-          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
-          # shellcheck disable=SC2046
-          t tests-old-1 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
-      - name: "the tests: new script"
-        env:
-          SIMEE_REQUIRE_MEDIAMTX: "1"
-        run: |
-          # shellcheck disable=SC2046
-          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
-          # shellcheck disable=SC2046
-          t tests-new-1 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
-      - name: "the tests: new script, 6 test threads on 3 CPUs"
-        env:
-          SIMEE_REQUIRE_MEDIAMTX: "1"
-        run: |
-          # shellcheck disable=SC2046
-          t tests-new-threads-6 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 6 $(cat "$RUNNER_TEMP/packages")
-      - name: "the tests: new script, 9 test threads on 3 CPUs"
-        env:
-          SIMEE_REQUIRE_MEDIAMTX: "1"
-        run: |
-          # shellcheck disable=SC2046
-          t tests-new-threads-9 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 9 $(cat "$RUNNER_TEMP/packages")
-      - name: "the tests: old script, again"
-        env:
-          SIMEE_REQUIRE_MEDIAMTX: "1"
-        run: |
-          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$PWD/scripts/sign-run-old.sh"
-          # shellcheck disable=SC2046
-          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
-          # shellcheck disable=SC2046
-          t tests-old-2 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
-      - name: "the tests: new script, again"
-        env:
-          SIMEE_REQUIRE_MEDIAMTX: "1"
-        run: |
-          # shellcheck disable=SC2046
-          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
-          # shellcheck disable=SC2046
-          t tests-new-2 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
       - name: times
         if: ${{ !cancelled() }}
         run: |
           { echo '### macos job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-  # The linux job's test steps as proposed (the three feature runs as one, 8 test threads on 4
-  # CPUs), each several times: how long they take and whether any test fails under the load.
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
-      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-llvm-cov,cargo-nextest
-      - uses: ./.github/actions/enable-kvm
-      - name: helpers
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          cat > "$RUNNER_TEMP/bin/t" <<'EOF'
-          #!/bin/bash
-          # t <label> <command...>: run it, print and record wall, user and system seconds.
-          label=$1; shift
-          /usr/bin/time -f "TIME $label wall=%e user=%U sys=%S" -o "$RUNNER_TEMP/time.txt" "$@"
-          rc=$?
-          tail -1 "$RUNNER_TEMP/time.txt" | sed "s/\$/ rc=$rc/" | tee -a "$RUNNER_TEMP/times.txt"
-          exit 0
-          EOF
-          chmod +x "$RUNNER_TEMP/bin/t"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: "the feature runs as one: 4 threads, then 8 three times"
-        env:
-          MERGED: -p simee-encode -p simee-camera -p simee-api -p simee -p simee-mcp -p simee-netshape --features simee-encode/openh264,simee-camera/openh264,simee-api/openh264,simee/openh264,simee-mcp/tls,simee-api/inspect
-        run: |
-          # shellcheck disable=SC2086
-          t merged-build cargo nextest run --locked $MERGED --cargo-profile ci --no-run
-          # shellcheck disable=SC2086
-          t merged-threads-4 cargo nextest run --locked $MERGED --cargo-profile ci --hide-progress-bar --no-fail-fast
-          for n in 1 2 3; do
-            # shellcheck disable=SC2086
-            t "merged-threads-8 $n" cargo nextest run --locked $MERGED --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 8
-          done
-      - name: "coverage: 4 threads (with the build)"
-        run: t cov-threads-4 cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast
-      - name: "coverage: 8 threads, four times"
-        run: |
-          for n in 1 2 3 4; do
-            t "cov-threads-8 $n" cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast --test-threads 8
-          done
-      - name: "coverage: 12 threads, twice"
-        run: |
-          for n in 1 2; do
-            t "cov-threads-12 $n" cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast --test-threads 12
-          done
-      - name: "coverage: 4 threads again"
-        run: t cov-threads-4b cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast
-      - name: times
-        if: ${{ !cancelled() }}
-        run: |
-          { echo '### linux job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
