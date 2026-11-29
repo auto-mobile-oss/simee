@@ -22,8 +22,10 @@
 //!
 //! One writer per device: `series/<device>/writer.lock`, held with an OS file lock for the
 //! writer's life, so a second writer (another `simee serve`, the desktop's server) fails fast with
-//! `WouldBlock` and asks the owner instead. Readers take no lock: a frame being written is not yet
-//! whole, and [`codec::scan`] stops before it.
+//! `WouldBlock` and asks the owner instead. A dropped writer unlocks before it closes the file, so
+//! a child process that inherited the descriptor (forked and not yet exec'd) can't keep the lock.
+//! Readers take no lock: a frame being written is not yet whole, and [`codec::scan`] stops before
+//! it.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
@@ -524,7 +526,8 @@ pub struct Writer {
     store: Store,
     dir: PathBuf,
     device: String,
-    _lock: File,
+    /// `writer.lock`, held with an OS file lock (flock on unix) until the writer drops.
+    lock: File,
     /// The raw segment being written: its start and an append handle.
     open: Option<(i64, File)>,
     pending: BTreeMap<String, Vec<(i64, f64)>>,
@@ -559,7 +562,7 @@ impl Writer {
             store,
             dir,
             device: device.to_owned(),
-            _lock: lock,
+            lock,
             open: None,
             pending: BTreeMap::new(),
             oldest: i64::MAX,
@@ -798,6 +801,11 @@ impl Drop for Writer {
     fn drop(&mut self) {
         let _ = self.flush();
         LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, w)| d != &self.dir && w.strong_count() > 0);
+        // Unlock before the descriptor closes: closing releases the lock only once every copy of
+        // the open file description is closed, and a child another thread forked while this writer
+        // was open holds a copy until it execs or exits, refusing the next writer with
+        // `WouldBlock` (#749). An explicit unlock releases it for every copy (flock(2)).
+        let _ = self.lock.unlock();
     }
 }
 
@@ -980,6 +988,28 @@ mod tests {
         // Released when the writer goes.
         let _again = s.writer("pixel").expect("the lock was released");
         assert!(s.writer("../etc").is_err());
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    /// A child process that inherited the lock's descriptor (another thread forked while the
+    /// writer was open, and the child hasn't exec'd yet) doesn't keep the dropped writer's lock,
+    /// while a second live writer is still refused (#749).
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_writer_unlocks_while_a_child_holds_its_descriptor() {
+        let s = temp("inherited");
+        let w = s.writer("pixel").expect("writer");
+        // The child's copy shares the writer's open file description, as a fork's does.
+        let shared = w.lock.try_clone().expect("dup");
+        let mut child = std::process::Command::new("sleep").arg("30").stdin(shared).spawn().expect("child");
+        assert_eq!(s.writer("pixel").err().expect("a second writer").kind(), io::ErrorKind::WouldBlock);
+        drop(w);
+        let reopened = s.writer("pixel");
+        let _ = child.kill();
+        let _ = child.wait();
+        let again = reopened.expect("the dropped writer's lock was released");
+        assert_eq!(s.writer("pixel").err().expect("a second live writer").kind(), io::ErrorKind::WouldBlock);
+        drop(again);
         let _ = fs::remove_dir_all(s.root());
     }
 
