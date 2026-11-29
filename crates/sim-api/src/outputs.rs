@@ -73,6 +73,8 @@ const DEFS: &[(&str, &str)] = &[
     ("perf_retention", "{raw_h: number, mid_d: number, long_d: number, records_gb: number}"),
     ("prefs_change", r#"store: string, visible: "now"|"after_relaunch", app: "untouched"|"stopped"|"relaunched", note?: string"#),
     ("frame", "{address: string, symbol: string, image?: string, source?: string}"),
+    // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
+    ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
     (
         "mem",
         "pid: number, process?: string, identifier?: string, path?: string, physical_footprint_bytes?: number|null,
@@ -312,11 +314,25 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", profile_path?: string,
             commands?: [string]}"#,
     ),
-    ("network_state", "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string]}"),
+    (
+        "network_state",
+        "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
+            inspecting?: boolean, pinned?: [string], inspected_by?: number, stale?: {pid?: number, since_ms?: number,
+            ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
+    ),
     (
         "network_flows",
-        "[{started: number, started_ms: number, seq: number, method: string, host: string, port: number, outcome: string,
-            bytes_up: number, bytes_down: number, millis: number}]",
+        r#"[{started: number, started_ms: number, seq: number, method: string, host: string, port: number, outcome: string,
+            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
+            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
+            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string}]"#,
+    ),
+    (
+        "network_inspect",
+        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
+            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean,
+            proxy_cleared?: boolean, recovered?: boolean}"#,
     ),
     ("network_clear", "null"),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),

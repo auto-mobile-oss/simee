@@ -1,7 +1,14 @@
-//! A shaping HTTP proxy for one device. The device is pointed at it through its own `configd_sim`
-//! (see `crate::device_proxy`), so every proxy-aware client in the device uses it: URLSession,
-//! WebKit (whose networking extension can't be injected) and system daemons. HTTPS goes through
-//! `CONNECT` tunnels and is shaped without being decrypted. Each tunnel is logged by host.
+//! A shaping HTTP proxy for one device. An iOS device is pointed at it through its own
+//! `configd_sim` (see `crate::device_proxy`), so every proxy-aware client in the device uses it:
+//! URLSession, WebKit (whose networking extension can't be injected) and system daemons; an
+//! Android guest through its global HTTP proxy setting while HTTPS inspection is on. HTTPS goes
+//! through `CONNECT` tunnels and is shaped without being decrypted; each tunnel is logged by host.
+//!
+//! With an inspector set (`Proxy::set_inspector`, the `inspect` feature), `CONNECT` tunnels are
+//! decrypted with the host's simee CA and each HTTP/1.1 or HTTP/2 request in them is logged as its
+//! own flow, with its status, URL, headers and (up to the inspector's limit) bodies; plain HTTP
+//! requests are logged the same way. Without one, nothing is decrypted or read past the first
+//! request line.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -13,9 +20,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::Profile;
+use crate::capture::{Body, Watcher};
 
-/// One proxied connection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One proxied connection, or (with inspection on) one request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
     /// Unix seconds when it started.
     pub started: u64,
@@ -35,23 +43,168 @@ pub struct Flow {
     pub bytes_up: u64,
     pub bytes_down: u64,
     pub millis: u64,
+    // What inspection adds (#182). Every field is optional: a proxy without inspection, or one
+    // that predates it, sends none of them, and a reader takes their absence as unknown.
+    /// The HTTP status of the response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// `https` or `http`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    /// The request's path and query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `http/1.1` or `h2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// Header fields as sent, in order, as `[name, value]` pairs (HTTP/2's pseudo-headers are the
+    /// method, path and status instead).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<(String, String)>,
+    /// Body bytes each way (after chunking is undone), whether or not the body is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_size: Option<u64>,
+    /// The response's `Content-Type`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// Milliseconds from the start to the response's head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttfb_ms: Option<u64>,
+    /// The bodies, cut at the inspector's limit: only in a listing that asks for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<Body>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<Body>,
+    /// How inspection saw it: `decrypted` (a request read inside an HTTPS tunnel), `plain` (a
+    /// plain HTTP request), `pinned` (the app refused simee's certificate, so this host's tunnels
+    /// pass through undecrypted from then on) or `passthrough` (tunnelled undecrypted;
+    /// `inspect_note` says why). Absent while inspection is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect_note: Option<String>,
 }
 
-struct Shared {
+impl Flow {
+    /// A connection's flow before anything is known of it but its target.
+    pub fn connection(method: &str, host: &str, port: u16) -> Flow {
+        let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        Flow {
+            started: ms / 1000,
+            started_ms: ms,
+            seq: 0,
+            method: method.to_owned(),
+            host: host.to_owned(),
+            port,
+            outcome: "ok".into(),
+            bytes_up: 0,
+            bytes_down: 0,
+            millis: 0,
+            status: None,
+            scheme: None,
+            path: None,
+            url: None,
+            protocol: None,
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
+            request_body_size: None,
+            response_body_size: None,
+            content_type: None,
+            ttfb_ms: None,
+            request_body: None,
+            response_body: None,
+            inspect: None,
+            inspect_note: None,
+        }
+    }
+
+    /// Bytes its kept bodies hold.
+    fn held(&self) -> usize {
+        self.request_body.as_ref().map_or(0, Body::held) + self.response_body.as_ref().map_or(0, Body::held)
+    }
+
+    /// The flow without its bodies (their sizes stay).
+    pub fn without_bodies(&self) -> Flow {
+        Flow { request_body: None, response_body: None, ..self.clone() }
+    }
+
+    /// The flow as a listing that doesn't reveal secrets shows it: no bodies, and every
+    /// credential header's value ([`crate::capture::secret_header`]) replaced by
+    /// [`crate::capture::REDACTED`], and the secret query values in its URL, path, `Location` and
+    /// `Referer` ([`crate::capture::redact_url`]).
+    pub fn redacted(&self) -> Flow {
+        Flow {
+            path: self.path.as_deref().map(crate::capture::redact_url),
+            url: self.url.as_deref().map(crate::capture::redact_url),
+            request_headers: crate::capture::redact(&self.request_headers),
+            response_headers: crate::capture::redact(&self.response_headers),
+            ..self.without_bodies()
+        }
+    }
+}
+
+/// The most flows a proxy keeps; the oldest go first.
+pub const MAX_FLOWS: usize = 500;
+
+/// The most body bytes a proxy holds, the log's and those still arriving together; past it the
+/// oldest logged flows' bodies go (their sizes and headers stay), and a body arriving when none
+/// are left to free stops being kept (`truncated`).
+pub const MAX_HELD: usize = 64 << 20;
+
+#[derive(Default)]
+struct Log {
+    flows: VecDeque<Flow>,
+    held: usize,
+}
+
+pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
     profile: Mutex<(Arc<Profile>, Option<SystemTime>, Instant)>,
     up_free_at: Mutex<Instant>,
     down_free_at: Mutex<Instant>,
-    log: Mutex<VecDeque<Flow>>,
+    log: Mutex<Log>,
     stop: AtomicBool,
     connections: AtomicU64,
     flow_seq: AtomicU64,
+    /// Body bytes held: the log's and those in flight.
+    pub(crate) budget: Arc<crate::capture::Budget>,
+    /// The inspector, and how many times it has been set: a connection that started under an
+    /// earlier one is closed (it was decrypting, or watching, with what is no longer on).
+    #[cfg(feature = "inspect")]
+    inspector: Mutex<(Option<Arc<crate::inspect::Inspector>>, u64)>,
+    generation: AtomicU64,
+    /// Sockets of the connections being decrypted or watched now, so turning inspection off
+    /// ends them.
+    live: Mutex<std::collections::HashMap<u64, TcpStream>>,
+    live_seq: AtomicU64,
+}
+
+/// A connection in [`Shared::live`]; it leaves when this drops.
+pub(crate) struct Live<'a> {
+    s: &'a Shared,
+    ids: Vec<u64>,
+}
+
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut live) = self.s.live.lock() {
+            for id in &self.ids {
+                live.remove(id);
+            }
+        }
+    }
 }
 
 impl Shared {
     /// The current profile, re-read at most every 250 ms when the file changed.
     /// Shared, not copied: flows ask for every chunk they move.
-    fn profile(&self) -> Arc<Profile> {
+    pub(crate) fn profile(&self) -> Arc<Profile> {
         let Ok(mut guard) = self.profile.lock() else { return Arc::default() };
         let (profile, mtime, checked) = &mut *guard;
         if checked.elapsed() >= Duration::from_millis(250) {
@@ -66,7 +219,7 @@ impl Shared {
     }
 
     /// Sleeps so this direction's traffic stays under the profile's rate (shared by all flows).
-    fn pace(&self, bytes: usize, up: bool, host: &str) {
+    pub(crate) fn pace(&self, bytes: usize, up: bool, host: &str) {
         let kbps = self.profile().rate_kbps(host, up);
         if kbps == 0 || bytes == 0 {
             return;
@@ -83,13 +236,129 @@ impl Shared {
         std::thread::sleep(wait);
     }
 
-    fn record(&self, mut flow: Flow) {
+    pub(crate) fn record(&self, flow: Flow) {
+        self.record_at(flow, None);
+    }
+
+    /// Logs `flow`, unless it was captured under inspector `generation` and that has changed:
+    /// the check is under the log's lock, so a flow can't land after turning inspection off
+    /// has purged the log.
+    pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut log) = self.log.lock() {
-            if log.len() >= 500 {
-                log.pop_front();
+            if generation.is_some_and(|g| g != self.generation()) {
+                return;
             }
-            log.push_back(flow);
+            if log.flows.len() >= MAX_FLOWS
+                && let Some(old) = log.flows.pop_front()
+            {
+                let freed = old.held();
+                log.held -= freed;
+                self.budget.give(freed);
+            }
+            let held = flow.held();
+            log.held += held;
+            self.budget.add(held);
+            log.flows.push_back(flow);
+            // Over the budget (bodies in flight count too): the oldest bodies go first.
+            Self::free(&mut log, &self.budget, 0);
+        }
+    }
+
+    /// Frees logged bodies, oldest first, until the budget has `need` bytes of room (or none are
+    /// left to free).
+    fn free(log: &mut Log, budget: &crate::capture::Budget, need: usize) {
+        let mut i = 0;
+        while budget.used() + need > budget.max() && i < log.flows.len() {
+            let freed = log.flows[i].held();
+            if freed > 0 {
+                log.flows[i].request_body = None;
+                log.flows[i].response_body = None;
+                log.held -= freed;
+                budget.give(freed);
+            }
+            i += 1;
+        }
+    }
+
+    /// Frees logged bodies so an in-flight one can keep `need` more bytes.
+    fn evict(&self, need: usize) {
+        if let Ok(mut log) = self.log.lock() {
+            Self::free(&mut log, &self.budget, need);
+        }
+    }
+
+    /// Drops every logged body, and redacts what an inspected flow kept of credentials (headers,
+    /// secret query values): sizes, status and the rest stay, so `reveal` can't read the secrets
+    /// once inspection is off.
+    #[cfg(feature = "inspect")]
+    fn drop_bodies(&self) {
+        if let Ok(mut log) = self.log.lock() {
+            for f in &mut log.flows {
+                if f.inspect.is_some() {
+                    *f = f.redacted();
+                }
+                f.request_body = None;
+                f.response_body = None;
+            }
+            self.budget.give(log.held);
+            log.held = 0;
+        }
+    }
+
+    /// The body limit while inspection is on (what says to watch plain HTTP requests too), and
+    /// the inspector's generation.
+    fn capture_limit(&self) -> (Option<usize>, u64) {
+        #[cfg(feature = "inspect")]
+        {
+            let (i, generation) = self.inspector_now();
+            (i.map(|i| i.body_limit), generation)
+        }
+        #[cfg(not(feature = "inspect"))]
+        {
+            (None, self.generation())
+        }
+    }
+
+    #[cfg(feature = "inspect")]
+    pub(crate) fn inspector(&self) -> Option<Arc<crate::inspect::Inspector>> {
+        self.inspector_now().0
+    }
+
+    /// The inspector and its generation, read together.
+    #[cfg(feature = "inspect")]
+    pub(crate) fn inspector_now(&self) -> (Option<Arc<crate::inspect::Inspector>>, u64) {
+        self.inspector.lock().map(|i| i.clone()).unwrap_or((None, u64::MAX))
+    }
+
+    /// How many times the inspector has been set or cleared.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Registers sockets of a connection inspection started under `generation`, so a later
+    /// change ends it; `None` (and nothing registered) when it changed already.
+    pub(crate) fn live(&self, generation: u64, socks: &[&TcpStream]) -> Option<Live<'_>> {
+        let mut ids = Vec::new();
+        if let Ok(mut live) = self.live.lock() {
+            for sock in socks {
+                if let Ok(c) = sock.try_clone() {
+                    let id = self.live_seq.fetch_add(1, Ordering::Relaxed);
+                    live.insert(id, c);
+                    ids.push(id);
+                }
+            }
+        }
+        let guard = Live { s: self, ids };
+        // Checked after registering: a change since is either seen here or ends these sockets.
+        (self.generation() == generation).then_some(guard)
+    }
+
+    /// Ends every connection being decrypted or watched.
+    fn end_live(&self) {
+        let socks: Vec<TcpStream> = self.live.lock().map(|mut l| l.drain().map(|(_, s)| s).collect()).unwrap_or_default();
+        for s in socks {
+            let _ = s.shutdown(std::net::Shutdown::Both);
         }
     }
 }
@@ -111,11 +380,24 @@ impl Proxy {
             profile: Mutex::new((Arc::default(), None, now.checked_sub(Duration::from_secs(1)).unwrap_or(now))),
             up_free_at: Mutex::new(now),
             down_free_at: Mutex::new(now),
-            log: Mutex::new(VecDeque::new()),
+            log: Mutex::new(Log::default()),
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
             flow_seq: AtomicU64::new(0),
+            budget: crate::capture::Budget::new(MAX_HELD),
+            #[cfg(feature = "inspect")]
+            inspector: Mutex::new((None, 0)),
+            generation: AtomicU64::new(0),
+            live: Mutex::default(),
+            live_seq: AtomicU64::new(0),
         });
+        // A body arriving with the budget spent makes the log give up its oldest bodies.
+        let weak = Arc::downgrade(&shared);
+        shared.budget.on_full(Box::new(move |need| {
+            if let Some(s) = weak.upgrade() {
+                s.evict(need);
+            }
+        }));
         let accept = shared.clone();
         std::thread::Builder::new().name("simee-proxy".into()).spawn(move || {
             for stream in listener.incoming() {
@@ -130,9 +412,71 @@ impl Proxy {
         Ok(Self { port, shared })
     }
 
-    /// The most recent flows, oldest first.
+    /// The most recent flows, oldest first, without their bodies.
     pub fn flows(&self) -> Vec<Flow> {
-        self.shared.log.lock().map(|l| l.iter().cloned().collect()).unwrap_or_default()
+        self.flows_since(0, false)
+    }
+
+    /// The flows logged after `seq` (all of them for 0), oldest first, with their bodies when
+    /// `bodies`.
+    pub fn flows_since(&self, seq: u64, bodies: bool) -> Vec<Flow> {
+        let Ok(log) = self.shared.log.lock() else { return Vec::new() };
+        log.flows.iter().filter(|f| f.seq > seq).map(|f| if bodies { f.clone() } else { f.without_bodies() }).collect()
+    }
+
+    /// Logs `flow` as if the proxy had relayed it (its `seq` is given here): for a caller's
+    /// tests of what it serves from the log.
+    pub fn record_flow(&self, flow: Flow) {
+        self.shared.record(flow);
+    }
+
+    /// One flow by its sequence number, with its bodies.
+    pub fn flow(&self, seq: u64) -> Option<Flow> {
+        self.shared.log.lock().ok().and_then(|l| l.flows.iter().find(|f| f.seq == seq).cloned())
+    }
+
+    /// Starts (`Some`) or stops (`None`) inspection: from then on `CONNECT` tunnels are decrypted
+    /// with the inspector's CA and requests are logged one by one. Every connection being
+    /// decrypted or watched under the inspector before is closed (an h2 session too, however
+    /// long-lived): the app reconnects, through a plain tunnel once inspection is off. Turning
+    /// it off also drops every logged body.
+    #[cfg(feature = "inspect")]
+    pub fn set_inspector(&self, inspector: Option<Arc<crate::inspect::Inspector>>) {
+        let off = inspector.is_none();
+        if let Ok(mut i) = self.shared.inspector.lock() {
+            i.0 = inspector;
+            i.1 += 1;
+            self.shared.generation.store(i.1, Ordering::Release);
+        }
+        self.shared.end_live();
+        if off {
+            self.shared.drop_bodies();
+        }
+    }
+
+    /// Whether inspection is on.
+    pub fn inspecting(&self) -> bool {
+        self.shared.capture_limit().0.is_some()
+    }
+
+    /// Body bytes the proxy holds now, logged and in flight ([`MAX_HELD`] at most, give or take
+    /// the newest flow's).
+    pub fn held_bytes(&self) -> usize {
+        self.shared.budget.used()
+    }
+
+    /// Connections being decrypted or watched now.
+    pub fn live_connections(&self) -> usize {
+        self.shared.live.lock().map_or(0, |l| l.len())
+    }
+
+    /// Hosts that refused simee's certificate while inspection was on (tunnelled since).
+    pub fn pinned(&self) -> Vec<String> {
+        #[cfg(feature = "inspect")]
+        if let Some(i) = self.shared.inspector() {
+            return i.pinned();
+        }
+        Vec::new()
     }
 
     /// Connections accepted so far.
@@ -144,6 +488,9 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        // Nothing reads this proxy's log any more: what it decrypts or watches ends with it.
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        self.shared.end_live();
         // Wake the accept loop so it sees `stop`.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
@@ -229,6 +576,15 @@ fn socks5_request(client: &mut TcpStream) -> io::Result<(String, u16)> {
     Ok((host, u16::from_be_bytes(port)))
 }
 
+/// What the proxy does with a connection once its target is known.
+enum Ask {
+    /// `CONNECT` (or SOCKS): a tunnel, decrypted when inspection is on.
+    Tunnel,
+    /// A plain HTTP request: the rewritten request to send, and the client's own bytes (its
+    /// head as sent and what followed) for the watcher.
+    Plain { forward: Vec<u8>, seen: Vec<u8> },
+}
+
 fn handle(s: &Shared, mut client: TcpStream) {
     s.connections.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
@@ -238,7 +594,7 @@ fn handle(s: &Shared, mut client: TcpStream) {
     }
     if first[0] == 5 {
         let Ok((host, port)) = socks5_request(&mut client) else { return };
-        return connect_and_tunnel(s, client, started, "SOCKS".into(), host, port, None, Vec::new());
+        return connect_and_tunnel(s, client, started, "SOCKS".into(), host, port, Ask::Tunnel, Vec::new());
     }
     let Ok((head, rest)) = read_head(&mut client) else { return };
     let mut lines = head.split("\r\n");
@@ -249,32 +605,41 @@ fn handle(s: &Shared, mut client: TcpStream) {
         parts.next().unwrap_or_default().to_owned(),
         parts.next().unwrap_or("HTTP/1.1").to_owned(),
     );
-    let (host, port, forward) = if method.eq_ignore_ascii_case("CONNECT") {
+    if method.eq_ignore_ascii_case("CONNECT") {
         let (h, p) = split_host(&target, 443);
-        (h, p, None)
-    } else if let Some((h, p, path)) = split_uri(&target) {
-        // Re-issue the request to the origin in origin form, dropping proxy-only headers.
-        let mut out = format!("{method} {path} {version}\r\n");
-        for line in lines.filter(|l| !l.is_empty()) {
-            let lower = line.to_ascii_lowercase();
-            if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:") {
-                out.push_str(line);
-                out.push_str("\r\n");
-            }
-        }
-        out.push_str("\r\n");
-        let mut bytes = out.into_bytes();
-        bytes.extend_from_slice(&rest);
-        (h, p, Some(bytes))
-    } else {
+        return connect_and_tunnel(s, client, started, method, h, p, Ask::Tunnel, rest);
+    }
+    let Some((h, p, path)) = split_uri(&target) else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         return;
     };
-    connect_and_tunnel(s, client, started, method, host, port, forward, rest);
+    // Re-issue the request to the origin in origin form, dropping proxy-only headers.
+    let mut out = format!("{method} {path} {version}\r\n");
+    for line in lines.filter(|l| !l.is_empty()) {
+        let lower = line.to_ascii_lowercase();
+        if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:") {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("\r\n");
+    let mut forward = out.into_bytes();
+    forward.extend_from_slice(&rest);
+    let mut seen = head.into_bytes();
+    seen.extend_from_slice(&rest);
+    connect_and_tunnel(s, client, started, method, h, p, Ask::Plain { forward, seen }, Vec::new());
 }
 
-/// Applies the host's profile, connects upstream, answers the client and tunnels.
-/// `forward` is a rewritten plain-HTTP request; `None` means a tunnel (CONNECT or SOCKS).
+/// Connects to `host:port`.
+pub(crate) fn dial(host: &str, port: u16) -> io::Result<TcpStream> {
+    (host, port).to_socket_addrs().and_then(|mut addrs| {
+        let addr = addrs.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
+        TcpStream::connect_timeout(&addr, Duration::from_secs(15))
+    })
+}
+
+/// Applies the host's profile, connects upstream, answers the client and tunnels (or, with
+/// inspection on, decrypts or watches). `rest` is what the client sent past a `CONNECT` head.
 #[allow(clippy::too_many_arguments)]
 fn connect_and_tunnel(
     s: &Shared,
@@ -283,22 +648,11 @@ fn connect_and_tunnel(
     method: String,
     host: String,
     port: u16,
-    forward: Option<Vec<u8>>,
+    ask: Ask,
     rest: Vec<u8>,
 ) {
     let socks = method == "SOCKS";
-    let mut flow = Flow {
-        started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        started_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
-        seq: 0,
-        method: method.clone(),
-        host: host.clone(),
-        port,
-        outcome: "ok".into(),
-        bytes_up: 0,
-        bytes_down: 0,
-        millis: 0,
-    };
+    let mut flow = Flow::connection(&method, &host, port);
     let profile = s.profile().for_host(&host);
     let refused = profile.offline || (profile.loss_pct > 0 && (fastrand_percent() < profile.loss_pct));
     if refused {
@@ -314,11 +668,7 @@ fn connect_and_tunnel(
         return;
     }
     std::thread::sleep(Duration::from_millis(u64::from(profile.latency_ms)));
-    let upstream = (host.as_str(), port).to_socket_addrs().and_then(|mut addrs| {
-        let addr = addrs.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
-        TcpStream::connect_timeout(&addr, Duration::from_secs(15))
-    });
-    let mut upstream = match upstream {
+    let mut upstream = match dial(&host, port) {
         Ok(u) => u,
         Err(e) => {
             flow.outcome = format!("failed: {e}");
@@ -330,25 +680,116 @@ fn connect_and_tunnel(
             return;
         }
     };
-    let ready = match &forward {
-        None if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
-        None => client
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .and_then(|()| if rest.is_empty() { Ok(()) } else { upstream.write_all(&rest) }),
-        Some(bytes) => upstream.write_all(bytes),
+    let (limit, generation) = s.capture_limit();
+    let ready = match &ask {
+        Ask::Tunnel if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
+        Ask::Tunnel => client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
+        Ask::Plain { forward, .. } => upstream.write_all(forward),
     };
     if ready.is_err() {
         return;
     }
-    let (up, down) = tunnel(s, client, upstream, &host);
-    flow.bytes_up = up + forward.map_or(rest.len(), |b| b.len()) as u64;
-    flow.bytes_down = down;
-    flow.millis = started.elapsed().as_millis() as u64;
-    s.record(flow);
+    match ask {
+        Ask::Tunnel => {
+            #[cfg(feature = "inspect")]
+            if let (Some(inspector), generation) = s.inspector_now() {
+                return crate::mitm::intercept(s, &inspector, generation, client, upstream, started, flow, rest);
+            }
+            if !rest.is_empty() && upstream.write_all(&rest).is_err() {
+                return;
+            }
+            let (up, down) = tunnel(s, client, upstream, &host, None);
+            flow.bytes_up = up + rest.len() as u64;
+            flow.bytes_down = down;
+            flow.millis = started.elapsed().as_millis() as u64;
+            s.record(flow);
+        }
+        Ask::Plain { forward, seen } => {
+            let Some(limit) = limit else {
+                let (up, down) = tunnel(s, client, upstream, &host, None);
+                flow.bytes_up = up + forward.len() as u64;
+                flow.bytes_down = down;
+                flow.millis = started.elapsed().as_millis() as u64;
+                return s.record(flow);
+            };
+            // Inspection on: each request on the connection is its own flow, until it goes off.
+            let Some(_live) = s.live(generation, &[&client, &upstream]) else { return };
+            let mut w = crate::h1::H1::new("http", limit).with_budget(s.budget.clone());
+            let _ = w.client(&seen, started);
+            let watch = Watch::new(Box::new(w), &host, port, "plain", generation);
+            let (up, down) = tunnel(s, client, upstream, &host, Some(&watch));
+            if watch.finish(s, Instant::now()) == 0 && !watch.stale(s) {
+                flow.bytes_up = up + forward.len() as u64;
+                flow.bytes_down = down;
+                flow.millis = started.elapsed().as_millis() as u64;
+                flow.inspect = Some("plain".into());
+                flow.inspect_note = Some("no HTTP request was read on this connection".into());
+                s.record(flow);
+            }
+        }
+    }
 }
 
-/// Pumps both directions until either side closes, shaping each chunk. Returns (up, down) bytes.
-fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str) -> (u64, u64) {
+/// A watcher on one connection and what its flows are logged as.
+pub(crate) struct Watch {
+    pub watcher: Mutex<Box<dyn Watcher>>,
+    pub host: String,
+    pub port: u16,
+    pub inspect: &'static str,
+    /// Exchanges logged so far.
+    pub logged: AtomicU64,
+    /// The inspector's generation it watches under: after a change it logs nothing more.
+    pub generation: u64,
+}
+
+impl Watch {
+    pub fn new(watcher: Box<dyn Watcher>, host: &str, port: u16, inspect: &'static str, generation: u64) -> Self {
+        Watch { watcher: Mutex::new(watcher), host: host.to_owned(), port, inspect, logged: AtomicU64::new(0), generation }
+    }
+
+    /// Whether inspection changed since it started (off, or another inspector).
+    pub(crate) fn stale(&self, s: &Shared) -> bool {
+        s.generation() != self.generation
+    }
+
+    /// Feeds bytes one way and logs the exchanges that finished; returns how many did.
+    pub fn feed(&self, s: &Shared, up: bool, data: &[u8], now: Instant) -> usize {
+        if self.stale(s) {
+            return 0;
+        }
+        let Ok(mut w) = self.watcher.lock() else { return 0 };
+        let done = if up { w.client(data, now) } else { w.server(data, now) };
+        drop(w);
+        let n = done.len();
+        self.logged.fetch_add(n as u64, Ordering::Relaxed);
+        for x in done {
+            s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
+        }
+        n
+    }
+
+    /// The connection closed: logs what was still open; returns how many exchanges it logged in
+    /// all.
+    pub fn finish(&self, s: &Shared, now: Instant) -> usize {
+        let Ok(mut w) = self.watcher.lock() else { return 0 };
+        let done = w.close(now);
+        drop(w);
+        if self.stale(s) {
+            // Ended by turning inspection off: what it saw since isn't logged (nor is the
+            // connection, which the caller checks with `stale`).
+            return self.logged.load(Ordering::Relaxed) as usize;
+        }
+        let n = done.len();
+        for x in done {
+            s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
+        }
+        n + self.logged.load(Ordering::Relaxed) as usize
+    }
+}
+
+/// Pumps both directions until either side closes, shaping each chunk (and showing it to `watch`).
+/// Returns (up, down) bytes.
+pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str, watch: Option<&Watch>) -> (u64, u64) {
     // A relay mustn't add Nagle's delay to the small writes it forwards; shaping adds its own.
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
@@ -362,11 +803,10 @@ fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str) -> (u6
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            if !up && last_up.swap(false, Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(u64::from(s.profile().for_host(host).latency_ms)));
-            } else if up {
-                last_up.store(true, Ordering::Relaxed);
+            if let Some(w) = watch {
+                w.feed(s, up, &buf[..n], Instant::now());
             }
+            turnaround(s, host, up, &last_up);
             s.pace(n, up, host);
             if to.write_all(&buf[..n]).is_err() {
                 break;
@@ -383,6 +823,15 @@ fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str) -> (u6
         let down = pump(upstream, client, false, last_up, s);
         (up.join().unwrap_or(0), down)
     })
+}
+
+/// The profile's latency, once per turn from request to response.
+pub(crate) fn turnaround(s: &Shared, host: &str, up: bool, last_up: &AtomicBool) {
+    if !up && last_up.swap(false, Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(u64::from(s.profile().for_host(host).latency_ms)));
+    } else if up {
+        last_up.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A cheap percent roll (0..100) without a rand dependency.
@@ -408,6 +857,82 @@ mod tests {
         assert_eq!(split_uri("http://a.test:81/x?y=1"), Some(("a.test".into(), 81, "/x?y=1".into())));
         assert_eq!(split_uri("http://a.test"), Some(("a.test".into(), 80, "/".into())));
         assert_eq!(split_uri("https://a.test/"), None);
+    }
+
+    /// A flow from a proxy that predates inspection (or has it off) parses, with every new field
+    /// empty, and one with them round-trips.
+    #[test]
+    fn flows_without_inspection_fields_still_parse() {
+        let old = r#"{"started":1795430467,"method":"CONNECT","host":"api.test","port":443,"outcome":"ok","bytes_up":10,"bytes_down":20,"millis":30}"#;
+        let f: Flow = serde_json::from_str(old).expect("old flow");
+        assert_eq!((f.started_ms, f.seq, f.status, f.inspect.as_deref()), (0, 0, None, None));
+        assert!(f.request_headers.is_empty() && f.response_body.is_none());
+        // Writing a flow without inspection adds none of the new fields.
+        let written = serde_json::to_value(Flow::connection("CONNECT", "api.test", 443)).expect("json");
+        assert!(written.get("status").is_none() && written.get("request_headers").is_none() && written.get("inspect").is_none());
+        let mut new = Flow::connection("GET", "api.test", 443);
+        new.status = Some(200);
+        new.request_headers = vec![("accept".into(), "*/*".into())];
+        new.response_body = Some(Body { size: 2, encoding: "utf8".into(), data: "{}".into(), ..Body::default() });
+        let text = serde_json::to_string(&new).expect("json");
+        assert!(text.contains(r#""request_headers":[["accept","*/*"]]"#), "{text}");
+        assert_eq!(serde_json::from_str::<Flow>(&text).expect("round trip"), new);
+    }
+
+    /// The log keeps 500 flows and at most its body budget, dropping the oldest bodies first.
+    #[test]
+    fn the_log_is_bounded_in_flows_and_body_bytes() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let big = "x".repeat(MAX_HELD / 4 + 1);
+        for i in 0..(MAX_FLOWS + 10) {
+            let mut f = Flow::connection("GET", "a.test", 443);
+            if i >= MAX_FLOWS {
+                f.response_body = Some(Body { size: big.len() as u64, encoding: "utf8".into(), data: big.clone(), ..Body::default() });
+            }
+            proxy.shared.record(f);
+        }
+        let all = proxy.flows_since(0, true);
+        assert_eq!(all.len(), MAX_FLOWS);
+        assert_eq!(all[0].seq, 11);
+        let with_bodies = all.iter().filter(|f| f.response_body.is_some()).count();
+        assert_eq!(with_bodies, 3, "only three fit the budget");
+        assert!(all.last().is_some_and(|f| f.response_body.is_some()), "the newest keep theirs");
+        assert!(proxy.flows().iter().all(|f| f.response_body.is_none()), "a listing leaves them out");
+        assert!(proxy.flow(all[MAX_FLOWS - 1].seq).is_some_and(|f| f.response_body.is_some()));
+        assert_eq!(proxy.flows_since(all[MAX_FLOWS - 2].seq, false).len(), 1);
+        assert!(!proxy.inspecting() && proxy.pinned().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Turning inspection off leaves no credentials in what the log kept of decrypted flows, and
+    /// a flow captured under the earlier inspector can't be logged after it.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn off_redacts_what_the_log_kept_and_a_late_flow_is_dropped() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut f = Flow::connection("GET", "a.test", 443);
+        f.inspect = Some("decrypted".into());
+        f.url = Some("https://a.test/x?api_key=SECRET&q=1".into());
+        f.request_headers = vec![("Authorization".into(), "Bearer SECRET".into()), ("Accept".into(), "*/*".into())];
+        proxy.record_flow(f);
+        let before = proxy.shared.generation();
+        let shown = proxy.flow(1).expect("flow");
+        assert_eq!(shown.request_headers[0].1, "Bearer SECRET");
+        proxy.set_inspector(None);
+        let after = proxy.flow(1).expect("flow");
+        assert_eq!(after.request_headers[0].1, crate::capture::REDACTED);
+        assert_eq!(after.request_headers[1].1, "*/*");
+        assert_eq!(after.url.as_deref(), Some("https://a.test/x?api_key=[redacted]&q=1"));
+        // A flow from before the change: dropped under the log's lock.
+        let mut late = Flow::connection("GET", "a.test", 443);
+        late.inspect = Some("decrypted".into());
+        proxy.shared.record_at(late, Some(before));
+        assert_eq!(proxy.flows_since(0, false).len(), 1);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A local origin, the proxy, and a client: CONNECT tunnels data, offline refuses, latency delays.
@@ -484,6 +1009,7 @@ mod tests {
         assert!(flows.iter().any(|f| f.outcome == "refused"));
         assert_eq!(flows.last().map(|f| f.method.as_str()), Some("SOCKS"));
         assert!(flows[0].bytes_down >= 20_000);
+        assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
         std::fs::remove_dir_all(dir).ok();
     }
 }

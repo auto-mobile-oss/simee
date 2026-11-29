@@ -94,11 +94,32 @@ pub fn effect(method: &str) -> Option<Effect> {
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
         // with arbitrary typed extras, sent as the shell user (who holds many development
         // permissions) to any exported receiver of any app: closer to `push` than to a tap.
-        "exec" | "launch" | "push" | "notify" | "network_shape" | "console" | "audio_capture_start" | "kill" | "export" => Danger,
+        // `network_inspect` changes what the device trusts (a root CA) and reads its HTTPS.
+        "exec"
+        | "launch"
+        | "push"
+        | "notify"
+        | "network_shape"
+        | "network_inspect"
+        | "console"
+        | "audio_capture_start"
+        | "kill"
+        | "export" => Danger,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" => Destroy,
         _ => return None,
     })
+}
+
+/// The effect of one call, which some arguments raise above its method's [`effect`]: a
+/// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
+/// (bearer tokens, cookies), so it is `Danger`, not a read; a read-only client can't make it and
+/// any other confirms it.
+pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
+    if crate::inspect::reveals_secrets(method, params) {
+        return Some(Effect::Danger);
+    }
+    effect(method)
 }
 
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
@@ -205,7 +226,7 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_clear" | "network_env" | "cellular" => Network,
+        "network_shape" | "network_state" | "network_flows" | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
@@ -290,6 +311,7 @@ mod tests {
             "launch",
             "push",
             "network_shape",
+            "network_inspect",
             "console",
             "audio_capture_start",
             "export",

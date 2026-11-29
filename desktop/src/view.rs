@@ -1183,6 +1183,36 @@ mod tests {
         assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "unpinned");
     }
 
+    /// HTTPS inspection (#182) sits at the top of the Network pane, beside the shaping presets: its
+    /// toggle, and the offer to clean up what a simee that exited left on.
+    #[test]
+    fn https_inspection_is_at_the_top_of_the_network_pane() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Network));
+        settle(&mut rt);
+        assert!(info(&rt, "net-lte").is_some(), "shaping");
+        assert!(info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Inspect HTTPS")), "and HTTPS inspection beside it");
+        // What a simee that exited left on is offered for cleanup, which turns inspection off.
+        rt.update(|s, _| {
+            s.debug.net_state = serde_json::json!({"inspecting": false, "stale": {"pid": 4242, "trusted": true, "proxy_port": 50123}});
+        });
+        settle(&mut rt);
+        assert!(info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Clean up HTTPS inspection")));
+        assert!(
+            info(&rt, "net-inspect-summary").and_then(|i| i.text).is_some_and(|l| l.contains("left on by a simee that exited")),
+            "the leftover is named, not shown as off"
+        );
+        // Without the poll, which would carry the action out.
+        rt.poll = None;
+        rt.state.actions.clear();
+        crate::registry::testing::press(&mut rt, "net-inspect");
+        assert!(
+            matches!(rt.state.actions.as_slice(), [Action::Debug(crate::debug::DebugAction::Api { method: "network_inspect", params, .. })] if params["on"] == false),
+            "{:?}",
+            rt.state.actions
+        );
+    }
+
     /// #580: the count of other devices' boots has a line of its own under the title and
     /// Refresh, so "1 device booting" is whole at the default sidebar width, and at the minimum.
     #[test]
