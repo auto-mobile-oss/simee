@@ -724,7 +724,7 @@ pub(crate) fn network_view(s: &State, t: Theme) -> El {
                 label,
                 true,
                 t,
-                act::<S>(DebugAction::Api {
+                act::<State>(DebugAction::Api {
                     label: "HTTPS inspection",
                     method: "network_inspect",
                     params: json!({"on": on}),

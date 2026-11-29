@@ -168,7 +168,7 @@ impl Ca {
         self.not_after
     }
 
-    /// Whether it is in its last [`RENEW_DAYS`] (or past them): its next load makes a new one.
+    /// Whether it is in its last 30 days (or past them): its next load makes a new one.
     pub fn needs_renewal(&self) -> bool {
         self.not_after - unix_now() <= RENEW_DAYS * 86_400
     }
