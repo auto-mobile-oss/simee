@@ -276,10 +276,13 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `crash_reports` | iOS | device | Host crash reports for this device |
 | `info` | Android, iOS | device | Paths and identity |
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
-| `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port is the inspection proxy's, null while not inspecting; injected false). stale: a simee process that exited left the device inspected (its CA trusted, or its proxy set): network_inspect {on: false} cleans it up; inspected_by: another live simee process's pid |
+| `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port is the inspection proxy's, null while not inspecting; injected false). trust_note: while inspecting after trust: "manual", the CA left in Download and how to install it (not trusted until the person does). stale: a simee process that exited left the device inspected (its CA trusted in the system or user store, or its proxy set): network_inspect {on: false} cleans it up; inspected_by: another live simee process's pid |
 | `network_flows` | Android, iOS | device, since?, seq?, bodies?, reveal?; iOS: set? | Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with status, url, headers, protocol and body sizes. Credential headers (Authorization, Cookie, Set-Cookie, API keys, tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them (needs reveal; Android: only while inspecting) |
-| `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. Off closes decrypted connections and removes every simee CA the device's record lists and its proxy setting, from any simee process (after one that crashed too). Needs the `inspect` build feature to turn on, not to turn off |
+| `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); Android: trust?("manual"); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store image, is refused unless trust: "manual", which leaves the CA in Download for the person to install from Settings and says how in trust_note; trust: "manual" on an image with a root shell is refused: simee installs the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and its proxy setting, from any simee process (after one that crashed too); after trust: "manual" it removes only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off |
 | `network_clear` | Android, iOS | device; iOS: set? | Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
+| `certs` | Android, iOS | device; iOS: set? | The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, trusted (iOS: null, its per-root trust settings aren't read). Android: the store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); iOS: the roots added to the device's trust store, and its runtime's system roots |
+| `cert_install` | Android, iOS | device, pem, scope?(system\|user); iOS: set? | Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only by apps whose network security config opts in. iOS: a root in the device's trust store (simctl keychain add-root-cert), needs it booted; scope user only |
+| `cert_remove` | Android, iOS | device, fingerprint; iOS: set? | Stop trusting a CA added to the device, by its SHA-256 as certs lists it (colons and case don't matter): Android's user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA the image or runtime ships is refused |
 | `audio_state` | Android, iOS | device; iOS: set? | Device audio settings. iOS: the routed host UIDs and volume, and every host audio device. Android: from `dumpsys audio`, the media stream's volume (as audio_volume's level) and mute, every stream's index, range, mute and output devices, the ringer mode and the audio focus stack with its owner; no host devices (emu plays on the host's default output) |
 | `audio_volume` | Android, iOS | device, level(0-100); iOS: set? | Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images) |
 | `audio_route` | iOS | device, scope(input\|output), uid \| "default" | Pin the device's input or output to a host device (any device, including loopback); applies to clients started afterwards |
@@ -387,6 +390,33 @@ says what an agent needs to choose and call it. The rest is here.
   Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
   `mem_leaks` and `mem_history` read.
 
+## Trusted certificate authorities (`certs`, `cert_install`, `cert_remove`)
+
+`certs {device}` (#685) lists the CAs a device trusts, each marked `store: "system"` (the image's
+or runtime's own, and on Android what simee added over them) or `"user"`, with its SHA-256,
+subject, issuer and expiry, `removable` (it was added to the device) and `simee` (a simee
+inspection CA). `inspection_ca.present` says whether this host's simee CA is in the device's stores; on
+Android, where a store is trust, `inspection_ca.trusted` is the same. iOS keeps trust settings per
+root that simee doesn't read, so there `trusted` is null and a listed root is in the trust store,
+not necessarily trusted for TLS.
+`cert_install {device, pem, scope?}` adds a CA (PEM, or base64 DER; a certificate that isn't a CA
+is refused); `cert_remove {device, fingerprint}` takes away one that was added, by its SHA-256 in
+any spelling. A CA the image or runtime ships is listed and never removed.
+
+| | iOS | Android |
+| --- | --- | --- |
+| System CAs | the runtime's `Certificates.bundle/certsTable.data`, read-only | the store apps read: Conscrypt's APEX store on Android 14+, `/system/etc/security/cacerts` before; readable without root |
+| Added CAs | rows of the device's `TrustStore.sqlite3` | `scope: system` (the default): a tmpfs over the system store, bind-mounted over the APEX store in zygote's and every app's mount namespace on 14+, gone at reboot; `scope: user`: `/data/misc/user/0/cacerts-added` |
+| Install | `simctl keychain add-root-cert` (device booted) | as root (`su`, a google_apis image) |
+| Remove | the `tsettings` row deleted, trustd restarted (`simctl keychain` can't remove one) | the file deleted; the tmpfs and its binds go with the last CA simee added |
+
+**Why Android's default is the system store.** Apps targeting API 24 and later trust user CAs only
+when their network security config says `<certificates src="user"/>`, so a CA meant for every
+app (a proxy's, simee's own) goes in the system store. Changing it needs root, so a google_play
+image (no `su`) lists its system CAs but takes no CA. HTTPS inspection uses the same tmpfs:
+simee lists the names it added in `/data/local/tmp/simee-ca.added`, so turning inspection off
+removes only its own CA and leaves one `cert_install` added.
+
 ## HTTPS inspection (`network_inspect`)
 
 `network_inspect {device, on: true}` (#182) makes the device's proxy decrypt its HTTPS, so
@@ -412,13 +442,16 @@ expiry), made once and cached.
 **The record, and cleaning up after a crash.** Before a device is changed, `network_inspect` writes
 `inspect/devices/<device>.json`: the SHA-256 of the certificate it gives the device (read back from
 the very file `simctl` installs, or the text Android's store gets: the CA this process signs with),
-its Android store name, the proxy port and setting, and the process's pid. Off and `network_clear`
+the Android store files inspection writes (system and user store, each only when that store didn't
+already hold the CA), the proxy port and setting, and the process's pid. Off and `network_clear`
 undo what it says from any simee process, a build without `inspect` included: every recorded CA
-(and the host's current one) leaves the device's trust store, Android's bind mounts and global
+leaves the device's trust store (on Android, each recorded file while it still holds a simee CA, so
+a CA `cert_install` or a person put there stays), Android's bind mounts and global
 `http_proxy` go, and an iOS proxy setting inspection made is cleared even though this process
 never held that proxy. The record goes once all of it is undone; what failed stays recorded.
 `network_state` reports a record whose process has exited as `stale` (with `trusted`: whether the
-device's store still has one of its CAs) and one held by another live simee process as
+device's store still has one of its CAs; on Android the system store or the user store, which a
+reboot doesn't clear) and one held by another live simee process as
 `inspected_by: <pid>`. A pid alone isn't trusted: the record also holds the process's start time,
 so a reused pid reads as stale. The start times may differ by up to 10 seconds (a clock step
 moves what `ps` derives them from) and still be one process. Off clears an Android guest proxy only when it still reads as the
@@ -432,16 +465,32 @@ one the record (or this process) set, so a person's own proxy at `10.0.2.2:8888`
   (`TrustStore.sqlite3`, which `simctl` can't remove from) and restarts the device's trustd. The
   device's proxy is the shaping proxy (`configd_sim`), started for inspection if shaping hadn't
   started it, and stopped again on off; shaping keeps applying.
-- **Android:** apps targeting API 24 and later ignore user CAs, so the CA goes in the system store,
-  as root (`su`, which google_apis images have; a google_play image is refused with that reason):
+- **Android** (#873; `docs/research/ca-trust.md`): no client reads every store, so the CA goes in
+  each one the guest's API level has (`sim_core::ca_trust::android_plan`), as root (`su`, which
+  google_apis images have). Apps targeting API 24 and later ignore user CAs, so the system store:
   a tmpfs over `/system/etc/security/cacerts` holding the image's CAs and simee's
-  (`<subject_hash_old>.0`), and on Android 14 and later that store bind-mounted over Conscrypt's
-  `/apex/com.android.conscrypt/cacerts` in zygote's and each app's mount namespace. The image's
-  disks don't change. The guest's global HTTP proxy (`settings put global http_proxy`) points at
-  a proxy on the host's loopback that the guest reaches at 10.0.2.2. That proxy doesn't shape:
-  the emulator's NAT still does (`network_shape`). Off clears the guest's proxy, unmounts the
-  stores and stops the proxy. A guest reboot drops the stores (its proxy setting stays): call
-  `network_inspect {on: true}` again after one.
+  (`<subject_hash_old>.<n>`), and on Android 14 and later that store bind-mounted over Conscrypt's
+  `/apex/com.android.conscrypt/cacerts` in zygote's and each app's mount namespace. Chrome reads
+  neither (since Chrome 115 it verifies against the Chrome Root Store plus the user store's roots),
+  so the CA also goes in user 0's store, `/data/misc/user/0/cacerts-added/<subject_hash_old>.<n>`,
+  and `android.security.action.TRUST_STORE_CHANGED` tells a running Chrome to read it again. Each
+  file takes a name no other CA in that store has, and a store that already holds the CA (from
+  `cert_install`, or Settings) isn't written: the record lists only inspection's files, and off
+  removes only those. The answer's `trust` names the stores. The image's disks don't change.
+  A Play Store image has no root, and `network_inspect {on: true}` is refused with what to do instead,
+  unless `trust: "manual"` (refused on an image with a root shell: "this image has a root shell; simee
+  installs the CA itself; omit trust"): then the CA is left at `/sdcard/Download/simee-inspection-ca.crt`,
+  inspection turns on, and `trust_note` (in the answer and in `network_state` while on) says how to
+  install it from Settings (Chrome trusts it then; other apps only if their network security config
+  trusts user CAs). Turn inspection off and on after installing: a host that refused the CA is
+  tunnelled undecrypted until then. Off removes only that file, answers `ca_removed: false` and
+  says in `note` that a CA installed from Settings stays trusted until the person removes it
+  (Trusted credentials > User). The guest's global HTTP proxy (`settings put global http_proxy`)
+  points at a proxy on the host's loopback that the guest reaches at 10.0.2.2. That proxy doesn't
+  shape: the emulator's NAT still does (`network_shape`). Off clears the guest's proxy, unmounts the
+  stores once simee added nothing else to them, deletes inspection's user-store file and stops the
+  proxy. A guest reboot drops the system and APEX stores (its proxy setting and the user-store file
+  stay): call `network_inspect {on: true}` again after one.
 - An app already running may keep the trust it loaded until it restarts.
 
 **What is decrypted.** Every `CONNECT` tunnel through the proxy while it is on, with this order of

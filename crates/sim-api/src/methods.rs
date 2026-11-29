@@ -590,9 +590,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, \
          and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each \
-         way; proxy_port is the inspection proxy's, null while not inspecting; injected false). stale: a simee process that \
-         exited left the device inspected (its CA trusted, or its proxy set): network_inspect {on: false} cleans it up; \
-         inspected_by: another live simee process's pid",
+         way; proxy_port is the inspection proxy's, null while not inspecting; injected false). trust_note: while inspecting \
+         after trust: \"manual\", the CA left in Download and how to install it (not trusted until the person does). stale: a simee process that \
+         exited left the device inspected (its CA trusted in the system or user store, or its proxy set): network_inspect \
+         {on: false} cleans it up; inspected_by: another live simee process's pid",
     ),
     (
         "network_flows",
@@ -605,11 +606,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_inspect",
-        "device, on, body_limit?(bytes, default 1048576); iOS: set?",
-        "Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on \
-         (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. \
-         Off closes decrypted connections and removes every simee CA the device's record lists and its proxy setting, from any \
-         simee process (after one that crashed too). Needs the `inspect` build feature to turn on, not to turn off",
+        "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"); iOS: set?",
+        "Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its \
+         system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store \
+         image, is refused unless trust: \"manual\", which leaves the CA in Download for the person to install from \
+         Settings and says how in trust_note; trust: \"manual\" on an image with a root shell is refused: simee installs \
+         the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes \
+         the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and \
+         its proxy setting, from any simee process (after one that crashed too); after trust: \"manual\" it removes \
+         only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays \
+         trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off",
     ),
     (
         "network_clear",
@@ -617,6 +623,33 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
          emu, and airplane mode off)",
+    ),
+    // A device's trusted CAs (#685), beside HTTPS inspection, whose CA they report on.
+    (
+        "certs",
+        "device; iOS: set?",
+        "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
+         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee \
+         (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
+         trusted (iOS: null, its per-root trust settings aren't read). Android: the \
+         store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
+         iOS: the roots added to the device's trust store, and its runtime's system roots",
+    ),
+    (
+        "cert_install",
+        "device, pem, scope?(system|user); iOS: set?",
+        "Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). \
+         Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a \
+         tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only \
+         by apps whose network security config opts in. iOS: a root in the device's trust store (simctl keychain \
+         add-root-cert), needs it booted; scope user only",
+    ),
+    (
+        "cert_remove",
+        "device, fingerprint; iOS: set?",
+        "Stop trusting a CA added to the device, by its SHA-256 as certs lists it (colons and case don't matter): Android's \
+         user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA \
+         the image or runtime ships is refused",
     ),
     (
         "audio_state",
@@ -914,6 +947,10 @@ const ALL_PLATFORMS: &[&str] = &[
     // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
     "network_flows",
     "network_inspect",
+    // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
+    "certs",
+    "cert_install",
+    "cert_remove",
     // Android: the guest's /proc and package manager over adb; emu's hardware definitions (#420).
     "settle",
     "profile",
