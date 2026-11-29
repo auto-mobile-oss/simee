@@ -3,6 +3,7 @@
 
 pub mod body;
 pub mod carplay;
+pub mod compose_inspector;
 pub mod console;
 pub mod contrast;
 pub mod debug;

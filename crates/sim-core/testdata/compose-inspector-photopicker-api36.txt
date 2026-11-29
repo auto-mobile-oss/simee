@@ -1,0 +1,17 @@
+simee-compose-inspector 1
+status ok
+runtime Landroidx/compose/runtime/ComposerImpl;
+env best_effort
+lambdas by_class
+window_ns 7001660212
+events 24
+callback_ns 89082
+dropped 0
+lambda_unresolved 0
+node lambda 3 3 1 Landroidx/compose/material3/ComposableSingletons$BottomSheetScaffoldKt$lambda-1$1; invoke (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; go/retraceme_9d916760896ec3e3078b706e31d8680032bdf2f9fa907182cccdcf251fa860cf
+node lambda 3 0 1 Landroidx/compose/material3/SurfaceKt$Surface$1; invoke (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; go/retraceme_9d916760896ec3e3078b706e31d8680032bdf2f9fa907182cccdcf251fa860cf
+node lambda 3 3 1 Lcom/android/photopicker/core/PhotopickerAppKt$PhotopickerAppWithBottomSheet$2$1$1; invoke (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; go/retraceme_9d916760896ec3e3078b706e31d8680032bdf2f9fa907182cccdcf251fa860cf
+node fn 3 0 1 Landroidx/compose/runtime/CompositionLocalKt; CompositionLocalProvider ([Landroidx/compose/runtime/ProvidedValue;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V go/retraceme_9d916760896ec3e3078b706e31d8680032bdf2f9fa907182cccdcf251fa860cf
+node lambda 3 0 1 Landroidx/compose/material3/BottomSheetScaffoldKt$StandardBottomSheet$3; invoke (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; go/retraceme_9d916760896ec3e3078b706e31d8680032bdf2f9fa907182cccdcf251fa860cf
+node fn 3 0 1 Landroidx/compose/material3/BottomSheetScaffoldKt; access$StandardBottomSheet-w7I5h1o (Landroidx/compose/material3/SheetState;FFZLandroidx/compose/ui/graphics/Shape;JJFFLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V go/retraceme_9d916760896ec3e3078b706e31d8680032bdf2f9fa907182cccdcf251fa860cf
+end

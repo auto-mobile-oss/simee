@@ -18,6 +18,7 @@ pub mod display;
 pub mod files;
 pub mod forward;
 pub mod host;
+pub mod inspector;
 pub mod listing;
 pub mod net;
 pub mod notify;
