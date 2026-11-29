@@ -141,28 +141,29 @@ jobs:
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
       - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
-      # The Linux H.264 encoder, `simee-encode`'s `openh264` feature: off by default because it
-      # builds OpenH264's C++ (g++ is on the runner) and `scripts/check.sh` lints the Linux target
-      # from macOS with no C++ cross toolchain, so nothing above compiles it (nor simee-api's and simee's
-      # Linux stream path behind the same feature, nor `simee-camera`'s H.264 `video:` decoder, which
-      # `simee-emu-vmm`, `simee-emu` and `simee-api` forward). nasm gives it the
-      # x86_64 assembly (2.4x faster; the build warns without it).
+      # The off-by-default features, all on at once: one lint over the workspace's package
+      # selection (only what a feature reaches is checked again) and one test run of the crates
+      # they change. One selection, not one per feature: each `-p` selection resolves its
+      # dependencies' features its own way, so each compiled its own copy of the crates it
+      # shares with the others (57 s of this job). The coverage run below has every feature
+      # off, so it runs the tests that exist only without one.
+      # - `openh264`: the Linux H.264 encoder (`simee-encode`), simee-api's and simee's Linux
+      #   stream path, and `simee-camera`'s H.264 `video:` decoder, which `simee-emu-vmm`,
+      #   `simee-emu` and `simee-api` forward. Off by default because it builds OpenH264's C++
+      #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
+      #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
+      #   without it).
+      # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481).
+      # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182); like `tls`, off by
+      #   default for ring's C.
       - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
-      - run: cargo clippy --locked -p simee-encode -p simee-camera -p simee-emu-vmm -p simee-emu -p simee-api -p simee --all-targets --features openh264 --profile ci -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/tls,simee/inspect,simee-emu/openh264 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
-      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-api -p simee --features openh264 --cargo-profile ci --hide-progress-bar
-      # The MCP server's HTTPS transport, `simee-mcp`'s `tls` feature: off by default, so nothing
-      # else here compiles or tests it (#481).
-      - run: cargo clippy --locked -p simee-mcp --all-targets --features tls --profile ci -- -D warnings
       # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
       - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
-      - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
-      # HTTPS inspection, `simee-api`'s (and `simee-netshape`'s) `inspect` feature (#182): off by
-      # default for the same reason as `tls` (ring's C), so only these steps build and test it.
-      - run: cargo clippy --locked -p simee-netshape -p simee-api --all-targets --features simee-api/inspect --profile ci -- -D warnings
-      - run: cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar
+      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/tls,simee/inspect --cargo-profile ci --hide-progress-bar
       # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
       # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
       # to get green.
