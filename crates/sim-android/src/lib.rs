@@ -21,6 +21,7 @@ pub mod forward;
 pub mod host;
 pub mod inspect;
 pub mod listing;
+pub mod mem;
 pub mod net;
 pub mod notify;
 pub mod procs;
