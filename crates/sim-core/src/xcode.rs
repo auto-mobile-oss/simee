@@ -7,6 +7,8 @@
 //!
 //! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then the `xcode-select` link and
 //! `xcode-select -p`, when they have SimulatorKit; then the newest installed Xcode that has it.
+//! Equal versions break the tie the same way `scripts/xcode-env.sh` does: the app without "beta" in
+//! its name (`Xcode.app`, `Xcode-27.2.0.app`) beats `Xcode-beta.app`, then the lexically smaller path.
 
 use crate::support::Version;
 
@@ -96,13 +98,18 @@ pub fn choose(candidates: &[Candidate]) -> Option<Choice> {
     let best = candidates
         .iter()
         .filter(|c| c.source == Source::Installed && c.exists && c.simulator_kit)
-        .max_by(|a, b| a.version.cmp(&b.version).then_with(|| b.dir.cmp(&a.dir)))?;
+        .max_by(|a, b| a.version.cmp(&b.version).then_with(|| is_beta(&b.dir).cmp(&is_beta(&a.dir))).then_with(|| b.dir.cmp(&a.dir)))?;
     Some(Choice {
         dir: best.dir.clone(),
         source: Source::Installed,
         version: best.version,
         reason: format!("the newest installed Xcode with SimulatorKit{}", skipped(best)),
     })
+}
+
+/// A beta app: "beta" in the app's name (`Xcode-beta.app`, `Xcode-28.0-Beta.app`).
+fn is_beta(dir: &str) -> bool {
+    dir.split("/Contents/").next().and_then(|app| app.rsplit('/').next()).is_some_and(|n| n.to_ascii_lowercase().contains("beta"))
 }
 
 fn why_not(c: &Candidate) -> &'static str {
@@ -170,6 +177,25 @@ mod tests {
             c("/a/Xcode.app/Contents/Developer", Source::Installed, true, true, None),
         ];
         assert_eq!(choose(&cs).unwrap().dir, "/a/Xcode-16.app/Contents/Developer");
+    }
+
+    #[test]
+    fn equal_versions_prefer_the_non_beta_app_then_the_smaller_path() {
+        let beta = "/Applications/Xcode-beta.app/Contents/Developer";
+        let rel = "/Applications/Xcode.app/Contents/Developer";
+        let other = "/Users/u/Applications/Xcode.app/Contents/Developer";
+        let v = Some((27, 2, 0));
+        let cs = [
+            c(beta, Source::Installed, true, true, v),
+            c(other, Source::Installed, true, true, v),
+            c(rel, Source::Installed, true, true, v),
+        ];
+        assert_eq!(choose(&cs).unwrap().dir, rel);
+        let cs = [c(beta, Source::Installed, true, true, v), c(rel, Source::Installed, true, true, v)];
+        assert_eq!(choose(&cs).unwrap().dir, rel);
+        let cs = [c(other, Source::Installed, true, true, v), c(rel, Source::Installed, true, true, v)];
+        assert_eq!(choose(&cs).unwrap().dir, rel);
+        assert!(is_beta(beta) && !is_beta(rel));
     }
 
     #[test]

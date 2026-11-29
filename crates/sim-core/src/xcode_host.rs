@@ -104,9 +104,13 @@ pub fn developer_dir() -> Result<String, String> {
 /// Gives `cmd` the chosen `DEVELOPER_DIR`, when one was chosen: a child that runs `xcrun`,
 /// `simctl` or a compiler then finds the same Xcode simee does, whatever `xcode-select` says.
 pub fn apply(cmd: &mut Command) -> &mut Command {
-    match developer_dir() {
-        Ok(dir) => cmd.env("DEVELOPER_DIR", dir),
-        Err(_) => cmd,
+    apply_dir(cmd, developer_dir().ok())
+}
+
+fn apply_dir(cmd: &mut Command, dir: Option<String>) -> &mut Command {
+    match dir {
+        Some(dir) => cmd.env("DEVELOPER_DIR", dir),
+        None => cmd,
     }
 }
 
@@ -145,12 +149,12 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_developer_dir_is_applied_to_children() {
-        // Only meaningful when the test runner didn't pin one; the pin wins by construction.
+    fn a_chosen_developer_dir_is_applied_to_children_and_none_leaves_them_alone() {
         let mut cmd = Command::new("/usr/bin/true");
-        apply(&mut cmd);
-        if let Ok(dir) = developer_dir() {
-            assert!(cmd.get_envs().any(|(k, v)| k == "DEVELOPER_DIR" && v.is_some_and(|v| v == dir.as_str())));
-        }
+        apply_dir(&mut cmd, Some("/x/Xcode.app/Contents/Developer".to_owned()));
+        assert!(cmd.get_envs().any(|(k, v)| k == "DEVELOPER_DIR" && v.is_some_and(|v| v == "/x/Xcode.app/Contents/Developer")));
+        let mut bare = Command::new("/usr/bin/true");
+        apply_dir(&mut bare, None);
+        assert!(bare.get_envs().next().is_none());
     }
 }

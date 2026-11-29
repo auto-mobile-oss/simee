@@ -12,9 +12,9 @@ use sim_core::support::{self, Host, Version};
 /// The developer directory and who chose it (`sim_core::xcode_host`: `DEVELOPER_DIR`, the selection
 /// link, `xcode-select -p`, else the newest installed Xcode with SimulatorKit), with the reason and
 /// what was tried.
-fn developer_dir() -> (Option<(String, &'static str, String)>, Vec<Value>) {
+fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value>) {
     if !cfg!(target_os = "macos") && std::env::var_os("DEVELOPER_DIR").is_none() {
-        return (None, Vec::new());
+        return (None, None, Vec::new());
     }
     let r = sim_core::xcode_host::resolve();
     let tried = r
@@ -22,7 +22,11 @@ fn developer_dir() -> (Option<(String, &'static str, String)>, Vec<Value>) {
         .iter()
         .map(|c| json!({"developer_dir": c.dir, "source": c.source.label(), "exists": c.exists, "simulator_kit": c.simulator_kit, "version": c.version}))
         .collect();
-    (r.chosen.ok().map(|c| (c.dir, c.source.label(), c.reason)), tried)
+    match r.chosen {
+        Ok(c) => (Some((c.dir, c.source.label())), Some(c.reason), tried),
+        // An empty message is an explicit DEVELOPER_DIR that is no Xcode: nothing more to say.
+        Err(e) => (None, Some(e).filter(|e| !e.is_empty()), tried),
+    }
 }
 
 /// The selected Xcode: its version and build, read from `Contents/version.plist`.
@@ -59,8 +63,8 @@ fn has_hypervisor_entitlement(xml: &str) -> bool {
 /// Everything `doctor` prints, as JSON. `health` is the `host` method's report, if it answered.
 pub fn report(health: Option<&Value>) -> Value {
     let m = sim_host::machine();
-    let (dev, tried) = developer_dir();
-    let xc = dev.as_ref().and_then(|(d, _, _)| xcode(d));
+    let (dev, reason, tried) = developer_dir();
+    let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
     let emu = emu();
     let emu_entitled = emu.as_deref().and_then(entitled);
     let host = Host {
@@ -80,7 +84,7 @@ pub fn report(health: Option<&Value>) -> Value {
             "build": xc.as_ref().and_then(|x| x.1.clone()),
             "developer_dir": dev.as_ref().map(|d| &d.0),
             "selected_by": dev.as_ref().map(|d| d.1),
-            "reason": dev.as_ref().map(|d| &d.2),
+            "reason": reason,
             "tried": tried,
         },
         "hypervisor": {
@@ -122,7 +126,12 @@ pub fn text(r: &Value) -> String {
             out.push_str(&format!("Xcode:       {v} ({}) at {} ({})\n", s(&x["build"]), s(dir), s(&x["selected_by"])))
         }
         (_, Value::String(dir)) => out.push_str(&format!("Xcode:       none: {dir} ({}) is not an Xcode\n", s(&x["selected_by"]))),
-        _ => out.push_str("Xcode:       none selected\n"),
+        _ => {
+            out.push_str("Xcode:       none selected\n");
+            if let Value::String(why) = &x["reason"] {
+                out.push_str(&format!("             {why}\n"));
+            }
+        }
     }
     let h = &r["hypervisor"];
     let hv = match h["hv_support"].as_bool() {
@@ -186,5 +195,13 @@ mod tests {
         assert!(t.starts_with("chip:") && t.contains("\nmacOS:") && t.contains("\nfeatures:\n  "), "{t}");
         assert!(t.contains("health:      thermal nominal, power AC, admit (ok)"), "{t}");
         println!("{t}");
+    }
+
+    #[test]
+    fn text_shows_why_no_xcode_was_found() {
+        let mut r = report(None);
+        r["xcode"] = json!({"version": null, "developer_dir": null, "reason": "no Xcode with SimulatorKit found; run `sudo xcode-select -s /Applications/Xcode-27.2.0.app`"});
+        let t = text(&r);
+        assert!(t.contains("Xcode:       none selected\n") && t.contains("sudo xcode-select -s /Applications/Xcode-27.2.0.app"), "{t}");
     }
 }

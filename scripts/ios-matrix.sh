@@ -9,6 +9,8 @@
 set -uo pipefail
 udid=${1:?usage: scripts/ios-matrix.sh <udid> [simee]}
 sim=${2:-target/debug/simee}
+# shellcheck source=xcode-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/xcode-env.sh" # the Xcode simee uses, for xcrun and simctl
 tmp=$(mktemp -d)
 sock="$tmp/s.sock"
 server=
