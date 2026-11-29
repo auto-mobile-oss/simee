@@ -178,7 +178,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
 | `host` | `help`, `identity`, `host`, `devices_usage` |
-| `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` |
+| `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
 | `all` | Every tool |
 
 ```json
@@ -220,10 +220,11 @@ reverse):
 | `wait_idle`, `appearance`, `privacy`, `content_size`, `dynamic_island`, `backlight`, `keyboard_language`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `logs`, `defaults_read`, `defaults_write`, `crash_reports`, `network_env`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `watch_gesture`, `remote_swipe`, `pointer`, `carplay` | iOS |
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS links come with #445, see [design/device-links.md](design/device-links.md)) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` | Android, iOS (the performance store in `~/.simee/perf`, by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` and `perf_retention` always confirm, as `perf_retention` deletes what a shorter retention drops; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` overwrites a baseline of the same name; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
-| `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `processes`, `screen` and `screenshot` answer with `parked: true`, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
+| `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
 A test keeps this page honest: it fails if a tool isn't named here.
 

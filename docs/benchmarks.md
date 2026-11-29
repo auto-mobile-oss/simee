@@ -1373,6 +1373,11 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
+  cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
+  the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
+  "Overhead"). Neither is a publishable row.
+
 - Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
   (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
   platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at

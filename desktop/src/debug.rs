@@ -433,7 +433,7 @@ impl Debug {
     /// show: the pane hid, its app changed or its device did. The next watch starts a new feed.
     fn release_prefs(&mut self) {
         // A watch still out is dropped when it lands ([`Debug::drain`]), so the next may go.
-        self.prefs.watching = false;
+        self.prefs.watch = None;
         self.prefs.last_watch = None;
         let (Some(udid), Some(app), Some(cursor)) = (self.for_udid.clone(), self.prefs.app.clone(), self.prefs.cursor.take()) else {
             return;
@@ -509,16 +509,16 @@ impl Debug {
                 // pane shows.
                 let wait = self.prefs.backoff();
                 let at = self.prefs.last_watch.map_or(now, |t| t + wait);
-                if self.prefs.watching || now < at {
-                    return Some(if self.prefs.watching { wait } else { at - now });
+                if self.prefs.watch.is_some() || now < at {
+                    return Some(if self.prefs.watch.is_some() { wait } else { at - now });
                 }
                 let mut p = json!({"bundle_id": app, "wait_ms": 0});
                 if let Some(c) = &self.prefs.cursor {
                     p["cursor"] = json!(c);
                 }
-                self.prefs.watching = true;
                 self.prefs.last_watch = Some(now);
                 self.submit(udid, Tag::PrefsWatch, "prefs_watch", p);
+                self.prefs.watch = Some(self.seq);
                 Some(wait)
             }
             _ => None,
@@ -650,15 +650,21 @@ impl Debug {
             if tag == Tag::PrefsStop {
                 continue;
             }
-            // A watch for a feed the pane has let go while it ran (it hid, or its app or device
-            // changed) is never applied: its cursor would seed another app's feed. Its feed, if
-            // it started one, is released too.
+            // A watch for a feed the pane has let go while it ran (it hid, the window did, or its
+            // app or device changed) is never applied: its cursor would seed another feed. Only
+            // the watch out now ([`crate::data::Prefs::watch`], its generation) applies, so one
+            // from before a hide and show, or before the app went A, B and back to A, is dropped
+            // too. Its feed, if it started one, is released.
             if tag == Tag::PrefsWatch
-                && (self.pane != Some(PaneId::Preferences) || self.prefs.app != app || self.for_udid.as_deref() != Some(device.as_str()))
+                && (self.pane != Some(PaneId::Preferences)
+                    || self.prefs.app != app
+                    || self.for_udid.as_deref() != Some(device.as_str())
+                    || self.prefs.watch != Some(seq))
             {
                 if let (Ok(v), Some(app)) = (&result, &app)
                     && let Some(cursor) = v["cursor"].as_str()
                     && v["ended"] != true
+                    && self.prefs.cursor.as_deref() != Some(cursor)
                 {
                     self.stop_feed(&device, app, cursor);
                 }
@@ -695,7 +701,7 @@ impl Debug {
                 // The Preferences and Memory panes say so themselves; a failed watch backs off.
                 Err(e) if matches!(tag, Tag::Prefs | Tag::PrefsWatch | Tag::Apps) => {
                     if tag == Tag::PrefsWatch {
-                        self.prefs.watching = false;
+                        self.prefs.watch = None;
                         self.prefs.failures = self.prefs.failures.saturating_add(1);
                     }
                     self.prefs.error = Some(e);
@@ -1112,8 +1118,9 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
 }
 
 /// The Network pane (#662): its header, shaping at its top, then the requests table
-/// ([`crate::requests::view`]), which scrolls itself both ways.
-pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
+/// ([`crate::requests::view`]), which scrolls itself both ways and fits its columns to `width`,
+/// the pane's.
+pub fn network_pane<S: crate::requests::Streams>(d: &Debug, width: f32, t: Theme) -> El {
     col()
         .key("network-pane")
         .w_full()
@@ -1122,7 +1129,7 @@ pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
         .child(crate::sidebar::header(PaneId::Network, view_trailing::<S>(d, t), t))
         .child(shaping::<S>(d, t))
         .child(el().w_full().h(1.0).fill(t.separator))
-        .child(crate::requests::view::<S>(&d.requests, d.android, t).grow(1.0).min_h(0.0))
+        .child(crate::requests::view::<S>(&d.requests, d.android, width, t).grow(1.0).min_h(0.0))
 }
 
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
@@ -1865,6 +1872,66 @@ mod tests {
         assert_eq!(late.len(), 1, "{late:?}");
         assert_eq!((late[0].0.as_str(), late[0].1.as_str()), ("B", "c"));
         assert_eq!(d.prefs.cursor, None, "never applied");
+    }
+
+    /// #718: a watch still out for the same app on the same device when its feed is let go (the
+    /// pane hid and showed again, or the app went A, B and back to A) is never applied when it
+    /// lands after the new feed's first watch went out: only the watch out now (its generation)
+    /// applies, and the old one's feed is released.
+    #[test]
+    fn a_late_watch_for_the_same_app_is_dropped() {
+        static WATCHES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            if method != "prefs_watch" {
+                return Ok(json!([]));
+            }
+            WATCHES.lock().map_err(|e| e.to_string())?.push(p.clone());
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({"cursor": format!("{n}:0"), "events": []}))
+        }
+        let drain = || WATCHES.lock().expect("calls").drain(..).collect::<Vec<_>>();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.perform("A", DebugAction::PrefsApp("a".into()));
+        type Away = fn(&mut Debug);
+        let hide_and_show: Away = |d| {
+            d.perform("A", DebugAction::Showing(None));
+            d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        };
+        let other_app_and_back: Away = |d| {
+            d.perform("A", DebugAction::PrefsApp("b".into()));
+            d.perform("A", DebugAction::PrefsApp("a".into()));
+        };
+        for (i, away) in [hide_and_show, other_app_and_back].into_iter().enumerate() {
+            let now = 100.0 * i as f64;
+            wait_idle(&mut d);
+            drain();
+            // The old feed's watch goes out, the pane lets the feed go and takes it up again, and
+            // the new feed's first watch goes out before the old one's answer is read.
+            assert!(d.due("A", now).is_some());
+            away(&mut d);
+            assert!(d.due("A", now + 1.0).is_some(), "the new feed's watch goes out at once");
+            wait_idle(&mut d);
+            let calls = drain();
+            let firsts: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
+            assert_eq!(firsts.len(), 2, "{calls:?}");
+            assert!(firsts[1].get("cursor").is_none(), "the new feed starts afresh: {calls:?}");
+            // The answers name cursors in the order the calls ran.
+            let n = |p: &Value| calls.iter().position(|c| std::ptr::eq(c, p)).expect("a call");
+            let (old, new) = (n(firsts[0]), n(firsts[1]));
+            let cursor_of = |k: usize| {
+                let base = N.load(std::sync::atomic::Ordering::Relaxed) as usize - calls.len();
+                format!("{}:0", base + k)
+            };
+            assert_eq!(d.prefs.cursor, Some(cursor_of(new)), "case {i}: the new feed's cursor, not the late one's");
+            let stops: Vec<&str> = calls.iter().filter(|p| p["stop"] == true).filter_map(|p| p["cursor"].as_str()).collect();
+            // (Going away also released the feed that ran before: case 1 starts with case 0's.)
+            assert_eq!(stops.last().copied(), Some(cursor_of(old).as_str()), "case {i}: the late answer's feed is released: {stops:?}");
+            assert_eq!(d.prefs.watch, None, "nothing out");
+        }
     }
 
     /// A failing watch backs off (2, 4, 8 … s, at most a minute) rather than calling every 2 s,

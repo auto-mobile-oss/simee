@@ -1035,7 +1035,7 @@ pub fn network_body(w: &Window, t: Theme) -> El {
     if let Some(why) = why_empty(w) {
         return no_device(PaneId::Network, &why, t);
     }
-    crate::debug::network_pane::<Window>(&w.debug, t)
+    crate::debug::network_pane::<Window>(&w.debug, PANEL_W - 2.0 * crate::sidebar::PAD, t)
 }
 
 /// The pop-out's Storage pane.
@@ -1520,6 +1520,9 @@ mod tests {
         press(&mut win, "net-boot");
         assert!(win.find("tool-confirm-sheet").is_some() && win.state.actions.is_empty(), "asked, not run");
         assert!(win.state.confirm.as_ref().is_some_and(|t| t.consequence == crate::tools::REBOOTS));
+        // #811: the pop-out's sheet says it reboots once, as the main window's does.
+        let body = win.elements().into_iter().find(|e| e.key.as_deref() == Some("tool-confirm-body") && !e.exiting).and_then(|e| e.text);
+        assert_eq!(body.as_deref(), Some(crate::tools::REBOOTED_SHAPE_QUESTION));
         press(&mut win, "tool-confirm-cancel");
         assert!(win.find("tool-confirm-sheet").is_none() && win.state.actions.is_empty(), "Cancel runs nothing");
         press(&mut win, "net-boot");

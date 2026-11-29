@@ -794,8 +794,47 @@ const COLUMNS: [(&str, f32); 10] = [
 ];
 /// The table's width: its columns side by side.
 const TABLE_W: f32 = 1074.0;
+const TIME: usize = 0;
+const METHOD: usize = 1;
 const STATUS: usize = 2;
+const HOST: usize = 3;
+const PATH: usize = 4;
+const SIZE: usize = 5;
+const DURATION: usize = 6;
+const APP: usize = 7;
 const ERROR: usize = 9;
+
+/// A narrow pane's table (#803): two lines a row, what a request is (status, method, host,
+/// path) over what it took (time, size, duration, app), the last column of each line taking
+/// what room is left. Category is the filter tabs' and Error the row's tooltip; the detail has
+/// both. `0.0` is that growing column.
+const NARROW: [[(usize, f32); 4]; 2] =
+    [[(STATUS, 62.0), (METHOD, 76.0), (HOST, 160.0), (PATH, 0.0)], [(TIME, 92.0), (SIZE, 120.0), (DURATION, 74.0), (APP, 0.0)]];
+/// The narrow table's least width: its fixed columns and some of each growing one. A pane
+/// narrower than this scrolls it sideways.
+const NARROW_MIN_W: f32 = 380.0;
+
+/// How the table lays out at a pane's width: every column on one line ([`COLUMNS`]) where they
+/// all fit, else two lines a row ([`NARROW`]), so Size, Duration and App stay in view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    Wide,
+    Narrow,
+}
+
+impl Layout {
+    /// The layout for a table `width` points wide.
+    pub fn for_width(width: f32) -> Self {
+        if width >= TABLE_W { Self::Wide } else { Self::Narrow }
+    }
+
+    fn row_h(self) -> f32 {
+        match self {
+            Self::Wide => ROW_H,
+            Self::Narrow => 2.0 * ROW_H,
+        }
+    }
+}
 
 const ROW_H: f32 = 22.0;
 const DASH: &str = "—";
@@ -867,47 +906,88 @@ fn cells(r: &Request, utc_offset: i64, android: bool) -> [(String, Option<&'stat
     ]
 }
 
+/// A cell's width: `w` points, or the rest of its line for `0.0` (a narrow table's last column).
+fn sized(c: El, w: f32) -> El {
+    if w > 0.0 { c.w(w).min_w(w) } else { c.min_w(0.0).grow(1.0).shrink() }
+}
+
 fn cell(value: String, w: f32, color: Color, why: Option<&'static str>) -> El {
-    let c = text(value).font(type_::MONO_CAPTION).color(color).truncate().w(w).min_w(w).pr(8.0);
+    let c = sized(text(value).font(type_::MONO_CAPTION).color(color).truncate(), w).pr(8.0);
     match why {
         Some(why) => c.help(why.to_owned()),
         None => c,
     }
 }
 
-fn header(t: Theme) -> El {
-    let mut r = row().key("requests-header").h(ROW_H).center_y().fill(crate::panes::pane_fill(t)).sticky_top(0.0);
-    for (name, w) in COLUMNS {
-        r = r.child(text(name.to_owned()).font(type_::SECTION).color(t.text_secondary).w(w).min_w(w).pr(8.0).truncate());
+fn header(layout: Layout, t: Theme) -> El {
+    let name = |name: &str, w: f32| sized(text(name.to_owned()).font(type_::SECTION).color(t.text_secondary).truncate(), w).pr(8.0);
+    match layout {
+        Layout::Wide => {
+            let mut r = row().key("requests-header").h(ROW_H).center_y().fill(crate::panes::pane_fill(t)).sticky_top(0.0);
+            for (n, w) in COLUMNS {
+                r = r.child(name(n, w));
+            }
+            r
+        }
+        Layout::Narrow => {
+            let mut c = col().key("requests-header").w_full().min_w(NARROW_MIN_W).fill(crate::panes::pane_fill(t)).sticky_top(0.0);
+            for line in NARROW {
+                let mut r = row().w_full().h(ROW_H).center_y();
+                for (i, w) in line {
+                    let n = COLUMNS[i].0;
+                    r = r.child(name(n, w));
+                }
+                c = c.child(r);
+            }
+            c
+        }
     }
-    r
 }
 
-fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: bool, t: Theme) -> El {
+fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: bool, layout: Layout, t: Theme) -> El {
     let color = outcome_color(r, t);
     let id = r.id;
-    let mut line = row()
-        .key(format!("request-{}", r.id))
-        .role("row")
-        .label(format!("{} {} {}", r.method, r.url(), r.outcome.label()))
-        .checked(selected)
-        .h(ROW_H)
-        .center_y()
-        .radius(radius::SM)
-        .hover(t.hover)
-        .on_press(move |s: &mut S| s.requests().select(id));
+    let mut line = match layout {
+        Layout::Wide => row().h(ROW_H).center_y(),
+        Layout::Narrow => col().w_full().min_w(NARROW_MIN_W).h(2.0 * ROW_H),
+    }
+    .key(format!("request-{}", r.id))
+    .role("row")
+    .label(format!("{} {} {}", r.method, r.url(), r.outcome.label()))
+    .checked(selected)
+    .radius(radius::SM)
+    .hover(t.hover)
+    .on_press(move |s: &mut S| s.requests().select(id));
     if selected {
         line = line.fill(tok::accent(0, true).alpha(0.35));
     }
-    for (col_i, ((value, why), (_, w))) in cells(r, utc_offset, android).into_iter().zip(COLUMNS).enumerate() {
-        let tone = match col_i {
-            0 => t.text_secondary,
-            STATUS => color,
-            ERROR => red(),
-            _ if why.is_some() => t.text_secondary,
-            _ => t.text,
-        };
-        line = line.child(cell(value, w, tone, why));
+    let tone = |col_i: usize, why: &Option<&'static str>| match col_i {
+        TIME => t.text_secondary,
+        STATUS => color,
+        ERROR => red(),
+        _ if why.is_some() => t.text_secondary,
+        _ => t.text,
+    };
+    let cells = cells(r, utc_offset, android);
+    match layout {
+        Layout::Wide => {
+            for (col_i, ((value, why), (_, w))) in cells.into_iter().zip(COLUMNS).enumerate() {
+                line = line.child(cell(value, w, tone(col_i, &why), why));
+            }
+        }
+        Layout::Narrow => {
+            for spec in NARROW {
+                let mut l = row().w_full().h(ROW_H).center_y();
+                for (col_i, w) in spec {
+                    let (value, why) = cells[col_i].clone();
+                    l = l.child(cell(value, w, tone(col_i, &why), why));
+                }
+                line = line.child(l);
+            }
+            if let Some(e) = r.error.as_ref().filter(|e| !e.is_empty()) {
+                line = line.help(e.clone());
+            }
+        }
     }
     line
 }
@@ -1067,8 +1147,10 @@ fn note(key: &str, line: &str, t: Theme) -> El {
 
 /// The Network requests view: the search, the category tabs, the table (scrolling both ways, its
 /// header kept on top, following new rows at the bottom) and, under it, the selected row's
-/// detail or the hint to select one. `android` picks the words for what that platform can't see.
-pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
+/// detail or the hint to select one. `android` picks the words for what that platform can't see;
+/// `width`, the pane's, picks the table's [`Layout`].
+pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El {
+    let layout = Layout::for_width(width);
     let search = rune::text_input(&st.search, type_::BODY)
         .key("requests-search")
         .label("Search requests")
@@ -1113,22 +1195,29 @@ pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
     // Only the rows in (or near) the viewport are built, however many the stream holds.
     let count = st.shown_rows().len();
     let (selected, utc_offset) = (st.selected, st.utc_offset);
-    let mut table = col().key("requests-table").child(header(t));
+    let table = col().key("requests-table");
+    let mut table = match layout {
+        Layout::Wide => table,
+        Layout::Narrow => table.w_full(),
+    }
+    .child(header(layout, t));
     if count == 0 {
         table = table.child(note("requests-no-match", "No requests match", t).pt(6.0));
     } else {
+        let rows = match layout {
+            Layout::Wide => col().w(TABLE_W),
+            Layout::Narrow => col().w_full().min_w(NARROW_MIN_W),
+        };
         table = table.child(
-            col()
-                .key("requests-rows")
-                .w(TABLE_W)
+            rows.key("requests-rows")
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     count,
-                    ROW_H,
+                    layout.row_h(),
                     |s: &S, i| Cow::Owned(format!("request-{}", s.stream().row_at(i).id)),
                     move |s: &S, i| {
                         let r = s.stream().row_at(i);
-                        table_row::<S>(r, selected == Some(r.id), utc_offset, android, t)
+                        table_row::<S>(r, selected == Some(r.id), utc_offset, android, layout, t)
                     },
                 )
                 .virtual_rows_version(st.shown_version()),
@@ -1753,6 +1842,24 @@ mod tests {
         assert_eq!(COLUMNS.iter().map(|(_, w)| w).sum::<f32>(), TABLE_W);
     }
 
+    /// #803: the full table where every column fits, two lines a row where it doesn't; each
+    /// column but Category and Error is on one of the narrow table's lines, once, and its fixed
+    /// columns fit its least width.
+    #[test]
+    fn a_narrow_pane_gets_the_two_line_table() {
+        assert_eq!(Layout::for_width(TABLE_W), Layout::Wide);
+        assert_eq!(Layout::for_width(TABLE_W - 1.0), Layout::Narrow);
+        assert_eq!(Layout::for_width(416.0), Layout::Narrow);
+        let mut shown: Vec<usize> = NARROW.iter().flatten().map(|&(i, _)| i).collect();
+        shown.sort_unstable();
+        assert_eq!(shown, [TIME, METHOD, STATUS, HOST, PATH, SIZE, DURATION, APP]);
+        for line in NARROW {
+            assert!(line.iter().map(|(_, w)| w).sum::<f32>() < NARROW_MIN_W);
+            assert_eq!(line.iter().filter(|(_, w)| *w == 0.0).count(), 1, "one column takes the rest");
+        }
+        assert_eq!(Layout::Narrow.row_h(), 2.0 * Layout::Wide.row_h());
+    }
+
     #[test]
     fn android_traffic_rows_with_no_process_still_list() {
         let v = serde_json::json!([
@@ -1832,7 +1939,10 @@ mod tests {
             assert!(rt.find("detail-body").is_some());
             press(&mut rt, "detail-close");
             assert!(rt.find("request-detail").is_none() && rt.find("requests-hint").is_some(), "select a request…");
-            // The row is wider than the pane (it scrolls sideways): press its start, in view.
+            // The oldest row, once the table (following the newest) scrolls back to it: a press
+            // on its start selects it.
+            rt.update(|_, tx| tx.scroll_to_instant("requests-scroll", 0.0, 0.0));
+            settle(&mut rt);
             let first = format!("request-{}", id(0));
             let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(first.as_str())).expect("row").target;
             rt.pointer_down(row[0] + 12.0, row[1] + row[3] / 2.0);
@@ -1845,6 +1955,75 @@ mod tests {
             assert!(rt.find(&format!("request-{dns}")).is_some() && rt.find(&format!("request-{}", id(0))).is_none());
             press(&mut rt, "requests-filter-all");
             assert!(rt.find(&format!("request-{}", id(n - 1))).is_some());
+        }
+
+        /// The header cell named `name`'s rect, and the table viewport's.
+        fn header_cell(rt: &Runtime<State>, name: &str) -> ([f32; 4], [f32; 4]) {
+            let els = rt.elements();
+            let rect = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+            let (head, port) = (rect("requests-header"), rect("requests-scroll"));
+            let cell = els
+                .iter()
+                .find(|e| e.text.as_deref() == Some(name) && e.rect[1] >= head[1] && e.rect[1] + e.rect[3] <= head[1] + head[3] + 0.5)
+                .unwrap_or_else(|| panic!("the {name} header"))
+                .rect;
+            (cell, port)
+        }
+
+        fn inside(cell: [f32; 4], port: [f32; 4]) -> bool {
+            cell[0] >= port[0] - 0.5 && cell[0] + cell[2] <= port[0] + port[2] + 0.5
+        }
+
+        /// #803: in the sidebar the Size, Duration and App columns are in view at its default
+        /// width, and at its narrowest a sideways scroll brings each into view; at its widest the
+        /// table keeps every column on one line.
+        #[test]
+        fn columns_fit_or_scroll_at_the_sidebars_width() {
+            use crate::panes::Side;
+            const SHOWN: [&str; 7] = ["Time", "Status", "Method", "Host", "Size", "Duration", "App"];
+            for (width, window) in [
+                (crate::panes::INSPECTOR_DEFAULT, (1240.0, 870.0)),
+                (Side::Inspector.range().min, (1240.0, 870.0)),
+                (Side::Inspector.range().max, (2000.0, 870.0)),
+            ] {
+                let mut s = crate::init();
+                crate::network_scene(&mut s);
+                s.prefs.current.inspector.width = width;
+                let mut rt = Runtime::new(s, crate::view::view, window, Env::new(true, 2.0));
+                rt.poll = Some(crate::poll);
+                settle(&mut rt);
+                assert_eq!(crate::sidebar::on_screen(&rt.state), Some(PaneId::Network));
+                let pane = crate::sidebar::pane_width(&rt.state);
+                let layout = super::super::Layout::for_width(pane);
+                let (_, port) = header_cell(&rt, "Size");
+                for name in SHOWN {
+                    let (cell, port) = header_cell(&rt, name);
+                    if inside(cell, port) {
+                        continue;
+                    }
+                    assert!(
+                        width < crate::panes::INSPECTOR_DEFAULT,
+                        "{name} at {cell:?} is outside the {width}-point sidebar's table {port:?}"
+                    );
+                    // Narrower than the narrow table: it scrolls sideways to the column.
+                    let x = cell[0] - port[0];
+                    rt.update(|_, tx| tx.scroll_to_instant("requests-scroll", x, 0.0));
+                    settle(&mut rt);
+                    let (cell, port) = header_cell(&rt, name);
+                    assert!(inside(cell, port), "{name} scrolls into the {width}-point sidebar's table: {cell:?} in {port:?}");
+                    rt.update(|_, tx| tx.scroll_to_instant("requests-scroll", 0.0, 0.0));
+                    settle(&mut rt);
+                }
+                if width == Side::Inspector.range().max {
+                    assert_eq!(layout, super::super::Layout::Wide, "a {pane}-point pane has room for every column");
+                    let (time, _) = header_cell(&rt, "Time");
+                    let (error, _) = header_cell(&rt, "Error");
+                    assert_eq!(time[1], error[1], "one line");
+                    assert!(inside(error, port));
+                } else {
+                    assert_eq!(layout, super::super::Layout::Narrow, "a {pane}-point pane");
+                }
+            }
         }
 
         /// A full stream builds a screenful of rows, not all 2000, and a selection still shows.
