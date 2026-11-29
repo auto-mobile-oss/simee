@@ -312,7 +312,9 @@ fn renderer_lookup_preference() {
     // `current` wins over a newer revision kept for rollback: it is what the rpath follows.
     assert_eq!(renderer::find_lib64(&sdk), Some(renderer::dir(&sdk, "37.3.9".parse().expect("rev")).join("lib64")));
     // A `current` that names no complete install falls back to the newest.
-    std::fs::remove_file(renderer::root(&sdk).join(renderer::CURRENT)).expect("rm current");
+    // A directory symlink is a directory to Windows, which won't remove it as a file.
+    let current = renderer::root(&sdk).join(renderer::CURRENT);
+    if cfg!(windows) { std::fs::remove_dir(&current) } else { std::fs::remove_file(&current) }.expect("rm current");
     symlink_dir(Path::new("38.0.0"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
     assert_eq!(renderer::find_lib64(&sdk), Some(newest.join("lib64")));
 
