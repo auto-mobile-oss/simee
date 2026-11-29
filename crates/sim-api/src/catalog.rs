@@ -53,6 +53,11 @@ pub fn effect(method: &str) -> Option<Effect> {
     Some(match method {
         "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
+        // A device's trusted CAs (#685): installing one changes what the device trusts, as
+        // `network_inspect` does; removing one takes trust away.
+        "certs" => Read,
+        "cert_install" => Danger,
+        "cert_remove" => Destroy,
         // Read a corpse of the app: nothing on the device changes.
         // `mem_heap` on Android freezes the app for a moment while ART writes the dump and keeps it as a
         // record of simee's own (the perf store's, retention-capped): it observes the app and changes
@@ -237,6 +242,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
         "network_shape" | "network_state" | "network_flows" | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
+        "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,

@@ -2092,6 +2092,7 @@ dependencies = [
 name = "simee-android"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "png",
  "simee-core",
  "simee-coresim",
@@ -2172,11 +2173,13 @@ dependencies = [
 name = "simee-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.3",
  "jpeg-encoder",
  "png",
  "serde",
  "serde_json",
+ "sha2",
  "toml_edit",
 ]
 
@@ -2371,6 +2374,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "simee-core",
  "webpki-roots",
 ]
 

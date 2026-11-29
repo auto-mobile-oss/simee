@@ -368,7 +368,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_state",
         "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
-            inspecting?: boolean, pinned?: [string], inspected_by?: number, stale?: {pid?: number, since_ms?: number,
+            inspecting?: boolean, pinned?: [string], trust_note?: string, inspected_by?: number, stale?: {pid?: number, since_ms?: number,
             ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),
     (
@@ -382,10 +382,27 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
-            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean,
-            proxy_cleared?: boolean, recovered?: boolean}"#,
+            certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
+            ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
     ("network_clear", "null"),
+    (
+        "certs",
+        r#"{platform: "android"|"ios", system: number, user: number, certs: [{sha256: string, label: string, subject: string,
+            issuer: string, not_before: number, not_after: number, expires: string, expired: boolean, is_ca: boolean,
+            store: "system"|"user", removable: boolean, simee: boolean, file?: string, added?: boolean, disabled?: boolean}],
+            inspection_ca: {present: boolean, trusted: boolean|null, sha256: string|null, subject: string|null, expires: string|null, known_sha256: [string]},
+            notes: [string], system_store?: string, overlay?: boolean}"#,
+    ),
+    (
+        "cert_install",
+        r#"{installed: boolean, already: boolean, sha256: string, label: string, subject: string, store: "system"|"user",
+            file?: string, note?: string}"#,
+    ),
+    (
+        "cert_remove",
+        r#"{removed: [{store: "system"|"user", file?: string}], sha256: string, label: string, subject: string, note?: string}"#,
+    ),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),
     ("audio_volume", "null"),
     ("audio_route", "null"),

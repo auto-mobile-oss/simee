@@ -16,8 +16,12 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
+# `cert`: PEM bodies and certificate fingerprints.
+base64.workspace = true
 # `screenshot`: JPEG screenshots.
 jpeg-encoder.workspace = true
+# `cert`.
+sha2.workspace = true
 png.workspace = true
 serde.workspace = true
 # `perf`: record manifests, their index and the retention file.

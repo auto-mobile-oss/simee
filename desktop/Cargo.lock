@@ -3926,6 +3926,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 name = "simee-android"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "png 0.18.1",
  "simee-core",
  "simee-coresim",
@@ -4004,11 +4005,13 @@ dependencies = [
 name = "simee-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.3",
  "jpeg-encoder",
  "png 0.18.1",
  "serde",
  "serde_json",
+ "sha2",
  "toml_edit",
 ]
 
@@ -4117,6 +4120,7 @@ dependencies = [
  "ring",
  "rustls",
  "serde",
+ "simee-core",
  "webpki-roots",
 ]
 
