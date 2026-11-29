@@ -17,7 +17,7 @@ out=$(cd -- "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 frameworks=(-framework Foundation -framework UIKit -framework AVFoundation -framework CoreImage
-  -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework QuartzCore)
+  -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework IOSurface -framework QuartzCore)
 
 # Each product is built per architecture (arm64 simulators; x86_64 for Rosetta apps, which would
 # refuse an inserted arm64-only dylib) and joined with lipo.

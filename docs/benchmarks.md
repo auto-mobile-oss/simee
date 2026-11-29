@@ -1373,6 +1373,11 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
+  bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the
+  quiet-host protocol. Only a spike run on a busy shared host exists
+  ([research/camera-feed-v2.md](research/camera-feed-v2.md)), which is not publishable.
+
 - Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
   (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
   platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at

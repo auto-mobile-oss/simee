@@ -1199,6 +1199,49 @@ fn camera_target(d: &Device) -> crate::camera::IosTarget {
     }
 }
 
+/// How a simulator's camera feed hands frames to a shim of protocol 2 (#679): the shim checks a
+/// Mach name in to the device's launchd_sim, found here through the simulator service, and each
+/// frame goes across as an IOSurface from a ring the shim's buffers keep in use until it lets go.
+/// Devices of the default set only: another set's device gets bytes, as does a host where the
+/// lookup is missing (`Error::Unavailable`).
+pub(crate) fn camera_surfaces(udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    Some(Arc::new(CameraSurfaces { udid: udid.to_owned() }))
+}
+
+struct CameraSurfaces {
+    udid: String,
+}
+
+/// Surfaces a shim may hold at once before frames are dropped: the newest it keeps, the one it
+/// hands an app, a few the app's own queue holds, and those in flight.
+const CAMERA_SURFACES: usize = 8;
+
+impl sim_camera::feed::SurfaceLink for CameraSurfaces {
+    fn open(&self, name: &str) -> sim_camera::Result<Box<dyn sim_camera::feed::SurfaceSink>> {
+        let unavailable = |e: sim_coresim::Error| sim_camera::Error::Missing(format!("camera surfaces for {}: {e}", self.udid));
+        let ctx = Context::open(None).map_err(unavailable)?;
+        let port = ctx.device(&self.udid).and_then(|d| d.look_up_port(name)).map_err(unavailable)?;
+        Ok(Box::new(CameraSink {
+            outbox: sim_coresim::SurfaceOutbox::from_send_right(port),
+            ring: sim_coresim::SurfaceRing::new(CAMERA_SURFACES),
+        }))
+    }
+}
+
+struct CameraSink {
+    outbox: sim_coresim::SurfaceOutbox,
+    ring: sim_coresim::SurfaceRing,
+}
+
+impl sim_camera::feed::SurfaceSink for CameraSink {
+    fn send(&mut self, header: &sim_camera::feed::FrameHeader, bgra: &[u8]) -> sim_camera::Result<bool> {
+        let fail = |e: sim_coresim::Error| sim_camera::Error::Io(format!("camera surface: {e}"));
+        let Some(surface) = self.ring.free(header.width, header.height).map_err(fail)? else { return Ok(false) };
+        surface.write_bgra(bgra, header.width, header.height).map_err(fail)?;
+        self.outbox.send_frame(surface, sim_camera::feed::SURFACE_MSG_ID, &header.to_bytes()).map_err(fail)
+    }
+}
+
 /// The simulator `query` names, for the camera links.
 pub(crate) fn camera_device(s: &mut Session, query: &str) -> Result<crate::camera::IosTarget, String> {
     s.ctx()?.device(query).map(|d| camera_target(&d)).map_err(err)

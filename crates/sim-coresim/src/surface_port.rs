@@ -9,6 +9,12 @@
 //! [`sim_core::stream::SURFACE_MSG_ID`]: one port descriptor, then the frame's sequence number.
 //! The receiver turns the right back into the surface (`IOSurfaceLookupFromMachPort`).
 //! `emu_gfxstream::metal` holds emu's own sender, with the same message layout.
+//!
+//! The camera feed's protocol 2 (`sim_camera::feed`, issue #679) runs the other way: the shim in a
+//! simulator app checks a name in to the device's launchd_sim, simee looks it up there
+//! ([`crate::Device::look_up_port`], then [`SurfaceOutbox::from_send_right`]) and sends each frame
+//! as a surface from a [`SurfaceRing`] with [`SurfaceOutbox::send_frame`]: one port descriptor,
+//! then the feed's 32-byte frame header.
 
 use std::ffi::{CString, c_char, c_void};
 use std::time::Duration;
@@ -67,6 +73,24 @@ struct Message {
     port: PortDescriptor,
     seq: u32,
 }
+
+/// A frame message: one port, then a fixed 32-byte payload (the camera feed's frame header).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FrameMessage {
+    header: Header,
+    descriptors: u32,
+    port: PortDescriptor,
+    payload: [u8; FRAME_PAYLOAD],
+}
+
+/// Bytes of payload a [`SurfaceOutbox::send_frame`] message carries after its port.
+pub const FRAME_PAYLOAD: usize = 32;
+
+const _: () = assert!(std::mem::size_of::<FrameMessage>() == 72);
+
+/// `MACH_SEND_TIMED_OUT`: the destination's queue is full (a zero-timeout send).
+const MACH_SEND_TIMED_OUT: KernReturn = 0x1000_0004;
 
 /// A received [`Message`] and the kernel's audit trailer right after it (at the message's size,
 /// rounded to 4 bytes: `Message` is 44, so no gap).
@@ -298,18 +322,62 @@ impl SurfaceOutbox {
         // SAFETY: a well-formed message of the size given, to our send right.
         let kr = unsafe { mach_msg((&raw mut m.header).cast(), MACH_SEND_MSG | MACH_SEND_TIMEOUT, m.header.size, 0, 0, 0, 0) };
         if kr != 0 {
-            // Not sent: the moved right is still ours (returned under its name), so free it.
-            // SAFETY: a right this task holds.
-            unsafe { mach_port_deallocate(task(), m.port.name) };
-            // Copied in and then handed back (a full queue times out): the destination came back
-            // too, one more reference on our right to the inbox, dropped here.
-            if sim_core::stream::mach_send_pseudo_received(kr) && m.header.remote != 0 {
-                // SAFETY: the reference the pseudo-receive just gave this task.
-                unsafe { mach_port_deallocate(task(), m.header.remote) };
-            }
+            unsent(kr, m.port.name, m.header.remote);
             return Err(mach_error("mach_msg (send)", kr));
         }
         Ok(())
+    }
+
+    /// Takes over a send right this task holds: one [`crate::Device::look_up_port`] returned.
+    /// Dropping the outbox releases it.
+    pub fn from_send_right(port: u32) -> SurfaceOutbox {
+        SurfaceOutbox { port }
+    }
+
+    /// Sends `surface` in a message with id `id` and `payload` after its port, without blocking:
+    /// `Ok(false)` when the receiver's queue is full (the frame is dropped, the receiver is still
+    /// there), an error when it can't be sent at all (the receiver is gone: its port is dead).
+    pub fn send_frame(&self, surface: &Surface, id: i32, payload: &[u8; FRAME_PAYLOAD]) -> Result<bool> {
+        let port = surface.mach_port().ok_or_else(|| Error::Service { op: "IOSurfaceCreateMachPort", message: "no port".into() })?;
+        let mut m = FrameMessage {
+            header: Header {
+                bits: MACH_MSG_TYPE_COPY_SEND | MACH_MSGH_BITS_COMPLEX,
+                size: std::mem::size_of::<FrameMessage>() as u32,
+                remote: self.port,
+                id,
+                ..Header::default()
+            },
+            descriptors: 1,
+            port: PortDescriptor {
+                name: port,
+                disposition: MACH_MSG_TYPE_MOVE_SEND as u8,
+                kind: MACH_MSG_PORT_DESCRIPTOR,
+                ..PortDescriptor::default()
+            },
+            payload: *payload,
+        };
+        // SAFETY: a well-formed message of the size given, to our send right.
+        let kr = unsafe { mach_msg((&raw mut m.header).cast(), MACH_SEND_MSG | MACH_SEND_TIMEOUT, m.header.size, 0, 0, 0, 0) };
+        if kr == 0 {
+            return Ok(true);
+        }
+        unsent(kr, m.port.name, m.header.remote);
+        if kr & !0x3e00 == MACH_SEND_TIMED_OUT {
+            return Ok(false);
+        }
+        Err(mach_error("mach_msg (send)", kr))
+    }
+}
+
+/// Cleans up after a send that failed with `kr`: the moved surface right `moved` is still ours
+/// (returned under its name), and a send copied in and handed back (a full queue times out)
+/// returned one more reference on the destination `remote` too.
+fn unsent(kr: KernReturn, moved: MachPort, remote: MachPort) {
+    // SAFETY: a right this task holds.
+    unsafe { mach_port_deallocate(task(), moved) };
+    if sim_core::stream::mach_send_pseudo_received(kr) && remote != 0 {
+        // SAFETY: the reference the pseudo-receive just gave this task.
+        unsafe { mach_port_deallocate(task(), remote) };
     }
 }
 
@@ -339,6 +407,11 @@ unsafe extern "C" {
     static kIOSurfacePixelFormat: *const c_void;
     fn IOSurfaceCreate(properties: *const c_void) -> *mut AnyObject;
     fn IOSurfaceGetID(surface: *const AnyObject) -> u32;
+    fn IOSurfaceIsInUse(surface: *const AnyObject) -> u8;
+    fn IOSurfaceLock(surface: *const AnyObject, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceUnlock(surface: *const AnyObject, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceGetBaseAddress(surface: *const AnyObject) -> *mut c_void;
+    fn IOSurfaceGetBytesPerRow(surface: *const AnyObject) -> usize;
 }
 
 impl Surface {
@@ -389,6 +462,103 @@ impl Surface {
     pub fn id(&self) -> u32 {
         // SAFETY: a live, retained IOSurface.
         unsafe { IOSurfaceGetID(self.as_raw().cast()) }
+    }
+
+    /// Whether any process holds the surface (`IOSurfaceIsInUse`): true from the moment a port
+    /// for it is sent until the receiver has freed that right and every buffer it made of the
+    /// surface, so a sender that writes only surfaces not in use never writes one being read.
+    pub fn in_use(&self) -> bool {
+        // SAFETY: a live, retained IOSurface.
+        unsafe { IOSurfaceIsInUse(self.as_raw().cast()) != 0 }
+    }
+
+    /// Copies a packed BGRA frame (`width * height * 4` bytes, top row first) into the surface,
+    /// which must be a BGRA surface of that size; its rows may be padded.
+    pub fn write_bgra(&self, bgra: &[u8], width: u32, height: u32) -> Result<()> {
+        let row = width as usize * 4;
+        if self.size() != (width, height) || self.pixel_format() != *b"BGRA" || bgra.len() != row * height as usize {
+            return Err(Error::Invalid(format!(
+                "a {width}x{height} BGRA frame of {} bytes doesn't fit a {:?} {} surface",
+                bgra.len(),
+                self.size(),
+                String::from_utf8_lossy(&self.pixel_format())
+            )));
+        }
+        let raw: *const AnyObject = self.as_raw().cast();
+        // SAFETY: a live surface, locked for writing (no options) around the copy below.
+        let kr = unsafe { IOSurfaceLock(raw, 0, std::ptr::null_mut()) };
+        if kr != 0 {
+            return Err(Error::Service { op: "IOSurfaceLock", message: format!("kern_return_t {kr:#x}") });
+        }
+        // SAFETY: while locked, the base address maps `height` rows of `stride` bytes each; the
+        // stride is at least `row` (the surface is `width` BGRA pixels wide, checked above), and
+        // `bgra` holds `height` rows of `row` bytes.
+        unsafe {
+            let base = IOSurfaceGetBaseAddress(raw).cast::<u8>();
+            let stride = IOSurfaceGetBytesPerRow(raw);
+            if !base.is_null() && stride >= row {
+                if stride == row {
+                    std::ptr::copy_nonoverlapping(bgra.as_ptr(), base, bgra.len());
+                } else {
+                    for (y, line) in bgra.chunks_exact(row).enumerate() {
+                        std::ptr::copy_nonoverlapping(line.as_ptr(), base.add(y * stride), row);
+                    }
+                }
+            }
+            IOSurfaceUnlock(raw, 0, std::ptr::null_mut());
+        }
+        Ok(())
+    }
+}
+
+/// The surfaces a sender writes frames into and hands out ([`SurfaceRing::free`]): one nobody
+/// holds ([`Surface::in_use`]), or a new one while there are fewer than its cap. Frames of a new
+/// size start the ring over.
+pub struct SurfaceRing {
+    surfaces: Vec<Surface>,
+    size: (u32, u32),
+    cap: usize,
+    next: usize,
+}
+
+impl SurfaceRing {
+    /// A ring of at most `cap` surfaces (at least 1).
+    pub fn new(cap: usize) -> SurfaceRing {
+        SurfaceRing { surfaces: Vec::new(), size: (0, 0), cap: cap.max(1), next: 0 }
+    }
+
+    /// A `width` x `height` BGRA surface no process holds, or `None` when all `cap` are held (the
+    /// receiver keeps them: drop the frame).
+    pub fn free(&mut self, width: u32, height: u32) -> Result<Option<&Surface>> {
+        if self.size != (width, height) {
+            self.surfaces.clear();
+            self.size = (width, height);
+            self.next = 0;
+        }
+        let n = self.surfaces.len();
+        // Round-robin from the one after the last handed out, so a receiver that just released a
+        // surface isn't handed it back while it might still be reading its own copy.
+        let found = (0..n).map(|k| (self.next + k) % n).find(|&i| !self.surfaces[i].in_use());
+        let i = match found {
+            Some(i) => i,
+            None if n < self.cap => {
+                self.surfaces.push(Surface::new_bgra(width, height)?);
+                n
+            }
+            None => return Ok(None),
+        };
+        self.next = (i + 1) % self.surfaces.len();
+        Ok(Some(&self.surfaces[i]))
+    }
+
+    /// Surfaces made so far.
+    pub fn len(&self) -> usize {
+        self.surfaces.len()
+    }
+
+    /// Whether none has been made yet.
+    pub fn is_empty(&self) -> bool {
+        self.surfaces.is_empty()
     }
 }
 
@@ -474,6 +644,144 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the name went with its port");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Receives one frame message on `inbox`'s port: its id, payload and surface.
+    fn recv_frame(inbox: &SurfaceInbox) -> Option<(i32, [u8; FRAME_PAYLOAD], Surface)> {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Got {
+            message: FrameMessage,
+            trailer: AuditTrailer,
+        }
+        let mut buf = Got::default();
+        // SAFETY: a writable buffer of the size given, aligned for a header; our receive right.
+        let kr = unsafe {
+            mach_msg(
+                (&raw mut buf.message.header).cast(),
+                MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                0,
+                std::mem::size_of::<Got>() as u32,
+                inbox.port,
+                1000,
+                0,
+            )
+        };
+        if kr != 0 {
+            return None;
+        }
+        let m = buf.message;
+        assert_eq!((m.descriptors, m.port.kind, m.port.disposition), (1, MACH_MSG_PORT_DESCRIPTOR, MACH_MSG_TYPE_PORT_SEND));
+        // SAFETY: the send right just received; the lookup returns a +1 surface or null.
+        let surface = unsafe {
+            let s = IOSurfaceLookupFromMachPort(m.port.name);
+            mach_port_deallocate(task(), m.port.name);
+            Retained::from_raw(s)
+        }?;
+        Some((m.header.id, m.payload, Surface::from_retained(surface)))
+    }
+
+    /// The surface's pixels, packed rows.
+    fn read_bgra(s: &Surface) -> Vec<u8> {
+        let (w, h) = s.size();
+        let row = w as usize * 4;
+        let raw: *const AnyObject = s.as_raw().cast();
+        let mut out = Vec::with_capacity(row * h as usize);
+        // SAFETY: a live surface locked read-only (1) around reading its `h` rows of `stride` bytes.
+        unsafe {
+            IOSurfaceLock(raw, 1, std::ptr::null_mut());
+            let base = IOSurfaceGetBaseAddress(raw).cast::<u8>();
+            let stride = IOSurfaceGetBytesPerRow(raw);
+            for y in 0..h as usize {
+                out.extend_from_slice(std::slice::from_raw_parts(base.add(y * stride), row));
+            }
+            IOSurfaceUnlock(raw, 1, std::ptr::null_mut());
+        }
+        out
+    }
+
+    #[test]
+    fn a_frame_crosses_with_its_payload_and_pixels() {
+        let inbox = SurfaceInbox::check_in(me()).expect("check in");
+        // A send right as the device's lookup hands one over: a lookup's own right, taken over.
+        let mut port = 0;
+        let c = CString::new(inbox.name()).expect("name");
+        // SAFETY: the task's bootstrap port, a NUL-terminated name and a live out-pointer.
+        assert_eq!(unsafe { bootstrap_look_up(bootstrap_port, c.as_ptr(), &mut port) }, 0);
+        let outbox = SurfaceOutbox::from_send_right(port);
+        // 6 pixels wide: rows of 24 bytes, padded to 64 in the surface.
+        let (w, h) = (6u32, 3u32);
+        let frame: Vec<u8> = (0..w * h * 4).map(|i| i as u8).collect();
+        let s = Surface::new_bgra(w, h).expect("surface");
+        s.write_bgra(&frame, w, h).expect("write");
+        let payload: [u8; FRAME_PAYLOAD] = std::array::from_fn(|i| 0xa0 + i as u8);
+        assert!(outbox.send_frame(&s, 0x5349_4d46, &payload).expect("send"));
+        let (id, got_payload, got) = recv_frame(&inbox).expect("a frame");
+        assert_eq!((id, got_payload, got.id()), (0x5349_4d46, payload, s.id()));
+        assert_eq!(read_bgra(&got), frame, "the frame's pixels, row by row past the padding");
+        // A frame of another size, or a short one, is refused rather than written in part.
+        assert!(s.write_bgra(&frame, h, w).is_err());
+        assert!(s.write_bgra(&frame[1..], w, h).is_err());
+    }
+
+    #[test]
+    fn a_full_frame_queue_drops_the_frame_and_a_dead_port_is_an_error() {
+        let inbox = SurfaceInbox::check_in(me()).expect("check in");
+        let outbox = SurfaceOutbox::look_up(inbox.name()).expect("look up");
+        let s = Surface::new_bgra(4, 4).expect("surface");
+        let payload = [0; FRAME_PAYLOAD];
+        let sent = (0..64).take_while(|_| outbox.send_frame(&s, 1, &payload).expect("sent or dropped")).count();
+        assert!(sent < 64, "the queue fills");
+        let before = send_refs(outbox.port);
+        assert!(!outbox.send_frame(&s, 1, &payload).expect("dropped, not failed"));
+        assert_eq!(send_refs(outbox.port), before, "a dropped frame leaves the outbox's right as it was");
+        drop(inbox);
+        assert!(outbox.send_frame(&s, 1, &payload).is_err(), "the receiver is gone");
+    }
+
+    #[test]
+    fn a_surface_is_in_use_while_its_port_is_out_and_the_ring_skips_it() {
+        let inbox = SurfaceInbox::check_in(me()).expect("check in");
+        let outbox = SurfaceOutbox::look_up(inbox.name()).expect("look up");
+        let mut ring = SurfaceRing::new(2);
+        let first = ring.free(8, 8).expect("free").expect("a new one").id();
+        // Not handed out yet: still free, and the ring offers it again rather than making more.
+        assert_eq!(ring.free(8, 8).expect("free").map(Surface::id), Some(first));
+        assert_eq!(ring.len(), 1);
+        let s = ring.free(8, 8).expect("free").expect("one");
+        assert_eq!(s.id(), first);
+        assert!(outbox.send_frame(s, 1, &[0; FRAME_PAYLOAD]).expect("send"));
+        // In flight: in use, so the ring makes a second, then has none left.
+        let second = ring.free(8, 8).expect("free").expect("a second").id();
+        assert_ne!(second, first);
+        let held = ring.free(8, 8).expect("free").expect("the second again").id();
+        assert_eq!(held, second);
+        let s2 = ring.free(8, 8).expect("free").expect("the second").id();
+        assert_eq!(s2, second);
+        // Received and released: the first is free again.
+        let (_, _, got) = recv_frame(&inbox).expect("frame");
+        assert_eq!(got.id(), first);
+        // (In this process the lookup is the sender's own surface object, which a plain retain doesn't
+        // mark in use; another process's lookup and its buffers do, until it frees them: the lane's
+        // probe on a simulator, docs/research/camera-feed-v2.md.)
+        drop(got);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while ring.free(8, 8).expect("free").map(Surface::id) != Some(first) {
+            assert!(std::time::Instant::now() < deadline, "released");
+        }
+        // A new size starts over.
+        assert_ne!(ring.free(16, 8).expect("free").map(Surface::id), Some(first));
+        assert_eq!(ring.len(), 1);
+    }
+
+    #[test]
+    fn a_ring_with_every_surface_held_has_none_free() {
+        let inbox = SurfaceInbox::check_in(me()).expect("check in");
+        let outbox = SurfaceOutbox::look_up(inbox.name()).expect("look up");
+        let mut ring = SurfaceRing::new(1);
+        let s = ring.free(4, 4).expect("free").expect("one");
+        assert!(outbox.send_frame(s, 1, &[0; FRAME_PAYLOAD]).expect("send"));
+        assert!(ring.free(4, 4).expect("free").is_none(), "the only surface is out");
     }
 
     #[test]

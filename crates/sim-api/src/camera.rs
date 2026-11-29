@@ -963,7 +963,9 @@ impl LiveFeed for sim_camera::feed::Feed {
     }
 }
 
-type Serve = dyn Fn(&Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
+/// Starts a feed: the key it is kept under (a simulator's UDID, or an Android camera's
+/// `android:<avd>:<facing>`), its socket and its source.
+type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
 
 /// The feeds this process serves: one per simulator (keyed by UDID), one per Android camera linked
 /// to another device's screen (`android:<avd>:<facing>`).
@@ -980,7 +982,7 @@ pub(crate) struct Feeds {
 static FEEDS: OnceLock<Arc<Feeds>> = OnceLock::new();
 
 impl Feeds {
-    pub(crate) fn new(serve: impl Fn(&Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
+    pub(crate) fn new(serve: impl Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
         Feeds {
             serve: Box::new(serve),
             live: Mutex::new(HashMap::new()),
@@ -1022,7 +1024,7 @@ impl Feeds {
         if let Some(stale) = stale {
             crate::shutdown::forget(&stale.path());
         }
-        let feed = (self.serve)(socket, source)?;
+        let feed = (self.serve)(udid, socket, source)?;
         // The feed lives in a static, so it never drops on a signal's exit: the shutdown removes
         // its socket instead (its listener stays open until the process ends).
         crate::shutdown::remove_on_exit(&feed.path());
@@ -1046,17 +1048,20 @@ impl Feeds {
 }
 
 #[cfg(unix)]
-fn serve_host_feed(socket: &Path, source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
+fn serve_host_feed(key: &str, socket: &Path, source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
     static HUB: OnceLock<Arc<sim_camera::Hub>> = OnceLock::new();
     let hub = HUB.get_or_init(|| Arc::new(sim_camera::Hub::new(crate::camera_device::DeviceOpener::default()))).clone();
     let (w, h, fps) = FEED_SPEC;
     let spec = sim_camera::FrameSpec::new(w, h, fps).map_err(|e| e.to_string())?;
-    let feed = sim_camera::feed::Feed::serve(hub, socket, source, spec).map_err(|e| e.to_string())?;
+    // A simulator's shim of protocol 2 takes its frames as surfaces handed into the device (#679);
+    // an Android camera's reader (emu) reads bytes.
+    let surfaces = if sim_core::device::is_udid(key) { crate::ios::camera_surfaces(key) } else { None };
+    let feed = sim_camera::feed::Feed::serve_with(hub, socket, source, spec, surfaces).map_err(|e| e.to_string())?;
     Ok(Box::new(feed))
 }
 
 #[cfg(not(unix))]
-fn serve_host_feed(_socket: &Path, _source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
+fn serve_host_feed(_key: &str, _socket: &Path, _source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
     Err("a camera feed needs Unix sockets".into())
 }
 
@@ -2065,7 +2070,7 @@ mod tests {
             };
             let log: Arc<Mutex<Vec<String>>> = Arc::default();
             let feed_log = log.clone();
-            let feeds = Arc::new(Feeds::new(move |path: &Path, source: sim_camera::SourceSpec| {
+            let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, source: sim_camera::SourceSpec| {
                 std::fs::write(path, b"").map_err(|e| e.to_string())?;
                 feed_log.lock().expect("log").push(format!("serve {source} on {}", path.display()));
                 Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() })
@@ -2417,7 +2422,7 @@ mod tests {
     fn a_feeds_socket_is_removed_by_a_shutdown_until_the_feed_stops() {
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let feed_log = log.clone();
-        let feeds = Feeds::new(move |path: &Path, source: sim_camera::SourceSpec| {
+        let feeds = Feeds::new(move |_: &str, path: &Path, source: sim_camera::SourceSpec| {
             std::fs::write(path, b"").map_err(|e| e.to_string())?;
             Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() })
                 as Box<dyn LiveFeed>)
@@ -2460,7 +2465,7 @@ mod tests {
         let cell: Arc<Mutex<Option<Arc<Feeds>>>> = Arc::default();
         let free = Arc::new(AtomicBool::new(false));
         let (c, f) = (cell.clone(), free.clone());
-        let feeds = Arc::new(Feeds::new(move |path: &Path, _| {
+        let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, _| {
             Ok(Box::new(Slow { path: path.to_owned(), feeds: c.clone(), free: f.clone() }) as Box<dyn LiveFeed>)
         }));
         *cell.lock().expect("cell") = Some(feeds.clone());
@@ -2537,7 +2542,7 @@ mod tests {
 
         // A server restart: emu still reads the feed, which nobody serves now.
         {
-            let fresh = Arc::new(Feeds::new(|_: &Path, _| Err("unused".into())));
+            let fresh = Arc::new(Feeds::new(|_: &str, _: &Path, _| Err("unused".into())));
             let mut restarted = ios.session(Env::fake(fresh, || Err("unused".into()), true, |_, _| None));
             let rows = run(&mut restarted, "camera_links", json!({"device": "phone"})).expect("links");
             assert_eq!(rows[0]["state"], "feed missing", "{rows}");
