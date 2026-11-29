@@ -178,7 +178,7 @@ impl Control {
                 // window left pending, and the app may take it late; either way, with no window
                 // open, the app must end up not tracing (a `stop` it needn't have answers
                 // `not tracing`).
-                let left = "; the command stays, so it stops tracing once it is free";
+                let left = "; a `stop` is left, so it stops tracing once it is free";
                 if command != "stop" {
                     let _ = fs::write(&staged, "stop\n").and_then(|()| fs::rename(&staged, &cmd));
                 }
@@ -264,6 +264,10 @@ pub struct Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        // Unlock before the file closes: flock belongs to the open file description, so a child
+        // another thread forked and hasn't exec'd yet would keep it (#749). Done first, so a thread
+        // that sees the `OPEN` key gone also finds the lock free.
+        let _ = self._lock.unlock();
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
     }
 }
@@ -440,11 +444,12 @@ mod tests {
                 let (mut tracing, mut seen, mut number) = (tracing, Vec::new(), 0);
                 while !flag.load(Ordering::Relaxed) {
                     let cmd = dir.join(format!("{pid}.cmd"));
-                    let Ok(text) = fs::read_to_string(&cmd) else {
+                    let claimed = dir.join(format!("{pid}.cmd.claimed"));
+                    let Ok(text) = fs::rename(&cmd, &claimed).and_then(|()| fs::read_to_string(&claimed)) else {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     };
-                    let _ = fs::remove_file(&cmd);
+                    let _ = fs::remove_file(&claimed);
                     let command = text.trim().to_owned();
                     let answer = match (command.as_str(), swiftui, tracing) {
                         (_, false, _) => "error: AttributeGraph is not loaded in this process (not a SwiftUI app)",
@@ -654,14 +659,19 @@ mod tests {
         fs::create_dir_all(&dir).expect("dir");
         let control = Control::new(&dir, 51);
         let ack = dir.join("51.ack");
+        // The other answer is written once `send` has staged its command (so after it removed any
+        // old answer), and `send` waits for it to be there before its timeout can end.
         let late = {
-            let ack = ack.clone();
+            let (ack, cmd) = (ack.clone(), dir.join("51.cmd"));
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(10));
+                let began = Instant::now();
+                while !cmd.exists() && began.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 fs::write(&ack, "stop ok\n").expect("late ack");
             })
         };
-        let why = control.send("start", Duration::from_millis(60)).expect_err("not its answer");
+        let why = control.send("start", Duration::from_millis(300)).expect_err("not its answer");
         late.join().expect("late");
         assert!(why.contains("didn't answer `start`"), "{why}");
         assert_eq!(fs::read_to_string(&ack).expect("the other answer stays"), "stop ok\n");
@@ -690,6 +700,26 @@ mod tests {
         assert!(probe.try_lock().is_err(), "this window holds the file lock");
         drop(open);
         probe.try_lock().expect("released when the window closes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A child that inherited the window's lock descriptor (another thread forked while the window
+    /// was open, and the child hasn't exec'd yet) doesn't keep the dropped window's lock (#749).
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_window_unlocks_while_a_child_holds_its_descriptor() {
+        let dir = temp("inherited");
+        fs::create_dir_all(&dir).expect("dir");
+        let control = Control::new(&dir, 53);
+        let open = control.open().expect("open");
+        // The child's copy shares the window's open file description, as a fork's does.
+        let shared = open._lock.try_clone().expect("dup");
+        let mut child = std::process::Command::new("sleep").arg("30").stdin(shared).spawn().expect("child");
+        drop(open);
+        let reopened = control.open();
+        let _ = child.kill();
+        let _ = child.wait();
+        reopened.expect("the dropped window's lock was released");
         let _ = fs::remove_dir_all(&dir);
     }
 
