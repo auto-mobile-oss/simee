@@ -208,8 +208,7 @@ impl Screen {
         }
     }
 
-    /// Frames read from the emulator so far.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Frames read from the emulator so far (the framerate HUD's `view` rate).
     pub fn frames_read(&self) -> u64 {
         self.read.load(Ordering::Relaxed)
     }

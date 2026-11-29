@@ -577,7 +577,9 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .grow(1.0)
             .min_h(0.0)
             .on_layout(|s: &mut State, r: [f32; 4]| crate::split::note_area(s, r, (0.0, 0.0)))
-            .child(body),
+            .child(body)
+            // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
+            .children(crate::hud::main_overlay(s)),
     );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {

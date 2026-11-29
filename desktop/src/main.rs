@@ -27,7 +27,8 @@
 //! split-tablet, split-android, network, network-light, network-android, panel-network,
 //! panel-network-light, panel-storage, panel-processes, android-panel-network, android-light,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
-//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light); a release
+//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, hud,
+//! hud-android, hud-3d); a release
 //! build needs `--features tooling` for it.
 //!
 //! The device's name on the stage opens its actions menu (rename, duplicate, boot or shut down,
@@ -45,6 +46,7 @@ mod controls;
 mod debug;
 mod device;
 mod device_menu;
+mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
 mod ios;
@@ -196,6 +198,9 @@ pub struct State {
     /// (the scanner has its own).
     ctx: Option<Result<Context, String>>,
     android_backend: Option<sim_android::Android>,
+    /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
+    pub hud: hud::Hud,
+    pub hud_scene: Option<sim_core::frames::Rollup>,
     /// Lists devices off the UI thread.
     scanner: Option<scan::Scanner>,
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
@@ -547,6 +552,8 @@ fn init() -> State {
         offline_carplay: None,
         ctx: None,
         android_backend: None,
+        hud: hud::Hud::default(),
+        hud_scene: None,
         scanner: None,
         android: None,
         android_for: None,
@@ -1435,6 +1442,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= hud::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed
@@ -1775,6 +1783,10 @@ fn main() {
             ("turned", turned_scene),
             ("turned-tablet", turned_tablet_scene),
             ("empty", empty),
+            // The framerate HUD (#667).
+            ("hud", hud::scene),
+            ("hud-android", hud::scene_android),
+            ("hud-3d", hud::scene_3d),
             ("screenshot", |s| {
                 demo(s);
                 shot_preview::demo_shots(s, 2);

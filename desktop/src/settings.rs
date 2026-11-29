@@ -92,6 +92,10 @@ pub struct Settings {
     pub split: crate::split::Prefs,
     /// Each pop-out's split, by the device's UDID or AVD name.
     pub popout_splits: BTreeMap<String, crate::split::Prefs>,
+    /// The main window's framerate HUD (#667) is on ([`crate::hud`]).
+    pub frame_rate: bool,
+    /// Each pop-out's framerate HUD, by the device's UDID or AVD name (absent: off).
+    pub popout_frame_rate: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -113,6 +117,8 @@ impl Default for Settings {
             resources: crate::resources::Prefs::default(),
             split: crate::split::Prefs::default(),
             popout_splits: BTreeMap::new(),
+            frame_rate: false,
+            popout_frame_rate: BTreeMap::new(),
         }
     }
 }
@@ -122,6 +128,7 @@ impl Settings {
     pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
         self.popouts.retain(|u, _| exists(u));
         self.popout_splits.retain(|u, _| exists(u));
+        self.popout_frame_rate.retain(|u, _| exists(u));
     }
 }
 
@@ -414,8 +421,28 @@ mod tests {
                     ..Default::default()
                 },
             )]),
+            frame_rate: true,
+            popout_frame_rate: BTreeMap::from([("A".into(), true), ("B".into(), false)]),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn the_framerate_hud_is_kept_per_window_and_off_in_an_older_file() {
+        let dir = TempDir::new();
+        write(&dir.file(), &sample()).unwrap();
+        let store = Store::open(dir.file());
+        assert!(store.current.frame_rate);
+        assert_eq!(store.current.popout_frame_rate.get("A"), Some(&true));
+        assert_eq!(store.current.popout_frame_rate.get("B"), Some(&false));
+        // A file from before the HUD has it off everywhere.
+        std::fs::write(dir.file(), r#"{"version": 1, "last_device": "A"}"#).unwrap();
+        let old = Store::open(dir.file()).current;
+        assert!(!old.frame_rate && old.popout_frame_rate.is_empty());
+        // A gone device's pop-out setting goes with its frame.
+        let mut s = sample();
+        s.prune_popouts(|u| u == "B");
+        assert_eq!(s.popout_frame_rate.keys().collect::<Vec<_>>(), ["B"]);
     }
 
     #[test]

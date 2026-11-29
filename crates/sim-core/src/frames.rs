@@ -140,6 +140,13 @@ pub trait SeriesSink: Send + Sync {
     fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]);
 }
 
+/// A 60 Hz display's monitor, watching from now ([`now_ns`]).
+impl Default for FrameMonitor {
+    fn default() -> FrameMonitor {
+        FrameMonitor::new(DEFAULT_VSYNC_HZ, now_ns())
+    }
+}
+
 impl FrameMonitor {
     /// A monitor for a display refreshing at `vsync_hz` (≤ 0: [`DEFAULT_VSYNC_HZ`]), watching
     /// from `now_ns`. Its only allocation.

@@ -578,7 +578,8 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
     }
 }
 
-/// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it.
+/// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it, ⌘⌥F the
+/// framerate HUD.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = ViewItem::for_key(k) else { return false };
     item.perform(s, Cause::Key);
@@ -597,11 +598,19 @@ pub enum ViewItem {
     Resources,
     /// ⌘⌥L, ⌘⌥N: a stream beside the device in the stage split (#603, #641).
     Data(View),
+    /// ⌘⌥F: the framerate HUD over the stage (#667, [`crate::hud`]).
+    FrameRate,
 }
 
 impl ViewItem {
-    pub const ALL: [ViewItem; 5] =
-        [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources, ViewItem::Data(View::Logs), ViewItem::Data(View::Network)];
+    pub const ALL: [ViewItem; 6] = [
+        ViewItem::Sidebar,
+        ViewItem::Inspector,
+        ViewItem::Resources,
+        ViewItem::Data(View::Logs),
+        ViewItem::Data(View::Network),
+        ViewItem::FrameRate,
+    ];
 
     /// The key of its ⌘⌥ chord.
     pub fn key(self) -> char {
@@ -610,6 +619,7 @@ impl ViewItem {
             ViewItem::Inspector => 'i',
             ViewItem::Resources => 'r',
             ViewItem::Data(v) => v.key(),
+            ViewItem::FrameRate => 'f',
         }
     }
 
@@ -629,6 +639,7 @@ impl ViewItem {
             ViewItem::Resources => "view-resources",
             ViewItem::Data(View::Logs) => "view-logs",
             ViewItem::Data(View::Network) => "view-network",
+            ViewItem::FrameRate => "view-frame-rate",
         }
     }
 
@@ -640,6 +651,7 @@ impl ViewItem {
             ViewItem::Inspector => shown(s, Side::Inspector),
             ViewItem::Resources => shown(s, Side::Inspector) && s.prefs.current.resources.visible,
             ViewItem::Data(v) => s.prefs.current.split.shown() == Some(v),
+            ViewItem::FrameRate => s.prefs.current.frame_rate,
         }
     }
 
@@ -653,6 +665,7 @@ impl ViewItem {
             (ViewItem::Inspector, false) => "Show Panel",
             (ViewItem::Resources, _) => "Resources",
             (ViewItem::Data(v), _) => v.label(),
+            (ViewItem::FrameRate, _) => "Frame Rate",
         }
     }
 
@@ -662,6 +675,7 @@ impl ViewItem {
             ViewItem::Inspector => toggle(s, Side::Inspector, cause),
             ViewItem::Resources => crate::resources::toggle(s, cause),
             ViewItem::Data(v) => crate::split::toggle(s, v),
+            ViewItem::FrameRate => crate::hud::toggle_main(s),
         }
     }
 
@@ -680,7 +694,7 @@ impl ViewItem {
 pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
     let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| {
         let shortcut = format!("cmd+alt+{}", a.key()).parse().expect("a valid shortcut");
-        let checked = matches!(a, ViewItem::Resources | ViewItem::Data(_)) && a.on(s);
+        let checked = matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate) && a.on(s);
         rune::MenuItem::new(a.title(s), action).id(a.id()).menu("View").key_equivalent(shortcut).keys_first().checked(checked)
     };
     vec![
@@ -689,6 +703,7 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
         item(ViewItem::Resources, |s, tx| ViewItem::Resources.pick(s, tx)),
         item(ViewItem::Data(View::Logs), |s, tx| ViewItem::Data(View::Logs).pick(s, tx)),
         item(ViewItem::Data(View::Network), |s, tx| ViewItem::Data(View::Network).pick(s, tx)),
+        item(ViewItem::FrameRate, |s, tx| ViewItem::FrameRate.pick(s, tx)),
     ]
 }
 
@@ -1094,7 +1109,7 @@ mod tests {
     fn the_view_menu_hides_and_shows_the_panes() {
         let mut rt = runtime(crate::demo);
         let titles = |rt: &Runtime<State>| ViewItem::ALL.map(|a| a.title(&rt.state));
-        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network requests"]);
+        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network requests", "Frame Rate"]);
         assert!(!ViewItem::Resources.on(&rt.state));
         for item in [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources] {
             rt.update(move |s, tx| item.pick(s, tx));
@@ -1116,9 +1131,12 @@ mod tests {
         settle(&mut rt);
         assert!(target(&rt, "resources-panel").is_none() && target(&rt, "debug-panel").is_some(), "back to the platform panel");
         assert!(target(&rt, "split").is_none(), "the stage is the device's again");
-        assert_eq!(ViewItem::ALL.map(ViewItem::id), ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network"]);
+        assert_eq!(
+            ViewItem::ALL.map(ViewItem::id),
+            ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate"]
+        );
         #[cfg(target_os = "macos")]
-        assert_eq!(menu(&rt.state).len(), 5);
+        assert_eq!(menu(&rt.state).len(), 6);
     }
 
     /// #559, #560: a window too narrow for the panel collapses it with a note on the stage, logs

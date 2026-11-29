@@ -1,6 +1,6 @@
 //! `frames` and `frame_stats` (#665): the always-on frame monitor and an app's own frame report.
 //!
-//! **`frames`** (Tier A) reads a device's [`FrameMonitor`] rollup: on Android emu's, over its
+//! **`frames`** (Tier A) reads a device's [`sim_core::frames::FrameMonitor`] rollup: on Android emu's, over its
 //! console (`frames stats`, [`sim_android::Device::frame_rollup`]), stamped as the guest posts;
 //! on iOS this process's own, fed by the framebuffer's frame callback. An iOS monitor starts on
 //! the first `frames` call for a device (the call then waits a second for frames to count) and

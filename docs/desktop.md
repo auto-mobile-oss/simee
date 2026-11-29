@@ -278,6 +278,7 @@ stream 240. Double-click it for the default.
 | Network shaping, traffic, sockets | — | the panel's Network section |
 | Storage, Processes | — | the panel's sections |
 | Resources | ⌘⌥R | in the panel's place (its toggle stays at the bottom of the device list) |
+| [Frame rate](#frame-rate) | ⌘⌥F | over the stage's corner, the one view on the canvas besides the device |
 
 The headless scenes: `demo` and `light` (the device alone, the default), `split`, `split-light`
 and `split-stacked` (Logs beside the iPhone), `split-android` (Android's log), `split-tablet` (a
@@ -486,7 +487,7 @@ screen at least 420), double-click it for the default width. To hide and show th
   while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), and the split's
   Resources (⌘⌥R), checked while it shows, and the two streams, checked while in front: Logs
-  (⌘⌥L) and Network requests (⌘⌥N);
+  (⌘⌥L) and Network requests (⌘⌥N), and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
 - the shortcuts alone on every platform.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
@@ -548,6 +549,33 @@ The panel samples at most once a second, on a thread of its own, and only while 
 in a hidden panel, or with the window hidden it asks for nothing and schedules no wake. A sample
 that changes nothing shown draws no frame. Its visibility and sort persist in the settings file
 (`resources`). The headless scenes `resources` and `resources-memory` show it with fixed data.
+
+## Frame rate
+
+⌘⌥F or View > Frame Rate (checked while on) shows a small translucent readout over the stage's
+top-left corner (`desktop/src/hud.rs`, #667): the frames the device presented in the last second
+(`60 fps`, or `idle` for a still screen, never `0 fps` in red), and on its second line the long
+frames over the last 5 s (`jank 2`) coloured green at none, amber at one or more, red at five or
+more (the thresholds the frame monitor and #670's budgets share), with `view 60`, the frames this
+window took for the device in the last second, so a slow device is told apart from a slow window.
+It is the one thing on the canvas besides the device: every data view is in the panel or the
+split.
+
+The counts come from the always-on frame monitor (#665, the API's `frames`), host-side on both
+platforms: on iOS the capture thread stamps each new frame it shows (it wakes on the framebuffer's
+frame callback); on Android emu stamps every guest post, and while the readout shows, a thread
+asks emu's console for its rollup once a second and stops when it's hidden. Where the monitor
+can't be read (a stock emulator, an emu from before it, no running device) the readout says `—`
+and why on its second line, in the same place and size. On iOS 26.5 the frame callback ticks
+10 times a second on a still screen, so a still screen there reads about 10 fps.
+
+It is drawn by the window over the stage, never into the device's frames: screenshots, streams
+and recordings don't have it. It is inert: touches, drags and keys go through it to the device.
+It samples once a second and redraws only when what it says changed; off, it samples nothing and
+schedules no wake. In the 3D view it stays in the stage's corner, in screen space, not on the
+model. Each window keeps its own: the main window's in the settings file as `frame_rate`, each
+pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
+off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
 
 ## Admission before a boot
 
