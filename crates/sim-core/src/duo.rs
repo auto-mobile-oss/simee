@@ -658,7 +658,7 @@ pub fn request_state(lines: &[String]) -> RequestState {
 }
 
 /// The hinge angle SpringBoard logged last in `lines` (its compact log lines) where the hinge
-/// stopped: the last `<degrees>° (` or `stalled at <degrees>°` on the last end line ([`end_line`]),
+/// stopped: the last `<degrees>° (` or `stalled at <degrees>°` on the last end line (`end_line`),
 /// 0-180°. Where a sweep was going (`absoluteSweeping`) is the request echoed back, not where it
 /// stopped, and an orientation deferral's `currentPose` can be logged mid-sweep: both are left out.
 pub fn logged_angle<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<f64> {
