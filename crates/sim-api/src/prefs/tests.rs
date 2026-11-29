@@ -136,7 +136,23 @@ fn stores_and_reads_come_back_typed() {
     assert_eq!((one.as_array().map(Vec::len), one[0]["store"]["kind"].clone()), (Some(1), json!("datastore")));
     let err = api(&mut s, "prefs_read", &json!({"device": "pixel", "bundle_id": app, "store": 3})).expect_err("not a string");
     assert_eq!(err, "`store` must be a string, not 3");
-    assert_eq!(api(&mut s, "prefs_read", &json!({"device": "pixel"})).expect_err("no app"), "missing string parameter `bundle_id`");
+    let err = api(&mut s, "prefs_read", &json!({"device": "pixel"})).expect_err("no app");
+    assert!(err.starts_with("missing string parameter `bundle_id` (on Android, `bundle_id` is the package name"), "{err}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn android_prefs_take_package_as_bundle_ids_alias() {
+    let (mut s, _fake, app, root) = session("package");
+    // The schema advertises `package` on every prefs method; it reaches the app as `bundle_id` does (#802).
+    let by_package = ok(&mut s, "prefs_read", json!({"device": "pixel", "package": app}));
+    assert_eq!(by_package, ok(&mut s, "prefs_read", json!({"device": "pixel", "bundle_id": app})));
+    let stores = ok(&mut s, "prefs_stores", json!({"device": "pixel", "package": app}));
+    assert_eq!(stores.as_array().map(Vec::len), Some(2));
+    let both = json!({"device": "pixel", "package": app, "bundle_id": app});
+    assert_eq!(api(&mut s, "prefs_read", &both).expect_err("both"), "give `bundle_id` or `package` (its Android alias), not both");
+    let err = api(&mut s, "prefs_read", &json!({"device": "pixel", "app": app})).expect_err("app isn't a parameter");
+    assert!(err.starts_with("missing string parameter `bundle_id` (") && err.ends_with("; `app` isn't a parameter here)"), "{err}");
     std::fs::remove_dir_all(root).ok();
 }
 

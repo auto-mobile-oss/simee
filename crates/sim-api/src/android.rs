@@ -441,42 +441,10 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
     Ok(r)
 }
 
-/// `p` with Android's name for an app, `package` (adb's, `dumpsys`'s and the `package` the
-/// `mem_*` replies answer with), read as `bundle_id`, the API's one cross-platform name (#802).
-/// Both at once is refused, even when they agree.
-fn package_alias(p: &Value) -> Result<std::borrow::Cow<'_, Value>, String> {
-    let Some(package) = p.get("package").filter(|v| !v.is_null()) else {
-        return Ok(std::borrow::Cow::Borrowed(p));
-    };
-    if p.get("bundle_id").is_some_and(|v| !v.is_null()) {
-        return Err("give `bundle_id` or `package` (its Android alias), not both".into());
-    }
-    let mut p = p.clone();
-    if let Some(m) = p.as_object_mut() {
-        let package = package.clone();
-        m.remove("package");
-        m.insert("bundle_id".into(), package);
-    }
-    Ok(std::borrow::Cow::Owned(p))
-}
-
-/// An error that asks for `bundle_id`, from a call that gave none, with what it means on Android:
-/// the package name (`package` is accepted too), and the key the caller gave instead, if one.
-fn bundle_id_hint(err: String, p: &Value) -> String {
-    if !err.contains("`bundle_id`") || p.get("bundle_id").is_some_and(|v| !v.is_null()) {
-        return err;
-    }
-    let mut hint = "on Android, `bundle_id` is the package name, e.g. com.android.settings; `package` is accepted too".to_owned();
-    if let Some(key) = ["app", "package_name", "pkg"].into_iter().find(|k| p.get(*k).is_some()) {
-        hint.push_str(&format!("; `{key}` isn't a parameter here"));
-    }
-    format!("{err} ({hint})")
-}
-
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
-    let p = package_alias(p)?;
-    dispatch(s, method, &p, udid).map_err(|e| bundle_id_hint(e, &p))
+    let p = crate::params::package_alias(p)?;
+    dispatch(s, method, &p, udid).map_err(|e| crate::params::bundle_id_hint(e, &p))
 }
 
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {

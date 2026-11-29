@@ -28,6 +28,44 @@ pub fn need_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
     str_param(p, key).ok_or_else(|| format!("missing string parameter `{key}`"))
 }
 
+/// The app a call names: `bundle_id`, else `package`, its Android alias (#802). For what a call
+/// says about itself (progress, confirmations); dispatch goes through [`package_alias`].
+pub fn app_param(p: &Value) -> Option<&str> {
+    str_param(p, "bundle_id").or_else(|| str_param(p, "package"))
+}
+
+/// `p` with Android's name for an app, `package` (adb's, `dumpsys`'s and the `package` the
+/// `mem_*` replies answer with), read as `bundle_id`, the API's one cross-platform name (#802).
+/// Both at once is refused, even when they agree. Every Android-bound dispatch applies it.
+pub fn package_alias(p: &Value) -> Result<Cow<'_, Value>, String> {
+    let Some(package) = p.get("package").filter(|v| !v.is_null()) else {
+        return Ok(Cow::Borrowed(p));
+    };
+    if p.get("bundle_id").is_some_and(|v| !v.is_null()) {
+        return Err("give `bundle_id` or `package` (its Android alias), not both".into());
+    }
+    let mut p = p.clone();
+    if let Some(m) = p.as_object_mut() {
+        let package = package.clone();
+        m.remove("package");
+        m.insert("bundle_id".into(), package);
+    }
+    Ok(Cow::Owned(p))
+}
+
+/// An error that asks for `bundle_id`, from an Android call that gave none, with what it means
+/// there: the package name (`package` is accepted too), and the key the caller gave instead, if one.
+pub fn bundle_id_hint(err: String, p: &Value) -> String {
+    if !err.contains("`bundle_id`") || p.get("bundle_id").is_some_and(|v| !v.is_null()) {
+        return err;
+    }
+    let mut hint = "on Android, `bundle_id` is the package name, e.g. com.android.settings; `package` is accepted too".to_owned();
+    if let Some(key) = ["app", "package_name", "pkg"].into_iter().find(|k| p.get(*k).is_some()) {
+        hint.push_str(&format!("; `{key}` isn't a parameter here"));
+    }
+    format!("{err} ({hint})")
+}
+
 /// The device set a front end chose for this whole process, which a call naming no `set` uses
 /// instead of `$SIMEE_IOS_DEVICE_SET` ([`use_device_set`]).
 static PROCESS_SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
