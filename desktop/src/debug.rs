@@ -654,14 +654,20 @@ impl Debug {
             // app or device changed) is never applied: its cursor would seed another feed. Only
             // the watch out now ([`crate::data::Prefs::watch`], its generation) applies, so one
             // from before a hide and show, or before the app went A, B and back to A, is dropped
-            // too. Its feed, if it started one, is released.
+            // too. Its feed, if it started one, is released, unless the pane still shows that
+            // device and app: the server keeps one feed per (device, app, store), so the watch
+            // out now shares it, and stopping it would reset the live feed. (An orphan ends at
+            // the server's idle timeout.)
             if tag == Tag::PrefsWatch
                 && (self.pane != Some(PaneId::Preferences)
                     || self.prefs.app != app
                     || self.for_udid.as_deref() != Some(device.as_str())
                     || self.prefs.watch != Some(seq))
             {
+                let still_shown =
+                    self.pane == Some(PaneId::Preferences) && self.prefs.app == app && self.for_udid.as_deref() == Some(device.as_str());
                 if let (Ok(v), Some(app)) = (&result, &app)
+                    && !still_shown
                     && let Some(cursor) = v["cursor"].as_str()
                     && v["ended"] != true
                     && self.prefs.cursor.as_deref() != Some(cursor)
@@ -1869,18 +1875,38 @@ mod tests {
     /// #718: a watch still out for the same app on the same device when its feed is let go (the
     /// pane hid and showed again, or the app went A, B and back to A) is never applied when it
     /// lands after the new feed's first watch went out: only the watch out now (its generation)
-    /// applies, and the old one's feed is released.
+    /// applies. Its feed is not stopped: like the server, the fake hands one feed per (device,
+    /// app) to every watch, so the late answer's feed is the one the current watch uses.
     #[test]
     fn a_late_watch_for_the_same_app_is_dropped() {
+        /// The device, app and id of a running feed.
+        type Feed = (String, String, u64);
+        /// The last feed id handed out, and the feeds running.
+        static FEEDS: Mutex<(u64, Vec<Feed>)> = Mutex::new((0, Vec::new()));
         static WATCHES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if method != "prefs_watch" {
                 return Ok(json!([]));
             }
             WATCHES.lock().map_err(|e| e.to_string())?.push(p.clone());
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(json!({"cursor": format!("{n}:0"), "events": []}))
+            let mut feeds = FEEDS.lock().map_err(|e| e.to_string())?;
+            let s = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
+            let (device, app) = (s("device"), s("bundle_id"));
+            let asked = p["cursor"].as_str().and_then(|c| c.split(':').next()?.parse::<u64>().ok());
+            if p["stop"] == true {
+                feeds.1.retain(|f| Some(f.2) != asked);
+                return Ok(json!({"ended": true}));
+            }
+            let running = feeds.1.iter().find(|f| f.0 == device && f.1 == app).map(|f| f.2);
+            if let Some(id) = running {
+                // A cursor for a feed that's gone resets; any other watch joins the running feed.
+                let reset = asked.is_some_and(|a| a != id);
+                return Ok(json!({"cursor": format!("{id}:0"), "events": [], "reset": reset}));
+            }
+            feeds.0 += 1;
+            let id = feeds.0;
+            feeds.1.push((device, app, id));
+            Ok(json!({"cursor": format!("{id}:0"), "events": [], "reset": asked.is_some()}))
         }
         let drain = || WATCHES.lock().expect("calls").drain(..).collect::<Vec<_>>();
         let mut d = Debug::default();
@@ -1901,28 +1927,30 @@ mod tests {
             let now = 100.0 * i as f64;
             wait_idle(&mut d);
             drain();
-            // The old feed's watch goes out, the pane lets the feed go and takes it up again, and
-            // the new feed's first watch goes out before the old one's answer is read.
+            // The old watch goes out, the pane lets the feed go and takes it up again, and the
+            // new watch goes out before the old one's answer is read.
             assert!(d.due("A", now).is_some());
             away(&mut d);
             assert!(d.due("A", now + 1.0).is_some(), "the new feed's watch goes out at once");
             wait_idle(&mut d);
+            wait_idle(&mut d);
             let calls = drain();
-            let firsts: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
-            assert_eq!(firsts.len(), 2, "{calls:?}");
-            assert!(firsts[1].get("cursor").is_none(), "the new feed starts afresh: {calls:?}");
-            // The answers name cursors in the order the calls ran.
-            let n = |p: &Value| calls.iter().position(|c| std::ptr::eq(c, p)).expect("a call");
-            let (old, new) = (n(firsts[0]), n(firsts[1]));
-            let cursor_of = |k: usize| {
-                let base = N.load(std::sync::atomic::Ordering::Relaxed) as usize - calls.len();
-                format!("{}:0", base + k)
-            };
-            assert_eq!(d.prefs.cursor, Some(cursor_of(new)), "case {i}: the new feed's cursor, not the late one's");
+            let watches: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
+            assert_eq!(watches.len(), 2, "{calls:?}");
+            assert!(watches[1].get("cursor").is_none(), "the new feed starts afresh: {calls:?}");
+            assert_eq!(d.prefs.watch, None, "case {i}: nothing out");
+            let current = d.prefs.cursor.clone().expect("the current watch applied");
             let stops: Vec<&str> = calls.iter().filter(|p| p["stop"] == true).filter_map(|p| p["cursor"].as_str()).collect();
-            // (Going away also released the feed that ran before: case 1 starts with case 0's.)
-            assert_eq!(stops.last().copied(), Some(cursor_of(old).as_str()), "case {i}: the late answer's feed is released: {stops:?}");
-            assert_eq!(d.prefs.watch, None, "nothing out");
+            assert!(!stops.contains(&current.as_str()), "case {i}: the current feed {current} is never stopped: {stops:?}");
+            // The current feed carries on: its next watch is no reset.
+            assert!(d.due("A", now + 50.0).is_some());
+            wait_idle(&mut d);
+            let next = drain();
+            assert_eq!(next.len(), 1, "{next:?}");
+            assert_eq!(next[0]["cursor"].as_str(), Some(current.as_str()));
+            assert_eq!(d.prefs.cursor.as_deref(), Some(current.as_str()), "case {i}: the same feed, not a reset");
+            let feeds = FEEDS.lock().expect("feeds");
+            assert!(feeds.1.iter().any(|f| format!("{}:0", f.2) == current), "case {i}: the feed still runs");
         }
     }
 
