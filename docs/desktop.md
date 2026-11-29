@@ -760,12 +760,25 @@ screen at least 420), double-click it for the default width. To hide and show th
 - their toggles (#601): while a pane is open its toggle is in that pane's top area, the list's
   beside the traffic lights and the panel's at its top-right; while it is closed (by hand or for
   room) the toggle docks to the stage's top edge at the same place. They stay there whatever the
-  stage shows and however crowded its toolbar is (the toolbar gives way, never them), are pressed
-  while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
+  stage shows and however crowded its toolbar is (the toolbar gives way, never them), and name
+  what a press does and its shortcut in their tooltips ("Hide Device List ⌘⌥S", "Show Panel
+  ⌘⌥I"). They look like macOS's sidebar toggles (#846): a glyph with no fill, open or closed, a
+  faint neutral highlight under the pointer and a stronger one while pressed, never the accent;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
   checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
   screen, and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
 - the shortcuts alone on every platform.
+
+A pane slides in and out through its outer edge while the stage widens or narrows with it, on
+the curves measured from Finder's sidebar (#846): about 0.18 s easing out to open, 0.19 s easing
+in and out to close (`panes::SLIDE_OPEN`, `SLIDE_CLOSE`). The screen moves with the stage at its
+size, and the toggles stay put (a sheet, menu or the palette over the window dims them with the
+columns). Every way to show or hide a pane slides the same way: the toggles, the View menu and
+its shortcuts, the list's Resources item, the palette and the admission sheet's "why" alike
+(`panes::sliding`). When the window collapses or restores the other pane for room in the same
+change, the stage follows the curve of the pane that was asked for; a toggle pressed again
+mid-slide turns the pane back from where it is. Under Reduce Motion a pane lands at once, with no
+slide and no fade; dragging a pane's edge follows the pointer.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as

@@ -964,9 +964,9 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     }
     bar = bar.child(button("popin-button", &icons::RECENTS, "Pop back in (⌘⇧O)", Action::PopIn(d.info.udid.clone()), t));
     // The window's own sidebar (#662).
-    let label = if w.panel.open { "Hide Sidebar (⌘⌥I)" } else { "Show Sidebar (⌘⌥I)" };
+    let title = if w.panel.open { "Hide Sidebar" } else { "Show Sidebar" };
     bar = bar.child(
-        crate::view::toggle_button("popout-sidebar-toggle", &icons::SIDEBAR_RIGHT, label, w.panel.open, None, t)
+        crate::panes::glyph_toggle("popout-sidebar-toggle", &icons::SIDEBAR_RIGHT, title, "⌘⌥I", w.panel.open, t)
             .on_press(|w: &mut Window| w.panel.open = !w.panel.open),
     );
     let body = if d.stopped() {

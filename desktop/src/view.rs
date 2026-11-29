@@ -27,7 +27,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let root = crate::panes::layout(s, t, sidebar(s, t, clock, leading), stage(s, &tools, t, clock, leading), panel);
+    let root = crate::panes::layout(
+        s,
+        t,
+        leading,
+        cx.is_reduced_motion(),
+        sidebar(s, t, clock, leading),
+        stage(s, &tools, t, clock, leading),
+        panel,
+    );
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -282,7 +290,7 @@ fn lead_width(s: &State) -> f32 {
 /// and the toggles stay in sight however long it grows.
 fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
     // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
-    let bar = crate::panes::sidebar_bar(s, t, leading).child(crate::debug::icon_button(
+    let bar = crate::panes::sidebar_bar(leading).child(crate::debug::icon_button(
         "refresh-button",
         &icons::REFRESH,
         "Refresh",
@@ -397,7 +405,7 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         s,
         t,
     )
-    .on_press(|s: &mut State| crate::resources::toggle(s, crate::panes::Cause::Button));
+    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)));
     let (dot, word, help) = match &s.socket {
         Some(sock) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
         None => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
@@ -579,7 +587,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
-    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, t, leading, controls)).child(below)
+    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, controls)).child(below)
 }
 
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
@@ -818,8 +826,9 @@ pub const LOG_TAIL: usize = 4;
 pub fn android_tools(s: &State, head: El, t: Theme) -> El {
     let logs = crate::sidebar::PaneId::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
-        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t)
-            .on_press(move |s: &mut State| crate::sidebar::select(s, logs, crate::panes::Cause::Button)),
+        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            crate::panes::sliding(s, tx, |s| crate::sidebar::select(s, logs, crate::panes::Cause::Button))
+        }),
     );
     col()
         .key("android-tools-pane")

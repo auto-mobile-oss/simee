@@ -1240,11 +1240,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             continue;
         }
         if let Action::Pane(pane) = action {
-            sidebar::select(s, pane, panes::Cause::Button);
+            panes::sliding(s, tx, |s| sidebar::select(s, pane, panes::Cause::Button));
             continue;
         }
         if let Action::TogglePane(pane) = action {
-            sidebar::toggle(s, pane, panes::Cause::Button);
+            panes::sliding(s, tx, |s| sidebar::toggle(s, pane, panes::Cause::Button));
             continue;
         }
         if let Action::Overlay(c) = action {
