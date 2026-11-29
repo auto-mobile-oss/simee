@@ -579,8 +579,11 @@ farm's view in [farm.md](farm.md#parking-spares)).
     for one that returns nothing). `shutdown` and `erase` unpark without waiting; `delete`
     unparks, shuts the device down, then deletes it.
   - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
-    (CoreSimulatorService, libproc, the display's last frame), leave it parked; an object result
-    gains `parked: true`.
+    (CoreSimulatorService, libproc, the display's last frame), leave it parked. An object result
+    (`info`, `screen`, `screenshot`) gains `parked: true`; `processes` answers a list, which
+    carries no flag (`devices` says whether a device is parked). A record whose root isn't the
+    device's running `launchd_sim` (it shut down or rebooted outside simee, and no server swept
+    the record) is stale: the read removes it and doesn't say `parked`.
   - **Never looks:** `devices`, `devices_usage`, the listings, `park`, `unpark`, `boot_many`, and
     the methods named by a stream's or a capture's id (`stream_status`, `stream_stop`,
     `audio_capture_stop`).
