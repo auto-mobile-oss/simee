@@ -151,7 +151,10 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Preferences, false) => &["panel-preferences", "prefs-live", "prefs-apps"],
             (PaneId::Preferences, true) => &["pane-empty-preferences", "pane-empty"],
             (PaneId::Database, _) => &["pane-empty-database", "pane-empty"],
-            (PaneId::Certificates, _) => &["pane-empty-certificates", "pane-empty"],
+            (PaneId::Certificates, false) => &["panel-certificates", "certs-inspection", "certs-install", "cert-0-remove", "certs-system"],
+            (PaneId::Certificates, true) => {
+                &["panel-certificates", "certs-scope-system", "certs-scope-user", "cert-0-remove", "certs-note-0"]
+            }
             (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
@@ -186,7 +189,7 @@ fn every_pane_builds_on_both_platforms() {
         info(&rt, "pane-empty-issue").and_then(|e| e.text)
     };
     assert_eq!(issue(PaneId::Database, false).as_deref(), Some("Coming in #185"));
-    assert_eq!(issue(PaneId::Certificates, true).as_deref(), Some("Coming in #685"));
+    assert_eq!(issue(PaneId::Certificates, true), None, "the certificates API exists (#685)");
     assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
     assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");
     assert_eq!(issue(PaneId::Preferences, true).as_deref(), Some("Coming in #179"), "no made-up Android stores");

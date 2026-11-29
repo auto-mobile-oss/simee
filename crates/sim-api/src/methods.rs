@@ -618,6 +618,32 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
          emu, and airplane mode off)",
     ),
+    // A device's trusted CAs (#685), beside HTTPS inspection, whose CA they report on.
+    (
+        "certs",
+        "device; iOS: set?",
+        "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
+         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee \
+         (a simee inspection CA), user first; and inspection_ca: whether the device trusts this host's simee CA. Android: the \
+         store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
+         iOS: the roots added to the device's trust store, and its runtime's system roots",
+    ),
+    (
+        "cert_install",
+        "device, pem, scope?(system|user); iOS: set?",
+        "Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). \
+         Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a \
+         tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only \
+         by apps whose network security config opts in. iOS: a root in the device's trust store (simctl keychain \
+         add-root-cert), needs it booted; scope user only",
+    ),
+    (
+        "cert_remove",
+        "device, fingerprint; iOS: set?",
+        "Stop trusting a CA added to the device, by its SHA-256 as certs lists it (colons and case don't matter): Android's \
+         user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA \
+         the image or runtime ships is refused",
+    ),
     (
         "audio_state",
         "device; iOS: set?",
@@ -914,6 +940,10 @@ const ALL_PLATFORMS: &[&str] = &[
     // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
     "network_flows",
     "network_inspect",
+    // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
+    "certs",
+    "cert_install",
+    "cert_remove",
     // Android: the guest's /proc and package manager over adb; emu's hardware definitions (#420).
     "settle",
     "profile",

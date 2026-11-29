@@ -248,7 +248,6 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
 }
 
 /// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
-#[cfg(feature = "inspect")]
 fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
     let data = d.data_path();
     let mut cmd = std::process::Command::new("xcrun");
@@ -311,6 +310,93 @@ fn keychain_trusts(d: &Device, sha256: &str) -> bool {
         .arg(sql)
         .output()
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().is_ok_and(|n| n > 0))
+}
+
+/// The roots added to the device's trust store (`simctl keychain add-root-cert`, a profile, simee's
+/// inspection CA): each row's certificate (its `data` blob, DER).
+fn added_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+    let db = trust_store(d);
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    let out = std::process::Command::new("/usr/bin/sqlite3")
+        .arg("-readonly")
+        .arg(&db)
+        .arg("SELECT hex(data) FROM tsettings;")
+        .output()
+        .map_err(|e| format!("sqlite3: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("reading {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| sim_core::cert::unhex(l.trim()))
+        .filter_map(|der| sim_core::cert::Cert::from_der(&der).ok())
+        .collect())
+}
+
+/// The runtime's own roots: the certificates in its `Certificates.bundle/certsTable.data`, which
+/// trustd serves as the system trust store. The file's framing isn't documented, so the
+/// certificates are found by scanning it (`sim_core::cert::scan`).
+fn system_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+    let root = d.runtime_root().map_err(err)?;
+    let path = Path::new(&root).join("System/Library/Security/Certificates.bundle/certsTable.data");
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(sim_core::cert::scan(&bytes))
+}
+
+/// `certs` on iOS: the roots added to the device's trust store (removable), then its runtime's.
+fn certs_list(d: &Device) -> Result<Value, String> {
+    use sim_core::cert::Store;
+    let simee = crate::certs::simee_shas(&d.info().udid);
+    let now = crate::certs::now();
+    let mut certs: Vec<Value> = added_roots(d)?.iter().map(|c| crate::certs::entry(c, Store::User, true, &simee, now)).collect();
+    let mut notes = Vec::new();
+    match system_roots(d) {
+        Ok(roots) if !roots.is_empty() => certs.extend(roots.iter().map(|c| crate::certs::entry(c, Store::System, false, &simee, now))),
+        Ok(_) => notes.push("no system roots were found in the runtime's certsTable.data".to_owned()),
+        Err(e) => notes.push(format!("the runtime's system roots weren't read: {e}")),
+    }
+    Ok(crate::certs::listing("ios", certs, &simee, notes))
+}
+
+/// `cert_install` on iOS: the CA as a root in the device's trust store, through `simctl`.
+fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
+    use sim_core::cert::Store;
+    let cert = crate::certs::given(p)?;
+    if crate::certs::scope(p, Store::User)? == Store::System {
+        return Err(
+            "an iOS runtime's system roots come with it: an added root goes in the device's trust store (scope user, iOS's default)".into(),
+        );
+    }
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: simctl adds a root to a booted device's trust store".into());
+    }
+    let already = keychain_trusts(d, &cert.sha256);
+    if !already {
+        let file = std::env::temp_dir().join(format!("simee-cert-{}-{}.pem", std::process::id(), &cert.sha256[..16]));
+        std::fs::write(&file, cert.pem()).map_err(|e| format!("{}: {e}", file.display()))?;
+        let added = keychain_trust(d, &file);
+        let _ = std::fs::remove_file(&file);
+        added?;
+    }
+    Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
+        "store": "user", "note": "a root in the device's trust store: apps trust it for TLS from their next connection"}))
+}
+
+/// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
+fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
+    let sha = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+    let Some(cert) = added_roots(d)?.into_iter().find(|c| c.sha256 == sha) else {
+        if system_roots(d).is_ok_and(|roots| roots.iter().any(|c| c.sha256 == sha)) {
+            return Err("that is one of the runtime's own roots: simee removes only roots added to the device".into());
+        }
+        return Err(format!("no CA with SHA-256 {sha} on this device: `certs` lists them"));
+    };
+    if !keychain_distrust(d, &sha)? {
+        return Err(format!("the trust store has `{}` but no row matched its SHA-256", cert.label()));
+    }
+    Ok(json!({"removed": [{"store": "user"}], "sha256": sha, "label": cert.label(), "subject": cert.subject}))
 }
 
 /// `network_state`'s inspection fields on iOS: what [`crate::inspect::state_json`] says, and for
@@ -2656,6 +2742,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             if need_bool(p, "on")? { inspect_on(&d, p) } else { inspect_off(&d) }
         }
+        "certs" => certs_list(&s.device(p)?),
+        "cert_install" => cert_install(&s.device(p)?, p),
+        "cert_remove" => cert_remove(&s.device(p)?, p),
         "network_clear" => {
             let d = s.device(p)?;
             let udid = d.info().udid;

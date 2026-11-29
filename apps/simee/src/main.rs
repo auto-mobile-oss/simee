@@ -473,6 +473,12 @@ enum Cmd {
         #[command(subcommand)]
         command: CameraCmd,
     },
+    /// A device's trusted certificate authorities: list them (system and user, and whether the
+    /// device trusts this host's simee inspection CA), install a PEM CA, remove one by fingerprint.
+    Certs {
+        #[command(subcommand)]
+        command: CertsCmd,
+    },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
     /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
     /// `$SIMEE_PERF_DIR`).
@@ -599,6 +605,35 @@ enum CameraCmd {
     /// Each linked device camera (of one device, or of every device) and its state.
     Links {
         device: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `simee certs`'s commands.
+#[derive(Subcommand)]
+enum CertsCmd {
+    /// The device's trusted CAs, one per line: store, expiry, the start of the SHA-256, the name,
+    /// and whether it was added, is simee's or has expired.
+    List {
+        device: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trust the CA in a PEM (or DER) file. Android: --scope system (the default: every app,
+    /// until reboot) or user (apps whose network security config trusts user CAs); iOS: user.
+    Install {
+        device: String,
+        path: std::path::PathBuf,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop trusting a CA added to the device, by its SHA-256 (as `list --json` prints it).
+    Remove {
+        device: String,
+        fingerprint: String,
         #[arg(long)]
         json: bool,
     },
@@ -1337,6 +1372,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
+        Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
@@ -1357,6 +1393,69 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
     }
     if input {
         transport.flush();
+    }
+    Ok(())
+}
+
+/// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
+fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+    let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
+    match command {
+        CertsCmd::List { device, json } => {
+            let r = call("certs", json!({"device": device}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            for c in items(&r["certs"]) {
+                let mut flags = String::new();
+                for (key, word) in [("added", "added"), ("simee", "simee"), ("expired", "expired"), ("disabled", "disabled")] {
+                    if c[key] == true {
+                        flags.push_str(&format!(" ({word})"));
+                    }
+                }
+                if c["store"] == "user" && c["simee"] != true {
+                    flags.insert_str(0, " (added)");
+                }
+                let sha = text(&c["sha256"]);
+                writeln!(
+                    out,
+                    "{:<6} {} {} {}{flags}",
+                    text(&c["store"]),
+                    text(&c["expires"]),
+                    &sha[..sha.len().min(16)],
+                    text(&c["label"])
+                )?;
+            }
+            let trusted = if r["inspection_ca"]["trusted"] == true { "trusted" } else { "not trusted" };
+            writeln!(out, "simee inspection CA: {trusted}")?;
+            for note in items(&r["notes"]) {
+                writeln!(err, "simee: {}", text(note))?;
+            }
+        }
+        CertsCmd::Install { device, path, scope, json } => {
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let pem = sim_core::cert::Cert::parse(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?.pem();
+            let r = call("cert_install", json!({"device": device, "pem": pem, "scope": scope}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            let verb = if r["already"] == true { "already trusted" } else { "installed" };
+            writeln!(out, "{verb}: {} ({}, sha256 {})", text(&r["label"]), text(&r["store"]), text(&r["sha256"]))?;
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+        }
+        CertsCmd::Remove { device, fingerprint, json } => {
+            let r = call("cert_remove", json!({"device": device, "fingerprint": fingerprint}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            let stores: Vec<String> = items(&r["removed"]).iter().map(|x| text(&x["store"])).collect();
+            writeln!(out, "removed: {} ({})", text(&r["label"]), stores.join(", "))?;
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+        }
     }
     Ok(())
 }
@@ -1780,6 +1879,9 @@ mod tests {
             "clone",
             "export",
             "import",
+            "certs",
+            "cert_install",
+            "cert_remove",
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
@@ -2310,6 +2412,54 @@ mod tests {
         }
         let (_, _, err) = outputs(&mut local, &["boot-many", "pixel", "--profile", "slim"]);
         assert!(err.expect("refused").starts_with("`boot_many` takes `profile` for iOS devices only"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.
+    #[cfg(unix)]
+    #[test]
+    fn certs_commands_install_list_and_remove_through_the_api() {
+        const ROOT: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
+        let root = android_root("certs");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        assert_eq!(outputs(&mut local, &["create", "pixel", "--platform", "android", "--system-image", image]).0, "pixel\n");
+        let adb = sim_android::testing::fake_adb(&android_backend(&root));
+        let _emulator = sim_android::testing::fake_emulator(&android_backend(&root), "pixel");
+        let pem = root.join("ca.pem");
+        std::fs::write(&pem, ROOT).expect("pem");
+        let (out, note, e) = outputs(&mut local, &["certs", "install", "pixel", pem.to_str().expect("path")]);
+        assert_eq!(e, None);
+        assert_eq!(out, "installed: Example Root CA (system, sha256 f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0)\n");
+        assert!(note.contains("until the device reboots"), "{note}");
+        assert!(adb.ca_trusted());
+        let (out, _, e) = outputs(&mut local, &["certs", "list", "pixel"]);
+        assert_eq!(e, None);
+        assert_eq!(out, "system 2036-11-26 f17c965e96132e56 Example Root CA (added)\nsimee inspection CA: not trusted\n");
+        let (out, _, e) = outputs(
+            &mut local,
+            &[
+                "certs",
+                "remove",
+                "pixel",
+                "F1:7C:96:5E:96:13:2E:56:9F:89:73:DA:92:9C:0C:14:38:0C:63:75:3A:5C:57:9D:C1:F9:D0:B0:3C:61:4B:F0",
+            ],
+        );
+        assert_eq!(e, None);
+        assert_eq!(out, "removed: Example Root CA (system)\n");
+        assert!(!adb.ca_trusted());
         std::fs::remove_dir_all(root).ok();
     }
 

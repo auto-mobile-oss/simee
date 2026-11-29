@@ -744,8 +744,15 @@ fn database_body(_: &State, t: Theme) -> El {
     crate::data::database(t)
 }
 
-fn certificates_body(_: &State, t: Theme) -> El {
-    crate::data::certificates(t)
+fn certificates_body(s: &State, t: Theme) -> El {
+    if let Some(why) = why_empty(s, PaneId::Certificates) {
+        return no_device(PaneId::Certificates, &why, t);
+    }
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Certificates, reload::<State>(&s.debug, t), t))
+        .child(crate::data::certificates(&s.debug, t))
 }
 
 fn memory_body(s: &State, t: Theme) -> El {

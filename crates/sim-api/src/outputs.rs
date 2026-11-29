@@ -375,6 +375,23 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             proxy_cleared?: boolean, recovered?: boolean}"#,
     ),
     ("network_clear", "null"),
+    (
+        "certs",
+        r#"{platform: "android"|"ios", system: number, user: number, certs: [{sha256: string, label: string, subject: string,
+            issuer: string, not_before: number, not_after: number, expires: string, expired: boolean, is_ca: boolean,
+            store: "system"|"user", removable: boolean, simee: boolean, file?: string, added?: boolean, disabled?: boolean}],
+            inspection_ca: {trusted: boolean, sha256: string|null, subject: string|null, expires: string|null, known_sha256: [string]},
+            notes: [string], system_store?: string, overlay?: boolean}"#,
+    ),
+    (
+        "cert_install",
+        r#"{installed: boolean, already: boolean, sha256: string, label: string, subject: string, store: "system"|"user",
+            file?: string, note?: string}"#,
+    ),
+    (
+        "cert_remove",
+        r#"{removed: [{store: "system"|"user", file?: string}], sha256: string, label: string, subject: string, note?: string}"#,
+    ),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),
     ("audio_volume", "null"),
     ("audio_route", "null"),

@@ -1,0 +1,405 @@
+//! A device's trusted certificate authorities (#685): `certs` lists them, `cert_install` adds a
+//! PEM CA and `cert_remove` takes one away by its SHA-256, on both platforms. What a certificate
+//! says is read by `sim_core::cert`; this module shapes the results both platforms share and runs
+//! Android's (over adb, `sim_android::certs` and `sim_android::inspect`). iOS's are in `ios.rs`.
+//!
+//! **Which CAs can be removed.** Only what was added to the device: Android's user store, the
+//! system-store files simee added (its tmpfs, which HTTPS inspection shares), iOS's trust store.
+//! The CAs an image or runtime ships are listed and never removed.
+//!
+//! **simee's inspection CA.** Every listing says whether the device trusts this host's simee CA
+//! (`inspection_ca.trusted`), and marks it (and any older simee CA the device's inspection record
+//! lists) `simee: true`. The CA is read from simee's state directory, never made here.
+
+use serde_json::{Value, json};
+use sim_android::{Android, Device};
+use sim_core::cert::{Cert, Store};
+
+/// The methods.
+pub(crate) const METHODS: &[&str] = &["certs", "cert_install", "cert_remove"];
+
+/// Why an Android app may ignore a CA in the user store.
+const USER_NOTE: &str = "apps targeting API 24 and later trust user CAs only when their network security config says \
+                         <certificates src=\"user\"/>; use scope system for every app";
+
+/// What `cert_install` was given: the certificate in `pem` (PEM text or base64 DER), which must
+/// be a CA.
+pub(crate) fn given(p: &Value) -> Result<Cert, String> {
+    let text = crate::params::need_str(p, "pem")?;
+    let cert = Cert::parse(text.as_bytes()).or_else(|e| {
+        use base64::Engine as _;
+        let der = base64::engine::general_purpose::STANDARD.decode(text.split_whitespace().collect::<String>()).map_err(|_| e.clone())?;
+        Cert::from_der(&der).map_err(|_| e)
+    })?;
+    if !cert.is_ca {
+        return Err(format!(
+            "`{}` isn't a CA certificate (its basic constraints say it can't sign others): a device never uses it as a root",
+            cert.label()
+        ));
+    }
+    Ok(cert)
+}
+
+/// The scope `cert_install` asks for: `system` or `user`, else `default`.
+pub(crate) fn scope(p: &Value, default: Store) -> Result<Store, String> {
+    match crate::params::str_param(p, "scope") {
+        None => Ok(default),
+        Some("system") => Ok(Store::System),
+        Some("user") => Ok(Store::User),
+        Some(other) => Err(format!("unknown scope `{other}` (system, user)")),
+    }
+}
+
+/// The SHA-256s of simee's inspection CAs this device may trust: what its inspection record
+/// (under `key`) lists, and the CA in simee's state directory now.
+pub(crate) fn simee_shas(key: &str) -> Vec<String> {
+    let mut v = crate::inspect::read_record(key).map(|r| r.ca_sha256).unwrap_or_default();
+    if let Some(c) = host_ca()
+        && !v.contains(&c.sha256)
+    {
+        v.push(c.sha256);
+    }
+    v
+}
+
+/// The host's simee CA as it is on disk, if one was made.
+fn host_ca() -> Option<Cert> {
+    let dir = crate::inspect::dir().ok()?;
+    let pem = std::fs::read(dir.join("ca.pem")).ok()?;
+    Cert::parse(&pem).ok()
+}
+
+/// One listed CA. `file` is its Android store file name.
+pub(crate) fn entry(c: &Cert, store: Store, removable: bool, simee: &[String], now: i64) -> Value {
+    json!({
+        "sha256": c.sha256,
+        "label": c.label(),
+        "subject": c.subject,
+        "issuer": c.issuer,
+        "not_before": c.not_before,
+        "not_after": c.not_after,
+        "expires": c.expires(),
+        "expired": c.expired(now),
+        "is_ca": c.is_ca,
+        "store": store.as_str(),
+        "removable": removable,
+        "simee": simee.iter().any(|s| s.eq_ignore_ascii_case(&c.sha256)),
+    })
+}
+
+/// A listing's result: its entries in order (user first, then what was added to the system
+/// store, then the rest, each by label), how many each store has, and what it says of the
+/// host's inspection CA.
+pub(crate) fn listing(platform: &str, mut certs: Vec<Value>, simee: &[String], notes: Vec<String>) -> Value {
+    let rank = |v: &Value| (v["store"] != "user", v["removable"] != true, v["label"].as_str().unwrap_or("").to_lowercase());
+    certs.sort_by_key(rank);
+    let count = |store: &str| certs.iter().filter(|c| c["store"] == store).count();
+    let trusted = certs.iter().any(|c| c["simee"] == true);
+    let ca = host_ca();
+    let inspection = json!({
+        "trusted": trusted,
+        "sha256": ca.as_ref().map(|c| c.sha256.clone()),
+        "subject": ca.as_ref().map(|c| c.subject.clone()),
+        "expires": ca.as_ref().map(Cert::expires),
+        "known_sha256": simee,
+    });
+    json!({
+        "platform": platform,
+        "system": count("system"),
+        "user": count("user"),
+        "certs": certs,
+        "inspection_ca": inspection,
+        "notes": notes,
+    })
+}
+
+/// Unix seconds now.
+pub(crate) fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The Android methods.
+pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    let key = format!("android:{}", d.info.udid);
+    let adb = d.adb(android)?;
+    match method {
+        "certs" => {
+            let l = adb.ca_listing()?;
+            let simee = simee_shas(&key);
+            let now = now();
+            let mut notes = Vec::new();
+            let mut unreadable = 0;
+            let certs: Vec<Value> = l
+                .files
+                .iter()
+                .filter_map(|f| {
+                    let Ok(c) = Cert::parse(&f.bytes) else {
+                        unreadable += 1;
+                        return None;
+                    };
+                    let added = f.store == Store::User || l.added.contains(&f.name);
+                    let mut v = entry(&c, f.store, added, &simee, now);
+                    v["file"] = json!(f.name);
+                    if f.store == Store::System {
+                        v["added"] = json!(added);
+                        v["disabled"] = json!(l.disabled.contains(&f.name));
+                    }
+                    Some(v)
+                })
+                .collect();
+            if !l.root {
+                notes.push("the user store is root's and this image has no su (a google_play image): only system CAs are listed".into());
+            }
+            if unreadable > 0 {
+                notes.push(format!("{unreadable} store file(s) didn't read as a certificate"));
+            }
+            notes.push(USER_NOTE.into());
+            let mut out = listing("android", certs, &simee, notes);
+            out["system_store"] = json!(l.system_dir);
+            out["overlay"] = json!(l.overlay);
+            Ok(out)
+        }
+        "cert_install" => {
+            let cert = given(p)?;
+            let store = scope(p, Store::System)?;
+            let l = adb.ca_listing()?;
+            if store == Store::User && !l.root {
+                return Err("the user store is root's and this image has no su: installing a CA needs a google_apis system image".into());
+            }
+            let existing: Vec<(String, String)> = l
+                .files
+                .iter()
+                .filter(|f| f.store == store)
+                .filter_map(|f| Cert::parse(&f.bytes).ok().map(|c| (f.name.clone(), c.sha256)))
+                .collect();
+            let (name, already) = sim_core::cert::store_name(&cert.subject_hash_old(), &cert.sha256, &existing);
+            if !already {
+                match store {
+                    Store::System => adb.trust_ca(&name, &cert.pem())?,
+                    Store::User => adb.trust_user_ca(&name, &cert.pem())?,
+                }
+            }
+            let note = match store {
+                Store::System => "every app trusts it until the device reboots (a tmpfs over the system store)",
+                Store::User => USER_NOTE,
+            };
+            Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
+                "store": store.as_str(), "file": name, "note": note}))
+        }
+        "cert_remove" => {
+            let sha = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+            let l = adb.ca_listing()?;
+            let matches: Vec<(&sim_android::certs::StoreFile, Cert)> =
+                l.files.iter().filter_map(|f| Cert::parse(&f.bytes).ok().filter(|c| c.sha256 == sha).map(|c| (f, c))).collect();
+            let Some((_, cert)) = matches.first() else {
+                return Err(format!("no CA with SHA-256 {sha} on this device{}: `certs` lists them", root_note(l.root)));
+            };
+            let removable: Vec<&sim_android::certs::StoreFile> =
+                matches.iter().map(|(f, _)| *f).filter(|f| f.store == Store::User || l.added.contains(&f.name)).collect();
+            if removable.is_empty() {
+                return Err(format!(
+                    "`{}` is one of the system image's own CAs: simee removes only CAs added to the device (cert_install, Settings, HTTPS inspection)",
+                    cert.label()
+                ));
+            }
+            let mut removed = Vec::new();
+            for f in removable {
+                match f.store {
+                    Store::System => adb.distrust_ca(&f.name)?,
+                    Store::User => adb.distrust_user_ca(&f.name)?,
+                }
+                removed.push(json!({"store": f.store.as_str(), "file": f.name}));
+            }
+            let mut out = json!({"removed": removed, "sha256": sha, "label": cert.label(), "subject": cert.subject});
+            if simee_shas(&key).contains(&sha) && crate::inspect::state(&key).0 {
+                out["note"] = json!(
+                    "this was simee's inspection CA and inspection is still on: the device no longer trusts it, so its HTTPS fails or passes through until network_inspect is turned off and on again"
+                );
+            }
+            Ok(out)
+        }
+        other => Err(format!("`{other}` isn't implemented for Android devices")),
+    }
+}
+
+/// Where a CA might be that a listing couldn't see.
+fn root_note(root: bool) -> &'static str {
+    if root { "" } else { " (the user store wasn't read: this image has no su)" }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use serde_json::{Value, json};
+
+    use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
+
+    use crate::methods::{Session, call};
+
+    /// `CN=Example Root CA, O=Example Org, C=US`, a CA (`subject_hash_old` 0297e8ef).
+    const ROOT: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
+    const ROOT_SHA: &str = "f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0";
+    /// `CN=leaf.example`, not a CA.
+    const LEAF: &str = "-----BEGIN CERTIFICATE-----
+MIIBgDCCASagAwIBAgIUfCWmW3OsgmMxCSCmu2DYAg9XoucwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMbGVhZi5leGFtcGxlMB4XDTI2MTEyOTEyMjgyMloXDTI2MTIy
+OTEyMjgyMlowFzEVMBMGA1UEAwwMbGVhZi5leGFtcGxlMFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEQXW3kNlSJXHppdCS1JbhMvmGokTFlsVu36mQ0JmgGNXT4UtF
+LCbZX6TGkpSNVJ9IiP/F91opAvXdgcVpSsseY6NQME4wHQYDVR0OBBYEFI+jf9oH
+LEXCP78i+KYsDEgm3Bf3MB8GA1UdIwQYMBaAFI+jf9oHLEXCP78i+KYsDEgm3Bf3
+MAwGA1UdEwEB/wQCMAAwCgYIKoZIzj0EAwIDSAAwRQIhAKE08T0Uepvp4PWfUTNm
+7OJBknRpepCk//fc5SDrklLbAiB+r8w5wi5P/hfO8zeLpaRa/+lOSoHdSnivycxc
+wpI3ow==
+-----END CERTIFICATE-----
+";
+
+    /// A session with one google_apis AVD, `avd`, running under a fake emu and adb.
+    fn session(tag: &str, avd: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-certs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create(avd, "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let adb = fake_adb(&android);
+        let emulator = fake_emulator(&android, avd);
+        (Session::with_android(android), root, adb, emulator)
+    }
+
+    fn run(s: &mut Session, avd: &str, method: &str, mut p: Value) -> Result<Value, String> {
+        p["device"] = json!(avd);
+        p["platform"] = json!("android");
+        call(s, method, &p)
+    }
+
+    /// The image's own CA lists as system and can't be removed; a CA installed system-wide lists
+    /// as added (and simee's tmpfs as on), one installed for users lists as user, and each comes
+    /// out again by its fingerprint in any spelling.
+    #[test]
+    fn android_lists_installs_and_removes_cas() {
+        let (mut s, root, adb, _emulator) = session("certs", "certphone");
+        let leaf_der = sim_core::cert::Cert::parse(LEAF.as_bytes()).expect("leaf").der;
+        adb.ca_file("ca.img", "de2cfb10.0", &leaf_der);
+        let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
+        assert_eq!((listed["platform"].clone(), listed["system"].clone(), listed["user"].clone()), (json!("android"), json!(1), json!(0)));
+        let image = &listed["certs"][0];
+        assert_eq!(
+            (image["label"].clone(), image["removable"].clone(), image["added"].clone()),
+            (json!("leaf.example"), json!(false), json!(false))
+        );
+        assert_eq!(listed["overlay"], json!(false));
+        assert_eq!(listed["inspection_ca"]["trusted"], json!(false));
+
+        let leaf_sha = image["sha256"].as_str().expect("sha").to_owned();
+        let err = run(&mut s, "certphone", "cert_remove", json!({"fingerprint": leaf_sha})).expect_err("an image CA");
+        assert!(err.contains("system image's own CAs"), "{err}");
+        assert!(run(&mut s, "certphone", "cert_install", json!({"pem": LEAF})).expect_err("not a CA").contains("isn't a CA"));
+
+        let got = run(&mut s, "certphone", "cert_install", json!({"pem": ROOT})).expect("install");
+        assert_eq!(
+            (got["store"].clone(), got["file"].clone(), got["already"].clone()),
+            (json!("system"), json!("0297e8ef.0"), json!(false))
+        );
+        let again = run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "system"})).expect("again");
+        assert_eq!(again["already"], json!(true), "already trusted: nothing changes");
+        let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
+        assert_eq!((listed["system"].clone(), listed["overlay"].clone()), (json!(2), json!(true)), "{listed}");
+        let added = listed["certs"].as_array().expect("certs").iter().find(|c| c["sha256"] == ROOT_SHA).expect("listed");
+        assert_eq!((added["added"].clone(), added["removable"].clone(), added["is_ca"].clone()), (json!(true), json!(true), json!(true)));
+        assert_eq!(added["expires"], json!("2036-11-26"));
+
+        run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "user"})).expect("user");
+        let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
+        assert_eq!(listed["user"], json!(1));
+        assert_eq!(listed["certs"][0]["store"], json!("user"), "user CAs first");
+
+        let colons =
+            ROOT_SHA.to_uppercase().as_bytes().chunks(2).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(":");
+        let gone = run(&mut s, "certphone", "cert_remove", json!({"fingerprint": colons})).expect("remove");
+        assert_eq!(gone["removed"].as_array().map(Vec::len), Some(2), "both copies: {gone}");
+        let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
+        assert_eq!((listed["system"].clone(), listed["user"].clone(), listed["overlay"].clone()), (json!(1), json!(0), json!(false)));
+        assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": ROOT_SHA})).expect_err("gone").contains("no CA"));
+        assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": "abc"})).expect_err("bad").contains("64 hex"));
+        assert!(
+            run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "both"})).expect_err("scope").contains("unknown scope")
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The host's simee CA on the device is marked, and the listing says it is trusted.
+    #[test]
+    fn android_says_whether_the_inspection_ca_is_trusted() {
+        let (mut s, root, _adb, _emulator) = session("certs-simee", "certsimee");
+        let key = "android:certsimee";
+        let rec = crate::inspect::Record {
+            platform: "android".into(),
+            device: "certsimee".into(),
+            pid: 1,
+            ca_sha256: vec![ROOT_SHA.into()],
+            ..Default::default()
+        };
+        crate::inspect::write_record(key, &rec).expect("record");
+        run(&mut s, "certsimee", "cert_install", json!({"pem": ROOT})).expect("install");
+        let listed = run(&mut s, "certsimee", "certs", json!({})).expect("certs");
+        assert_eq!(listed["inspection_ca"]["trusted"], json!(true), "{listed}");
+        assert!(listed["inspection_ca"]["known_sha256"].as_array().is_some_and(|v| v.contains(&json!(ROOT_SHA))));
+        assert_eq!(listed["certs"][0]["simee"], json!(true));
+        crate::inspect::remove_record(key);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Without su the system store still lists, the user store says why it doesn't, and nothing
+    /// is installed.
+    #[test]
+    fn android_without_root_lists_system_cas_and_installs_nothing() {
+        let (mut s, root, adb, _emulator) = session("certs-noroot", "certnoroot");
+        adb.no_root();
+        let listed = run(&mut s, "certnoroot", "certs", json!({})).expect("certs");
+        assert!(listed["notes"][0].as_str().is_some_and(|n| n.contains("no su")), "{listed}");
+        assert!(
+            run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT, "scope": "user"})).expect_err("no su").contains("google_apis")
+        );
+        assert!(run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT})).expect_err("no su").contains("google_apis"));
+        assert!(!adb.ca_trusted());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_pem_or_base64_der_is_taken() {
+        let der = sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("root").der;
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&der);
+        assert_eq!(super::given(&json!({"pem": b64})).expect("der").sha256, ROOT_SHA);
+        assert_eq!(super::given(&json!({"pem": ROOT})).expect("pem").sha256, ROOT_SHA);
+        assert!(super::given(&json!({"pem": "nope"})).expect_err("junk").contains("not a certificate"));
+        assert!(super::given(&json!({})).is_err());
+    }
+
+    /// Each method works on both platforms, and docs/api.md has its row as `help` writes it.
+    #[test]
+    fn the_methods_are_on_both_platforms_and_in_the_docs() {
+        let api = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md")).expect("docs/api.md");
+        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| super::METHODS.contains(m)) {
+            assert_eq!(crate::platforms(method), &sim_core::platform::Platform::ALL, "{method}");
+            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
+            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
+            assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
+        }
+        assert_eq!(crate::METHODS.iter().filter(|(m, ..)| super::METHODS.contains(m)).count(), 3);
+    }
+}
