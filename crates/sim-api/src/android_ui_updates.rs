@@ -5,9 +5,10 @@
 //! read through its `mapping.txt` (`mapping`): the agent hooks the runtime under the app's names
 //! and every node is retraced to its source name, file and line (`sim_core::r8`).
 //!
-//! The result is built as JSON in the shared shape; the shared `sim_core::ui_updates` types, the
-//! method's row in `METHODS` and the record in the performance store come with the foundation
-//! the sources are being built against.
+//! The result is built as JSON in the shared shape; the shared `sim_core::ui_updates` types and
+//! the method's row in `METHODS` come with the foundation the sources are being built against.
+//! Each window is kept as a `ui_updates` record of the performance store (`crate::perf::keep_ui_updates`):
+//! `record` is its id, or null with the reason in `limits` when the store can't keep it.
 
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 use sim_android::compose_inspector::Capture;
 use sim_android::{Android, Device};
 use sim_core::compose_inspector::{self, Node};
+use sim_core::perf::store::{Store, wall_ms};
+use sim_core::platform::Platform;
 use sim_core::r8::Mapping;
 
 use crate::params::{need_str, str_param};
@@ -77,19 +80,42 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
             let runtime = mapping.as_ref().map(compose_inspector::runtime_names).transpose()?;
             let adb = d.adb(android)?;
             let sdk = android.env.sdk_root.clone();
+            let called = wall_ms();
             let mut capture = adb.compose_inspect_with(app, window, runtime.as_ref(), &mut |abi| {
                 sim_android::compose_inspector::agent(sdk.as_deref(), abi)
             })?;
             if let Some(mapping) = &mapping {
                 capture.report = compose_inspector::retrace(&capture.report, mapping);
             }
-            Ok(inspector_result(app, &capture, top, mapping.is_some()))
+            let mut result = inspector_result(app, &capture, top, mapping.is_some());
+            crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", span(called, wall_ms(), &capture), &mut result);
+            Ok(result)
         }
         "instruments" => {
             Err("source `instruments` is xctrace's SwiftUI template, for iOS devices; an Android app's sources are: inspector".into())
         }
         other => Err(format!("unknown source `{other}` for an Android device; its sources are: {}", SOURCES.join(", "))),
     }
+}
+
+/// The perf store windows are kept in. Tests use a directory of their own.
+fn store() -> Result<Store, String> {
+    #[cfg(test)]
+    {
+        static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        Ok(Store::new(ROOT.get_or_init(|| std::path::PathBuf::from("/tmp").join(format!("sa-uiupd-perf-{}", std::process::id()))).clone()))
+    }
+    #[cfg(not(test))]
+    crate::perf::host_store()
+}
+
+/// The window's `[t0, t1]` in Unix ms, from the call's start and end on the host's clock: it opens
+/// once every process answered `start` and lasts as long as the agent measured, within the call.
+fn span(called: i64, returned: i64, capture: &Capture) -> (i64, i64) {
+    let returned = returned.max(called);
+    let t0 = (called + capture.attach.as_millis() as i64).min(returned);
+    let window = (capture.report.window_ns / 1_000_000) as i64;
+    (t0, t0.saturating_add(window).min(returned))
 }
 
 /// One inspector window in the shared shape. `mapped`: its names came through a mapping file.
@@ -145,7 +171,7 @@ fn inspector_result(app: &str, capture: &Capture, top: usize, mapped: bool) -> V
         "nodes": listed,
         "truncated": nodes.len().saturating_sub(top),
         "per_frame": null,
-        // A seam: the measurement becomes a `ui_updates` record once the performance store has that kind.
+        // The `ui_updates` record's id, once `call` keeps it.
         "record": null,
         "limits": limits,
     })
@@ -197,7 +223,11 @@ mod tests {
     #[test]
     fn a_window_on_a_device_answers_in_the_shared_shape() {
         let (mut s, root, _emulator) = session("ok", &["pushed"]);
-        let r = run(&mut s, json!({"app": "com.example.app", "duration_s": 0.01})).expect("ui_updates");
+        let before = wall_ms();
+        let mut r = run(&mut s, json!({"app": "com.example.app", "duration_s": 0.01})).expect("ui_updates");
+        let after = wall_ms();
+        let id = r["record"].as_str().expect("a record id").to_owned();
+        r["record"] = Value::Null;
         assert_eq!(
             r,
             json!({
@@ -220,6 +250,23 @@ mod tests {
                 "limits": INSPECTOR_LIMITS,
             })
         );
+        // The window is a `ui_updates` record of the store: `perf_records` lists it, with the
+        // device, the package and a span inside the call, and its artifact is the answer.
+        let store = store().expect("store");
+        let listed =
+            crate::perf::call_in(&store, "perf_records", &json!({"kind": "ui_updates", "app": "com.example.app"}), after, &mut |_| Ok(()))
+                .expect("perf_records");
+        let m = listed["records"].as_array().expect("records").iter().find(|m| m["id"] == json!(id)).expect("listed").clone();
+        assert_eq!(
+            (m["kind"].clone(), m["device"].clone(), m["platform"].clone(), m["app"].clone(), m["format"].clone()),
+            (json!("ui_updates"), json!("phone"), json!("android"), json!("com.example.app"), json!("json"))
+        );
+        let (t0, t1) = (m["t0"].as_i64().expect("t0"), m["t1"].as_i64().expect("t1"));
+        assert!(before <= t0 && t0 <= t1 && t1 <= after, "{before} {t0} {t1} {after}");
+        assert_eq!((m["summary"]["updates"].clone(), m["summary"]["skips"].clone()), (json!(6), json!(4)));
+        let artifact: Value =
+            serde_json::from_slice(&std::fs::read(m["artifact"].as_str().expect("artifact")).expect("read")).expect("json");
+        assert_eq!((artifact["record"].clone(), artifact["nodes"].clone()), (json!(id), r["nodes"].clone()));
         // The source can be named, and the others are refused with what there is.
         assert!(run(&mut s, json!({"app": "com.example.app", "duration_s": 0.01, "source": "inspector"})).is_ok());
         let err = run(&mut s, json!({"app": "com.example.app", "source": "sampler"})).expect_err("unknown source");
@@ -253,7 +300,7 @@ mod tests {
         let nodes = r["nodes"].as_array().expect("nodes");
         let total: u64 = nodes.iter().map(|n| n["updates"].as_u64().expect("updates")).sum();
         assert!(total <= r["updates"].as_u64().expect("updates"));
-        assert!(r["skips"].is_u64() && r["exact"] == json!(true) && r["record"].is_null());
+        assert!(r["skips"].is_u64() && r["exact"] == json!(true) && r["record"].is_string());
         // A second window starts from zero: nothing of the first is in it unless it happens again.
         let quiet = crate::android::call(&mut s, "ui_updates", &json!({"app": app, "duration_s": 0.3}), &avd).expect("again");
         assert!(quiet["duration_ms"].as_u64().expect("duration_ms") < 1500);
@@ -306,6 +353,58 @@ mod tests {
         assert!(err.starts_with("the mapping file has no Compose composer"), "{err}");
         assert_eq!(calls(), before, "no adb call for a bad mapping");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The store failing never fails the measurement: `record` is null and `limits` says why.
+    #[test]
+    fn a_window_the_store_cant_keep_still_answers() {
+        let result = || inspector_result("com.example.app", &capture(compose_inspector::parse(DEBUG_1_13).expect("report")), 5, false);
+        let mut r = result();
+        crate::perf::keep_ui_updates(
+            Err("no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".into()),
+            "phone",
+            Platform::Android,
+            "simee",
+            (1, 2),
+            &mut r,
+        );
+        assert!(r["record"].is_null());
+        assert_eq!(
+            r["limits"].as_array().expect("limits").last(),
+            Some(&json!(
+                "record: this window wasn't kept in the performance store: no performance store: set SIMEE_PERF_DIR or HOME to an absolute path"
+            ))
+        );
+        let mut whole = result();
+        whole["limits"] = r["limits"].clone();
+        whole["record"] = Value::Null;
+        assert_eq!(r, whole, "the measurement is all there");
+
+        // A store whose `records_gb` is 0 refuses every record, and keeps nothing.
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-uiupd-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let refusing = Store::new(&root);
+        refusing.set_retention(&sim_core::perf::tier::Retention { records_gb: 0.0, ..Default::default() }).expect("retention");
+        let mut r = result();
+        crate::perf::keep_ui_updates(Ok(refusing.clone()), "phone", Platform::Android, "simee", (1, 2), &mut r);
+        assert!(r["record"].is_null());
+        let why = r["limits"].as_array().expect("limits").last().and_then(Value::as_str).expect("a reason").to_owned();
+        assert!(why.starts_with("record: this window wasn't kept in the performance store: ") && why.contains("records_gb"), "{why}");
+        assert!(refusing.records().all().expect("all").is_empty());
+        assert!(std::fs::read_dir(root.join("records/phone")).map_or(true, |mut d| d.next().is_none()), "nothing left behind");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_span_is_the_window_inside_the_call() {
+        let mut c = capture(compose_inspector::parse(DEBUG_1_13).expect("report"));
+        c.report.window_ns = 5_000_000_000;
+        // 200 ms to attach, a 5 s window, then the stop: the window is [200, 5200] after the call.
+        assert_eq!(span(1_000, 7_000, &c), (1_200, 6_200));
+        // A clock that disagrees with the agent never puts the span outside the call.
+        assert_eq!(span(1_000, 2_000, &c), (1_200, 2_000));
+        assert_eq!(span(1_000, 1_100, &c), (1_100, 1_100));
+        assert_eq!(span(1_000, 900, &c), (1_000, 1_000));
     }
 
     #[test]

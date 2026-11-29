@@ -223,7 +223,13 @@ API took 12.46 s for a 12 s window.
 Not there yet: the method's row in the method table (so the CLI's `simee ui-updates` and the MCP
 tool) and the shared `sim_core::ui_updates` types arrive with the shared foundation the four
 sources are built against; until then `android::call` answers the method and builds the same
-JSON. `record` is null: the performance store has no `ui_updates` kind yet (#747). The desktop's
+JSON. Each window is kept as a record of the performance store (#747, kind `ui_updates`:
+`device` the AVD, `platform: "android"`, `app` the package, `[t0, t1]` the window in Unix ms inside
+the call, `tool: "simee"`, `format: "json"`), whose artifact `ui_updates.json` is the answer
+itself and whose `summary` has the totals and the top three nodes. `record` is its id, and
+`perf_records {kind: "ui_updates"}` lists them. When the store can't keep it (no `SIMEE_PERF_DIR`
+or absolute `HOME`, or `records_gb` refuses it) the window still answers, with `record` null and
+the reason in `limits`. The agent's raw report isn't kept beside it. The desktop's
 Performance pane is not on main, so there is no "UI updates" section.
 
 ## Limits
