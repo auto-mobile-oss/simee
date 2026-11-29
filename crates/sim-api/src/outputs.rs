@@ -206,7 +206,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{root: string, retention: @perf_retention, changed: boolean, pruned?: {segments: number, segment_bytes: number, records: number, record_bytes: number}}",
     ),
     ("screen", "{width: number, height: number}"),
-    ("screenshot", "{width: number, height: number, png?: string, path?: string}"),
+    (
+        "screenshot",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
+    ),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
     (
         "frames",

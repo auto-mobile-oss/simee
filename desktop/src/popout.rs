@@ -663,6 +663,7 @@ fn move_in(s: &mut State, r: Returned) {
             sc.set_console(work::Worker::start("simee-android-console", android::lookup(backend, udid.clone()), s.outbox.clone()));
             sc.set_visible(s.visible);
         }
+        p.live.iter().for_each(|l| l.set_visible(s.visible));
         if let Some(w) = &s.waker {
             p.native.set_waker(w.clone());
             p.live.iter().for_each(|l| l.shared.set_waker(w.clone()));
@@ -781,6 +782,8 @@ fn setup(w: &mut Window, waker: Waker) {
     let Some(d) = &mut w.device else { return };
     d.native.set_waker(waker.clone());
     d.live.iter().for_each(|l| l.shared.set_waker(waker.clone()));
+    // A new window shows: its iOS device presents even if the window it left was hidden.
+    d.live.iter().for_each(|l| l.set_visible(true));
     if let Some(sc) = &mut d.screen {
         // Its console work (rotate, fold, screenshots) reports in this window.
         let find = android::lookup(d.backend.clone().unwrap_or_default(), d.info.udid.clone());
@@ -801,7 +804,8 @@ fn on_close(w: &mut Window, _: &mut Tx) {
 
 fn on_quit(_: &mut Window, _: &mut Tx) {}
 
-/// A hidden or minimised pop-out's Android screen reads no frames, as the main window's doesn't.
+/// A hidden or minimised pop-out's Android screen reads no frames and its iOS device's capture
+/// thread parks, as the main window's do.
 fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
     w.hidden = !visible;
     if visible && w.frame_rate {
@@ -810,6 +814,9 @@ fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
     }
     if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
         sc.set_visible(visible);
+    }
+    if let Some(live) = w.device.as_ref().and_then(|d| d.live.as_ref()) {
+        live.set_visible(visible);
     }
 }
 

@@ -124,6 +124,9 @@ pub struct NewDevice {
     creating: Pending,
     pub form: Option<Form>,
     pub name: TextEdit,
+    /// A click just focused the name field on a suggested name: the caret the click puts down
+    /// selects the whole name instead (#660).
+    select_on_click: bool,
 }
 
 impl Default for NewDevice {
@@ -134,7 +137,7 @@ impl Default for NewDevice {
 
 impl NewDevice {
     pub fn with_call(call: Call) -> Self {
-        NewDevice { call, waker: None, pending: None, creating: None, form: None, name: TextEdit::new("") }
+        NewDevice { call, waker: None, pending: None, creating: None, form: None, name: TextEdit::new(""), select_on_click: false }
     }
 
     /// Calls run on their own thread from now on, waking the window when they land.
@@ -314,7 +317,13 @@ fn choose_defaults(form: &mut Form, name: &mut TextEdit, taken: &[String]) {
     }
     if !form.named {
         *name = TextEdit::new(default_name(form, taken));
+        select_all(name);
     }
+}
+
+/// Selects every character, so typing replaces a suggested name (#660), as in a rename field.
+fn select_all(name: &mut TextEdit) {
+    name.set_selection(0, name.text.len());
 }
 
 /// An iOS device takes its type's name. An AVD's name is its id, so it's the profile's name in
@@ -508,6 +517,20 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
         .on_input_change(|s: &mut State, _: &mut Tx| {
             if let Some(form) = &mut s.new_device.form {
                 form.named = true;
+            }
+        })
+        // A suggested name is selected when the field gets focus, so typing replaces it. A click
+        // puts its caret down after focus moves, so its selection change selects the name.
+        .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
+            let suggested = focused && s.new_device.form.as_ref().is_some_and(|f| !f.named);
+            s.new_device.select_on_click = suggested && !tx.focus_visible();
+            if suggested {
+                select_all(&mut s.new_device.name);
+            }
+        })
+        .on_input_selection(|s: &mut State, _: &mut Tx| {
+            if std::mem::take(&mut s.new_device.select_on_click) {
+                select_all(&mut s.new_device.name);
             }
         })
         .on_input_key(name_key);
@@ -806,6 +829,34 @@ mod tests {
         press(&mut rt, "new-device-cancel");
         assert!(rt.state.new_device.form.is_none() && rt.find("new-device-scrim").is_none());
         assert!(rt.state.status.is_none());
+    }
+
+    /// #660: focusing the name field selects the prefilled name, so typing replaces it (as in a
+    /// rename field). A name the user typed is theirs: focusing it again selects nothing.
+    #[test]
+    fn typing_replaces_the_prefilled_name() {
+        let mut rt = runtime(recording);
+        press(&mut rt, "new-device-button");
+        press(&mut rt, "new-device-android");
+        assert_eq!(rt.state.new_device.name.text, "phone_36");
+        press(&mut rt, NAME_KEY);
+        let edit = &rt.state.new_device.name;
+        assert_eq!((edit.focused, edit.range()), (true, (0, 8)), "the prefilled name is selected");
+        rt.key(KeyEvent::from(Key::Text("lane-smoke-sheet".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.new_device.name.text, "lane-smoke-sheet", "typing replaced it");
+        // Away and back: the typed name keeps the caret where it was put, nothing selected.
+        press(&mut rt, "new-device-platform");
+        press(&mut rt, NAME_KEY);
+        let edit = &rt.state.new_device.name;
+        assert_eq!(edit.text, "lane-smoke-sheet");
+        assert_eq!(edit.range().0, edit.range().1, "a typed name isn't selected on focus");
+        // A new sheet prefills and selects again.
+        press(&mut rt, "new-device-cancel");
+        press(&mut rt, "new-device-button");
+        press(&mut rt, "new-device-android");
+        press(&mut rt, NAME_KEY);
+        assert_eq!(rt.state.new_device.name.range(), (0, 8));
     }
 
     /// In the live window the calls run on a thread: the sheet says Loading… until the lists land.
