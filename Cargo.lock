@@ -2299,6 +2299,7 @@ dependencies = [
  "simee-emu-fdt",
  "simee-emu-gfxstream",
  "simee-emu-hvf",
+ "simee-emu-kvm",
  "smoltcp",
  "thiserror 2.0.21",
 ]

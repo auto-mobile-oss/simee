@@ -1,6 +1,7 @@
 //! What every hypervisor backend's vCPU threads share: the stop protocol, exit counters and
 //! profile, MMIO dispatch onto the [`Bus`], and decoding the trapped accesses (backend-free, so
-//! it builds and tests on any host). The run loops themselves are in `crate::hv` (built for macOS only).
+//! it builds and tests on any host). The run loops themselves are in `crate::hv` (built where a
+//! backend is: Apple silicon and arm64 Linux).
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
