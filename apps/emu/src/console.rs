@@ -738,18 +738,26 @@ fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<(
 }
 
 pub fn serve(port: u16, info: ConsoleInfo) -> Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| format!("binding console port {port}"))?;
-    serve_on(listener, info, token_path())
+    serve_with(port, info, token_path()).map(|_| ())
 }
 
-/// [`serve`] on a listener already bound, authenticating with the token file at `token_file`.
-fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<()> {
-    // Before any client can connect, as stock makes it at startup: a client reads the token file
-    // first, and one made by its own connection would leave it unauthenticated (every command
-    // then answers `KO: unknown command`).
+/// [`serve`] with the token file at `token_file`; returns the port it listens on (`port` 0 picks
+/// one). The token file exists before the port is bound, as stock makes it at startup: a client
+/// that connects the moment the port opens reads the token first, and a file made by its own
+/// connection would leave it unauthenticated (every command then answers `KO: unknown command`).
+fn serve_with(port: u16, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<u16> {
     if let Some(path) = &token_file {
         let _ = token_at(path);
     }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| format!("binding console port {port}"))?;
+    let bound = listener.local_addr()?.port();
+    serve_on(listener, info, token_file)?;
+    Ok(bound)
+}
+
+/// Serves on a listener already bound, authenticating with the token file at `token_file`, which
+/// the caller has created before binding (see [`serve_with`]).
+fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<()> {
     let info = Arc::new(info);
     std::thread::Builder::new().name("console".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -1129,6 +1137,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(stop.load(Ordering::SeqCst), "the console's kill requested a stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A client that connects as soon as `serve` returns finds the token file, and is asked to
+    /// authenticate rather than let in unauthenticated.
+    #[test]
+    fn a_client_connecting_right_after_serve_finds_the_token_file() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("emu-console-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        let port = serve_with(0, console(FormFactor::Phone), Some(token_file.clone())).expect("serve");
+        let token = std::fs::read_to_string(&token_file).expect("token file exists once serve returns");
+        assert_eq!(token.trim().len(), 16, "{token}");
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        s.write_all(format!("auth {}\r\nquit\r\n", token.trim()).as_bytes()).expect("write");
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("read");
+        assert!(out.starts_with("Android Console: Authentication required\r\n"), "{out}");
+        assert!(out.contains("type 'help' for a list of commands\r\nOK\r\n"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
