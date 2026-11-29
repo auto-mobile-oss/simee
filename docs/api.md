@@ -873,10 +873,13 @@ was found and measured is in docs/research/swiftui-updates.md.
   verified on a device yet (#724).
 
 The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
-is open. One window at a time per app: a second call on an app whose window is open is refused at
-once ("a ui_updates window is already open on this app"), not queued, since a window can last
-300 s. When the app doesn't answer `stop` within 15 s, the call fails and the command stays, so
-the app stops tracing once its main thread is free.
+is open. One window at a time per app, across processes (an agent through `simee mcp` and the
+desktop panel each run their own server): a second call on an app whose window is open is refused
+at once ("a ui_updates window is already open on this app"), not queued, since a window can last
+300 s. A window holds a file lock on `<pid>.window` in the directory it shares with the app; the
+kernel drops it when its holder exits. When the app doesn't answer `start` within 5 s or `stop`
+within 15 s, the call fails and a `stop` command stays, so the app stops tracing once its main
+thread is free.
 
 Each window, from either source, is kept as a `ui_updates` record of the performance store
 (`perf_records {kind: "ui_updates"}`; tool `simee` for the trace, `xctrace` for Instruments), and
