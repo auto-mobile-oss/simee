@@ -5,9 +5,9 @@
 //! `Pixels`), or on the socket from an emulator without one. The emulator runs in its own process,
 //! so a crashed guest can't take the window down.
 //! While the window is hidden the frame stream pauses: the emulator is told to stop sending
-//! (`hello 0`, so it stops scaling frames for us too) and the frame thread reads nothing past a
-//! frame already on its way; shown again, it asks for frames and the emulator sends its newest
-//! at once, if it has one newer than the last it sent.
+//! (`hello 0`, so it stops scaling frames for us too) and the frame thread reads nothing past the
+//! frames already on its way, then waits on a quiet socket; shown again, it asks for frames and
+//! the emulator sends its newest at once, if it has one newer than the last it sent.
 //! Switched away from, a screen pauses the same way and keeps its last frame in its `Pixels`;
 //! resumed, the window shows that frame at once and the emulator's newest replaces it.
 //! A turned device's frames arrive as the panel lies, with how far to turn them (the stream's
@@ -20,7 +20,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 
 use rune::Pixels;
 use sim_core::gesture::Phase;
@@ -63,7 +63,8 @@ pub struct Screen {
     /// it (one console session) instead of queueing a session each.
     tail: Mutex<Option<QueuedStrokes>>,
     max_width: u32,
-    shown: Arc<Shown>,
+    /// Whether the window shows the screen (what the last `hello` asked for).
+    shown: AtomicBool,
     /// Frames read so far.
     read: Arc<AtomicU64>,
 }
@@ -76,31 +77,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// at a time, so a stroke with shift (or a key without a Linux keycode) needs the console.
 pub fn display_keys(strokes: &[KeyStroke]) -> Option<Vec<String>> {
     strokes.iter().map(|s| if s.shift { None } else { linux_keycode(s.usage).map(|c| c.to_string()) }).collect()
-}
-
-/// Whether the window shows the screen; the frame thread waits on it while it doesn't.
-struct Shown {
-    visible: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Shown {
-    /// Whether it changed.
-    fn set(&self, visible: bool) -> bool {
-        let mut v = lock(&self.visible);
-        let changed = std::mem::replace(&mut *v, visible) != visible;
-        self.changed.notify_all();
-        changed
-    }
-
-    /// Waits while hidden; false once `alive` says the screen is gone.
-    fn wait(&self, alive: &AtomicBool) -> bool {
-        let mut v = lock(&self.visible);
-        while !*v && alive.load(Ordering::Relaxed) {
-            v = self.changed.wait(v).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        alive.load(Ordering::Relaxed)
-    }
 }
 
 /// The device screen's height in the window, in points: the window is fitted to it.
@@ -129,22 +105,24 @@ impl Screen {
         display.send(&Input::Hello { max_width })?;
         let mut frames = sim_android::display::Frames::new(display.try_clone()?).with_fallback(display.try_clone()?);
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
-        let shown = Arc::new(Shown { visible: Mutex::new(true), changed: Condvar::new() });
         let read = Arc::new(AtomicU64::new(0));
         let turn = Arc::new(AtomicU32::new(0));
-        let (p, d, a, sh, r, t) = (pixels.clone(), device.clone(), alive.clone(), shown.clone(), read.clone(), turn.clone());
+        let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
         std::thread::Builder::new()
             .name("simee-android-frames".into())
             .spawn(move || {
-                // Only the newest announced frame (the window shows nothing older), and none
-                // asked for while the window is hidden. A frame already on its way as it hid is
-                // still read: emu counts it as sent and, shown again, sends only a newer one, so
-                // a guest that went still on that frame would otherwise stay stale (#567).
+                // Only the newest announced frame (the window shows nothing older). Hidden, the
+                // thread keeps reading: emu sends nothing after `hello 0` but the frames already
+                // on its way (one sent before it read the line, one in flight), so it reads those
+                // and then blocks on a quiet socket. It has to read them all: emu counts each as
+                // sent and, shown again, sends only a newer one, so a guest that went still on
+                // the last of them would otherwise stay stale (#567), and nothing says how many
+                // there are or when the last one comes.
                 // Each frame is read into the buffer the previous one came back in, so a steady
                 // stream allocates nothing per frame (`spare` is empty only for the first frame,
                 // or while Rune is still copying the previous one out).
                 let mut spare = Vec::new();
-                while sh.wait(&a)
+                while a.load(Ordering::Relaxed)
                     && let Ok(header) = frames.newest_frame_into(&mut spare, || true)
                 {
                     r.fetch_add(1, Ordering::Relaxed);
@@ -169,7 +147,7 @@ impl Screen {
             console: Some(console),
             tail,
             max_width,
-            shown,
+            shown: AtomicBool::new(true),
             read,
         })
     }
@@ -188,7 +166,7 @@ impl Screen {
     /// an emulator that went away while this screen was paused.
     pub fn resume(&mut self, console: Worker<Lookup>, visible: bool) {
         self.console = Some(console);
-        self.shown.set(visible);
+        self.shown.store(visible, Ordering::Relaxed);
         self.send(&Input::Hello { max_width: if visible { self.max_width } else { 0 } });
     }
 
@@ -202,7 +180,7 @@ impl Screen {
     /// Pauses the frame stream while the window is hidden (minimised, or covered where the
     /// system says so) and resumes it with the newest frame when it shows again.
     pub fn set_visible(&self, visible: bool) {
-        if self.shown.set(visible) {
+        if self.shown.swap(visible, Ordering::Relaxed) != visible {
             self.send(&Input::Hello { max_width: if visible { self.max_width } else { 0 } });
         }
     }
@@ -278,8 +256,6 @@ impl Screen {
         let mut link = self.link.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if link.send(input).is_err() {
             self.alive.store(false, Ordering::Relaxed);
-            // A frame thread paused for a hidden window finds out too.
-            self.shown.changed.notify_all();
         }
     }
 
@@ -301,10 +277,9 @@ impl Screen {
 
 impl Drop for Screen {
     /// Ends the frame thread: it holds its own handle on the connection, so it would otherwise
-    /// keep reading (or, paused, keep waiting) after the screen is gone.
+    /// keep reading after the screen is gone.
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
-        self.shown.changed.notify_all();
         let link = self.link.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(s) = link.try_clone() {
             let _ = s.shutdown(std::net::Shutdown::Both);
@@ -607,8 +582,8 @@ mod tests {
             std::thread::spawn(move || {
                 for line in reader.lines().map_while(Result::ok) {
                     if let Some(w) = line.strip_prefix("hello ").and_then(|w| w.parse().ok()) {
-                        mw.store(w, Ordering::Relaxed);
-                        fl.store(w == 0, Ordering::Relaxed);
+                        mw.store(w, Ordering::SeqCst);
+                        fl.store(w == 0, Ordering::SeqCst);
                     }
                     s.lines.lock().expect("lines").push(line);
                 }
@@ -624,8 +599,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(4));
                 frame += 1;
                 seen.newest.store(frame, Ordering::Relaxed);
-                let asked = max_width.load(Ordering::Relaxed) > 0;
-                let on_its_way = in_flight.swap(false, Ordering::Relaxed);
+                // In-flight first: a `hello 0` read between the two then still leaves it for the
+                // next frame, instead of being taken by a frame counted as asked for.
+                let on_its_way = in_flight.swap(false, Ordering::SeqCst);
+                let asked = max_width.load(Ordering::SeqCst) > 0;
                 if !asked && !on_its_way {
                     continue;
                 }
@@ -666,8 +643,9 @@ mod tests {
         u64::from(u32::from_le_bytes(rgba[..4].try_into().expect("a frame")))
     }
 
-    /// #21: a hidden window reads no frames past the one already on its way, and the emulator
-    /// stops sending them; shown again, the newest frame arrives at once.
+    /// #21: a hidden window reads no frames past those already on its way (the emulator stops
+    /// sending them, and this fake has one on its way); shown again, the newest frame arrives at
+    /// once.
     #[test]
     fn a_hidden_window_reads_no_frames_and_catches_up_when_shown() {
         let dir = PathBuf::from("/tmp").join(format!("rs-hidden-{}", std::process::id()));
@@ -753,6 +731,62 @@ mod tests {
         wait_until("frame 2 read while hidden", || screen.frames_read() == 2);
         screen.set_visible(true);
         wait_until("the guest's last frame after showing", || shown(&screen) == 2);
+
+        drop(screen);
+        assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080", "hello 0", "hello 1080"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #567: more than one frame can be on its way as the window hides: one emu sent before it
+    /// read `hello 0`, and the one in flight when it did. The client reads them all, whenever
+    /// they arrive, so the last (the guest's newest) is the one up when the window shows again,
+    /// though emu sends nothing then. This fake sends frame 2 at `hello 0` and frame 3 only once
+    /// the client has read frame 2, so a client that stops after one frame never sees frame 3.
+    #[test]
+    fn every_frame_on_its_way_as_the_window_hid_is_read() {
+        let dir = PathBuf::from("/tmp").join(format!("rs-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let (read_2, go_3) = std::sync::mpsc::channel::<()>();
+        let (written, on_its_way) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let mut out = conn.try_clone().expect("clone");
+            let frame = |n: u32| {
+                let mut msg = Record::Frame(FrameHeader::new(2, 1, 2, 1, u64::from(n)).expect("size")).encode().to_vec();
+                msg.extend(n.to_le_bytes().repeat(2));
+                msg
+            };
+            let mut lines: Vec<String> = Vec::new();
+            for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                let first = !lines.iter().any(|l| l.starts_with("hello"));
+                match line.as_str() {
+                    "hello 1080" if first => out.write_all(&frame(1)).expect("frame 1"),
+                    "hello 0" => {
+                        // Sent before emu read `hello 0`, then the one in flight when it did.
+                        out.write_all(&frame(2)).expect("frame 2");
+                        go_3.recv_timeout(Duration::from_secs(5)).expect("frame 2 read");
+                        out.write_all(&frame(3)).expect("frame 3");
+                        written.send(()).expect("written");
+                    }
+                    // Shown again: nothing newer than frame 3, so nothing is sent.
+                    _ => {}
+                }
+                lines.push(line);
+            }
+            lines
+        });
+        let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
+        wait_until("frame 1", || screen.pixels.size() == (2, 1) && shown(&screen) == 1);
+
+        screen.set_visible(false);
+        wait_until("frame 2 read while hidden", || screen.frames_read() == 2);
+        read_2.send(()).expect("go");
+        on_its_way.recv_timeout(Duration::from_secs(5)).expect("frame 3 on its way");
+        wait_until("frame 3 read while hidden", || screen.frames_read() == 3);
+        screen.set_visible(true);
+        wait_until("the guest's last frame after showing", || shown(&screen) == 3);
 
         drop(screen);
         assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080", "hello 0", "hello 1080"]);
