@@ -239,6 +239,16 @@ impl Client {
         for (name, value) in self.headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).chain(extra.iter().copied()) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
+        // As a conforming client does, unless the test names the header itself.
+        let message = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        let named = |header: &str| {
+            self.headers.iter().map(|(n, _)| n.as_str()).chain(extra.iter().map(|(n, _)| *n)).any(|n| n.eq_ignore_ascii_case(header))
+        };
+        for (name, value) in mirrored_headers(&message) {
+            if !named(name) {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
         head.push_str("\r\n");
         let mut request = head.into_bytes();
         request.extend_from_slice(body);
@@ -363,6 +373,24 @@ impl Client {
         assert_eq!(note.status, 202, "{note:?}");
         reply.json()
     }
+}
+
+/// What a conforming client sends with a request that names its revision in `_meta`:
+/// `MCP-Protocol-Version`, `Mcp-Method` and, for a call, read or prompt, `Mcp-Name`. Nothing for
+/// any other message.
+fn mirrored_headers(message: &Value) -> Vec<(&'static str, String)> {
+    let params = &message["params"];
+    let (Some(version), Some(method)) = (params["_meta"][META_VERSION].as_str(), message["method"].as_str()) else {
+        return Vec::new();
+    };
+    if message.get("id").is_none() {
+        return Vec::new();
+    }
+    let mut headers = vec![("MCP-Protocol-Version", version.to_owned()), ("Mcp-Method", method.to_owned())];
+    if let Some(name) = params.get("name").or_else(|| params.get("uri")).and_then(Value::as_str) {
+        headers.push(("Mcp-Name", name.to_owned()));
+    }
+    headers
 }
 
 fn modern(mut params: Value, tasks: bool) -> Value {
@@ -918,7 +946,7 @@ fn oversized_and_malformed_requests_are_refused() {
     assert_eq!((reply.status, reply.json()["error"]["code"].clone()), (400, json!(rpc::UNSUPPORTED_VERSION)));
     let mismatched = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": modern(json!({}), false)}).to_string();
     let reply = client.post_raw(mismatched.as_bytes(), &[("MCP-Protocol-Version", "2025-06-18")]);
-    assert_eq!(reply.status, 400, "{reply:?}");
+    assert_eq!((reply.status, reply.json()["error"]["code"].clone()), (400, json!(rpc::HEADER_MISMATCH)), "{reply:?}");
     // A response from the client (this server asks nothing) is accepted and ignored.
     assert_eq!(client.post(&json!({"jsonrpc": "2.0", "id": 5, "result": {}})).status, 202);
     let mut stream = TcpStream::connect(rig.running.addr()).expect("connect");

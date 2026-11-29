@@ -1,0 +1,51 @@
+name: MCP conformance
+
+# The MCP server's protocol conformance (#295): `crates/sim-mcp/tests/conformance.rs` pins the
+# revisions `simee mcp` speaks and checks how it negotiates them on both transports, stdio and
+# Streamable HTTP, against a stub backend (no device, no network beyond loopback). The test jobs in
+# ci.yml run it too; this workflow makes it a check of its own, named for what it shows, and keeps
+# ci.yml as it is. Why a Rust test and not an outside tool: docs/mcp.md "Conformance".
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust-toolchain/**"
+      - ".github/workflows/mcp-conformance.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mcp-conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # Restore only, from the Linux test job's entry: the repository's Actions cache is full, so a
+      # separate entry would only evict others.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
+      - run: cargo test --locked -p simee-mcp --test conformance -- --nocapture

@@ -553,7 +553,7 @@ fn http_call(addr: std::net::SocketAddr, id: u64, tool: &str, arguments: Value) 
     stream.set_read_timeout(Some(DEADLINE)).expect("timeout");
     let request = format!(
         "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
-         MCP-Protocol-Version: {VERSION}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         MCP-Protocol-Version: {VERSION}\r\nMcp-Method: tools/call\r\nMcp-Name: {tool}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).expect("write");

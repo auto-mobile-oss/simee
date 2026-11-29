@@ -21,6 +21,8 @@ doctest = false
 tls = ["dep:rustls", "dep:rcgen", "dep:aws-lc-rs"]
 
 [dependencies]
+# Streamable HTTP's `Mcp-Name` header in its Base64 sentinel form (`=?base64?…?=`).
+base64.workspace = true
 serde_json.workspace = true
 rustls = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
@@ -35,7 +37,6 @@ sim-core.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 emu-avd.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
 
