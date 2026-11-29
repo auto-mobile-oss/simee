@@ -55,6 +55,10 @@ pub enum Tag {
     PrefsStop,
     /// A memory tool's answer.
     Mem,
+    /// `certs`: the device's trusted CAs.
+    Certs,
+    /// `cert_install` or `cert_remove`: the Certificates pane reports it.
+    CertChange,
     RecordStarted,
     /// `camera_sources`: the catalog and the host camera permission.
     CameraSources,
@@ -103,6 +107,10 @@ pub enum DebugAction {
     Mem(crate::data::Tool, i32),
     /// The Camera pane's controls ([`crate::camera_tool::Op`]).
     Camera(crate::camera_tool::Op),
+    /// Installs the certificate in the file the Certificates pane names.
+    CertInstall,
+    /// Stops trusting the CA with this SHA-256 (its Remove pressed twice).
+    CertRemove(String),
 }
 
 /// Everything the device panes show.
@@ -120,6 +128,8 @@ pub struct Debug {
     pub mem: crate::data::Memory,
     /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
     pub camera: crate::camera_tool::Model,
+    /// The Certificates pane ([`crate::data`]).
+    pub certs: crate::data::Certs,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
@@ -205,7 +215,8 @@ impl Tag {
             | Tag::PrefsStop
             | Tag::Bodies(_)
             | Tag::CameraLinks
-            | Tag::CameraDone => Lane::Quick,
+            | Tag::CameraDone
+            | Tag::CertChange => Lane::Quick,
             Tag::Mem => Lane::Tools,
             Tag::Processes
             | Tag::Connections
@@ -217,7 +228,8 @@ impl Tag {
             | Tag::Flows
             | Tag::Apps
             | Tag::Prefs
-            | Tag::CameraSources => Lane::Slow,
+            | Tag::CameraSources
+            | Tag::Certs => Lane::Slow,
         }
     }
 }
@@ -332,6 +344,7 @@ impl Debug {
             self.prefs.clear();
             self.camera.aim();
             self.mem = crate::data::Memory::default();
+            self.certs.clear();
             self.net_state = Value::Null;
         }
         self.android = android;
@@ -364,7 +377,8 @@ impl Debug {
                 self.read_prefs(udid);
             }
             PaneId::Camera => self.reload_camera(udid),
-            PaneId::Database | PaneId::Certificates | PaneId::Memory => {}
+            PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
+            PaneId::Database | PaneId::Memory => {}
         }
     }
 
@@ -625,6 +639,25 @@ impl Debug {
                 self.mem.error = None;
                 self.submit(udid, Tag::Mem, tool.method(), json!({"pid": pid}));
             }
+            DebugAction::CertInstall => {
+                self.certs.status = None;
+                match crate::data::install_params(&self.certs.path.text, self.android, self.certs.user_scope) {
+                    Ok(params) => {
+                        self.certs.error = None;
+                        self.submit(udid, Tag::CertChange, "cert_install", params);
+                        // Behind it, on the same lane: the listing shows what it did.
+                        self.submit_on(Lane::Quick, udid, Tag::Certs, "certs", json!({}));
+                    }
+                    Err(e) => self.certs.error = Some(e),
+                }
+            }
+            DebugAction::CertRemove(sha) => {
+                self.certs.confirm = None;
+                self.certs.status = None;
+                self.certs.error = None;
+                self.submit(udid, Tag::CertChange, "cert_remove", json!({"fingerprint": sha}));
+                self.submit_on(Lane::Quick, udid, Tag::Certs, "certs", json!({}));
+            }
         }
         None
     }
@@ -721,6 +754,11 @@ impl Debug {
                     self.camera.links_error = Some(e);
                     continue;
                 }
+                // The Certificates pane says so itself.
+                Err(e) if matches!(tag, Tag::Certs | Tag::CertChange) => {
+                    self.certs.error = Some(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Mem => {
                     self.mem.running = None;
                     self.mem.error = Some(e);
@@ -794,6 +832,22 @@ impl Debug {
                     self.camera.set_links(&value["links"], &device);
                     self.camera.note = value["note"].as_str().map(str::to_owned);
                     status = Some("camera: done".into());
+                }
+                Tag::Certs => self.certs.listed(&value),
+                Tag::CertChange => {
+                    let what = if value.get("removed").is_some() {
+                        "removed"
+                    } else if value["already"] == true {
+                        "already trusted"
+                    } else {
+                        "installed"
+                    };
+                    let line = format!("{} {what}", value["label"].as_str().unwrap_or("the CA"));
+                    self.certs.status = Some(value["note"].as_str().map_or_else(|| line.clone(), |n| format!("{line}: {n}")));
+                    if what == "installed" {
+                        self.certs.path = rune::TextEdit::default();
+                    }
+                    status = Some(line);
                 }
                 Tag::Done(label) => status = Some(format!("{label}: done")),
             }
@@ -1603,7 +1657,7 @@ mod tests {
             (PaneId::Preferences, &["apps"]),
             (PaneId::Memory, &["processes"]),
             (PaneId::Database, &[]),
-            (PaneId::Certificates, &[]),
+            (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));
             wait_idle(&mut d);
@@ -1614,6 +1668,64 @@ mod tests {
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+    }
+
+    static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the certificate methods: one added CA, an install that works and a removal
+    /// the device refuses.
+    fn cert_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        CERT_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        match method {
+            "certs" => Ok(json!({"certs": [{"sha256": "ab", "label": "Root", "store": "user", "removable": true}],
+                "inspection_ca": {"trusted": false}, "notes": []})),
+            "cert_install" => Ok(json!({"installed": true, "already": false, "label": "Example Root CA", "note": "until reboot"})),
+            "cert_remove" => Err("the device refused".into()),
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// The Certificates pane lists the device's CAs; Install reads the file here and sends its
+    /// certificate (and, on Android, the scope), then lists again; a failure shows in the pane.
+    #[test]
+    fn the_certificates_pane_installs_and_removes_through_the_api() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), cert_call);
+        d.aim("A", true);
+        let take = || std::mem::take(&mut *CERT_CALLS.lock().expect("calls"));
+        d.perform("A", DebugAction::Showing(Some(PaneId::Certificates)));
+        wait_idle(&mut d);
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["certs"]);
+        assert!(d.certs.listed && d.certs.rows.len() == 1 && d.certs.rows[0].removable);
+
+        // No path: nothing is asked for.
+        d.perform("A", DebugAction::CertInstall);
+        wait_idle(&mut d);
+        assert!(take().is_empty());
+        assert!(d.certs.error.as_deref().is_some_and(|e| e.contains("path")));
+
+        let dir = std::env::temp_dir().join(format!("simee-desktop-certs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let pem = dir.join("root.pem");
+        std::fs::write(&pem, crate::data::tests::ROOT_PEM).expect("pem");
+        d.certs.path = rune::TextEdit::new(pem.display().to_string());
+        d.certs.user_scope = true;
+        d.perform("A", DebugAction::CertInstall);
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["cert_install", "certs"]);
+        assert_eq!(calls[0].1["scope"], json!("user"));
+        assert_eq!(calls[0].1["device"], json!("A"));
+        assert!(calls[0].1["pem"].as_str().is_some_and(|p| p.starts_with("-----BEGIN CERTIFICATE-----")));
+        assert_eq!(d.certs.status.as_deref(), Some("Example Root CA installed: until reboot"));
+        assert!(d.certs.error.is_none() && d.certs.path.text.is_empty(), "the field clears once it's installed");
+
+        d.perform("A", DebugAction::CertRemove("ab".into()));
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls[0], ("cert_remove".to_owned(), json!({"fingerprint": "ab", "device": "A"})));
+        assert_eq!(d.certs.error.as_deref(), Some("the device refused"));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Every `logs` call a test's [`logcat_call`] answered: the device it was for and its params.

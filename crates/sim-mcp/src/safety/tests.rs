@@ -231,3 +231,28 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
 }
+
+/// A root CA changes what the device trusts as much as inspection does (#685): installing and
+/// removing one are confirmed for every client, whatever its arguments say, and a read-only
+/// client is refused both; listing is a read.
+#[test]
+fn installing_or_removing_a_ca_is_confirmed() {
+    let safety = Arc::new(Safety::default());
+    let install = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "-----BEGIN CERTIFICATE-----"}));
+    let Verdict::Confirm(c, _) = install else { panic!("cert_install must be confirmed") };
+    assert!(c.message.contains("add a root CA") && c.message.contains("system store") && c.message.contains("`phone`"), "{}", c.message);
+    let user = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "x", "scope": "user", "confirm": true}));
+    let Verdict::Confirm(c, _) = user else { panic!("an agent's own confirm: true doesn't skip the question") };
+    assert!(c.message.contains("user CA store"), "{}", c.message);
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "ab"}));
+    let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
+    assert!(c.message.contains("SHA-256 `ab`"), "{}", c.message);
+    assert!(matches!(safety.check(&TwoSets, "agent", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
+    assert!(may_confirm("cert_install") && may_confirm("cert_remove") && !may_confirm("certs"));
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
+    for tool in ["cert_install", "cert_remove"] {
+        let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", tool, &json!({"device": "phone"})) else { panic!("{tool} must be refused") };
+        assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    }
+}
