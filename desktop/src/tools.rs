@@ -13,9 +13,9 @@
 //!   ([`group_of`]); one that no group names goes under More, never nowhere. Android's Tools pane
 //!   lists them all, as chips. iOS's lists its controls; the other methods are for the palette.
 //!
-//! A tool does one of four things when pressed ([`Does`]): it opens the panel's pane that shows
-//! it (`processes` opens Processes, `connections` and the shaping methods Network, `containers`
-//! Storage); it opens the Logs stream beside the device (`console`, [`crate::split`]); it runs at
+//! A tool does one of three things when pressed ([`Does`]): it selects the sidebar's pane that
+//! shows it ([`crate::sidebar`]: `processes` Processes, `connections` and the shaping methods
+//! Network, `containers` Storage, `console` Logs, the prefs methods Preferences); it runs at
 //! once where that takes no parameters worth choosing (`screenshot`, `rotate`, `memory_warning`,
 //! `shake`, the demo `status_bar`, the contrast, keyboard and mute switches); or it only says what
 //! it is and how to reach it (`simee <method>`), for methods that need a target. A tool this
@@ -31,9 +31,9 @@ use sim_core::device::DeviceInfo;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
-use crate::debug::{Debug as Data, DebugAction, Tab, Tag, api, icon_button};
-use crate::registry::{self, Context, PaneId, Registry, SectionId, Slot};
-use crate::split::View;
+use crate::debug::{Debug as Data, DebugAction, Tag, api, icon_button};
+use crate::registry::{self, Context, Registry, SectionId, Slot};
+use crate::sidebar::PaneId;
 use crate::{Action, State, icons};
 
 /// A group of Android tools, in the panel's order.
@@ -148,10 +148,8 @@ pub fn group_of(method: &str) -> Group {
 /// What a press on a tool does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Does {
-    /// Shows the panel's pane.
-    Section(Tab),
-    /// Opens (or brings forward) a stream in the stage split.
-    Open(View),
+    /// Selects the sidebar's pane.
+    Pane(PaneId),
     /// Runs at once.
     Act(Action),
     /// Only says what it is: it needs a target or values (`simee <method> …`).
@@ -162,10 +160,11 @@ pub enum Does {
 pub fn does(method: &str) -> Does {
     let debug = |a: DebugAction| Does::Act(Action::Debug(a));
     match method {
-        "processes" | "kill" => Does::Section(Tab::Processes),
-        "connections" | "traffic" | "network_state" | "network_shape" => Does::Section(Tab::Network),
-        "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Section(Tab::Storage),
-        "console" => Does::Open(View::Logs),
+        "processes" | "kill" => Does::Pane(PaneId::Processes),
+        "connections" | "traffic" | "network_state" | "network_shape" => Does::Pane(PaneId::Network),
+        "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Pane(PaneId::Storage),
+        "console" => Does::Pane(PaneId::Logs),
+        "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Does::Pane(PaneId::Preferences),
         "screenshot" => Does::Act(Action::Screenshot),
         "rotate" => Does::Act(Action::Rotate),
         "memory_warning" => debug(api("memory warning", "memory_warning", json!({}))),
@@ -310,7 +309,7 @@ impl Tool {
             key: key.into(),
             label: label.into(),
             about: String::new(),
-            pane: "device",
+            pane: PaneId::Tools,
             section: "more",
             icon: &icons::CHEVRON_RIGHT,
             look: Look::Button,
@@ -356,8 +355,7 @@ impl Tool {
         let (about, can) = (&self.about, self.why_not.is_none());
         match (&self.why_not, &self.does) {
             (Some(why), _) => why.clone(),
-            (None, Does::Open(v)) => format!("{about}: opens {}", v.help()),
-            (None, Does::Section(tab)) => format!("{about}: shows the panel's {} section", tab.label()),
+            (None, Does::Pane(p)) => format!("{about}: shows the {} pane ({})", p.name(), p.shortcuts()),
             (None, Does::Act(Action::Debug(DebugAction::ToggleContrast | DebugAction::ToggleHardwareKeyboard))) if can => {
                 format!("{about}: press to flip it (the device's state isn't read: it flips what was last set from here)")
             }
@@ -389,7 +387,7 @@ pub fn shaping(platform: Option<Platform>, boot_injected: bool) -> Vec<Tool> {
             .about(format!("Shape the network: {label}"))
             .section("shaping", glyph)
             .acts(DebugAction::Api { label: "network", method: "network_shape", params, then: Some(Tag::NetState) });
-        t.pane = "network";
+        t.pane = PaneId::Network;
         out.push(t);
     }
     // Only where a restart is what changes it: iOS, with nothing injected at boot yet.
@@ -404,7 +402,7 @@ pub fn shaping(platform: Option<Platform>, boot_injected: bool) -> Vec<Tool> {
                 params: json!({"inject": "boot", "proxy": false}),
                 then: Some(Tag::NetState),
             });
-        t.pane = "network";
+        t.pane = PaneId::Network;
         out.push(t);
     }
     out
@@ -585,8 +583,7 @@ pub fn invoke(s: &mut State, tool: &Tool) {
 /// What a tool does, with no question asked.
 pub fn perform(s: &mut State, tool: &Tool) {
     match &tool.does {
-        Does::Open(view) => crate::split::open(s, *view),
-        Does::Section(tab) => s.actions.push(Action::Debug(DebugAction::Tab(*tab))),
+        Does::Pane(pane) => s.actions.push(Action::Pane(*pane)),
         Does::Act(action) => s.actions.push(action.clone()),
         Does::Nothing => s.status = Some(tool.help()),
     }
@@ -795,7 +792,7 @@ pub fn pane(s: &State, t: Theme) -> El {
         }
         c = c.child(text("Pinned").key("tools-pinned").font(type_::LABEL).color(t.text_secondary).pt(2.0)).child(chips);
     }
-    let all = reg.layout(&ctx, prefs, "device");
+    let all = reg.layout(&ctx, prefs, PaneId::Tools);
     let slots = registry::arrange(all, s.tool_ui.drag);
     if slots.is_empty() {
         let note = "Every section is hidden: Customize (the sliders above) shows them again";
@@ -840,7 +837,7 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
         .anchored(CUSTOMIZE_KEY, Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut State| s.tool_ui.customizing = false)
         .child(text("Sections").font(type_::SECTION).color(t.text_secondary));
-    for slot in reg.layout(&ctx, prefs, "device") {
+    for slot in reg.layout(&ctx, prefs, PaneId::Tools) {
         let id = slot.spec.id;
         let color = if slot.hidden { t.text_secondary.alpha(0.6) } else { t.text };
         let eye = if slot.hidden { &icons::EYE_OFF } else { &icons::EYE };
@@ -955,7 +952,7 @@ mod tests {
     }
 
     fn ids(platform: Platform) -> Vec<&'static str> {
-        Registry::standard().layout(&ctx(platform), &Prefs::default(), "device").iter().map(|s| s.spec.id).collect()
+        Registry::standard().layout(&ctx(platform), &Prefs::default(), PaneId::Tools).iter().map(|s| s.spec.id).collect()
     }
 
     /// #562: Android's tools are the method table's Android methods, less the window's own, every
@@ -1032,7 +1029,7 @@ mod tests {
     #[test]
     fn ios_keeps_its_controls_and_the_palette_has_the_rest() {
         let c = ctx(Platform::Ios);
-        let curated: Vec<Tool> = curated(&c).into_iter().filter(|t| t.pane == "device").collect();
+        let curated: Vec<Tool> = curated(&c).into_iter().filter(|t| t.pane == PaneId::Tools).collect();
         let keys: Vec<&str> = curated.iter().map(|t| t.key.as_str()).collect();
         for k in [
             "overlay-flash-updates",
@@ -1098,12 +1095,12 @@ mod tests {
 
     #[test]
     fn tools_open_their_view_or_act() {
-        // #641: the data's chips show the panel's panes; only the log opens in the canvas.
-        assert_eq!(does("processes"), Does::Section(Tab::Processes));
-        assert_eq!(does("connections"), Does::Section(Tab::Network));
-        assert_eq!(does("network_shape"), Does::Section(Tab::Network));
-        assert_eq!(does("containers"), Does::Section(Tab::Storage));
-        assert_eq!(does("console"), Does::Open(View::Logs));
+        // #662: the data's chips, the log's included, select the sidebar's panes; none opens in the canvas.
+        assert_eq!(does("processes"), Does::Pane(PaneId::Processes));
+        assert_eq!(does("connections"), Does::Pane(PaneId::Network));
+        assert_eq!(does("network_shape"), Does::Pane(PaneId::Network));
+        assert_eq!(does("containers"), Does::Pane(PaneId::Storage));
+        assert_eq!(does("console"), Does::Pane(PaneId::Logs));
         assert_eq!(does("screenshot"), Does::Act(Action::Screenshot));
         assert_eq!(does("audio_mute"), Does::Act(Action::Debug(DebugAction::ToggleMute)));
         assert_eq!(does("tap"), Does::Nothing, "needs a point");

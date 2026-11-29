@@ -480,6 +480,37 @@ fn an_idle_feed_stops_on_its_own_and_its_backend_stops_sending() {
     assert_eq!(fake.watchers(), 1);
 }
 
+/// `stop: true` ends the cursor's feed at once (its backend stops sending), answers `ended`,
+/// starts nothing, and a stale cursor never stops the newer feed.
+#[test]
+fn a_stopped_feed_ends_now_and_its_backend_stops_sending() {
+    let (mut s, fake, app, root) = session("stop");
+    let all = json!({"device": "pixel", "bundle_id": app});
+    let first = ok(&mut s, "prefs_watch", all.clone())["cursor"].as_str().expect("cursor").to_owned();
+    assert_eq!(fake.watchers(), 1);
+    let stopped = ok(&mut s, "prefs_watch", with(all.clone(), json!({"cursor": first, "stop": true})));
+    assert_eq!((stopped["ended"].clone(), stopped["events"].clone()), (json!(true), json!([])));
+    let store = Store::new(StoreKind::SharedPreferences, &app, &format!("{app}_preferences"));
+    let mut backend = fake.clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut n = 0;
+    while fake.watchers() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        n += 1;
+        backend.write("pixel", &store, "launches", &PrefValue::Int(n)).expect("write");
+    }
+    assert_eq!(fake.watchers(), 0, "the backend stopped sending, well before the idle stop");
+    // A new feed starts; the old cursor can't stop it.
+    let second = ok(&mut s, "prefs_watch", all.clone())["cursor"].as_str().expect("cursor").to_owned();
+    assert_ne!(second.split(':').next(), first.split(':').next());
+    ok(&mut s, "prefs_watch", with(all.clone(), json!({"cursor": first, "stop": true})));
+    assert_eq!(ok(&mut s, "prefs_watch", with(all.clone(), json!({"cursor": second})))["ended"], Value::Null, "still running");
+    let err = api(&mut s, "prefs_watch", &with(all.clone(), json!({"stop": true}))).expect_err("no cursor");
+    assert!(err.contains("`stop` needs the `cursor`"), "{err}");
+    ok(&mut s, "prefs_watch", with(all, json!({"cursor": second, "stop": true})));
+    std::fs::remove_dir_all(root).ok();
+}
+
 #[test]
 fn changes_between_two_reads_are_by_key() {
     let store = Store::new(StoreKind::SharedPreferences, "a", "a");

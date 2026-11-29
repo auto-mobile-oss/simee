@@ -797,7 +797,6 @@ mod tests {
             press(&mut rt, "admission-why");
             // In the panel, which shows with it (#641); the canvas stays the device's.
             assert!(rt.state.prefs.current.resources.visible && rt.state.prefs.current.inspector.visible);
-            assert!(!rt.state.prefs.current.split.is_open());
             assert!(rt.find("resources-verdict").is_some(), "the host's verdict now is in sight");
             assert!(rt.state.admission.sheet.is_some(), "the sheet stays");
         }
