@@ -156,7 +156,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
   I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
-  inspector agent's report: parsing, readable composable names, merging processes). No FFI.
+  inspector agent's report: parsing, readable composable names, merging processes). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
@@ -200,7 +201,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-android` — the Android backend's client: AVDs as labelled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge),
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `mem.rs` (one app's smaps,
+  meminfo, unreachable scan and `am dumpheap` over adb),
   `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md).
@@ -246,7 +248,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), the iOS backend's methods (`ios.rs`; on
-  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`), server
+  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`), server
   and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
