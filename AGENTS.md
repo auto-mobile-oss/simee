@@ -155,7 +155,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
-  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md). No FFI.
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
+  inspector agent's report: parsing, readable composable names, merging processes). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
@@ -188,10 +189,22 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   use), `linux_source.rs`, `build.rs` (a cargo warning when the feature builds OpenH264 on x86 without
   `nasm`, 2.4x slower); `examples/linux_bench.rs` (scripts/bench/encode-linux.sh). CI's `linux` job
   lints and tests the crate with `--features openh264`; `scripts/check.sh` doesn't.
+- `crates/sim-whep-tests` — not published; Chromium WHEP playback tests (#268): `display.rs` (a synthetic
+  device: an emulator's display socket serving a screen the test controls), `publish.rs` (that display through
+  `AndroidSource`, the host's encoder and the WHIP publisher, stages timed, a stall switch), `chrome.rs` and
+  `cdp.rs` (headless Chromium on a temporary profile, a blocking DevTools client), `viewer.rs` with `player.js`
+  (a WHEP player page and its snapshots), `timeline.rs` (stage percentiles, freeze detection, colour
+  comparison), and the MediaMTX harness of `simee-rtc`'s tests by path. Linux needs `--features openh264`;
+  tests print SKIP without Chromium or MediaMTX unless `SIMEE_REQUIRE_CHROME` / `SIMEE_REQUIRE_MEDIAMTX` is set.
+  Docs: `docs/streaming.md` "Chromium playback tests".
 - `crates/sim-android` — the Android backend's client: AVDs as labelled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge). No FFI.
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge),
+  `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
+  built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
+  processes for one window of recomposition and skip counts; docs/research/compose-inspector.md).
+  No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
   `host` (hole punching) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
@@ -286,7 +299,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `xtask/` — `cargo xtask check [--quick|--all]`: `scripts/check.sh`'s steps as a Rust program that
   runs on every host, Windows included (no bash). `.github/workflows/windows.yml` runs it.
 - `scripts/` — `brand.sh` (redraws `assets/brand/` from `sim_core::mark`), `desktop-app.sh` (the
-  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
+  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
   `docs/ios-versions.md` table), `automobile-harness.sh`, `automobile-farm.sh` (every device through
   one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the
   harnesses join it through `AM_DAEMON_ENV`), `pf-shape.sh` (pf/dummynet, needs sudo);
