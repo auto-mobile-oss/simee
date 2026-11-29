@@ -280,8 +280,8 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_inspect" | "network_clear" | "network_env"
-        | "cellular" => Network,
+        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_inspect" | "network_clear"
+        | "network_env" | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,

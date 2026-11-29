@@ -56,6 +56,8 @@ pub struct Request {
     /// The headers to send, in order, without the hop-by-hop ones, `Host` or `Content-Length`.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Trailer fields the original sent after its body, which a replay leaves out.
+    pub trailers_dropped: usize,
 }
 
 impl Request {
@@ -76,7 +78,7 @@ impl Request {
         if f.inspect_note.as_deref().is_some_and(|n| n.contains("headers cut")) {
             return Err(format!("flow {seq}'s headers were cut when it was captured (the proxy's memory budget was full)"));
         }
-        if f.request_headers.is_empty() {
+        if f.request_headers.len() <= f.request_trailers {
             return Err(format!(
                 "flow {seq}'s request headers weren't kept (the log frees the oldest flows' headers past its 64 MiB budget)"
             ));
@@ -98,16 +100,32 @@ impl Request {
             }
             (Some(b), _) => (b.bytes(), b.decoded.is_some()),
         };
-        let headers = f
-            .request_headers
-            .iter()
-            .filter(|(n, _)| {
-                let lower = n.trim().to_ascii_lowercase();
-                !lower.starts_with(':') && !NOT_SENT.contains(&lower.as_str()) && !(decoded && lower == "content-encoding")
-            })
-            .cloned()
-            .collect();
-        Ok(Request { method: f.method.clone(), scheme, host, port, target, headers, body })
+        if crate::capture::header(&f.request_headers, "content-type")
+            .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("application/grpc"))
+        {
+            return Err(format!("flow {seq} is a gRPC call, which needs HTTP/2 and its trailers: a replay speaks HTTP/1.1"));
+        }
+        // Trailers came after the body; a replay sends a body with a Content-Length and none.
+        let head_len = f.request_headers.len().saturating_sub(f.request_trailers);
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for (n, v) in &f.request_headers[..head_len] {
+            let lower = n.trim().to_ascii_lowercase();
+            if lower.starts_with(':') || NOT_SENT.contains(&lower.as_str()) || (decoded && lower == "content-encoding") {
+                continue;
+            }
+            // HTTP/2 may split cookies across fields; HTTP/1.1 takes one Cookie line, the pairs
+            // joined with "; " (RFC 9113 §8.2.3, RFC 6265 §5.4), where the first one was.
+            if lower == "cookie"
+                && let Some((_, joined)) = headers.iter_mut().find(|(h, _)| h.eq_ignore_ascii_case("cookie"))
+            {
+                joined.push_str("; ");
+                joined.push_str(v);
+                continue;
+            }
+            headers.push((n.clone(), v.clone()));
+        }
+        let trailers_dropped = f.request_headers.len() - head_len;
+        Ok(Request { method: f.method.clone(), scheme, host, port, target, headers, body, trailers_dropped })
     }
 
     /// `host[:port]`, the port only when it isn't the scheme's, an IPv6 address in brackets.
@@ -385,6 +403,29 @@ mod tests {
         assert!(r.headers.iter().any(|(n, _)| n == "content-encoding"), "a body sent as it was keeps its encoding");
     }
 
+    /// HTTP/2's split cookies go out as one Cookie line, joined with "; " where the first was;
+    /// trailers are left out and counted.
+    #[test]
+    fn split_cookies_are_joined_and_trailers_left_out() {
+        let mut f = captured();
+        f.request_headers = vec![
+            ("cookie".into(), "a=1".into()),
+            ("accept".into(), "*/*".into()),
+            ("cookie".into(), "sid=X".into()),
+            ("Cookie".into(), "c=3".into()),
+            ("grpc-timeout".into(), "1S".into()),
+        ];
+        f.request_trailers = 1;
+        let r = Request::from_flow(&f).expect("replayable");
+        assert_eq!(r.headers, vec![("cookie".into(), "a=1; sid=X; c=3".into()), ("accept".into(), "*/*".into())]);
+        assert_eq!(r.trailers_dropped, 1);
+        let text = String::from_utf8(r.to_bytes(false)).expect("utf8");
+        assert_eq!(text.matches("ookie:").count(), 1, "{text}");
+        // A trailer count past the list (its headers freed since) takes nothing it shouldn't.
+        f.request_trailers = 99;
+        assert!(Request::from_flow(&f).expect_err("no head left").contains("headers weren't kept"));
+    }
+
     /// What can't be sent as it was is refused, with why.
     #[test]
     fn requests_not_captured_whole_are_refused() {
@@ -405,6 +446,10 @@ mod tests {
         let mut f = captured();
         f.url = Some("ftp://a.test/x".into());
         assert!(refused(f).contains("isn't one"));
+        let mut f = captured();
+        f.request_headers.push(("content-type".into(), "application/grpc+proto".into()));
+        f.request_headers.retain(|(n, v)| n != "content-type" || v.starts_with("application/grpc"));
+        assert!(refused(f).contains("gRPC"));
     }
 
     #[test]

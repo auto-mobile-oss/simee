@@ -366,7 +366,12 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "network_replay", &json!({"device": "phone", "flow": 7})) else {
         panic!("a replay must be confirmed")
     };
-    assert!(c.message.contains("request 7") && c.message.contains("twice"), "{}", c.message);
+    assert!(c.message.contains("request 7") && c.message.contains("twice") && !c.message.contains("unredacted"), "{}", c.message);
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "network_replay", &json!({"device": "phone", "flow": 7, "reveal": true}))
+    else {
+        panic!("a replay must be confirmed")
+    };
+    assert!(c.message.contains("unredacted"), "{}", c.message);
     let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "network_replay", &json!({"device": "phone", "flow": 7})) else {
         panic!("a read-only client can't replay")
     };

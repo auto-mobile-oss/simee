@@ -734,9 +734,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, flow(seq), reveal?, body_limit?(bytes, default 1048576), timeout_s?(30); iOS: set?",
         "Send a request network_flows captured again, from the host through the device's proxy so its shaping profile \
          applies, over HTTP/1.1 (HTTPS needs the `inspect` build feature). Returns status, status_text, outcome and error, \
-         millis and ttfb_ms, response_headers (credentials [redacted] unless reveal: true) and response_body cut at \
-         body_limit. Refuses a tunnel inspection didn't decode, or a request whose body or headers weren't kept whole. The \
-         replay is logged as a new flow. It goes out from the host's address, not the device's (in MCP: confirmed every time)",
+         millis and ttfb_ms, response_headers (credentials [redacted] unless reveal: true) and, only with reveal: true, \
+         response_body cut at body_limit. Refuses a tunnel inspection didn't decode, or a request whose body or headers \
+         weren't kept whole. The replay is logged as a new flow. It goes out from the host's address, not the device's (in \
+         MCP: confirmed every time)",
     ),
     (
         "network_inspect",

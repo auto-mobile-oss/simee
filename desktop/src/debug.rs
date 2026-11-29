@@ -117,6 +117,9 @@ pub enum DebugAction {
     CertInstall,
     /// Stops trusting the CA with this SHA-256 (its Remove pressed twice).
     CertRemove(String),
+    /// Sends a Network requests row's captured request again (`network_replay`, #648), once the
+    /// person said yes to a method that isn't safe to repeat.
+    Replay(u64),
 }
 
 /// Everything the device panes show.
@@ -622,6 +625,7 @@ impl Debug {
                     self.submit(udid, Tag::RecordStarted, "audio_capture_start", json!({"path": path}));
                 }
             },
+            DebugAction::Replay(id) => self.requests.run(id),
             DebugAction::ExportHar => {
                 let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
                 self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));

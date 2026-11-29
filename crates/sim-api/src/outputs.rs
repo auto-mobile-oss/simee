@@ -435,7 +435,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_replay",
         "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
             error: string|null, millis: number, ttfb_ms: number|null, request_body_size: number, response_headers: [[string]],
-            response_body_size: number|null, content_type: string|null, response_body: @body|null}",
+            response_body_size: number|null, content_type: string|null, response_body: @body|null, trailers_dropped: number}",
     ),
     (
         "network_inspect",

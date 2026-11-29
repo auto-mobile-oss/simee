@@ -475,7 +475,9 @@ Its rows and columns follow AutoMobile's desktop network table:
   other text as it is with a copy button (UTF-16 by its mark or charset, Windows-1252 by its charset; the first 64 KB laid out, the copy button takes all, the decoded text kept across redraws, #940; any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
   undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
   Run (replay, #648) sends a decrypted or plain HTTP request again through `network_replay`, from
-  the host through the device's proxy (so its shaping applies), and shows a Replay Result above the
+  the host through the device's proxy (so its shaping applies); a method that isn't safe to repeat
+  (anything but GET, HEAD, OPTIONS and TRACE: a POST, PUT, PATCH or DELETE) asks first with the
+  window's confirmation sheet, as the server may act on it twice. It shows a Replay Result above the
   original's detail: status, duration, time to first byte, error, response headers and body (or why
   it couldn't be sent: a body cut at the inspector's limit, a request the log no longer has). It is
   dimmed, with the reason, for a tunnel inspection didn't decrypt and for a socket. With no row

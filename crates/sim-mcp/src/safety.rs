@@ -727,8 +727,13 @@ fn what_it_does(
             format!("remove the CA {which} from {on}: apps stop trusting it, and inspection through it stops working")
         }
         "network_replay" => format!(
-            "send request {} captured on {on} again, with its headers and credentials as sent: the server may act on it twice",
-            args.get("flow").map_or_else(|| "?".to_owned(), Value::to_string)
+            "send request {} captured on {on} again, with its headers and credentials as sent: the server may act on it twice{}",
+            args.get("flow").map_or_else(|| "?".to_owned(), Value::to_string),
+            if args.get("reveal") == Some(&Value::Bool(true)) {
+                "; the answer's body and credentials come back unredacted (reveal: true)"
+            } else {
+                ""
+            }
         ),
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")

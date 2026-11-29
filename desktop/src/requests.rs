@@ -289,6 +289,22 @@ pub fn replayable(r: &Request) -> Result<u64, &'static str> {
     }
 }
 
+/// Whether sending `method` twice is the same as sending it once (RFC 9110 §9.2.2's safe methods):
+/// Run sends these at once, and asks before any other.
+pub fn safe_to_repeat(method: &str) -> bool {
+    matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE")
+}
+
+/// The question Run asks before sending `r` again when its method isn't safe to repeat: the
+/// method and URL, and that the server may act on it twice. Its Run is [`DebugAction::Replay`].
+pub fn replay_tool(r: &Request) -> crate::tools::Tool {
+    let mut tool = crate::tools::Tool::new("network_replay", "detail-run", format!("{} {}", r.method, r.path.as_deref().unwrap_or("/")))
+        .about(format!("Send {} {} again through the device's proxy, with its headers as captured", r.method, r.url()))
+        .acts(DebugAction::Replay(r.id));
+    (tool.destructive, tool.consequence) = (true, crate::tools::RESENDS);
+    tool
+}
+
 /// The detail's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Detail {
@@ -387,6 +403,8 @@ struct ShownCache {
 /// A window whose Network requests stream can be pressed: the main window and each pop-out.
 pub trait Streams: Queue {
     fn requests(&mut self) -> &mut Stream;
+    /// Asks before `tool` runs, with the window's confirmation sheet ([`crate::palette::sheet`]).
+    fn ask_first(&mut self, tool: crate::tools::Tool);
     /// The same stream, read-only: what the table's rows are built from.
     fn stream(&self) -> &Stream;
 }
@@ -1495,10 +1513,21 @@ fn detail<S: Streams>(
     let run = match replayable(r) {
         Ok(_) => {
             let id = r.id;
-            let help = if running { "Sending it again…" } else { "Send this request again through the device's proxy, shaped as it was" };
-            crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", running, None, t)
-                .help(help.to_owned())
-                .on_press(move |s: &mut S| s.requests().run(id))
+            let safe = safe_to_repeat(&r.method);
+            let help = match (running, safe) {
+                (true, _) => "Sending it again…".to_owned(),
+                (false, true) => "Send this request again through the device's proxy, shaped as it was".to_owned(),
+                (false, false) => {
+                    format!("Send this {} again through the device's proxy: asks first, as the server may act on it twice", r.method)
+                }
+            };
+            let ask = (!safe).then(|| replay_tool(r));
+            crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", running, None, t).help(help).on_press(
+                move |s: &mut S| match &ask {
+                    Some(tool) => s.ask_first(tool.clone()),
+                    None => s.requests().run(id),
+                },
+            )
         }
         Err(why) => crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", false, Some(why), t),
     };
@@ -2519,6 +2548,33 @@ mod tests {
             });
             settle(&mut rt);
             assert!(text_of(&rt, "detail-replay-error").is_some_and(|t| t.contains("Couldn't replay: flow 4")));
+        }
+
+        /// Run on a POST asks first (the server may act on it twice): Cancel sends nothing, Run
+        /// queues the replay.
+        #[test]
+        fn run_asks_before_resending_a_request_that_isnt_safe_to_repeat() {
+            let mut rt = runtime(crate::network_scene);
+            let post = rt.state.debug.requests.rows.iter().find(|r| r.method == "POST").expect("post").id;
+            rt.update(|s, _| {
+                s.debug.requests.selected = None;
+                s.debug.requests.select(post);
+            });
+            settle(&mut rt);
+            rt.poll = None;
+            assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("asks first")));
+            press(&mut rt, "detail-run");
+            assert!(rt.find("tool-confirm-sheet").is_some(), "asked");
+            assert!(rt.state.actions.is_empty() && rt.state.debug.requests.take_replay_request().is_none(), "nothing sent yet");
+            let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tool-confirm-title")).and_then(|e| e.text);
+            assert_eq!(title.as_deref(), Some("Run “POST /v1/events”?"));
+            press(&mut rt, "tool-confirm-cancel");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel sends nothing");
+            press(&mut rt, "detail-run");
+            press(&mut rt, "tool-confirm-yes");
+            assert_eq!(rt.state.actions, [crate::Action::Debug(crate::debug::DebugAction::Replay(post))]);
+            assert!(!crate::requests::safe_to_repeat("DELETE") && !crate::requests::safe_to_repeat("patch"));
+            assert!(crate::requests::safe_to_repeat("head"));
         }
 
         /// A tunnel or a socket can't be sent again: Run stays dimmed and saying so, and a press

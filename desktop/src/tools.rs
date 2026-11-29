@@ -100,6 +100,9 @@ const WINDOW_METHODS: &[&str] = &[
 
 /// What the question says of a tool that destroys something.
 pub const UNDONE: &str = "This can't be undone.";
+/// What the question says before Run sends a request that isn't safe to repeat again (#648).
+pub const RESENDS: &str =
+    "The server may act on it a second time (an order placed or a message sent again), with the device's cookies and tokens.";
 /// What the question says of a tool that reboots the device.
 pub const REBOOTS: &str = "It reboots: its apps quit and it is unusable until it is back.";
 /// What the rebooting network shape's confirmation says, in the palette, its pane button, its pin

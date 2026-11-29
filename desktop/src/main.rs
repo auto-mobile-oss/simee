@@ -24,7 +24,7 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
-//! network-inspected, network-replay,
+//! network-inspected, network-replay, network-replay-confirm,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
@@ -684,6 +684,10 @@ impl requests::Streams for State {
     fn stream(&self) -> &requests::Stream {
         &self.debug.requests
     }
+
+    fn ask_first(&mut self, tool: crate::tools::Tool) {
+        crate::palette::confirm(self, &tool);
+    }
 }
 
 impl State {
@@ -1098,6 +1102,16 @@ fn network_replay_scene(s: &mut State) {
                 "data": r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":43,"title":"Harbour map"}],"next":3}"#},
         })),
     );
+}
+
+/// `network-replay-confirm`: Run on a POST asking first, as the server may act on it twice.
+fn network_replay_confirm_scene(s: &mut State) {
+    network_scene(s);
+    let Some(post) = s.debug.requests.rows.iter().find(|r| r.method == "POST").cloned() else { return };
+    s.debug.requests.selected = None;
+    s.debug.requests.select(post.id);
+    let _ = s.debug.requests.take_body_request();
+    crate::palette::confirm(s, &requests::replay_tool(&post));
 }
 
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
@@ -2063,6 +2077,7 @@ static SCENES: &[Scene] = &[
     ("network-android", network_android_scene),
     ("network-inspected", network_inspected_scene),
     ("network-replay", network_replay_scene),
+    ("network-replay-confirm", network_replay_confirm_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),

@@ -201,7 +201,8 @@ pub(crate) fn replay_options(p: &Value) -> Result<ReplayOptions, String> {
 }
 
 /// What `network_replay` returns of the answer `got` to `req` (replayed from flow `seq`):
-/// credential headers and secret query values redacted unless `reveal`.
+/// credential headers and secret query values redacted, and the body left out (its size stays),
+/// unless `reveal`, as a `network_flows` listing does.
 fn replay_json(seq: u64, req: &sim_netshape::replay::Request, got: &sim_netshape::proxy::Flow, reveal: bool) -> Value {
     let url = req.url();
     let (url, headers) = if reveal {
@@ -216,7 +217,8 @@ fn replay_json(seq: u64, req: &sim_netshape::replay::Request, got: &sim_netshape
         "outcome": got.outcome, "error": error, "millis": got.millis, "ttfb_ms": got.ttfb_ms,
         "request_body_size": req.body.len(), "response_headers": headers,
         "response_body_size": got.response_body_size, "content_type": got.content_type,
-        "response_body": got.response_body,
+        "response_body": if reveal { got.response_body.clone() } else { None },
+        "trailers_dropped": req.trailers_dropped,
     })
 }
 
@@ -807,12 +809,14 @@ pub(crate) mod tests {
         super::with_proxies(|m| m.insert("replay".into(), px));
         let out = super::replay("replay", &json!({"flow": 1}), "none").expect("replay");
         assert_eq!((out["status"].as_u64(), out["status_text"].as_str(), out["outcome"].as_str()), (Some(200), Some("OK"), Some("ok")));
-        assert_eq!(out["response_body"]["data"], "pong auth=true", "sent with the captured credentials");
+        assert!(out["response_body"].is_null(), "no body without reveal: {out}");
+        assert_eq!(out["response_body_size"], 14);
         assert_eq!(out["response_headers"][0], json!(["Set-Cookie", "[redacted]"]));
         assert_eq!(out["url"], format!("http://127.0.0.1:{port}/p?token=[redacted]"));
         assert!(out["error"].is_null() && out["millis"].is_u64());
         let shown = super::replay("replay", &json!({"flow": 1, "reveal": true}), "none").expect("replay");
         assert_eq!(shown["response_headers"][0], json!(["Set-Cookie", "sid=x"]));
+        assert_eq!(shown["response_body"]["data"], "pong auth=true", "sent with the captured credentials");
         // The replay itself went through the proxy: its log has it.
         assert!(super::with_proxies(|m| m["replay"].flows().len()) >= 2);
         let err = |p: serde_json::Value| super::replay("replay", &p, "no proxy").expect_err("refused");
