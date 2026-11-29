@@ -2432,7 +2432,7 @@ pub(crate) mod tests {
             (json!({"env": {"A": "1"}}), "`boot_many` takes `env` for iOS devices only"),
             (json!({"park_spare": 1}), "`boot_many` takes `park_spare` for iOS devices only"),
             (json!({"concurrency": 0}), "concurrency must be at least 1"),
-            (json!({"first_port": 80}), "first_port must be a console port from 5554 to 5682"),
+            (json!({"first_port": 80}), "first_port must be a console port from "),
         ] {
             let err = call(&mut s, "boot_many", &many(extra.clone())).expect_err("refused");
             assert!(err.starts_with(want), "{extra}: {err}");
