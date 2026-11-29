@@ -457,20 +457,26 @@ fn a_dump_the_disk_cant_hold_is_refused_with_where_and_what_to_do() {
 
 #[test]
 fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
+    use sim_core::perf::store::Store;
     use sim_core::perf::tier::Retention;
+    // A store of its own, so the retention the other tests share isn't touched.
     let (mut s, root, adb, _emulator) = session("heap-budget");
     adb.put("hprof.sample", &hprof());
-    // The store would delete a record this big as it added it: a 1 KB budget against a dump of a few hundred bytes
-    // is fine, a 100-byte one is not. The retention is the store's own file.
-    let store = super::store().expect("store");
-    let before = store.retention();
-    store.set_retention(&Retention { records_gb: 1e-7, ..Retention::default() }).expect("retention");
-    let e = run(&mut s, "mem_heap", json!({"pid": 4321})).expect_err("over budget");
-    store.set_retention(&before).expect("restore");
+    let own = Store::new(root.join("perf"));
+    own.set_retention(&Retention { records_gb: 1e-7, ..Retention::default() }).expect("retention");
+    let android = s.android.backend().clone();
+    let d = android.device(&device()).expect("device");
+    let e = super::heap(&android, &d, &json!({"pid": 4321}), &super::options("mem_heap", &json!({})).expect("options"), &own)
+        .expect_err("over budget");
     assert!(e.contains("records_gb") && e.contains("perf_retention") && e.contains("deleted as it is added"), "{e}");
     assert!(!adb.calls().iter().any(|c| c.starts_with("pull ")), "nothing was pulled");
-    assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0), "no record directory is left");
-    assert!(run(&mut s, "mem_heap", json!({"pid": 4321})).is_ok());
-    std::fs::remove_dir_all(records_of(&device())).ok();
+    assert!(std::fs::read_dir(own.root().join("records").join(device())).map_or(true, |d| d.count() == 0), "no record directory is left");
+    // The same dump under the default budget is kept.
+    own.set_retention(&Retention::default()).expect("retention");
+    let kept =
+        super::heap(&android, &d, &json!({"pid": 4321}), &super::options("mem_heap", &json!({})).expect("options"), &own).expect("kept");
+    assert_eq!(kept["record"]["kind"], "hprof");
+    // The budget is the store's `records_gb`, in bytes; a dump of exactly that fits.
+    assert!(super::room(&root, 100, 100, 0).is_ok() && super::room(&root, 101, 100, 0).is_err());
     std::fs::remove_dir_all(root).ok();
 }
