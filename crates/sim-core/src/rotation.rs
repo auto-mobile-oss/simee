@@ -14,6 +14,7 @@
 //! whose guests rotate ([`turns`]) are followed.
 
 use crate::form_factor::FormFactor;
+use crate::gesture::ScreenEdge;
 
 /// Quarter turns clockwise, from the device's natural orientation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -95,6 +96,26 @@ impl Rotation {
         let (sx, sy) = (pixel(x, sw), pixel(y, sh));
         // Undoing the turn on the screen's own size gives the panel pixel.
         self.inverse().panel_to_screen((sx, sy), (sw, sh))
+    }
+
+    /// The edge of a panel turned this far clockwise to show upright that shows as the screen's
+    /// `edge`: a drag from the screen's edge starts on that edge of the panel (an iPhone Duo's
+    /// inner home edge, the screen's bottom, is its stored frame's right).
+    pub fn panel_edge(self, edge: ScreenEdge) -> ScreenEdge {
+        use ScreenEdge::{Bottom, Left, Right, Top};
+        let order = [Top, Right, Bottom, Left];
+        let at = order.iter().position(|e| *e == edge).unwrap_or(0);
+        order[(at + 4 - self.quarters() as usize) % 4]
+    }
+
+    /// A touch at point `p` of the upright screen as the `raw` panel (its pixels as stored) takes
+    /// it, with the screen edge a drag from the bezel starts on: unchanged unturned.
+    pub fn touch_on_panel(self, (x, y): (f32, f32), edge: Option<ScreenEdge>, raw: (u32, u32)) -> ((f32, f32), Option<ScreenEdge>) {
+        if self == Self::Deg0 {
+            return ((x, y), edge);
+        }
+        let (px, py) = self.screen_to_panel((f64::from(x), f64::from(y)), raw);
+        ((px as f32, py as f32), edge.map(|e| self.panel_edge(e)))
     }
 }
 
@@ -351,5 +372,19 @@ mod tests {
                 println!("{w}x{h} {r:?}: median {:.2} ms", times[times.len() / 2]);
             }
         }
+    }
+
+    #[test]
+    fn screen_edges_and_touches_map_onto_a_turned_panel() {
+        use ScreenEdge::{Bottom, Left, Right, Top};
+        assert_eq!([Top, Right, Bottom, Left].map(|e| Rotation::Deg0.panel_edge(e)), [Top, Right, Bottom, Left]);
+        assert_eq!([Top, Right, Bottom, Left].map(|e| Rotation::Deg90.panel_edge(e)), [Left, Top, Right, Bottom]);
+        assert_eq!([Top, Right, Bottom, Left].map(|e| Rotation::Deg180.panel_edge(e)), [Bottom, Left, Top, Right]);
+        // An iPhone Duo's inner screen (2007x2853 stored, a quarter turn to upright): the upright
+        // bottom-left corner is the stored frame's bottom-right, and the home edge its right.
+        let raw = (2007, 2853);
+        assert_eq!(Rotation::Deg90.touch_on_panel((0.0, 2006.0), Some(Bottom), raw), ((2006.0, 2852.0), Some(Right)));
+        assert_eq!(Rotation::Deg90.touch_on_panel((2852.0, 0.0), None, raw), ((0.0, 0.0), None));
+        assert_eq!(Rotation::Deg0.touch_on_panel((12.5, 7.25), Some(Top), raw), ((12.5, 7.25), Some(Top)), "unturned: as it is");
     }
 }

@@ -145,7 +145,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
-  framebuffer port is an Apple device's main display), BGRA→RGBA conversion,
+  framebuffer port is an Apple device's main display), `hinge.rs` (a foldable's drawn hinge: motion
+  profiles, postures, the `fold` throttle and when to ask a device its angle; #154), BGRA→RGBA conversion,
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
   `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
