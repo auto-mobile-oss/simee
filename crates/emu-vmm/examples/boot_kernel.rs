@@ -42,6 +42,7 @@ fn main() -> std::process::ExitCode {
         telephony: Arc::default(),
         network: Arc::default(),
         net_segment: None,
+        wifi: false,
         car: None,
         sound: None,
         sound_tap: Arc::default(),

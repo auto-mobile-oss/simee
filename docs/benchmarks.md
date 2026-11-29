@@ -1447,6 +1447,10 @@ Claims that would belong in the README once someone runs them:
 - Host CPU of an idle booted device with and without the virtio-snd card (`EMU_VIRTIO_SND=0`),
   median of 3 boots each on the same host and day (an earlier sample on API 36 showed no
   difference, but its boots and command weren't recorded).
+- Host CPU of an idle booted device with and without Wi-Fi (`EMU_VIRTIO_WIFI=1` and `0`), median
+  of 3 boots each on a quiet host: the AP beacons ten times a second, and Wi-Fi stays off by
+  default until this is measured (#836; two unrecorded samples on a loaded host suggested a few
+  percent of a core more).
 - A farm of SDK emulators on the same host, to compare with the emu farm above.
 - Linux KVM (arm64 host): emu against the SDK emulator on the same host and day, median of at
   least 3 cold boots to `sys.boot_completed`, idle host CPU, RSS per device, launcher frame

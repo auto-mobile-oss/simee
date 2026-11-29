@@ -34,14 +34,15 @@ Captured from a running stock instance (`/sys/firmware/fdt`, `/proc/iomem`, `/pr
 | 30 | `a003c00` | blk: encryptionkey.img (GPT: metadata) mounted by path on `/metadata` | vdd |
 | 31 | `a003e00` | blk: vendor.img (GPT: vendor) | vde |
 
-simee adds vsock at slot 24 and, for images that enable `VirtioSndCard` and for Automotive, virtio-snd at slot 18
-(stock puts both on PCI; the guest drivers bind on either transport).
+simee adds vsock at slot 24, for images that enable `VirtioSndCard` and for Automotive, virtio-snd at slot 18,
+and with Wi-Fi the mac80211_hwsim radio at slot 14 (stock puts all three on PCI; the guest drivers bind on either
+transport).
 
 ## PCI devices (stock)
 
 virtio-snd, 2× virtio-console (logcat on `hvc1`, modem/bluetooth/uwb vports), 11× virtio-input,
 goldfish address space (`607d:f153`, host-visible memory for graphics), virtio-wifi
-(mac80211_hwsim), virtio-vsock (guest CID 77).
+(mac80211_hwsim, see [Wi-Fi](#wi-fi)), virtio-vsock (guest CID 77).
 
 The virtio-console ports (`/sys/class/virtio-ports/*/name`, emulator 37.2.13, 2026-11-25):
 
@@ -69,6 +70,24 @@ The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs u
 | a pen | pen slot 10, tool type pen or `MT_TOOL_MAX` + `BTN_TOOL_RUBBER`, `BTN_STYLUS`; gRPC pressure as sent (0..1024). Hovering sends no tracking id, so the guest sees no hover (`dumpsys input`: no pointer) | the same codes; a hovering pen takes the slot's tracking id at zero pressure, so apps get hover events (deliberate: more than stock). The console's `pen ... pressure N` is 1..255, scaled to 0..1024; a press without one is stock's 0x81 |
 | slot count on API 30 (kernel 5.4; 5.10 does the same) | the same `getevent -p` as above on the API 30 `google_apis` image, classes `TOUCH \| TOUCH_MT \| SWITCH`, configuration `finger` (2026-11-26). That kernel's virtio_input takes the slot count from `ABS_MT_TRACKING_ID`'s config max, then sets the slot axis to 0..slots-1 and the tracking id to 0..65535 itself: stock's slots 0..10 put its tracking id max at 11 | the tracking id's config max is 11 too. With 65535 (before #93) the 5.4 kernel sized 65535 slots, its 5 MiB event buffer failed (`virtio_input: probe of virtio1 failed with error -12`), and the guest had no touch screen (`notouch`: every accessibility gesture cancelled). Kernels from 5.15 take the slots from `ABS_MT_SLOT`, so API 33+ see no change |
 | how many | 11 (`virtio_input_multi_touch_1`..`_11`), one per display: the guest's `com.android.emulator.multidisplay` associates `_2`..`_11` with its virtual displays (`AssociatedDisplay: displayId='virtual:com.android.emulator.multidisplay:…'`), which a single-display device doesn't have, so they take no input | 1. Deliberate until simee has multiple displays: the extra ten would sit on no display |
+
+## Wi-Fi
+
+From a running stock instance (emulator 37.2.13, API 36 `google_apis`, 2026-11-29): `iw dev`,
+`cmd wifi status`, `dumpsys connectivity`, `/sys/bus/virtio/devices`, and `tcpdump` on `wlan0`
+through a reconnect. (`ip link set hwsim0 up`, the radio's monitor interface, rebooted that guest
+twice, so the 802.11 frames themselves weren't captured.)
+
+| | Stock | simee (#836) |
+| --- | --- | --- |
+| Device | `virtio-wifi-pci`: virtio id 29 (`0x001d`, mac80211_hwsim), driver `mac80211_hwsim` | the same device on virtio-mmio slot 14 |
+| Guest side | bootconfig `androidboot.qemu.virtiowifi=1`; boot property `net.wifi_mac_prefix=<console port>`, which `init.ranchu-net.sh` passes to `mac80211_create_radios 1 <prefix>`; cmdline `mac80211_hwsim.radios=0` | the same |
+| `wlan0` | `02:16:44:00:00:00` on port 5700 (`02:<port>:00:00:00`) | the same |
+| Network | open (`[ESS]`), SSID `AndroidWifi`, BSSID `02:15:b2:00:00:01`, 2437 MHz (channel 6), legacy (no HT), DTIM 2, short slot, beacon interval 97 TU as `iw` reports it, signal -50 dBm; the AP is an embedded hostapd | the same, beacon interval 100 TU; an AP in emu (`crates/emu-vmm/src/net/wifi/`) |
+| Saved network | added at every boot by `com.google.android.googlesdksetup` (forgetting it and rebooting brings it back) | the same app adds it |
+| Address | a second slirp, `user,id=virtio-wifi,dhcpstart=10.0.2.16`: `wlan0` got 10.0.2.28/24 on that boot (slirp's lease table), router and server 10.0.2.2, DNS 10.0.2.3 and 10.0.2.4, a day's lease; IPv6 by slirp's RA (`fec0::/64`) | a second NAT and its DHCP: 10.0.2.16/24, router 10.0.2.2, DNS 10.0.2.3, a day's lease; no IPv6 (the NAT has none) |
+| Link speed | 1–2 Mbps reported (`iw`: rx 2.0, tx 1.0 MBit/s; 332k tx retries in 2 minutes) | 54 Mbps both ways, no retries (every frame to the AP is acknowledged) |
+| Default network | Wi-Fi (`wlan0`, validated), with `eth0` (10.0.2.15) still up behind the radio HAL | the same |
 
 ## Kernel command line and bootconfig
 

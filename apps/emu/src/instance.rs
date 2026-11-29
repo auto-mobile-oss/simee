@@ -317,7 +317,13 @@ impl Instance {
     }
 
     pub fn plan(&self, opts: &Opts) -> BootPlan {
-        BootPlan::new(&self.avd, opts, self.gpu_lib64.clone())
+        let mut plan = BootPlan::new(&self.avd, opts, self.gpu_lib64.clone());
+        for (k, v) in &mut plan.boot_props {
+            if k == WIFI_MAC_PREFIX {
+                *v = self.console_port.to_string();
+            }
+        }
+        plan
     }
 
     /// The GPU this boot gets, if any (`emu_vmm::start_renderer` takes it early, `run` again).
@@ -384,6 +390,7 @@ impl Instance {
             telephony: self.telephony.clone(),
             network: self.network.clone(),
             net_segment: opts.net_segment.clone(),
+            wifi: plan.wifi,
             car: self.car.clone(),
             sound: plan.sound.then_some(emu_vmm::audio::Options {
                 output: !opts.no_audio,
@@ -743,6 +750,8 @@ pub struct BootPlan {
     pub x86: bool,
     /// `-net-segment`: the second NIC on a link subnet (#539).
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
+    pub wifi: bool,
 }
 
 impl BootPlan {
@@ -790,8 +799,15 @@ impl BootPlan {
             pipe_gles: pipe_gles(avd),
             x86: avd.is_x86_64(),
             net_segment: opts.net_segment.clone(),
+            wifi: wifi(avd),
         };
-        let bc = bootconfig(avd, opts, plan.renderer.is_some());
+        let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
+        if plan.wifi {
+            // The guest's init.ranchu-net.sh creates its radio when both are set: the radio is
+            // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
+            bc.set("androidboot.qemu.virtiowifi", "1");
+            plan.boot_props.push((WIFI_MAC_PREFIX.to_string(), opts.port.unwrap_or(5554).to_string()));
+        }
         if takes_bootconfig(avd) {
             plan.bootconfig = bc;
         } else {
@@ -859,6 +875,9 @@ impl BootPlan {
         if self.sound {
             out.push("virtio-snd");
         }
+        if self.wifi {
+            out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
+        }
         out.push(if self.x86 { "QEMU's pc board (8250 UART, RTC), CPU in TCG" } else { "goldfish battery, PL011, PL031" });
         out.extend(["qemud:sensors", "qemud:gps", "qemud:fingerprintlisten", "qemud:camera", "qemud:boot-properties", "clipboard"]);
         if self.xr {
@@ -912,6 +931,26 @@ impl std::fmt::Display for BootPlan {
         Ok(())
     }
 }
+
+/// Whether the guest gets Wi-Fi (#836): a virtio mac80211_hwsim radio, an open access point
+/// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
+/// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
+/// default for now; `EMU_VIRTIO_WIFI=1` turns it on for such images, `0` keeps it off. Not in
+/// software mode, whose board is QEMU's.
+fn wifi(avd: &Avd) -> bool {
+    let wanted = match std::env::var("EMU_VIRTIO_WIFI").as_deref() {
+        Ok("1" | "on" | "yes") => true,
+        Ok("0" | "off" | "no") => false,
+        _ => WIFI_BY_DEFAULT,
+    };
+    wanted && !avd.is_x86_64() && takes_bootconfig(avd) && avd.image_feature("VirtioWifi").unwrap_or(false)
+}
+
+/// Wi-Fi without `EMU_VIRTIO_WIFI`.
+const WIFI_BY_DEFAULT: bool = false;
+
+/// The boot property `qemu-props` sets as `vendor.net.wifi_mac_prefix`.
+const WIFI_MAC_PREFIX: &str = "net.wifi_mac_prefix";
 
 /// The virtio-snd card, as stock adds it: for images that enable `VirtioSndCard` (phone, Wear,
 /// TV, XR from API 34; their ranchu audio HAL plays through ALSA card 0), and always for
