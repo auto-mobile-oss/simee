@@ -137,12 +137,15 @@ pub struct Scan {
 }
 
 /// Whether `comm` (a process name or path) is a stock emulator: `qemu-system-*` or `emulator*`.
+/// Only unix reads a process listing; the tests use both helpers on every host.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn is_stock_emulator(comm: &str) -> bool {
     let name = comm.trim().rsplit(['/', '\\']).next().unwrap_or("");
     name.starts_with("qemu-system-") || name == "emulator" || name == "emulator.exe"
 }
 
 /// Whether any line of a `ps -axo comm=` listing is a stock emulator.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn any_stock_emulator(listing: &str) -> bool {
     listing.lines().any(is_stock_emulator)
 }
