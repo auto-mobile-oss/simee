@@ -97,7 +97,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "loss_pct" => Num,
         "hold_ms" | "duration_ms" | "timeout_s" | "settle_timeout_s" | "concurrency" | "first_port" | "usage" | "pid" | "signal"
         | "ticks" | "pressure" | "level" | "wifi_bars" | "cellular_bars" | "battery_level" | "state" | "port_base" | "port_count"
-        | "settle_ms" => Int,
+        | "settle_ms" | "lines" => Int,
         // wait_idle (#114)
         "quiet_ms" | "timeout_ms" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
@@ -542,8 +542,9 @@ mod tests {
         }
         match (platform, method) {
             (Platform::Android, "boot") => text(crate::android::boot_options(p)),
-            (Platform::Android, "boot_many") => text(crate::android::boot_many_options(p)),
+            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
+            (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),

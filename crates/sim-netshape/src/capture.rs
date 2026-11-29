@@ -4,9 +4,11 @@
 //! inspector's per-body limit and stay in memory only.
 //!
 //! Every byte a body keeps, while it is still arriving ([`BodyBuf`]) and once it is logged, is
-//! counted against the proxy's one [`Budget`] (64 MiB): a body that can't get room keeps
-//! counting its size but stops keeping bytes (`truncated`), and the log gives up its oldest
-//! bodies first to make room for new ones.
+//! counted against the proxy's one [`Budget`] (64 MiB), and so is every decoded header list
+//! ([`HeaderHold`], counted as HTTP/2 counts `SETTINGS_MAX_HEADER_LIST_SIZE`): a body that can't
+//! get room keeps counting its size but stops keeping bytes (`truncated`), a header list keeps
+//! the fields that fit (and the flow says it was cut), and the log gives up its oldest bodies
+//! first, then its oldest flows' header lists, to make room for new ones.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -224,6 +226,67 @@ impl BodyBuf {
     }
 }
 
+/// The header lists of one exchange while it is in flight: the bytes they hold, taken from its
+/// proxy's [`Budget`] and given back when the exchange ends (the log then counts the flow's).
+#[derive(Debug, Default)]
+pub struct HeaderHold {
+    budget: Option<Arc<Budget>>,
+    held: usize,
+    /// The budget, not the peer, cut a list short.
+    starved: bool,
+}
+
+impl Drop for HeaderHold {
+    fn drop(&mut self) {
+        if let Some(b) = &self.budget {
+            b.give(self.held);
+        }
+    }
+}
+
+impl HeaderHold {
+    /// Takes room for `fields` and returns those that got it: all of them, or the first ones up to
+    /// the first that found none (a list is a prefix, never a gap).
+    fn keep(&mut self, mut fields: Vec<(String, String)>) -> Vec<(String, String)> {
+        let Some(b) = &self.budget else { return fields };
+        let total = crate::hpack::list_size(&fields);
+        if Self::take_all(b, total) {
+            self.held += total;
+            return fields;
+        }
+        let mut kept = 0;
+        for (n, v) in &fields {
+            let size = n.len() + v.len() + 32;
+            if !Self::take_all(b, size) {
+                self.starved = true;
+                break;
+            }
+            self.held += size;
+            kept += 1;
+        }
+        fields.truncate(kept);
+        fields
+    }
+
+    /// Takes `n` bytes or none.
+    fn take_all(b: &Budget, n: usize) -> bool {
+        let got = b.take(n);
+        if got < n {
+            b.give(got);
+        }
+        got == n
+    }
+
+    /// Gives back what `fields` held (a list that is replaced).
+    fn release(&mut self, fields: &[(String, String)]) {
+        if let Some(b) = &self.budget {
+            let n = crate::hpack::list_size(fields).min(self.held);
+            self.held -= n;
+            b.give(n);
+        }
+    }
+}
+
 /// Undoes gzip or deflate (zlib, or raw as some servers send it) on what was kept, to at most
 /// `limit` bytes: the bytes and whether the limit (or a body cut short) stopped it. `None` when
 /// nothing decodes.
@@ -266,8 +329,8 @@ pub const REDACTED: &str = "[redacted]";
 /// it: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, the common API-key and
 /// token headers, and any name with `auth` (`X-Authorization`, `X-Auth`), `token`, `secret`,
 /// `password`, `session`, `credential`, `signature`, `jwt`, `appcheck` (Firebase's
-/// `X-Firebase-AppCheck`) or an API key in it. A few false positives (`X-Goog-AuthUser`) are
-/// fine for a redaction list. Pseudo-headers (`:path`, `:authority`) are never secrets; a value
+/// `X-Firebase-AppCheck`) or an API key in it, except `authuser` (`X-Goog-AuthUser`, an account
+/// index). A few false positives are fine for a redaction list. Pseudo-headers (`:path`, `:authority`) are never secrets; a value
 /// that is a JWT is ([`looks_like_jwt`]), whatever its header's name.
 pub fn secret_header(name: &str) -> bool {
     const EXACT: &[&str] = &[
@@ -304,7 +367,10 @@ pub fn secret_header(name: &str) -> bool {
     if n.starts_with(':') || NEVER.contains(&n.as_str()) {
         return false;
     }
-    EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p))
+    // `X-Goog-AuthUser` is the index of the account in use, not a credential; the rest of a name
+    // that holds it still counts (`X-AuthUser-Token`).
+    let rest = n.replace("authuser", "");
+    EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| rest.contains(p))
 }
 
 #[cfg(test)]
@@ -329,15 +395,77 @@ pub fn looks_like_jwt(v: &str) -> bool {
 }
 
 /// Whether a query or fragment parameter's name marks its value as a secret: `key`, `api_key`,
-/// `access_token`, `token`, `code`, `signature`, `sig`, `secret`, `password`, `auth` and names
-/// holding `token`, `secret`, `password`, `signature`, `credential`, `auth` or an API key, which
-/// covers presigned URLs (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`,
-/// `X-Goog-Signature`). Case-insensitive.
+/// `access_token`, `token`, `code`, `signature`, `sig`, `secret`, `password`, `auth`, `sid`,
+/// `session_id`, `ticket` and names holding `token`, `secret`, `password`, `signature`,
+/// `credential`, `session`, `ticket`, `auth` or an API key, which covers presigned URLs
+/// (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`), and any
+/// name ending in `_key` that isn't an ordinary key (`sort_key`, `page_key`, `cache_key`).
+/// `author`, `authority` and `authuser` aren't `auth`. Case-insensitive. `code` is a secret here;
+/// [`secret_query_param`] also weighs its value.
 pub fn secret_param(name: &str) -> bool {
     let n = percent_decode(name).to_ascii_lowercase();
-    const EXACT: &[&str] = &["key", "code", "sig", "pwd", "sas", "jwt"];
-    const PARTS: &[&str] = &["token", "secret", "password", "passwd", "signature", "credential", "apikey", "api-key", "api_key", "auth"];
-    EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p)) || n.ends_with("_key") || n.ends_with("-key")
+    const EXACT: &[&str] = &["key", "code", "sig", "pwd", "sas", "jwt", "sid", "sessid", "phpsessid"];
+    const PARTS: &[&str] =
+        &["token", "secret", "password", "passwd", "signature", "credential", "session", "ticket", "apikey", "api-key", "api_key"];
+    // `*_key` names that are lookups and sort orders, not credentials.
+    const PLAIN_KEYS: &[&str] = &[
+        "sort",
+        "order",
+        "page",
+        "next_page",
+        "prev_page",
+        "primary",
+        "foreign",
+        "cache",
+        "partition",
+        "group",
+        "shard",
+        "row",
+        "lookup",
+        "public",
+    ];
+    if EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p)) || holds_auth(&n) {
+        return true;
+    }
+    let Some(prefix) = n.strip_suffix("_key").or_else(|| n.strip_suffix("-key")) else { return false };
+    let plain = |p: &&str| prefix == *p || prefix.ends_with(&format!("_{p}")) || prefix.ends_with(&format!("-{p}"));
+    !PLAIN_KEYS.iter().any(plain)
+}
+
+/// Whether `n` (lowercase) holds `auth` as `auth`, `authorization`, `authentication` and the like,
+/// not as `author`, `authority` or `authuser`.
+fn holds_auth(n: &str) -> bool {
+    n.match_indices("auth").any(|(i, _)| {
+        let rest = &n[i..];
+        let plain =
+            rest.starts_with("authuser") || (rest.starts_with("author") && !rest.starts_with("authoriz") && !rest.starts_with("authoris"));
+        !plain
+    })
+}
+
+/// The parameters that mark a query as an OAuth exchange, whose `code` is an authorization code.
+const OAUTH_PARAMS: &[&str] =
+    &["state", "session_state", "scope", "client_id", "redirect_uri", "grant_type", "code_verifier", "code_challenge", "iss"];
+
+/// Whether `v` reads as a country, locale, status or similar short code (`US`, `404`, `en-US`),
+/// not as a code someone is given to keep.
+fn plain_code(v: &str) -> bool {
+    let alnum = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let alpha = |s: &str, lo: usize, hi: usize| (lo..=hi).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic());
+    (!v.is_empty() && v.len() <= 3 && alnum(v)) || v.split_once(['-', '_']).is_some_and(|(l, r)| alpha(l, 2, 3) && alpha(r, 2, 4))
+}
+
+/// Whether the parameter `name=value`, among the query's parameter names `siblings`, is a secret:
+/// [`secret_param`], except a `code` that reads as a country, locale or status (`US`, `404`,
+/// `en-US`) in a query with no OAuth parameter (`state`, `scope`, `client_id`...).
+pub fn secret_query_param(name: &str, value: &str, siblings: &[String]) -> bool {
+    if !secret_param(name) {
+        return false;
+    }
+    if !percent_decode(name).eq_ignore_ascii_case("code") {
+        return true;
+    }
+    siblings.iter().any(|s| OAUTH_PARAMS.contains(&s.as_str())) || !plain_code(&percent_decode(value))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -360,12 +488,17 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `a=b&c=d` with each secret parameter's value replaced by [`REDACTED`].
+/// `a=b&c=d` with each secret parameter's value ([`secret_query_param`]), and any value that is a
+/// JWT whatever its name, replaced by [`REDACTED`].
 fn redact_params(params: &str) -> String {
+    let names: Vec<String> =
+        params.split('&').map(|p| percent_decode(p.split_once('=').map_or(p, |(k, _)| k)).to_ascii_lowercase()).collect();
     params
         .split('&')
         .map(|p| match p.split_once('=') {
-            Some((k, _)) if secret_param(k) => format!("{k}={REDACTED}"),
+            Some((k, v)) if secret_query_param(k, v, &names) || looks_like_jwt(&percent_decode(&v.replace('+', " "))) => {
+                format!("{k}={REDACTED}")
+            }
             _ => p.to_owned(),
         })
         .collect::<Vec<_>>()
@@ -373,8 +506,8 @@ fn redact_params(params: &str) -> String {
 }
 
 /// A URL or request target (`/path?query`) with the values of its secret query parameters, and of
-/// a fragment's, replaced by [`REDACTED`] ([`secret_param`]): presigned signatures, API keys and
-/// OAuth codes and tokens. The rest of it stays.
+/// a fragment's, replaced by [`REDACTED`] ([`secret_query_param`]): presigned signatures, API keys,
+/// session ids and tickets, OAuth codes and tokens, and JWTs. The rest of it stays.
 pub fn redact_url(url: &str) -> String {
     let (head, fragment) = match url.split_once('#') {
         Some((h, f)) => (h, Some(f)),
@@ -438,6 +571,8 @@ pub struct Exchange {
     pub responded: Option<Instant>,
     /// Why it ended without a whole response.
     pub error: Option<String>,
+    /// What its header lists hold of the budget.
+    headers_held: HeaderHold,
 }
 
 impl Exchange {
@@ -464,7 +599,32 @@ impl Exchange {
             bytes_down: 0,
             responded: None,
             error: None,
+            headers_held: HeaderHold { budget: budget.cloned(), held: 0, starved: false },
         }
+    }
+
+    /// Sets the request's header list (replacing one), the fields the budget has room for.
+    pub fn set_request_headers(&mut self, fields: Vec<(String, String)>) {
+        self.headers_held.release(&self.request_headers);
+        self.request_headers = self.headers_held.keep(fields);
+    }
+
+    /// Sets the response's header list (replacing one), the fields the budget has room for.
+    pub fn set_response_headers(&mut self, fields: Vec<(String, String)>) {
+        self.headers_held.release(&self.response_headers);
+        self.response_headers = self.headers_held.keep(fields);
+    }
+
+    /// Appends request trailers, those the budget has room for.
+    pub fn add_request_headers(&mut self, fields: Vec<(String, String)>) {
+        let kept = self.headers_held.keep(fields);
+        self.request_headers.extend(kept);
+    }
+
+    /// Appends response trailers, those the budget has room for.
+    pub fn add_response_headers(&mut self, fields: Vec<(String, String)>) {
+        let kept = self.headers_held.keep(fields);
+        self.response_headers.extend(kept);
     }
 
     /// The flow this exchange logs, on a connection to `host:port` (the `CONNECT` target, or the
@@ -482,6 +642,7 @@ impl Exchange {
         };
         let content_type = header(&self.response_headers, "content-type").map(str::to_owned);
         let (req_size, resp_size) = (self.request_body.total(), self.response_body.total());
+        let inspect_note = self.headers_held.starved.then(|| "headers cut: the proxy's memory budget was full".to_owned());
         let request_body = self.request_body.finish(&self.request_headers);
         let response_body = self.response_body.finish(&self.response_headers);
         Flow {
@@ -509,7 +670,7 @@ impl Exchange {
             request_body,
             response_body,
             inspect: Some(inspect.to_owned()),
-            inspect_note: None,
+            inspect_note,
         }
     }
 }
@@ -599,6 +760,102 @@ mod tests {
         assert_eq!(redact(&h), vec![("Authorization".to_owned(), REDACTED.to_owned()), ("Accept".to_owned(), "*/*".to_owned())]);
     }
 
+    /// `X-Goog-AuthUser` is an account index, not a credential; everything else with `auth` still is.
+    #[test]
+    fn the_account_index_header_is_not_a_secret() {
+        assert!(!secret_header("X-Goog-AuthUser") && !secret_header("x-goog-authuser"));
+        for name in ["X-Auth", "X-Authorization", "X-Auth-Token", "X-AuthUser-Token", "X-Goog-AuthUser-Secret", "WWW-Authenticate"] {
+            assert_eq!(secret_header(name), name != "WWW-Authenticate", "{name}");
+        }
+    }
+
+    /// `author`, `authority`, an ordinary `*_key` and a non-OAuth `code` are shown; keys that
+    /// guard something, an OAuth `code`, and every neighbour of those stay redacted.
+    #[test]
+    fn query_parameters_that_are_not_secrets_are_shown() {
+        assert_eq!(redact_url("/posts?author=ann&authority=x.test&authuser=1"), "/posts?author=ann&authority=x.test&authuser=1");
+        assert_eq!(
+            redact_url("/list?sort_key=name&page_key=3&next_page_key=abc&cache_key=v2&partition_key=p&primary_key=1&order_key=2"),
+            "/list?sort_key=name&page_key=3&next_page_key=abc&cache_key=v2&partition_key=p&primary_key=1&order_key=2"
+        );
+        for leak in [
+            "access_key",
+            "secret_key",
+            "private_key",
+            "client_key",
+            "app_key",
+            "license_key",
+            "subscription-key",
+            "unheard_of_key",
+            "sort_key_token",
+            "AUTHORIZATION",
+            "authorization_code",
+            "auth_user",
+            "Authorise",
+        ] {
+            assert_eq!(redact_url(&format!("/p?{leak}=v1")), format!("/p?{leak}={REDACTED}"), "{leak}");
+        }
+        // A `code` that is a country, a status or a locale reads as itself.
+        for plain in ["US", "404", "en-US", "pt_BR"] {
+            assert_eq!(redact_url(&format!("/geo?code={plain}")), format!("/geo?code={plain}"), "{plain}");
+        }
+        // Anything else, and any `code` beside an OAuth parameter, is redacted.
+        assert_eq!(redact_url("/verify?code=123456"), format!("/verify?code={REDACTED}"));
+        assert_eq!(redact_url("/cb?code=4%2F0AbCd&state=xyz"), format!("/cb?code={REDACTED}&state=xyz"));
+        assert_eq!(redact_url("/cb?code=US&state=xyz"), format!("/cb?code={REDACTED}&state=xyz"));
+        assert_eq!(redact_url("/cb?scope=a&code=US"), format!("/cb?scope=a&code={REDACTED}"));
+        assert_eq!(redact_url("https://app/cb#code=US&state=s"), format!("https://app/cb#code={REDACTED}&state=s"));
+    }
+
+    #[test]
+    fn session_and_ticket_parameters_are_redacted() {
+        for name in ["session_id", "sessionid", "SESSION", "sid", "SID", "sessid", "PHPSESSID", "ticket", "service_ticket", "jsessionid"] {
+            assert_eq!(redact_url(&format!("/x?{name}=abc123&page=2")), format!("/x?{name}={REDACTED}&page=2"), "{name}");
+        }
+        assert_eq!(redact_url("/x?side=left&reside=1"), "/x?side=left&reside=1", "`sid` is a whole name, not a substring");
+        assert_eq!(redact_url("https://app/cb#session_id=s1&view=2"), format!("https://app/cb#session_id={REDACTED}&view=2"));
+    }
+
+    #[test]
+    fn jwt_looking_query_values_are_redacted_under_any_name() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln";
+        assert_eq!(redact_url(&format!("/x?next={jwt}&page=2")), format!("/x?next={REDACTED}&page=2"));
+        assert_eq!(redact_url(&format!("/x?next=Bearer%20{jwt}")), format!("/x?next={REDACTED}"));
+        assert_eq!(redact_url(&format!("https://app/cb#id_hint={jwt}")), format!("https://app/cb#id_hint={REDACTED}"));
+        assert_eq!(redact_url("/x?v=1.2.3&next=a.b.c&q=eyJ"), "/x?v=1.2.3&next=a.b.c&q=eyJ");
+        let h = vec![("Location".to_owned(), format!("https://app/?return={jwt}"))];
+        assert_eq!(redact(&h)[0].1, format!("https://app/?return={REDACTED}"));
+    }
+
+    /// Header lists are held against the budget: in flight (an exchange) and logged (a flow).
+    #[test]
+    fn header_lists_count_against_the_budget() {
+        let big = || vec![("x-big".to_owned(), "v".repeat(1000)), ("x-small".to_owned(), "1".to_owned())];
+        let size = crate::hpack::list_size(&big());
+        let budget = Budget::new(10 * size);
+        let mut x = Exchange::budgeted("h2", "https", 16, Some(&budget), Instant::now());
+        x.set_request_headers(big());
+        x.set_response_headers(big());
+        assert_eq!(budget.used(), 2 * size, "in flight, by HTTP/2's header list count");
+        x.add_response_headers(big());
+        assert_eq!((budget.used(), x.response_headers.len()), (3 * size, 4), "trailers add to it");
+        x.set_response_headers(big());
+        assert_eq!(budget.used(), 2 * size, "a head that replaces another holds only its own");
+        let flow = x.into_flow("a.test", 443, "decrypted", Instant::now());
+        assert_eq!(budget.used(), 0, "the exchange gives them back; the log counts the flow's");
+        assert_eq!(flow.request_headers.len() + flow.response_headers.len(), 4);
+        // With no room, the headers that fit are kept and the flow says it cut them.
+        let tight = Budget::new(size + size / 2);
+        let mut y = Exchange::budgeted("h2", "https", 16, Some(&tight), Instant::now());
+        y.set_request_headers(big());
+        y.set_response_headers(big());
+        assert_eq!((y.request_headers.len(), y.response_headers.len()), (2, 0));
+        assert_eq!(tight.used(), size);
+        let flow = y.into_flow("a.test", 443, "decrypted", Instant::now());
+        assert!(flow.inspect_note.as_deref().is_some_and(|n| n.contains("headers")), "{:?}", flow.inspect_note);
+        assert_eq!(tight.used(), 0);
+    }
+
     #[test]
     fn gzip_and_deflate_are_undone_within_the_limit() {
         let json = br#"{"ok":true,"items":[1,2,3]}"#;
@@ -635,7 +892,7 @@ mod tests {
             "https://x.test/g?X-Goog-Signature=[redacted]&X-Goog-Date=1"
         );
         assert_eq!(
-            redact_url("/v1?KEY=k&api_key=a&access_token=t&code=c&sig=s&secret=x&password=p&auth=z&page=2&token=q"),
+            redact_url("/v1?KEY=k&api_key=a&access_token=t&code=4%2F0AbCd&sig=s&secret=x&password=p&auth=z&page=2&token=q"),
             "/v1?KEY=[redacted]&api_key=[redacted]&access_token=[redacted]&code=[redacted]&sig=[redacted]&secret=[redacted]&password=[redacted]&auth=[redacted]&page=2&token=[redacted]"
         );
         assert_eq!(redact_url("https://app/cb#access_token=t&state=s"), "https://app/cb#access_token=[redacted]&state=s");

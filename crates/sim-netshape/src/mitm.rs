@@ -700,7 +700,9 @@ mod tests {
         assert_eq!(r.proxy.live_connections(), 0);
         let after = r.proxy.flows_since(0, true);
         assert_eq!(after.len(), 1, "nothing more logged: {after:?}");
-        assert!(after[0].response_body.is_none() && r.proxy.held_bytes() == 0, "bodies dropped");
+        // What the log still holds is the flow's header lists (redacted), and nothing else.
+        let lists = crate::hpack::list_size(&after[0].request_headers) + crate::hpack::list_size(&after[0].response_headers);
+        assert!(after[0].response_body.is_none() && r.proxy.held_bytes() == lists, "bodies dropped: {} held", r.proxy.held_bytes());
         assert!(!r.proxy.inspecting() && r.proxy.pinned().is_empty(), "and the host isn't taken for pinned");
         std::fs::remove_dir_all(&r.dir).ok();
     }

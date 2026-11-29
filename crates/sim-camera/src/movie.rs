@@ -23,7 +23,7 @@ use crate::frame::turn;
 use crate::mp4::{AvcConfig, Codec, Movie};
 use crate::source::Source;
 use crate::synth::check_size_of;
-use crate::video::{Decode, Player, Sample};
+use crate::video::{DECODES_PER_TICK, Decode, Player, Sample};
 
 /// Opens `video:<path>`: the file's first video track, decoded and looped at its own rate.
 pub(crate) fn open(path: &Path) -> Result<Box<dyn Source>> {
@@ -247,8 +247,13 @@ impl Avc {
         let Some(entry) = frames.get(self.feed) else {
             if !self.flushed {
                 self.flushed = true;
-                for yuv in self.h264.flush()? {
-                    self.release(yuv, None);
+                let tail = self.h264.flush()?;
+                // Without reordering the pictures a decoder still holds are those of the last
+                // samples it was fed, in order; with it, the waiting times say which they are.
+                let first = self.feed.saturating_sub(tail.len());
+                for (n, yuv) in tail.into_iter().enumerate() {
+                    let fed = if self.in_order { frames.get(first + n).map(|f| f.pts) } else { None };
+                    self.release(yuv, fed);
                 }
             }
             return Ok(());
@@ -362,7 +367,12 @@ impl Decode for MovieDecoder {
                 } else {
                     let target = self.order[position] as usize;
                     let keyframe = track.frames[..=target].iter().rposition(|f| f.sync).unwrap_or(0);
-                    avc.restart(keyframe, track.frames[target].pts);
+                    // H.264 has to decode every sample from the keyframe to the target. Up to one
+                    // tick's work that is done here and the first picture is the target's; beyond
+                    // it the first picture is the keyframe's and the player catches up over its
+                    // next ticks, as it does with any decoder that seeks to a keyframe.
+                    let skip_before = if target - keyframe <= DECODES_PER_TICK { track.frames[target].pts } else { i64::MIN };
+                    avc.restart(keyframe, skip_before);
                 }
             }
         }
@@ -542,6 +552,9 @@ pub(crate) mod tests {
         delay: usize,
         fed: Vec<u8>,
         out: usize,
+        /// Frames with this id or more are released only by `flush`: a decoder that holds its
+        /// last pictures back until the end of the stream.
+        hold_from: u8,
         seen: Arc<Mutex<Seen>>,
     }
 
@@ -568,7 +581,7 @@ pub(crate) mod tests {
             let wanted: Vec<u8> = self.display.iter().copied().filter(|d| self.fed.contains(d) || *d >= self.fed[0]).collect();
             let released = self.fed.len().saturating_sub(self.delay);
             match wanted.get(self.out) {
-                Some(&id) if self.out < released && self.fed.contains(&id) => {
+                Some(&id) if self.out < released && self.fed.contains(&id) && id < self.hold_from => {
                     self.out += 1;
                     Ok(Some(Fake::picture(id)))
                 }
@@ -591,6 +604,17 @@ pub(crate) mod tests {
         avc_movie_dropping(display, delay, sync, &[])
     }
 
+    /// [`avc_movie`] with a decoder that keeps the pictures of frames `hold_from` and later until
+    /// the stream is flushed.
+    fn avc_movie_holding(
+        display: &[u8],
+        delay: usize,
+        sync: Option<Vec<u32>>,
+        hold_from: u8,
+    ) -> (crate::mp4::build::Clip, MovieDecoder, Arc<Mutex<Seen>>) {
+        avc_movie_with(display, delay, sync, &[], hold_from)
+    }
+
     /// [`avc_movie`] with a decoder that never releases the pictures of the frames in `dropped`
     /// (an undecodable or concealed sample), which no later picture stands in for.
     fn avc_movie_dropping(
@@ -598,6 +622,16 @@ pub(crate) mod tests {
         delay: usize,
         sync: Option<Vec<u32>>,
         dropped: &[u8],
+    ) -> (crate::mp4::build::Clip, MovieDecoder, Arc<Mutex<Seen>>) {
+        avc_movie_with(display, delay, sync, dropped, u8::MAX)
+    }
+
+    fn avc_movie_with(
+        display: &[u8],
+        delay: usize,
+        sync: Option<Vec<u32>>,
+        dropped: &[u8],
+        hold_from: u8,
     ) -> (crate::mp4::build::Clip, MovieDecoder, Arc<Mutex<Seen>>) {
         let n = display.len() as u8;
         let mut b = Build::new(b"avc1", W, H, (0..n).map(nal).collect());
@@ -610,7 +644,7 @@ pub(crate) mod tests {
         let clip = b.write("avc-fake");
         let seen = Arc::new(Mutex::new(Seen::default()));
         let shown: Vec<u8> = display.iter().copied().filter(|d| !dropped.contains(d)).collect();
-        let fake = Fake { display: shown, delay, fed: Vec::new(), out: 0, seen: seen.clone() };
+        let fake = Fake { display: shown, delay, fed: Vec::new(), out: 0, hold_from, seen: seen.clone() };
         let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
         let decoder = MovieDecoder::new("video:test", movie, || Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
         (clip, decoder, seen)
@@ -647,7 +681,7 @@ pub(crate) mod tests {
         b.avcc = Some(avcc(&[0x67, 1], &[0x68, 2]));
         let clip = b.write("avc-silent");
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let fake = Fake { display: Vec::new(), delay: 0, fed: Vec::new(), out: 0, seen: seen.clone() };
+        let fake = Fake { display: Vec::new(), delay: 0, fed: Vec::new(), out: 0, hold_from: u8::MAX, seen: seen.clone() };
         let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
         let mut d = MovieDecoder::new("video:test", movie, || Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
         let err = d.next().err();
@@ -682,6 +716,63 @@ pub(crate) mod tests {
         let (_clip, mut d, seen) = avc_movie(&[0, 1, 2, 3], 0, Some(vec![1]));
         assert_eq!(shown(&mut d, 10), [(0, 0), (100, 1), (200, 2), (300, 3)]);
         assert_eq!(seen.lock().map(|s| s.flushes).unwrap_or(0), 1, "flushed once, at the end of the file");
+    }
+
+    #[test]
+    fn pictures_a_decoder_holds_back_to_the_end_are_flushed_with_their_own_times() {
+        // No reordering, and a decoder that keeps the last two pictures until the stream ends:
+        // they are the last two samples fed, and neither is dropped for want of a time.
+        let (_clip, mut d, seen) = avc_movie_holding(&[0, 1, 2, 3, 4], 0, Some(vec![1]), 3);
+        assert_eq!(shown(&mut d, 10), [(0, 0), (100, 1), (200, 2), (300, 3), (400, 4)]);
+        assert_eq!(seen.lock().map(|s| s.flushes).unwrap_or(0), 1);
+        // And with a decoder that releases nothing before the flush: the whole clip comes out of it.
+        let (_clip, mut d, _) = avc_movie_holding(&[0, 1, 2], 0, Some(vec![1]), 0);
+        assert_eq!(shown(&mut d, 10), [(0, 0), (100, 1), (200, 2)]);
+    }
+
+    #[test]
+    fn flushed_pictures_before_a_seeks_time_are_still_dropped() {
+        // Keyframes at 0 and 3; the last two pictures are held to the flush. Seeking to 400 ms
+        // (frame 4) shows frame 4 first, then 5: nothing before it from the flushed tail.
+        let (_clip, mut d, _) = avc_movie_holding(&[0, 1, 2, 3, 4, 5], 0, Some(vec![1, 4]), 4);
+        d.seek(Duration::from_millis(400)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&mut d, 10), [(400, 4), (500, 5)]);
+    }
+
+    #[test]
+    fn a_long_seek_starts_at_the_keyframe_instead_of_decoding_up_to_its_time() {
+        // 200 frames, one keyframe at frame 0 and another at frame 100; the target is frame 190.
+        let display: Vec<u8> = (0..200).collect();
+        let target = Duration::from_millis(190 * 100);
+        // 90 frames after its keyframe, within one tick's work: the first picture is the target's.
+        let (_clip, mut d, seen) = avc_movie(&display, 0, Some(vec![1, 101]));
+        d.seek(target).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&mut d, 1), [(19_000, 190)]);
+        assert_eq!(seen.lock().map(|s| s.units.len()).unwrap_or(0), 91);
+        // 190 frames after its keyframe, more than a tick decodes: the first picture is the
+        // keyframe's and one sample has been decoded; playback decodes the frames after it as the
+        // file's time reaches them, as it does after the keyframe-first seek of any decoder.
+        const { assert!(190 > crate::video::DECODES_PER_TICK) };
+        let (_clip, mut d, seen) = avc_movie(&display, 0, Some(vec![1]));
+        d.seek(target).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&mut d, 3), [(0, 0), (100, 1), (200, 2)]);
+        assert_eq!(seen.lock().map(|s| s.units.len()).unwrap_or(0), 3);
+    }
+
+    #[test]
+    fn the_player_spreads_a_long_jump_over_its_ticks() {
+        let display: Vec<u8> = (0..200).collect();
+        let (_clip, d, seen) = avc_movie(&display, 0, Some(vec![1]));
+        let mut player = Player::new("video:test".into(), d).unwrap_or_else(|e| panic!("{e}"));
+        let decoded = || seen.lock().map(|s| s.units.len()).unwrap_or(0);
+        let before = decoded();
+        // 19 s in, from the first frame: one tick decodes no more than its budget, not the 190
+        // frames between the keyframe and the target.
+        play(&mut player, 2, 2, 19_000);
+        let first = decoded() - before;
+        assert!(first <= DECODES_PER_TICK + 3, "{first} frames decoded in one tick");
+        play(&mut player, 2, 2, 19_000);
+        assert!(decoded() > 190, "the next tick catches up: {} decoded", decoded());
     }
 
     #[test]
@@ -755,6 +846,36 @@ pub(crate) mod tests {
         assert_eq!(annexb(&[0, 0, 0, 1, 0x65], 2, &[]).unwrap_or_default(), [0, 0, 0, 1, 0x65], "an empty NAL unit is skipped");
         assert!(annexb(&[0, 0, 1], 4, &[]).is_err(), "a length prefix cut short");
         assert_eq!(annexb(&[], 4, &[]).unwrap_or_default(), Vec::<u8>::new());
+    }
+}
+
+/// `fixtures/clip-x264-64x48.mp4`, made by ffmpeg's libx264 (README beside it): the same eight
+/// frames as the OpenH264 clip, in Main profile with B-frames, so frames are stored out of order
+/// and the container carries an edit list. A different encoder and muxer than the one that made
+/// the other fixture, read with no decoder at all.
+#[cfg(test)]
+mod x264 {
+    use super::*;
+
+    pub(super) fn fixture() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/clip-x264-64x48.mp4")
+    }
+
+    #[test]
+    fn the_x264_clip_demuxes_with_its_frames_in_presentation_order() {
+        let movie = Movie::open(&fixture()).unwrap_or_else(|e| panic!("{e}"));
+        let t = &movie.track;
+        assert_eq!((t.width, t.height, t.frames.len(), t.time(t.end)), (64, 48, 8, Duration::from_millis(800)));
+        assert!(t.reorders, "B-frames: decoding order isn't presentation order");
+        assert!(matches!(t.codec, Codec::Avc(_)));
+        let sync: Vec<usize> = (0..8).filter(|&i| t.frames[i].sync).collect();
+        assert_eq!(sync, [0, 4]);
+        // Every slot of the 100 ms grid is taken once.
+        let times: Vec<i64> = t.frames.iter().map(|f| t.time(f.pts).as_millis() as i64).collect();
+        let mut sorted = times.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 100, 200, 300, 400, 500, 600, 700], "{times:?}");
+        assert_ne!(times, sorted, "stored out of order");
     }
 }
 
@@ -856,7 +977,11 @@ mod h264 {
     }
 
     fn h264_decoder() -> MovieDecoder {
-        let movie = Movie::open(&fixture()).unwrap_or_else(|e| panic!("{e}"));
+        decoder_of(&fixture())
+    }
+
+    fn decoder_of(path: &std::path::Path) -> MovieDecoder {
+        let movie = Movie::open(path).unwrap_or_else(|e| panic!("{e}"));
         MovieDecoder::new("video:fixture", movie, super::h264_decoder).unwrap_or_else(|e| panic!("{e}"))
     }
 
@@ -887,6 +1012,29 @@ mod h264 {
             assert!(grey[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "frame {i}'s bottom half is grey: {grey:?}");
         }
         assert!(picture(&mut d).is_none(), "eight frames");
+    }
+
+    /// The x264 clip (B-frames, an edit list) through OpenH264: all eight frames, none lost to the
+    /// decoder's reorder buffer at the end of the file, each the colour written, at its time.
+    #[test]
+    fn openh264_decodes_a_clip_another_encoder_made_with_every_frame_in_order() {
+        let mut d = decoder_of(&super::x264::fixture());
+        for i in 0..8 {
+            let (ms, bgra, width) = picture(&mut d).unwrap_or_else(|| panic!("frame {i} is missing"));
+            assert_eq!((ms, width), (i as u128 * 100, u32::from(W)));
+            let at = |x: usize, y: usize| <[u8; 4]>::try_from(&bgra[(y * usize::from(W) + x) * 4..][..4]).unwrap_or_default();
+            assert_eq!(which(at(8, 8)), Some(i % 4), "frame {i}'s top half");
+            let grey = at(8, usize::from(H) - 8);
+            assert!(grey[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "frame {i}'s bottom half is grey: {grey:?}");
+        }
+        assert!(picture(&mut d).is_none(), "eight frames");
+        // A seek into the second group starts at its keyframe and shows the frame due.
+        d.seek(Duration::from_millis(650)).unwrap_or_else(|e| panic!("{e}"));
+        let (ms, bgra, _) = picture(&mut d).unwrap_or_else(|| panic!("no frame after the seek"));
+        assert_eq!(ms, 600);
+        assert_eq!(which(<[u8; 4]>::try_from(&bgra[(8 * usize::from(W) + 8) * 4..][..4]).unwrap_or_default()), Some(2));
+        assert_eq!(picture(&mut d).map(|p| p.0), Some(700));
+        assert!(picture(&mut d).is_none());
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub(crate) trait Decode: Send {
 
 /// The most frames one tick decodes: past this, playback jumps (when it knows where the file
 /// ends) or catches up over the next ticks, so a long stall never blocks the capture thread.
-const DECODES_PER_TICK: usize = 120;
+pub(crate) const DECODES_PER_TICK: usize = 120;
 
 /// Decode failures in a row that end the capture; each one before restarts the reader where
 /// playback is, after a delay that doubles from [`RETRY`].

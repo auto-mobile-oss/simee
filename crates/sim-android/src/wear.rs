@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn bridge_ports_start_above_the_emulators_console_and_adb_ports() {
         // Console ports run 5554 to 5682 and each one's adb port is the next.
-        assert!(FIRST_BRIDGE_PORT > *crate::emu_ports().expect("the default range").end() + 1, "{FIRST_BRIDGE_PORT}");
+        assert!(FIRST_BRIDGE_PORT > *emu_avd::STOCK_PORTS.end() + 1, "{FIRST_BRIDGE_PORT}");
     }
 
     #[test]

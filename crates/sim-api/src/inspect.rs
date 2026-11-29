@@ -290,7 +290,48 @@ fn process_start(pid: u32) -> Option<String> {
 /// Whether the process a record names is still running: its pid exists and, when the record has
 /// its start time, started then (a reused pid is another process).
 fn record_alive(r: &Record) -> bool {
-    alive(r.pid) && (r.pid_start.is_empty() || process_start(r.pid).is_none_or(|now| now == r.pid_start))
+    alive(r.pid) && (r.pid_start.is_empty() || process_start(r.pid).is_none_or(|now| same_start(&r.pid_start, &now)))
+}
+
+/// How far apart two readings of one process's start may be: a clock step (or NTP slew) between
+/// them moves what `ps` derives from the boot time. A reused pid starts after its predecessor
+/// is gone, far outside this.
+const START_TOLERANCE_SECS: u64 = 10;
+
+/// Whether two `ps -o lstart=` readings are one process's: equal, or (when both parse) within
+/// [`START_TOLERANCE_SECS`].
+fn same_start(recorded: &str, now: &str) -> bool {
+    recorded == now
+        || match (lstart_secs(recorded), lstart_secs(now)) {
+            (Some(a), Some(b)) => a.abs_diff(b) <= START_TOLERANCE_SECS,
+            _ => false,
+        }
+}
+
+/// Seconds since the Unix epoch of an `lstart` reading (`Thu Jan  1 00:10:00 1970`, UTC: `ps` is
+/// asked in `TZ=UTC0`); `None` when it isn't one.
+fn lstart_secs(s: &str) -> Option<i64> {
+    let mut it = s.split_whitespace();
+    let (_weekday, month, day, time, year) = (it.next()?, it.next()?, it.next()?, it.next()?, it.next()?);
+    if it.next().is_some() {
+        return None;
+    }
+    let month =
+        1 + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|m| *m == month)?;
+    let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    let mut hms = time.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, m, sec) = (hms.next()??, hms.next()??, hms.next()??);
+    if hms.next().is_some() || !(1..=31).contains(&day) || h > 23 || m > 59 || sec > 60 {
+        return None;
+    }
+    // Days from 1970-01-01 to the civil date (Howard Hinnant's algorithm).
+    let (y, mo) = if month <= 2 { (year - 1, month as i64 + 9) } else { (year, month as i64 - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * mo + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + sec)
 }
 
 /// The SHA-256s of the simee CAs a device may still trust: the record's, the CA this process
@@ -496,6 +537,47 @@ pub(crate) mod tests {
         let all = super::flows("redact", &json!({"bodies": true, "reveal": true}), "none").expect("bodies");
         assert!(all[0].get("response_body").is_some());
         super::with_proxies(|m| m.remove("redact"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A clock step between the record and the check moves a live owner's start time by what
+    /// `ps` derives it from; that is still the same process. A different time is another.
+    #[test]
+    fn start_times_are_compared_with_a_tolerance() {
+        let t = "Thu Jan  1 00:10:00 1970";
+        assert!(super::same_start(t, t) && super::same_start(t, "Thu Jan 1 00:10:00 1970"));
+        assert!(super::same_start(t, "Thu Jan  1 00:10:03 1970") && super::same_start(t, "Thu Jan  1 00:09:57 1970"));
+        assert!(super::same_start("Wed Dec 31 23:59:59 1969", "Thu Jan  1 00:00:02 1970"), "across midnight");
+        assert!(super::same_start("Fri Feb 28 23:59:59 2025", "Sat Mar  1 00:00:02 2025"), "across a month");
+        assert!(!super::same_start(t, "Thu Jan  1 00:10:30 1970") && !super::same_start(t, "Thu Jan  1 01:10:00 1970"));
+        assert!(!super::same_start(t, "Fri Jan  2 00:10:00 1970"));
+        // What doesn't parse is compared as text, as before.
+        assert!(super::same_start("unreadable", "unreadable") && !super::same_start("unreadable", t));
+    }
+
+    /// A listing shows what isn't a credential and hides what is, by header and by query value.
+    #[test]
+    fn listings_redact_what_is_secret_and_show_what_is_not() {
+        use serde_json::json;
+        use sim_netshape::proxy::{Flow, Proxy};
+        let dir = std::env::temp_dir().join(format!("sa-inspect-precise-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln";
+        let mut f = Flow::connection("GET", "api.test", 443);
+        f.url = Some(format!("https://api.test/p?author=ann&sort_key=n&session_id=s3&sid=7&ticket=t&next={jwt}&code=US"));
+        f.request_headers = vec![("X-Goog-AuthUser".into(), "1".into()), ("WWW-Authenticate".into(), "Bearer".into())];
+        px.record_flow(f);
+        super::with_proxies(|m| m.insert("precise".into(), px));
+        let listed = super::flows("precise", &json!({}), "none").expect("list");
+        assert_eq!(
+            listed[0]["url"],
+            json!(
+                "https://api.test/p?author=ann&sort_key=n&session_id=[redacted]&sid=[redacted]&ticket=[redacted]&next=[redacted]&code=US"
+            )
+        );
+        assert_eq!(listed[0]["request_headers"], json!([["X-Goog-AuthUser", "1"], ["WWW-Authenticate", "Bearer"]]));
+        super::with_proxies(|m| m.remove("precise"));
         std::fs::remove_dir_all(dir).ok();
     }
 
