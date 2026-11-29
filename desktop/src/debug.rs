@@ -297,7 +297,8 @@ impl Debug {
             Tab::Device => false,
             Tab::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
-                self.submit(udid, Tag::Connections, "connections", json!({}));
+                // The stream's rows carry bytes per socket, so this listing asks for them when the stream is in front.
+                self.submit(udid, Tag::Connections, "connections", json!({"bytes": self.stream == Some(View::Network)}));
                 self.submit(udid, Tag::Traffic, "traffic", json!({}));
                 true
             }
@@ -325,7 +326,7 @@ impl Debug {
                     self.submit(udid, Tag::Flows, "network_flows", json!({}));
                 }
                 if !sockets {
-                    self.submit(udid, Tag::Connections, "connections", json!({}));
+                    self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
                 }
             }
         }
