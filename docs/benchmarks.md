@@ -1373,6 +1373,8 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- Per-pane cost of a split device canvas (#843, docs/research/split-screen.md): host CPU and GPU per live pane for 1, 4, 9 and 16 panes of mixed iOS and Android devices, focused vs unfocused panes (lower fps) and parked hidden panes, with frame pacing, under the quiet-host protocol. The research doc's figures are estimates.
+
 - What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
   cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
   the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
