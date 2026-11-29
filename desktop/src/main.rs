@@ -200,6 +200,8 @@ pub struct State {
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
+    /// Why the window doesn't serve the API, when it tried and couldn't.
+    pub socket_error: Option<String>,
     pub actions: Vec<Action>,
     pub inputs: Vec<Input>,
     /// No device service (headless scenes and tests).
@@ -568,6 +570,7 @@ fn init() -> State {
         status: view3d_status,
         debug: debug::Debug::default(),
         socket: None,
+        socket_error: None,
         actions: vec![Action::Refresh],
         inputs: Vec::new(),
         offline: false,
@@ -1039,9 +1042,20 @@ fn setup(s: &mut State, waker: Waker) {
     }
     // The window also serves the API, so scripts can drive the device it shows.
     let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(|| std::env::temp_dir().join("simee-desktop.sock"), std::path::PathBuf::from);
+    serve_api(s, socket);
+}
+
+/// Serves the API on `socket`, or keeps why it can't (a path too long for a socket, #725) for the
+/// API row and its tooltip, and says so on the status line and in the log.
+pub fn serve_api(s: &mut State, socket: std::path::PathBuf) {
     match sim_api::serve_in_background(socket.clone()) {
         Ok(()) => s.socket = Some(socket.display().to_string()),
-        Err(e) => s.status = Some(format!("API socket {}: {e}", socket.display())),
+        Err(e) => {
+            let why = format!("API socket {}: {e}", socket.display());
+            eprintln!("simee-desktop: {why}");
+            s.socket_error = Some(e.to_string());
+            s.status = Some(why);
+        }
     }
 }
 

@@ -636,7 +636,9 @@ there are. The bottom toggles are what isn't about one device:
 - **Resources** (⌘⌥R): shows and hides the [resource panel](#resource-panel) in the panel's
   place (showing the panel if it was hidden), and is pressed while it shows.
 - **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
-  It is a status, not a switch: the window starts the server and can't stop it.
+  When it couldn't serve (a `SIMEE_SOCKET` too long for a socket's path, #725) the dot is red and
+  the tooltip says why and what to set; the status line and the log (stderr) say it too. It is a
+  status, not a switch: the window starts the server and can't stop it.
 
 **New device** opens a sheet (`desktop/src/new_device.rs`) for the platform, the device type
 (iOS) or hardware profile (Android), the runtime or system image, and a name, filled from the
@@ -729,7 +731,8 @@ its own, so it has no device list toggle: its menu bar holds its own items, so �
 pressed there change nothing in the main window, and ⌘⌥I, ⌘⌥L, ⌘⌥N and ⌘⌥1 to ⌘⌥9 work its own
 sidebar. A window too narrow for the panes beside the screen's 420 points first draws
 them narrower (down to their minimums, saving nothing), then collapses the panel, then the
-list, with a note on the stage, and brings each back once there's room again. A pane hidden by
+list, with a note on the stage (wrapped onto a second line at the narrowest), and brings each
+back once there's room again. A pane hidden by
 hand stays hidden. With both panes chosen, the panel collapses below 880 points (the stage's 420
 plus the list's 180 and the panel's 280 minimums) and the list below 600. The window narrows live
 to 420 points wide (560 tall), the stage alone with its toolbar's overflow menu
