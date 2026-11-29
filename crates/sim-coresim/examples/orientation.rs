@@ -26,6 +26,20 @@ fn main() {
             all &= read == Some(o);
             println!("set {} read {:?}", o.as_str(), read);
         }
+        // How long the read lags a `set_orientation` (the desktop's window ignores a stale read
+        // for this long): poll every 2 ms until the device reports the new orientation.
+        let mut lags = Vec::new();
+        for o in Orientation::ALL.into_iter().cycle().skip(1).take(12) {
+            let set = Instant::now();
+            device.set_orientation(o)?;
+            while device.orientation()? != Some(o) && set.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            lags.push(set.elapsed());
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        lags.sort();
+        println!("lag to read back: min {:?} median {:?} max {:?}", lags[0], lags[lags.len() / 2], lags[lags.len() - 1]);
         let started = Instant::now();
         for _ in 0..200 {
             device.orientation()?;

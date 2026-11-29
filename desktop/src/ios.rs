@@ -16,7 +16,7 @@ use sim_core::duo::Screen;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::Phase;
 use sim_core::hid::Direction;
-use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke, Orientation};
+use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke};
 use sim_core::pacing::{Pacer, Pacing};
 pub use sim_coresim::Context;
 use sim_coresim::{Appearance, Device, Display, Frame, FrameWatch, Hid, Surface};
@@ -125,13 +125,12 @@ impl Live {
     /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
     /// turns the screen at once (the capture thread's next read agrees).
     pub fn rotate(&mut self) {
-        let now = self.device.orientation().ok().flatten();
-        let now = now.unwrap_or_else(|| Orientation::ALL[self.shared.rotation().quarters() as usize]);
-        let next = now.clockwise();
+        let now = Instant::now();
+        let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
         match self.device.set_orientation(next) {
             Ok(()) => {
                 let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
-                if self.shared.follow(Some(next), carplay) {
+                if self.shared.turned_to(next, carplay, now) {
                     self.shared.wake();
                 }
             }
@@ -237,6 +236,8 @@ fn spawn_capture(
                 Ok(d) => d,
                 Err(e) => return eprintln!("capture: {e}"),
             };
+            // Only an iPhone or iPad turns; a watch, TV or headset keeps its panel's orientation.
+            let turns = device.info().form_factor.is_none_or(sim_core::rotation::turns);
             let announced = Arc::new(AtomicBool::new(false));
             let watch_frames = |display: &Display| {
                 let (announced, this) = (announced.clone(), std::thread::current());
@@ -313,7 +314,7 @@ fn spawn_capture(
                         // The device's orientation, whoever turned it (#800): one call to the
                         // service per look, and the window redraws only when it changed.
                         let on_carplay = carplay.is_some();
-                        let orientation = if on_carplay { None } else { device.orientation().ok().flatten() };
+                        let orientation = if on_carplay || !turns { None } else { device.orientation().ok().flatten() };
                         if shared.follow(orientation, on_carplay) {
                             shared.wake();
                         }

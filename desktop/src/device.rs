@@ -4,6 +4,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use sim_core::gesture::ScreenEdge;
 use sim_core::hid::Orientation;
@@ -13,6 +14,11 @@ use sim_core::rotation::Rotation;
 pub use crate::ios::{Context, Live, boot, list, open_context};
 #[cfg(not(target_os = "macos"))]
 pub use unavailable::{Context, Live, boot, list, open_context};
+
+/// How long after a Rotate a read that disagrees with it is taken as stale. Measured on an iPhone
+/// 17 Pro simulator (iOS 27.2, 12 turns polled every 2 ms): backboardd reports a new orientation
+/// 3.8 to 7.6 ms after `set_orientation` (median 5.0 ms), so this is 60x the worst.
+pub const TURN_SETTLE: Duration = Duration::from_millis(500);
 
 /// Shared between the UI and the capture thread.
 #[derive(Default)]
@@ -38,6 +44,9 @@ pub struct Shared {
     /// The capture thread presents the CarPlay display now (it follows [`Shared::carplay`] once
     /// that display has rendered): the size, touches and body are CarPlay's.
     pub showing_carplay: AtomicBool,
+    /// The orientation this window just asked the device for, with when to stop waiting for the
+    /// device to report it: reads that disagree until then are stale, not a turn back.
+    pending: Mutex<Option<(Orientation, Instant)>>,
     /// Wakes the window the device is in, which changes as it pops out and back in.
     waker: Mutex<Option<rune::Waker>>,
 }
@@ -91,11 +100,64 @@ impl Shared {
     /// device lying face up or down) keeps the turn, and CarPlay's display, which never turns,
     /// shows upright. Whether the turn changed.
     pub fn follow(&self, orientation: Option<Orientation>, carplay: bool) -> bool {
+        self.follow_at(orientation, carplay, Instant::now())
+    }
+
+    /// [`Shared::follow`] at `now`: while a Rotate of this window is pending, a read that
+    /// disagrees with it is the device not having caught up yet, and is ignored until the device
+    /// reports the target or [`TURN_SETTLE`] passes.
+    pub fn follow_at(&self, orientation: Option<Orientation>, carplay: bool, now: Instant) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         match (carplay, orientation) {
-            (true, _) => self.set_rotation(Rotation::Deg0),
-            (false, Some(o)) => self.set_rotation(o.rotation()),
+            (true, _) => {
+                *pending = None;
+                self.set_rotation(Rotation::Deg0)
+            }
+            (false, Some(o)) => {
+                if let Some((target, until)) = *pending {
+                    if o != target && now < until {
+                        return false;
+                    }
+                    *pending = None;
+                }
+                self.set_rotation(o.rotation())
+            }
             (false, None) => false,
         }
+    }
+
+    /// The orientation a Rotate at `now` starts from: the one still pending from an earlier
+    /// Rotate (the device may not report it yet), else the device's own (`read`), else the turn
+    /// shown.
+    pub fn rotate_from(&self, read: impl FnOnce() -> Option<Orientation>, now: Instant) -> Orientation {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, until)| now < *until);
+        pending
+            .map(|(o, _)| o)
+            .or_else(read)
+            .unwrap_or_else(|| Orientation::ALL[self.rotation().quarters() as usize % Orientation::ALL.len()])
+    }
+
+    /// This window asked the device for `next`: turns the screen at once and holds the turn
+    /// against stale reads until [`Shared::follow_at`] sees the device report it. Whether the
+    /// turn changed.
+    pub fn turned_to(&self, next: Orientation, carplay: bool, now: Instant) -> bool {
+        if carplay {
+            return self.follow_at(Some(next), true, now);
+        }
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((next, now + TURN_SETTLE));
+        self.set_rotation(next.rotation())
+    }
+
+    /// A frame of the panel turned as the window shows it, for a saved screenshot (the
+    /// framebuffer keeps the panel's orientation, so a landscape iPhone's frame is sideways).
+    pub fn upright(&self, frame: sim_core::frame::Frame) -> sim_core::frame::Frame {
+        let turn = self.rotation();
+        if turn == Rotation::Deg0 {
+            return frame;
+        }
+        let mut rgba = vec![0; frame.rgba.len()];
+        let (width, height) = sim_core::rotation::rotate_rgba_into(&frame.rgba, frame.width, frame.height, turn, &mut rgba);
+        sim_core::frame::Frame { width, height, rgba }
     }
 
     /// The panel's edge along the shown screen's `edge` (a drag in from the bezel).
@@ -243,6 +305,90 @@ mod tests {
         assert_eq!(shared.size(), Some((1206, 2622)));
         assert!(shared.follow(Some(Orientation::LandscapeLeft), false));
         assert_eq!((shared.size(), shared.to_panel(0.0, 0.0)), (Some((2622, 1206)), (1205.5, 0.5)));
+    }
+
+    /// A Rotate turns the window at once and holds the turn against reads from before the device
+    /// caught up (it lags the request by milliseconds), so a look in between neither turns it
+    /// back and forward again nor loses a quick second Rotate. A read that never agrees gives up
+    /// after the settle time.
+    #[test]
+    fn a_rotate_holds_against_stale_reads() {
+        use sim_core::hid::Orientation;
+        use sim_core::rotation::Rotation;
+        use std::time::{Duration, Instant};
+
+        /// A device whose orientation reads lag its last set by `lag` looks.
+        struct Fake {
+            reported: Orientation,
+            target: Orientation,
+            left: u32,
+            lag: u32,
+        }
+        impl Fake {
+            fn set(&mut self, o: Orientation) {
+                (self.target, self.left) = (o, self.lag);
+            }
+            fn read(&mut self) -> Option<Orientation> {
+                if self.left == 0 {
+                    self.reported = self.target;
+                } else {
+                    self.left -= 1;
+                }
+                Some(self.reported)
+            }
+        }
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let shared = Shared::default();
+        let mut dev = Fake { reported: Orientation::Portrait, target: Orientation::Portrait, left: 0, lag: 3 };
+        let mut turns = 0;
+        // One Rotate, the device three looks behind: the window turns once, never back.
+        let next = shared.rotate_from(|| dev.read(), ms(0)).clockwise();
+        dev.set(next);
+        turns += u32::from(shared.turned_to(next, false, ms(0)));
+        for i in 1..=6 {
+            let read = dev.read();
+            turns += u32::from(shared.follow_at(read, false, ms(i * 25)));
+        }
+        assert_eq!((turns, shared.rotation()), (1, Rotation::Deg90));
+        // Two quick Rotates before the device reports the first: two turns.
+        let mut dev = Fake { reported: Orientation::Portrait, target: Orientation::Portrait, left: 0, lag: 100 };
+        let shared = Shared::default();
+        let mut turns = 0;
+        let a = shared.rotate_from(|| dev.read(), ms(0)).clockwise();
+        dev.set(a);
+        turns += u32::from(shared.turned_to(a, false, ms(0)));
+        let b = shared.rotate_from(|| dev.read(), ms(10)).clockwise();
+        dev.set(b);
+        turns += u32::from(shared.turned_to(b, false, ms(10)));
+        assert_eq!((turns, shared.rotation()), (2, Rotation::Deg180));
+        // The device never reports it: the settle time ends, and its own state wins again.
+        assert!(!shared.follow_at(Some(Orientation::Portrait), false, ms(100)), "still held");
+        assert!(shared.follow_at(Some(Orientation::Portrait), false, ms(10) + super::TURN_SETTLE), "gave up");
+        assert_eq!(shared.rotation(), Rotation::Deg0);
+    }
+
+    /// A saved screenshot is turned as the window shows the device: a landscape panel frame
+    /// (its top-left pixel red, the rest blue) comes out wide with the pixel where the screen's
+    /// own top-left is.
+    #[test]
+    fn a_screenshot_is_saved_as_the_window_shows_it() {
+        use sim_core::frame::Frame;
+        use sim_core::hid::Orientation;
+
+        let shared = Shared::default();
+        // A 2x3 portrait panel; the red pixel is its top-left.
+        let mut rgba = [0, 0, 255, 255].repeat(6);
+        rgba[..4].copy_from_slice(&[255, 0, 0, 255]);
+        let panel = Frame { width: 2, height: 3, rgba };
+        let still = shared.upright(panel.clone());
+        assert_eq!((still.width, still.height, still.rgba), (2, 3, panel.rgba.clone()));
+        shared.follow(Some(Orientation::LandscapeRight), false);
+        let shot = shared.upright(panel.clone());
+        assert_eq!((shot.width, shot.height), (3, 2), "wide, as the window shows it");
+        // Turned a quarter clockwise, the panel's top-left is the shown screen's top-right.
+        assert_eq!(&shot.rgba[2 * 4..3 * 4], &[255, 0, 0, 255]);
+        assert_eq!(shot.rgba.chunks(4).filter(|p| *p == [255, 0, 0, 255]).count(), 1);
     }
 
     /// A pop-out has no CarPlay control, so the device leaves CarPlay as it moves out.

@@ -1753,7 +1753,7 @@ fn screenshot(s: &State) -> Option<String> {
         });
         return None;
     }
-    let frame = match s.live.as_ref().map(Live::capture) {
+    let frame = match s.live.as_ref().map(|l| l.capture().map(|f| l.shared.upright(f))) {
         Some(Ok(f)) => f,
         Some(Err(e)) => return Some(format!("screenshot failed: {e}")),
         None => {

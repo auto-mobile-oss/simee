@@ -1338,7 +1338,7 @@ fn screenshot(w: &mut Window) {
         });
         return;
     }
-    match d.live.as_ref().map(Live::capture) {
+    match d.live.as_ref().map(|l| l.capture().map(|f| l.shared.upright(f))) {
         Some(Ok(frame)) if frame.width > 0 && frame.height > 0 => work::save_png(frame, path, w.outbox.clone(), |_, _| {}),
         Some(Ok(_)) => w.status = Some("no frame to save".into()),
         Some(Err(e)) => w.status = Some(format!("screenshot failed: {e}")),
