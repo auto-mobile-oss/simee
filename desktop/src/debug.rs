@@ -1112,8 +1112,9 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
 }
 
 /// The Network pane (#662): its header, shaping at its top, then the requests table
-/// ([`crate::requests::view`]), which scrolls itself both ways.
-pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
+/// ([`crate::requests::view`]), which scrolls itself both ways and fits its columns to `width`,
+/// the pane's.
+pub fn network_pane<S: crate::requests::Streams>(d: &Debug, width: f32, t: Theme) -> El {
     col()
         .key("network-pane")
         .w_full()
@@ -1122,7 +1123,7 @@ pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
         .child(crate::sidebar::header(PaneId::Network, view_trailing::<S>(d, t), t))
         .child(shaping::<S>(d, t))
         .child(el().w_full().h(1.0).fill(t.separator))
-        .child(crate::requests::view::<S>(&d.requests, d.android, t).grow(1.0).min_h(0.0))
+        .child(crate::requests::view::<S>(&d.requests, d.android, width, t).grow(1.0).min_h(0.0))
 }
 
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and

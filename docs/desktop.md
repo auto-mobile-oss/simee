@@ -337,8 +337,8 @@ sidebar's 280-point minimum the request detail's tabs wrap onto a second line, a
 host breaks inside the word, so nothing runs past the window's edge.
 
 **Width and persistence:** the sidebar's width is the inspector's: 440 points by default, the
-Network table's Time to Path columns (the table scrolls sideways when narrower), 280 at least and
-1100 at most, so it can widen to the whole table. The window opens 1340 points wide (100 more than
+Network table's columns on two lines a row (narrower than 380 points, that table scrolls
+sideways), 280 at least and 1100 at most, wide enough for the whole table on one line. The window opens 1340 points wide (100 more than
 before the panes), and a fitted window budgets the panes as they are: a landscape tablet, whose
 fit is capped at 1440 points for a laptop's display, gives its screen what the panes leave, which
 at the 440 default is 728 points (about 12% less than the 828 before #662). Narrowing the sidebar
@@ -415,9 +415,12 @@ window on screen; otherwise it asks for nothing.
 Its rows and columns follow AutoMobile's desktop network table:
 
 - **Columns:** Time, Method, Status, Host, Path, Size (sent and received), Duration, App, Category
-  and Error. The table scrolls sideways, its header stays on top, and the status is coloured by
-  outcome: green for 2xx or a request that went through, yellow for 3xx, red for 4xx, 5xx, 0, a
-  refusal or a failure.
+  and Error, on one line where the pane is wide enough for all of them (1074 points). In a
+  narrower pane (the sidebar's 440-point default) each row takes two lines: Status, Method, Host
+  and Path, then Time, Size, Duration and App; Category is the tabs' and Error the row's tooltip
+  (#803). The table scrolls sideways when even that doesn't fit, its header stays on top, and
+  the status is coloured by outcome: green for 2xx or a request that went through, yellow for
+  3xx, red for 4xx, 5xx, 0, a refusal or a failure.
 - **Around it:** a search over host, app, method, status and error; category tabs with counts
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
   at; "No network activity captured on this device" with nothing yet; and the listing's error with

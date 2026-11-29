@@ -700,7 +700,12 @@ fn network_body(s: &State, t: Theme) -> El {
     if let Some(why) = why_empty(s, PaneId::Network) {
         return no_device(PaneId::Network, &why, t);
     }
-    crate::debug::network_pane::<State>(&s.debug, t)
+    crate::debug::network_pane::<State>(&s.debug, pane_width(s), t)
+}
+
+/// The width a pane body has in the main window: the sidebar's, inside its padding.
+pub fn pane_width(s: &State) -> f32 {
+    crate::panes::shown_width(s, crate::panes::Side::Inspector) - 2.0 * PAD
 }
 
 fn storage_body(s: &State, t: Theme) -> El {
