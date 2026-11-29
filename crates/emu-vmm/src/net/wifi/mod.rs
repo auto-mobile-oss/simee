@@ -4,8 +4,8 @@
 //! `init.ranchu-net.sh` creates one radio on it (`mac80211_create_radios 1 <port>`, when
 //! `ro.boot.qemu.virtiowifi=1` and `vendor.net.wifi_mac_prefix` is set), so `wlan0` is
 //! `02:<port>:00:00:00`, and the radio's frames travel the virtio queues as hwsim's netlink
-//! messages ([`hwsim`]). On the host an embedded hostapd serves an open network, "AndroidWifi"
-//! ([`ap`]), and its data frames go to a second slirp with its own DHCP ([`dhcp`]). Android's
+//! messages (`hwsim`). On the host an embedded hostapd serves an open network, "AndroidWifi"
+//! (`ap`), and its data frames go to a second slirp with its own DHCP (`dhcp`). Android's
 //! setup app (`com.google.android.googlesdksetup`) saves the network, and the guest connects.
 //!
 //! Here the radio's device is on a virtio-mmio slot (the guest driver binds on either transport),

@@ -27,6 +27,8 @@ inspect = ["dep:rustls", "dep:rcgen", "dep:ring", "dep:webpki-roots"]
 base64.workspace = true
 flate2.workspace = true
 serde.workspace = true
+# `inspect`: the Android store name of the CA (`sim_core::cert::md5`).
+sim-core.workspace = true
 rustls = { workspace = true, optional = true, features = ["tls12"] }
 rcgen = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }

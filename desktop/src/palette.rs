@@ -75,7 +75,7 @@ pub struct Item {
 /// The line under a pane's name: what it is for, or, while it has no data on this platform, why
 /// it's empty (the pane's own empty state, with its issue).
 fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
-    // With no device, Database and Certificates are still empty: they are on both platforms.
+    // With no device, Database is still empty: it is on both platforms.
     match crate::data::placeholder(pane, platform.unwrap_or(Platform::Ios)) {
         Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
         None => registry::about(pane).to_owned(),
@@ -410,7 +410,7 @@ pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(format!("{}. {}", tool.about, tool.consequence)).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(text(tool.question()).key("tool-confirm-body").font(type_::BODY).color(t.text_secondary).wrap())
         .child(buttons);
     col()
         .key("tool-confirm-scrim")
@@ -592,16 +592,16 @@ mod tests {
         assert!(why.starts_with("Empty for now:") && why.contains("(#179)") && why.contains("Android"), "{why}");
         assert!(detail(&android, PaneId::Memory).contains("(#415)"));
         assert!(detail(&android, PaneId::Database).contains("(#185)"));
-        assert!(detail(&android, PaneId::Certificates).contains("(#685)"));
+        assert_eq!(detail(&android, PaneId::Certificates), registry::about(PaneId::Certificates), "the certificates API exists (#685)");
         assert_eq!(detail(&android, PaneId::Logs), registry::about(PaneId::Logs));
         let mut ios = crate::init();
         crate::demo(&mut ios);
         assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
         assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
         assert!(detail(&ios, PaneId::Database).starts_with("Empty for now:"), "empty on both");
-        // No device: the platform is unknown, and the two that are empty on both still say so.
+        // No device: the platform is unknown, and the one that is empty on both still says so.
         assert!(pane_detail(PaneId::Database, None).contains("(#185)"));
-        assert!(pane_detail(PaneId::Certificates, None).contains("(#685)"));
+        assert_eq!(pane_detail(PaneId::Certificates, None), registry::about(PaneId::Certificates));
         assert_eq!(pane_detail(PaneId::Logs, None), registry::about(PaneId::Logs));
     }
 
@@ -785,6 +785,8 @@ mod tests {
         key(&mut rt, Key::Enter);
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
         assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.consequence == tools::REBOOTS));
+        let body = |rt: &rune::Runtime<State>| info(rt, "tool-confirm-body").and_then(|e| e.text);
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION), "#811: says it reboots once");
         press(&mut rt, "tool-confirm-yes");
         assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
         rt.state.actions.clear();
@@ -793,6 +795,7 @@ mod tests {
         settle(&mut rt);
         press(&mut rt, "net-boot");
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "the pane's button asks, runs nothing");
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
         press(&mut rt, "tool-confirm-cancel");
         assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel runs nothing");
         press(&mut rt, "net-boot");
@@ -810,6 +813,7 @@ mod tests {
         settle(&mut rt);
         press(&mut rt, "pin-net-boot");
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "a pin asks, runs nothing");
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
         press(&mut rt, "tool-confirm-yes");
         assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
     }

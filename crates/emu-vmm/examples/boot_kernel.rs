@@ -30,6 +30,7 @@ fn main() -> std::process::ExitCode {
         disks: Vec::new(),
         disk_fsync: false,
         rng: true,
+        balloon: None,
         adb: None,
         gpu: None,
         boot_props: Vec::new(),

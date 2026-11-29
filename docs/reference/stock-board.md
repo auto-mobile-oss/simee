@@ -34,9 +34,10 @@ Captured from a running stock instance (`/sys/firmware/fdt`, `/proc/iomem`, `/pr
 | 30 | `a003c00` | blk: encryptionkey.img (GPT: metadata) mounted by path on `/metadata` | vdd |
 | 31 | `a003e00` | blk: vendor.img (GPT: vendor) | vde |
 
-simee adds vsock at slot 24, for images that enable `VirtioSndCard` and for Automotive, virtio-snd at slot 18,
+simee adds vsock at slot 24 and, for images that enable `VirtioSndCard` and for Automotive, virtio-snd at slot 18,
 and with Wi-Fi the mac80211_hwsim radio at slot 13 (stock puts all three on PCI; the guest drivers bind on either
-transport).
+transport). With `-balloon` (off by default) simee also adds virtio-balloon at slot 14, which the stock board leaves
+empty; without it the board is unchanged.
 
 ## PCI devices (stock)
 

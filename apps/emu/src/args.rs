@@ -85,6 +85,8 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon only
+  -balloon          add a virtio-balloon (not on the stock board): the guest reports pages that
+                    stay free and emu gives them back to the host, so an idle device shrinks
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
@@ -178,6 +180,8 @@ pub struct Opts {
     pub network: sim_core::network::Conditions,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.
+    pub balloon: bool,
     /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
     pub disk_fsync: bool,
     pub create_avd: Option<String>,
@@ -290,6 +294,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 }
             }
             "netfast" => o.network = Default::default(),
+            "balloon" => o.balloon = true,
             "net-segment" => {
                 let v = value(flag)?;
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
@@ -466,6 +471,10 @@ mod tests {
         assert!(p("-avd pixel -audio none").no_audio);
         assert!(!p("-avd pixel -audio coreaudio").no_audio);
         assert!(!p("-avd pixel").no_audio && !p("-avd pixel").allow_host_audio);
+        assert!(!p("-avd pixel").balloon, "off by default: the stock board has no balloon");
+        let o = p("-avd pixel -balloon -port 5570");
+        assert!(o.balloon && o.ignored.is_empty());
+        assert_eq!(o.port, Some(5570), "-balloon takes no value");
     }
 
     #[test]
