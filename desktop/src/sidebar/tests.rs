@@ -148,7 +148,8 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Network, _) => &["panel-network", "net-lte", "net-traffic", "requests-table", "request-detail"],
             (PaneId::Storage, _) => &["panel-storage", "container-0"],
             (PaneId::Processes, _) => &["panel-processes", "process-0"],
-            (PaneId::Preferences, _) => &["panel-preferences", "prefs-live", "prefs-apps"],
+            (PaneId::Preferences, false) => &["panel-preferences", "prefs-live", "prefs-apps"],
+            (PaneId::Preferences, true) => &["pane-empty-preferences", "pane-empty"],
             (PaneId::Database, _) => &["pane-empty-database", "pane-empty"],
             (PaneId::Certificates, _) => &["pane-empty-certificates", "pane-empty"],
             (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
@@ -187,6 +188,8 @@ fn every_pane_builds_on_both_platforms() {
     assert_eq!(issue(PaneId::Certificates, true).as_deref(), Some("Coming in #685"));
     assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
     assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");
+    assert_eq!(issue(PaneId::Preferences, true).as_deref(), Some("Coming in #179"), "no made-up Android stores");
+    assert_eq!(issue(PaneId::Preferences, false), None, "iOS has user defaults");
 }
 
 /// The canvas never hosts a data view (#662): whatever pane is selected, on either platform, the
@@ -378,4 +381,58 @@ fn old_split_settings_migrate_to_the_selected_pane() {
     // The resource panel the user left open stays (#701): it isn't a pane.
     let s = restore(r#"{"resources": {"visible": true}, "split": {"tabs": ["logs"]}}"#);
     assert!(s.prefs.current.resources.visible && s.prefs.current.pane == Some(PaneId::Logs));
+}
+
+/// The a11y node keyed `key` in Rune's accessibility dump, depth first.
+fn a11y_node(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+    if v["key"] == key {
+        return Some(v.clone());
+    }
+    v["children"].as_array().into_iter().flatten().find_map(|c| a11y_node(c, key))
+}
+
+fn a11y_states(rt: &Runtime<State>, key: &str) -> Vec<String> {
+    let node = a11y_node(&rt.accessibility_json(), key).unwrap_or_else(|| panic!("{key} in the accessibility tree"));
+    node["states"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect()
+}
+
+/// Screen readers hear the selected tab as selected, and the others as not, on the sidebar's
+/// tab bar and the request detail's: each tab list is a focus group.
+#[test]
+fn tabs_are_announced_as_selected() {
+    let mut rt = runtime(|s| scene(s, PaneId::Network, false, true), (1340.0, 870.0));
+    let has = |rt: &Runtime<State>, key: &str, state: &str| a11y_states(rt, key).iter().any(|s| s == state);
+    assert!(has(&rt, "sidebar-tab-network", "selected"));
+    assert!(has(&rt, "sidebar-tab-tools", "unselected"));
+    assert!(!a11y_states(&rt, "sidebar-tab-network").iter().any(|s| s.contains("checked")), "a tab isn't a checkbox");
+    assert!(has(&rt, "detail-tab-overview", "selected"));
+    assert!(has(&rt, "detail-tab-response", "unselected"));
+    press(&mut rt, "sidebar-tab-storage");
+    assert!(has(&rt, "sidebar-tab-storage", "selected"));
+    assert!(has(&rt, "sidebar-tab-network", "unselected"));
+}
+
+/// #662 at the narrowest: a 1000-point window with the sidebar at its 280-point minimum keeps the
+/// request detail inside the window: its tabs wrap, Run and Close stay at the end, and a long URL
+/// breaks rather than run past the edge.
+#[test]
+fn the_request_detail_stays_inside_a_narrow_window() {
+    let rt = runtime(narrow_scene, (1000.0, 870.0));
+    let host = info(&rt, "pane-host").expect("the sidebar").rect;
+    assert!(host[0] + host[2] <= 1000.5, "the sidebar is in the window: {host:?}");
+    let detail = info(&rt, "request-detail").expect("the detail").rect;
+    for key in ["detail-tabs", "detail-tab-overview", "detail-tab-response", "detail-run", "detail-close", "detail-url", "detail-host"] {
+        let e = info(&rt, key).unwrap_or_else(|| panic!("{key} is on screen"));
+        assert!(e.rect[0] + e.rect[2] <= host[0] + host[2] + 0.5, "{key} past the sidebar: {:?} {host:?}", e.rect);
+        assert!(e.rect[0] >= detail[0] - 0.5, "{key} inside the detail");
+    }
+    assert!(!info(&rt, "detail-url").expect("the URL").text_cut, "the URL is whole, wrapped");
+    // At the minimum window's height the detail gives way: the table keeps its header and rows,
+    // and the detail stays inside the window.
+    let window_h = crate::panes::MIN_WINDOW.1;
+    let rt = runtime(narrow_scene, (1000.0, window_h));
+    let table = info(&rt, "requests-scroll").expect("the table").rect;
+    assert!(table[3] >= 4.0 * 22.0 - 0.5, "the table has rows: {table:?}");
+    let detail = info(&rt, "request-detail").expect("the detail").rect;
+    assert!(detail[1] + detail[3] <= window_h + 0.5, "the detail is in the window: {detail:?}");
 }

@@ -22,7 +22,7 @@
 //! Pop-outs are flat: the 3D device view (#304) stays in the main window, and a pop-out's 3D
 //! toggle is dimmed with that reason ([`FLAT`]). A pop-out has no device list of its own, so ⌘⌥S
 //! there says it's the main window's. It has a right sidebar of its own (#662, [`crate::sidebar`]):
-//! closed until its user opens it (its toolbar's toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N or ⌘⌥1…⌘⌥0), with the same
+//! closed until its user opens it (its toolbar's toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N or ⌘⌥1…⌘⌥9), with the same
 //! tab bar as the main window's; Logs, Network, Storage and Processes load for its own device on
 //! API lanes of its own, and the other panes say they're the main window's. Each window's frame is
 //! kept in the settings by device ([`crate::settings::Settings::popouts`]), so popping the same
@@ -737,7 +737,7 @@ fn on_visibility(w: &mut Window, visible: bool, _: &mut Tx) {
 }
 
 /// ⌘⇧O pops the device back in; ⌘S saves a screenshot wherever the focus is. ⌘⌥I shows and hides
-/// the window's own sidebar, and ⌘⌥L, ⌘⌥N and ⌘⌥1…⌘⌥0 pick its pane (#662). The device list and
+/// the window's own sidebar, and ⌘⌥L, ⌘⌥N and ⌘⌥1…⌘⌥9 pick its pane (#662). The device list and
 /// Resources are the main window's: their shortcuts only say so here, and change nothing there
 /// (#560).
 fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {

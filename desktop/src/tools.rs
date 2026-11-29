@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn tools_open_their_view_or_act() {
-        // #641: the data's chips show the panel's sections; only the log opens in the canvas.
+        // #662: the data's chips, the log's included, select the sidebar's panes; none opens in the canvas.
         assert_eq!(does("processes"), Does::Pane(PaneId::Processes));
         assert_eq!(does("connections"), Does::Pane(PaneId::Network));
         assert_eq!(does("network_shape"), Does::Pane(PaneId::Network));

@@ -34,9 +34,10 @@
 //! erase, delete, …), as a right-click on its row does ([`device_menu`], #608).
 //!
 //! The canvas shows the device alone (#662). Everything about the device that is data is a pane of
-//! the right sidebar ([`sidebar`]): Tools, Logs, Network, Storage, Processes, Resources,
-//! Preferences, Database, Certificates and Memory, one at a time under an animated tab bar
-//! (⌘⌥1…⌘⌥0; ⌘⌥L Logs, ⌘⌥N Network, ⌘⌥R Resources).
+//! the right sidebar ([`sidebar`]): Tools, Logs, Network, Storage, Processes, Preferences,
+//! Database, Certificates and Memory, one at a time under an animated tab bar (⌘⌥1…⌘⌥9; ⌘⌥L
+//! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R shows the resource panel in the
+//! sidebar's place.
 
 mod admission;
 mod android;
@@ -1199,7 +1200,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 } else {
                     // Loaded once a device is on the stage.
                     if let debug::DebugAction::Showing(pane) = a {
-                        s.debug.pane = pane;
+                        s.debug.set_pane(pane);
                     }
                 }
             }
@@ -1293,16 +1294,15 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // widen or narrow the fit.
         if first {
             if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-                let (w, h) = fit_window(size, form_factor, bezel, bleed);
-                let to = (w + panes::chrome_delta(&s.prefs.current, true), h);
+                let to = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true));
                 s.fitted_to = Some(to);
                 tx.resize_window(to);
             } else {
                 s.fitted_to = None;
             }
         } else if at_fit {
-            let (w, h) = fit_window(size, form_factor, bezel, bleed);
-            let to = fit_on_display((w + panes::chrome_delta(&s.prefs.current, true), h), placement.as_ref());
+            let fit = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true));
+            let to = fit_on_display(fit, placement.as_ref());
             s.fitted_to = Some(to);
             tx.resize_window(to);
         }
@@ -1524,20 +1524,34 @@ const CHROME_W: f32 = panes::SIDEBAR_DEFAULT + 32.0 + panes::INSPECTOR_DEFAULT;
 /// shown shorter instead, as far as fits [`MAX_WINDOW_W`] (in 3D too: the margin comes out of
 /// the screen there, which is a little smaller than the flat view's). Other form factors (an
 /// unfolded foldable, automotive, TV) keep the full-height screen.
-fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2]) -> (f32, f32) {
+///
+/// `delta` is how much wider (negative: narrower or hidden) the panes are than the default layout
+/// ([`panes::chrome_delta`]). The window widens or narrows by as much, except a capped landscape
+/// tablet's, which stays at [`MAX_WINDOW_W`] and gives the screen what the panes leave: with the
+/// right sidebar's 440-point default (#662, 100 more than the old panel) its screen is 728 points
+/// wide, about 12% smaller than before; narrowed back to 340 it is 828 again, and with the
+/// sidebar hidden (⌘⌥I) it is 1168.
+fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], delta: f32) -> (f32, f32) {
+    let chrome = CHROME_W + delta;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
     let full_w = android::SCREEN_POINTS * aspect;
     let band = if bezel { bezel::BAND } else { 0.0 };
     // A landscape tablet keeps its laptop-sized window: the margin comes out of the screen there.
     let screen_w = if form_factor == Some(FormFactor::Tablet) {
-        let room = MAX_WINDOW_W - CHROME_W;
+        let room = MAX_WINDOW_W - chrome;
         full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
     } else {
         full_w
     };
     let screen_h = screen_w / aspect;
     let (pad_x, pad_y) = (band.max(screen_w * bleed[0]), band.max(screen_h * bleed[1]));
-    (CHROME_W + (screen_w + 2.0 * pad_x).max(420.0), screen_h + 2.0 * pad_y + FIT_CHROME_H)
+    (chrome + (screen_w + 2.0 * pad_x).max(420.0), screen_h + 2.0 * pad_y + FIT_CHROME_H)
+}
+
+/// [`fit_window_for`] with the default panes.
+#[cfg(test)]
+fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2]) -> (f32, f32) {
+    fit_window_for(size, form_factor, bezel, bleed, 0.0)
 }
 
 // Headless scenes have no live device to size the window by; tests that poll the fit set this to
@@ -3404,6 +3418,26 @@ mod tests {
         }
         assert_eq!(fit_window((2208, 1840), None, false, [0.0; 2]), full((2208, 1840)), "an unknown form factor keeps its size");
         assert_eq!(fit_window((2560, 1600), Some(FormFactor::Tablet), false, [0.0; 2]).0, MAX_WINDOW_W);
+    }
+
+    /// #662: a capped landscape tablet's fit budgets the panes as they are. At the defaults its
+    /// screen is 728 points wide; a sidebar narrowed by 100 gives it back the 828 it had, hidden
+    /// gives it all of the cap but the list, and the window stays at the cap. Other devices' windows move
+    /// by the panes' difference, as before.
+    #[test]
+    fn a_tablets_fit_gives_the_screen_what_the_panes_leave() {
+        let tablet = Some(FormFactor::Tablet);
+        let screen = |delta: f32| {
+            let (w, h) = fit_window_for((2560, 1600), tablet, false, [0.0; 2], delta);
+            assert_eq!(w, MAX_WINDOW_W.min(CHROME_W + delta + android::SCREEN_POINTS * 1.6), "{delta}");
+            (h - FIT_CHROME_H) * 1.6
+        };
+        assert!((screen(0.0) - 728.0).abs() < 0.5, "{}", screen(0.0));
+        assert!((screen(-100.0) - 828.0).abs() < 0.5, "{}", screen(-100.0));
+        let hidden = screen(-crate::panes::INSPECTOR_DEFAULT);
+        assert!((hidden - (MAX_WINDOW_W - CHROME_W + crate::panes::INSPECTOR_DEFAULT)).abs() < 0.5, "hidden: {hidden}");
+        let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2]);
+        assert_eq!(fit_window_for((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], -100.0), (phone.0 - 100.0, phone.1));
     }
 
     /// A device with a bezel has a band of stage around its screen: the window budgets it, so

@@ -1,10 +1,13 @@
 //! The sidebar's app-data panes (#662): Preferences, Memory, Database and Certificates.
 //!
-//! - **Preferences:** an app's shared preferences (Android) or user defaults (iOS), through the
-//!   API's prefs methods: pick an app (`apps`), read every store (`prefs_read`), edit a string,
-//!   number or switch in place (`prefs_write`), and follow changes live: while the pane shows, it
-//!   asks `prefs_watch` for what changed every [`crate::requests::INTERVAL`] and reads again when
-//!   something did.
+//! - **Preferences:** an app's user defaults (iOS), through the API's prefs methods: pick an app
+//!   (`apps`), read every store (`prefs_read`), edit a string, number or switch in place
+//!   (`prefs_write`), and follow changes live: while the pane shows, it asks `prefs_watch` for what
+//!   changed every [`crate::requests::INTERVAL`] and reads again when something did. A failing
+//!   watch backs off ([`Prefs::backoff`]) until Reload; the feed is released
+//!   (`prefs_watch {stop: true}`) when the pane hides or its app or device changes. Android's
+//!   shared preferences and DataStore wait for the API's Android backend (#179): the pane shows an
+//!   empty state there and asks for nothing.
 //! - **Memory:** iOS runs the host's memory tools on a process (`mem_leaks`, `mem_heap`,
 //!   `mem_vmmap`) and shows their summary. Android's tools are #415; keeping the dumps and reports
 //!   as artifacts is #686.
@@ -24,6 +27,7 @@ pub const DATABASE_ISSUE: u32 = 185;
 pub const CERTIFICATES_ISSUE: u32 = 685;
 pub const ANDROID_MEMORY_ISSUE: u32 = 415;
 pub const ARTIFACTS_ISSUE: u32 = 686;
+pub const ANDROID_PREFS_ISSUE: u32 = 179;
 
 // ----- Preferences ------------------------------------------------------------------------------
 
@@ -134,7 +138,10 @@ pub struct Prefs {
     pub changes: usize,
     /// A watch call is out: the next waits for it.
     pub watching: bool,
-    pub next_watch: f64,
+    /// When the last watch was asked for, in the window's clock; none: the next is due now.
+    pub last_watch: Option<f64>,
+    /// Watches that failed in a row: the next waits longer ([`Prefs::backoff`]).
+    pub failures: u32,
     pub editing: Option<Editing>,
     pub edit: TextEdit,
     pub error: Option<String>,
@@ -151,9 +158,16 @@ impl Prefs {
         *self = Prefs { apps, app: Some(app), ..Prefs::default() };
     }
 
+    /// The seconds from one watch to the next: [`crate::requests::INTERVAL`] while the feed
+    /// answers, doubling with each failure in a row up to [`MAX_BACKOFF`].
+    pub fn backoff(&self) -> f64 {
+        (crate::requests::INTERVAL * f64::from(1u32 << self.failures.min(6))).min(MAX_BACKOFF)
+    }
+
     /// Applies a `prefs_watch` answer; returns whether the stores should be read again.
     pub fn watched(&mut self, v: &Value) -> bool {
         self.watching = false;
+        self.failures = 0;
         let events = v["events"].as_array().map_or(0, Vec::len);
         self.changes += events;
         if v["ended"] == true {
@@ -164,6 +178,9 @@ impl Prefs {
         events > 0 || v["reset"] == true
     }
 }
+
+/// The longest a failing feed waits before it tries again on its own.
+pub const MAX_BACKOFF: f64 = 60.0;
 
 /// The apps the picker lists: the device's own first (not `com.apple.*`, `com.android.*` or
 /// `com.google.android.*`), then the system's, each alphabetically.
@@ -261,13 +278,14 @@ fn store_key(id: &str) -> String {
     id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// The Preferences pane: the app picker, then the chosen app's stores and their keys, with what
-/// the live feed has seen.
+/// The Preferences pane on iOS: the app picker, then the chosen app's stores and their keys, with
+/// what the live feed has seen.
 pub fn preferences(d: &Debug, t: Theme) -> El {
     let p = &d.prefs;
     let mut c = col().key("panel-preferences").w_full().gap(6.0);
-    let what = if d.android { "Shared preferences and DataStore" } else { "User defaults and app-group suites" };
-    c = c.child(text(format!("{what}, live. Pick an app:")).key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap());
+    c = c.child(
+        text("User defaults and app-group suites, live. Pick an app:").key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap(),
+    );
     let mut chips = row().key("prefs-apps").w_full().gap(4.0).flex_wrap();
     let apps = picker_order(&p.apps);
     for app in apps.iter().take(60) {
@@ -314,7 +332,8 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
             .child(text(live).key("prefs-live").font(type_::MONO_CAPTION).color(t.text_secondary)),
     );
     if let Some(e) = &p.error {
-        c = c.child(text(e.clone()).key("prefs-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
+        let line = if p.failures > 0 { format!("{e} (trying again in {:.0} s, or press Reload)", p.backoff()) } else { e.clone() };
+        c = c.child(text(line).key("prefs-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
     }
     if p.stores.is_empty() {
         return c.child(note("prefs-empty", "No preference stores for this app yet", t));
@@ -516,6 +535,17 @@ pub fn memory(d: &Debug, t: Theme) -> El {
     c
 }
 
+/// The Preferences pane on Android: the API's Android backend is #179.
+pub fn preferences_android(t: Theme) -> El {
+    empty_state(
+        PaneId::Preferences,
+        "An app's shared preferences and DataStore, live, with edits in place, as iOS has",
+        "simee can't read or write Android app preferences yet: the API's Android backend for them isn't built.",
+        ANDROID_PREFS_ISSUE,
+        t,
+    )
+}
+
 /// The Memory pane on Android: its tools are #415.
 pub fn memory_android(t: Theme) -> El {
     empty_state(
@@ -620,21 +650,20 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                 ));
             }
         }
-        PaneId::Preferences => {
-            d.prefs.apps =
-                vec![app.into(), "com.example.notes".into(), if android { "com.android.settings" } else { "com.apple.Preferences" }.into()];
+        // Android's shows its empty state (#179): no made-up stores.
+        PaneId::Preferences if !android => {
+            d.prefs.apps = vec![app.into(), "com.example.notes".into(), "com.apple.Preferences".into()];
             d.prefs.app = Some(app.into());
             d.prefs.cursor = Some("1:3".into());
             d.prefs.changes = 2;
-            let store = if android { "shared_prefs/settings.xml" } else { app };
             d.prefs.stores = stores(&json!([{
-                "store": {"id": store, "kind": if android { "shared_prefs" } else { "domain" }, "name": if android { "settings.xml" } else { app }},
+                "store": {"id": app, "kind": "domain", "name": app},
                 "values": {
                     "onboarding_done": {"type": "bool", "value": true},
                     "api_base": {"type": "string", "value": "https://api.example.com"},
-                    "launch_count": {"type": if android { "int" } else { "long" }, "value": 42},
-                    "recent_ids": {"type": if android { "string_set" } else { "array" }, "value": ["a1", "b2"]},
-                    "zoom": {"type": if android { "float" } else { "double" }, "value": 1.25}
+                    "launch_count": {"type": "long", "value": 42},
+                    "recent_ids": {"type": "array", "value": ["a1", "b2"]},
+                    "zoom": {"type": "double", "value": 1.25}
                 }
             }]));
         }

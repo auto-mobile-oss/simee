@@ -264,10 +264,10 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Network | ⌘⌥3, ⌘⌥N | shaping at the top (presets, "Shape every process" on iOS, what shapes it now, the busiest processes' traffic), then [one row per request](#network-requests) | sockets, and requests through the shaping proxy | sockets |
 | Storage | ⌘⌥4 | app containers by size, with clear | and a test push and Finder | |
 | Processes | ⌘⌥5 | CPU and memory, with terminate | | |
-| Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | shared preferences and DataStore |
+| Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | empty: the trust store is #685 | — | — |
-| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap`; keeping their dumps is #686 | empty: #415 |
+| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -283,11 +283,24 @@ back.
 **Loading:** only the pane on screen loads, when it comes on screen. The Network pane lists again
 every 2 seconds while it shows in a visible window, and Preferences asks `prefs_watch` for changes
 as often while an app is picked; another pane, a closed sidebar, Resources in its place or a
-hidden window asks for nothing and schedules no wake.
+hidden window asks for nothing and schedules no wake. A `prefs_watch` that fails backs off (4, 8,
+16 … seconds, at most a minute), says when it tries again, and Reload tries at once. The
+Preferences feed is released (`prefs_watch {stop: true}`) as soon as the pane hides, another app
+is picked or the device changes, rather than running on for its 5 idle minutes.
+
+**Tabs and screen readers:** each tab bar (the sidebar's and the request detail's) is a tab list
+whose selected tab is announced as selected; the arrow keys move between its tabs. At the
+sidebar's 280-point minimum the request detail's tabs wrap onto a second line, and a long URL or
+host breaks inside the word, so nothing runs past the window's edge.
 
 **Width and persistence:** the sidebar's width is the inspector's: 440 points by default, the
 Network table's Time to Path columns (the table scrolls sideways when narrower), 280 at least and
-1100 at most, so it can widen to the whole table. The selected pane is saved per window (`pane`
+1100 at most, so it can widen to the whole table. The window opens 1340 points wide (100 more than
+before the panes), and a fitted window budgets the panes as they are: a landscape tablet, whose
+fit is capped at 1440 points for a laptop's display, gives its screen what the panes leave, which
+at the 440 default is 728 points (about 12% less than the 828 before #662). Narrowing the sidebar
+to 340 gives the screen its 828 back, and hiding it (⌘⌥I) gives it 1168; other devices' windows
+widen or narrow with the panes instead. The selected pane is saved per window (`pane`
 in the settings file; each pop-out's in `popout_panes`, by device). A settings file from before
 the panes chooses the pane its stage split showed (Logs or Network), else its panel section
 (`last_tab`), else Tools, and opens nothing; a pane name this build doesn't have (`resources`) is

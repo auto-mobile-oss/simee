@@ -653,6 +653,13 @@ const ERROR: usize = 9;
 const ROW_H: f32 = 22.0;
 const DASH: &str = "—";
 
+/// The request detail's height with room, and the least a short window squeezes it to (its tabs
+/// and two lines; its body scrolls): the table above keeps its header and three rows
+/// ([`TABLE_MIN_H`]) even at the 560-point minimum window.
+const DETAIL_H: f32 = 230.0;
+const DETAIL_MIN_H: f32 = 84.0;
+const TABLE_MIN_H: f32 = 4.0 * ROW_H;
+
 fn green() -> Color {
     tok::accent(4, true)
 }
@@ -872,7 +879,14 @@ pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
         );
     }
     c = c.child(
-        col().key("requests-scroll").w_full().grow(1.0).min_h(0.0).child(table).scroll(ScrollSpec { stick_bottom: true }).scroll_xy(),
+        col()
+            .key("requests-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(TABLE_MIN_H)
+            .child(table)
+            .scroll(ScrollSpec { stick_bottom: true })
+            .scroll_xy(),
     );
     let below = match st.selection() {
         Some(r) => detail::<S>(r, st.detail, st.utc_offset, android, t),
@@ -887,7 +901,17 @@ fn field(key: &str, label: &str, value: Option<String>, why: &'static str, t: Th
         Some(v) if !v.is_empty() => (v, t.text, None),
         _ => (DASH.to_owned(), t.text_secondary, Some(why)),
     };
-    let v = text(value).key(format!("detail-{key}")).font(type_::MONO_CAPTION).color(tone).selectable(true).grow(1.0).min_w(0.0).wrap();
+    // A long URL or host has no spaces to break at: it breaks inside the word rather than run
+    // past the sidebar's edge.
+    let v = text(value)
+        .key(format!("detail-{key}"))
+        .font(type_::MONO_CAPTION)
+        .color(tone)
+        .selectable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink()
+        .wrap_anywhere();
     row().w_full().gap(8.0).child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary).w(110.0).min_w(110.0)).child(match help
     {
         Some(h) => v.help(h.to_owned()),
@@ -896,15 +920,18 @@ fn field(key: &str, label: &str, value: Option<String>, why: &'static str, t: Th
 }
 
 fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, t: Theme) -> El {
-    let mut tabs = row().key("detail-tabs").w_full().gap(4.0).center_y();
+    // The tabs wrap onto a second line rather than run past the sidebar's edge at its narrowest
+    // (#662: 280 points in a 1000-point window); Run and Close keep their place at the end.
+    let mut list =
+        row().key("detail-tablist").role("tablist").label("Request detail").focus_group().grow(1.0).min_w(0.0).gap(4.0).flex_wrap();
     for d in Detail::ALL {
         let on = d == tab;
-        tabs = tabs.child(
+        list = list.child(
             row()
                 .key(format!("detail-tab-{}", d.id()))
                 .role("tab")
                 .label(d.label())
-                .checked(on)
+                .focus_selected(on)
                 .h(24.0)
                 .px(8.0)
                 .center_y()
@@ -915,8 +942,11 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
         );
     }
     let replay = Gap::Replay.why(r.source, android);
-    tabs = tabs
-        .child(el().grow(1.0))
+    let tabs = row()
+        .key("detail-tabs")
+        .w_full()
+        .gap(4.0)
+        .child(list)
         .child(crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", false, Some(replay), t))
         .child(
             row()
@@ -977,7 +1007,7 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
                 .child(note("detail-body-why", why(Gap::Body), t).font(type_::LABEL))
         }
     };
-    col().key("request-detail").w_full().h(230.0).min_h(0.0).gap(6.0).child(tabs).child(
+    col().key("request-detail").w_full().h(DETAIL_H).shrink().min_h(DETAIL_MIN_H).gap(6.0).child(tabs).child(
         col().key("detail-body-scroll").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0),
     )
 }

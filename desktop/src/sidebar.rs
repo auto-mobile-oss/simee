@@ -441,8 +441,19 @@ pub const PAD: f32 = 12.0;
 /// moving the highlight at once; under Reduce Motion it lands at once.
 pub fn tab_bar<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32>, menu_open: bool, t: Theme) -> El {
     let plan = plan(offered, selected, width);
-    let mut bar =
-        row().key("sidebar-tabs").role("tablist").label("Panes").w_full().min_w(0.0).h(TAB_H).min_h(TAB_H).gap(TAB_GAP).center_y();
+    // A focus group: VoiceOver hears the selected tab as selected, and the arrow keys move
+    // between tabs.
+    let mut bar = row()
+        .key("sidebar-tabs")
+        .role("tablist")
+        .label("Panes")
+        .focus_group()
+        .w_full()
+        .min_w(0.0)
+        .h(TAB_H)
+        .min_h(TAB_H)
+        .gap(TAB_GAP)
+        .center_y();
     if let Some((x, w)) = plan.indicator(selected) {
         bar = bar.child(
             el().key("sidebar-tab-indicator")
@@ -462,7 +473,7 @@ pub fn tab_bar<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32>
             .role("tab")
             .label(pane.name())
             .help(pane.help())
-            .checked(on)
+            .focus_selected(on)
             .w(p.w)
             .min_w(p.w)
             .h(TAB_H)
@@ -697,6 +708,9 @@ fn processes_body(s: &State, t: Theme) -> El {
 }
 
 fn preferences_body(s: &State, t: Theme) -> El {
+    if android(s) {
+        return crate::data::preferences_android(t);
+    }
     if let Some(why) = why_empty(s, PaneId::Preferences) {
         return no_device(PaneId::Preferences, &why, t);
     }

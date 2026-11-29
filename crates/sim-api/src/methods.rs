@@ -482,11 +482,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prefs_watch",
-        "device, bundle_id, store?, cursor?, wait_ms?; iOS: set?",
+        "device, bundle_id, store?, cursor?, wait_ms?, stop?; iOS: set?",
         "Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and \
          returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to \
          wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread \
-         past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew)",
+         past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: \
+         true with a cursor ends its feed now)",
     ),
     ("crash_reports", "device, set?", "Host crash reports for this device"),
     ("info", "device; iOS: set?", "Paths and identity"),

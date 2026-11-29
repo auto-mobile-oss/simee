@@ -85,8 +85,8 @@ pub struct Settings {
     pub popouts: BTreeMap<String, WindowFrame>,
     /// Where ⌘S saves; the Desktop when unset.
     pub screenshot_dir: Option<PathBuf>,
-    /// The resource view's sort ([`crate::resources`]). Its `visible`, from before Resources was a
-    /// pane, chooses the pane once and is cleared ([`crate::sidebar::migrate`]).
+    /// The resource view's sort and whether the resource panel shows in the sidebar's place
+    /// ([`crate::resources`]); Resources is not a pane (#701), and migration leaves it as it was.
     pub resources: crate::resources::Prefs,
     /// The main window's sidebar pane (#662, [`crate::sidebar`]); none in a file from before the
     /// panes, which [`crate::sidebar::migrate`] chooses one for.
