@@ -4001,6 +4001,7 @@ dependencies = [
  "getrandom 0.4.3",
  "jpeg-encoder",
  "png 0.18.1",
+ "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "sha2",
