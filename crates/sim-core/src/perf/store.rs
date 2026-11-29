@@ -29,6 +29,9 @@ use super::{valid_device, valid_metric};
 /// How much of each metric a writer keeps in memory for live charts, in ms.
 pub const HEAD_MS: i64 = 15 * 60_000;
 
+/// The variable that names the user's home: `HOME` on unix, `USERPROFILE` on Windows.
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// The store's root: `series/`, `records/` and `retention.json`.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -155,11 +158,12 @@ impl Store {
         Store { root: root.into() }
     }
 
-    /// `$SIMEE_PERF_DIR`, else `~/.simee/perf`; `None` when neither names an absolute path.
+    /// `$SIMEE_PERF_DIR`, else `~/.simee/perf` (`%USERPROFILE%\.simee\perf` on Windows); `None` when
+    /// neither names an absolute path.
     /// `var` reads the environment.
     pub fn default_root(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
-        absolute("SIMEE_PERF_DIR").map(PathBuf::from).or_else(|| absolute("HOME").map(|h| Path::new(&h).join(".simee").join("perf")))
+        absolute("SIMEE_PERF_DIR").map(PathBuf::from).or_else(|| absolute(HOME).map(|h| Path::new(&h).join(".simee").join("perf")))
     }
 
     pub fn root(&self) -> &Path {
@@ -652,10 +656,14 @@ mod tests {
 
     #[test]
     fn the_default_root() {
-        let env =
-            |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-        assert_eq!(Store::default_root(env(&[("HOME", "/home/a")])), Some(PathBuf::from("/home/a/.simee/perf")));
-        assert_eq!(Store::default_root(env(&[("HOME", "/home/a"), ("SIMEE_PERF_DIR", "/tmp/p")])), Some(PathBuf::from("/tmp/p")));
-        assert_eq!(Store::default_root(env(&[("HOME", "relative")])), None);
+        // Absolute on every host (`/home/a` isn't on Windows).
+        let home = std::env::temp_dir().join("home-a");
+        let perf = std::env::temp_dir().join("p");
+        let (h, p) = (home.display().to_string(), perf.display().to_string());
+        let env = |pairs: Vec<(&'static str, String)>| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        assert_eq!(Store::default_root(env(vec![(HOME, h.clone())])), Some(home.join(".simee").join("perf")));
+        assert_eq!(Store::default_root(env(vec![(HOME, h.clone()), ("SIMEE_PERF_DIR", p)])), Some(perf));
+        assert_eq!(Store::default_root(env(vec![(HOME, "relative".into())])), None);
+        assert_eq!(Store::default_root(env(vec![])), None);
     }
 }
