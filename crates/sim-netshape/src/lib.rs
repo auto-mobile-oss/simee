@@ -10,6 +10,14 @@
 //! daemons (background `URLSession` transfers in `nsurlsessiond`) is not covered unless those
 //! daemons are injected too.
 
+pub mod capture;
+pub mod h1;
+pub mod h2;
+pub mod hpack;
+#[cfg(feature = "inspect")]
+pub mod inspect;
+#[cfg(feature = "inspect")]
+mod mitm;
 pub mod proxy;
 
 use std::fmt::Write as _;
