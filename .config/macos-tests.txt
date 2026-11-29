@@ -5,16 +5,24 @@
 # `scripts/ci-scope.py check` (CI's fmt job, scripts/check.sh) fails when a crate is missing;
 # `scripts/ci-scope.py macos-crates` says why each one is in. A crate that needn't be here may
 # stay with a reason in a comment after its name.
-emu
-emu-avd
-emu-gfxstream
-emu-hvf
-emu-sdk
-emu-vmm
-sim-android
-sim-api
-sim-audio
-sim-coresim
-sim-mcp
-sim-netshape
 simee
+simee-android
+simee-api
+simee-audio
+simee-bundle
+simee-camera
+simee-core
+simee-coresim
+simee-emu
+simee-emu-avd
+simee-emu-container
+simee-emu-gfxstream
+simee-emu-hvf
+simee-emu-sdk
+simee-emu-vmm
+simee-encode
+simee-host
+simee-mcp
+simee-netshape
+simee-rtc
+simee-whep-tests # its browser tests run in their own lint-test step, for streaming changes (ci-scope.py `streaming`)

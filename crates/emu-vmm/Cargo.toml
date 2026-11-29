@@ -1,14 +1,24 @@
 [package]
-name = "emu-vmm"
+name = "simee-emu-vmm"
 description = "The virtual machine: memory map, device tree, kernel loader, PSCI, vCPU loop, UART, RTC, virtio-mmio devices."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "emulator", "vmm", "virtio", "hypervisor"]
+categories = ["emulators", "virtualization"]
+include = ["/Cargo.toml", "/LICENSE", "/examples", "/src"]
 
 [lib]
 doctest = false
+
+[features]
+# H.264 `video:` files on Linux (`simee-camera`'s `openh264`: OpenH264 built from its C++ source).
+# Off by default; macOS decodes with AVFoundation.
+openh264 = ["sim-camera/openh264"]
 
 [dependencies]
 anyhow.workspace = true
@@ -18,6 +28,7 @@ emu-hvf.workspace = true
 flate2.workspace = true
 libc.workspace = true
 rustix.workspace = true
+sim-camera.workspace = true
 sim-core.workspace = true
 smoltcp.workspace = true
 thiserror.workspace = true

@@ -101,6 +101,11 @@ impl Hypervisor {
         })
     }
 
+    /// The guest's stage-2 translation granule in KiB: 4, or 16 before macOS 26.
+    pub fn granule_kib(&self) -> u32 {
+        self.vm.granule_kib()
+    }
+
     /// Maps `ram` into the guest at its base address (the caller keeps it alive past the VM).
     pub fn map_ram(&self, ram: &GuestRam) -> Result<(), Error> {
         self.vm.map_ram(ram)

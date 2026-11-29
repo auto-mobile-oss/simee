@@ -73,8 +73,8 @@ pub enum Target {
 }
 
 impl Target {
-    /// Decodes `GICD_IROUTER`: Aff3 in [39:32], the 1-of-N mode bit (IRM) in 31, Aff2..Aff0 in
-    /// [23:0]. vCPU n has MPIDR Aff0 = n; anything else (1-of-N, other affinities) is `Any`.
+    /// Decodes `GICD_IROUTER`: Aff3 in \[39:32\], the 1-of-N mode bit (IRM) in 31, Aff2..Aff0 in
+    /// \[23:0\]. vCPU n has MPIDR Aff0 = n; anything else (1-of-N, other affinities) is `Any`.
     pub fn from_irouter(value: u64) -> Target {
         const IRM: u64 = 1 << 31;
         const AFF1_TO_AFF3: u64 = 0xff_00ff_ff00;
@@ -835,7 +835,7 @@ mod tests {
     /// The per-exit cost of publishing where a vCPU is: N vCPU threads each looping
     /// `enter`/`leave` on their own slot, no interrupt sources. Neighbouring slots sharing a
     /// cache line show up as a per-exit cost that grows with N.
-    /// `cargo test --release -p emu-vmm exit_publish_cost -- --ignored --nocapture`
+    /// `cargo test --release -p simee-emu-vmm exit_publish_cost -- --ignored --nocapture`
     #[test]
     #[ignore = "benchmark"]
     fn exit_publish_cost() {

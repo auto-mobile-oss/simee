@@ -20,7 +20,7 @@ pub type Open = Box<dyn FnMut() -> Result<Sink, String> + Send>;
 
 pub struct Pen {
     tx: Option<mpsc::Sender<PenSample>>,
-    /// Joined only by tests ([`Pen::finish`]): the window never waits for the thread.
+    /// Joined only by tests (`Pen::finish`): the window never waits for the thread.
     #[cfg_attr(not(test), allow(dead_code))]
     thread: Option<JoinHandle<()>>,
 }

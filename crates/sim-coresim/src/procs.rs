@@ -5,7 +5,8 @@
 //! a host-wide `ps` (~38 ms of CPU per listing of ~1200 processes, measured by `poll_cost`).
 //!
 //! A device's process tree ([`tree`], [`task`], [`path`]) and its internet sockets ([`sockets`])
-//! come from the same calls, so `processes`, `connections` and `kill` spawn no `ps` or `lsof`.
+//! come from the same calls, so `processes`, `connections` and `kill` spawn no `ps` or `lsof`. (`connections`
+//! with `bytes` adds one `nettop` spawn for the per-flow byte counts, which libproc doesn't have.)
 //!
 //! Every call is a plain query of the kernel: a process that has exited (or that this user may not
 //! inspect) is `None` or left out, never an error.
@@ -25,7 +26,48 @@ pub struct Usage {
     /// spawned-and-reaped child adds to it, however short its life, so it tells whether a stretch
     /// of code spawned anything.
     pub reaped_children_ns: u64,
+    /// The CPU time (user and system) the children it has reaped used, their own reaped
+    /// descendants included.
+    pub reaped_children_cpu_ns: u64,
+    /// When it started, on the [`now_ns`] clock: with the pid, it names one process (a reused pid
+    /// starts later).
+    pub start_ns: u64,
+    /// Resident memory, bytes.
+    pub resident_bytes: u64,
+    /// Its physical footprint (what Activity Monitor's Memory column shows): dirty memory,
+    /// compressed or swapped pages included.
+    pub footprint_bytes: u64,
+    /// Bytes read from and written to disk, accumulated.
+    pub disk_read_bytes: u64,
+    pub disk_written_bytes: u64,
+    /// Energy the kernel attributes to it, nanojoules, accumulated (`ri_energy_nj`, macOS 12+);
+    /// `None` where the kernel doesn't offer the V6 record.
+    pub energy_nj: Option<u64>,
 }
+
+/// `rusage_info_v6` (`sys/resource.h`): V4, then `ri_flags` and the V5/V6 fields. libc stops at
+/// V4; the layout is checked against the SDK's header below.
+#[repr(C)]
+struct RusageV6 {
+    v4: libc::rusage_info_v4,
+    flags: u64,
+    user_ptime: u64,
+    system_ptime: u64,
+    pinstructions: u64,
+    pcycles: u64,
+    energy_nj: u64,
+    penergy_nj: u64,
+    rest: [u64; 14],
+}
+
+const RUSAGE_INFO_V6: i32 = 6;
+
+// What the SDK's header compiles to: sizeof(rusage_info_v6) 464, offsetof(ri_energy_nj) 336.
+const _: () = {
+    assert!(size_of::<libc::rusage_info_v4>() == 296);
+    assert!(std::mem::offset_of!(RusageV6, energy_nj) == 336);
+    assert!(size_of::<RusageV6>() == 464);
+};
 
 #[repr(C)]
 struct Timebase {
@@ -34,8 +76,16 @@ struct Timebase {
 }
 
 unsafe extern "C" {
-    // libc's binding is deprecated in favour of the mach2 crate; this one call isn't worth it.
+    // libc's bindings are deprecated in favour of the mach2 crate; these two calls aren't worth it.
     fn mach_timebase_info(info: *mut Timebase) -> i32;
+    fn mach_absolute_time() -> u64;
+}
+
+/// The host's monotonic clock (`mach_absolute_time`, which stops while the host sleeps), in
+/// nanoseconds: the clock [`Usage::start_ns`] is on.
+pub fn now_ns() -> u64 {
+    // SAFETY: mach_absolute_time takes nothing and reads a clock.
+    to_ns(unsafe { mach_absolute_time() })
 }
 
 /// Mach absolute time units to nanoseconds (1:1 on Intel, 125:3 on Apple silicon).
@@ -55,22 +105,41 @@ fn to_ns(ticks: u64) -> u64 {
     (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
 }
 
-/// The accumulated CPU time of `pid`, `None` when it can't be read (exited, or not ours).
+/// The accumulated usage of `pid` (CPU time, memory, disk I/O, energy), `None` when it can't be
+/// read (exited, or not ours). One `proc_pid_rusage` call: the V6 record, else V4 (no energy).
 pub fn usage(pid: i32) -> Option<Usage> {
+    let mut v6 = std::mem::MaybeUninit::<RusageV6>::zeroed();
+    // SAFETY: `v6` is a writable rusage_info_v6 (layout checked above), the size the V6 flavor
+    // fills; the kernel writes at most that many bytes. libc types the buffer as
+    // `*mut rusage_info_t` (itself a pointer).
+    if unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, v6.as_mut_ptr().cast()) } == 0 {
+        // SAFETY: zero-initialised and filled by a successful call; every field is a plain integer.
+        let v6 = unsafe { v6.assume_init() };
+        return Some(Usage { energy_nj: Some(v6.energy_nj), ..from_v4(&v6.v4) });
+    }
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
-    // SAFETY: `info` is a writable rusage_info_v4, the size the V4 flavor fills; the kernel writes
-    // at most that many bytes. libc types the buffer as `*mut rusage_info_t` (itself a pointer).
+    // SAFETY: `info` is a writable rusage_info_v4, the size the V4 flavor fills; as above.
     let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
     if rc != 0 {
         return None;
     }
     // SAFETY: zero-initialised and filled by a successful call; every field is a plain integer.
-    let info = unsafe { info.assume_init() };
-    Some(Usage {
+    Some(from_v4(&unsafe { info.assume_init() }))
+}
+
+fn from_v4(info: &libc::rusage_info_v4) -> Usage {
+    Usage {
         cpu_ns: to_ns(info.ri_user_time.saturating_add(info.ri_system_time)),
         background_ns: to_ns(info.ri_cpu_time_qos_maintenance.saturating_add(info.ri_cpu_time_qos_background)),
         reaped_children_ns: to_ns(info.ri_child_elapsed_abstime),
-    })
+        reaped_children_cpu_ns: to_ns(info.ri_child_user_time.saturating_add(info.ri_child_system_time)),
+        start_ns: to_ns(info.ri_proc_start_abstime),
+        resident_bytes: info.ri_resident_size,
+        footprint_bytes: info.ri_phys_footprint,
+        disk_read_bytes: info.ri_diskio_bytesread,
+        disk_written_bytes: info.ri_diskio_byteswritten,
+        energy_nj: None,
+    }
 }
 
 /// Every pid on the host.
@@ -329,6 +398,48 @@ pub fn name(pid: i32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..(n as usize).min(buf.len())]).into_owned())
 }
 
+/// What parking reads of one process (#653): its parent, start time and whether it is stopped,
+/// from one `PROC_PIDTBSDINFO` call (no thread walk, unlike [`task`]).
+pub fn park_row(pid: i32) -> Option<sim_core::park::Row> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` is a writable proc_bsdinfo, `size` bytes, what this flavor fills.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a call that wrote the whole struct; every field is plain data.
+    let info = unsafe { info.assume_init() };
+    Some(sim_core::park::Row {
+        pid,
+        ppid: info.pbi_ppid as i32,
+        start: sim_core::park::Start { s: info.pbi_start_tvsec, us: info.pbi_start_tvusec },
+        // `p_stat`: SSTOP once a stop signal has been delivered (what `ps` shows as T).
+        stopped: info.pbi_status == libc::SSTOP,
+    })
+}
+
+/// The host's process table as parking reads it ([`park_row`] for every pid).
+pub fn park_table() -> Vec<sim_core::park::Row> {
+    all().into_iter().filter_map(park_row).collect()
+}
+
+/// Sends parking's SIGSTOP or SIGCONT to `pid`; ESRCH (it exited) is [`SignalError::Gone`].
+/// Check the process first (`sim_core::park` does, before every signal).
+///
+/// [`SignalError::Gone`]: sim_core::park::SignalError::Gone
+pub fn park_signal(pid: i32, signal: sim_core::park::Signal) -> Result<(), sim_core::park::SignalError> {
+    use sim_core::park::{Signal, SignalError};
+    let number = match signal {
+        Signal::Stop => libc::SIGSTOP,
+        Signal::Cont => libc::SIGCONT,
+    };
+    self::signal(pid, number).map_err(|e| match e.raw_os_error() {
+        Some(libc::ESRCH) => SignalError::Gone,
+        _ => SignalError::Other(e.to_string()),
+    })
+}
+
 /// Sends `signal` to `pid` (`kill(2)`; 0 checks that it may be signalled).
 pub fn signal(pid: i32, signal: i32) -> std::io::Result<()> {
     // SAFETY: kill(2) takes plain integers and has no memory effects on this process.
@@ -573,6 +684,31 @@ mod tests {
     }
 
     #[test]
+    fn usage_has_start_memory_disk_and_energy_on_the_now_clock() {
+        let me = usage(std::process::id() as i32).expect("own usage");
+        let before = now_ns();
+        assert!(me.start_ns > 0 && me.start_ns < before, "{} !< {before}", me.start_ns);
+        assert!(me.resident_bytes > 1 << 20 && me.footprint_bytes > 0, "{me:?}");
+        assert!(me.energy_nj.is_some(), "macOS 12+ has the V6 record");
+        busy_cpu(0.3);
+        let after = usage(std::process::id() as i32).expect("own usage");
+        let (joules, cpu_s) =
+            ((after.energy_nj.unwrap_or(0) - me.energy_nj.unwrap_or(0)) as f64 / 1e9, (after.cpu_ns - me.cpu_ns) as f64 / 1e9);
+        println!("{joules:.3} J for {cpu_s:.3} CPU-s: {:.2} W per busy core", joules / cpu_s);
+        // A macOS VM (GitHub's runners) reports no energy: the counters stay at zero there.
+        let in_vm = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.hv_vmm_present"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+        assert!(joules > 0.0 || in_vm, "busy CPU costs energy");
+        let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn().expect("sleep");
+        let kid = usage(child.id() as i32).expect("child usage");
+        child.kill().ok();
+        child.wait().ok();
+        assert!(kid.start_ns >= before && kid.start_ns <= now_ns(), "a child started after `before` is stamped after it");
+    }
+
+    #[test]
     fn a_reaped_child_adds_its_lifetime_to_reaped_children() {
         let me = std::process::id() as i32;
         let before = usage(me).expect("usage").reaped_children_ns;
@@ -624,6 +760,45 @@ mod tests {
         assert_eq!(path(pid), None);
         assert!(!children(me).contains(&pid));
         assert_eq!(signal(pid, 0).map_err(|e| e.raw_os_error()), Err(Some(libc::ESRCH)));
+    }
+
+    #[test]
+    fn a_stopped_child_reads_as_stopped_with_its_start_time() {
+        /// Our own child, continued and killed however the test ends: a failed assertion between
+        /// the SIGSTOP and the SIGCONT never leaves it stopped.
+        struct Child(std::process::Child);
+
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = signal(self.0.id() as i32, libc::SIGCONT);
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        // Our own child only: stopped and continued by pid, then killed.
+        let child = Child(std::process::Command::new("/bin/sleep").arg("30").spawn().expect("spawn sleep"));
+        let pid = child.0.id() as i32;
+        let row = park_row(pid).expect("row");
+        assert_eq!((row.pid, row.ppid, row.stopped), (pid, std::process::id() as i32, false));
+        let task = task(pid).expect("task");
+        assert_eq!((row.start.s, row.start.us), (task.start_s, task.start_us));
+        park_signal(pid, sim_core::park::Signal::Stop).expect("SIGSTOP");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !park_row(pid).expect("row").stopped && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(park_row(pid).expect("row").stopped, "SSTOP after SIGSTOP");
+        assert!(park_table().iter().any(|r| r.pid == pid && r.stopped));
+        park_signal(pid, sim_core::park::Signal::Cont).expect("SIGCONT");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while park_row(pid).expect("row").stopped && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!park_row(pid).expect("row").stopped, "running after SIGCONT");
+        drop(child);
+        // A pid no process has (above the kernel's PID_MAX): ESRCH.
+        assert_eq!(park_signal(i32::MAX, sim_core::park::Signal::Cont), Err(sim_core::park::SignalError::Gone));
     }
 
     #[test]
@@ -683,7 +858,7 @@ mod tests {
     /// Host CPU of one settle poll: the host-wide `ps -Ao pid=,ppid=,time=,args=` the settle wait
     /// used to spawn, against what it does now (the process table, then the CPU of a device's
     /// processes; here the CPU of every process this user can read, an upper bound).
-    /// `cargo test -p sim-coresim --release poll_cost -- --ignored --nocapture --test-threads=1`
+    /// `cargo test -p simee-coresim --release poll_cost -- --ignored --nocapture --test-threads=1`
     #[test]
     #[ignore = "a benchmark: spawns ps 20 times"]
     fn poll_cost() {

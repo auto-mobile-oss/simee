@@ -1,8 +1,9 @@
 //! Form factors: phone, tablet, foldable, watch, tv, auto and vision, which platforms support each,
 //! and what a device of each kind looks like (screen, density, shape, fold) and takes as input.
 //!
-//! A [`Kind`] is a validated (platform, form factor) pair; [`Kind::new`] rejects combinations no
-//! platform offers (a foldable iPhone) with the reason, so callers never fall into a silent gap.
+//! A [`Kind`] is a validated (platform, form factor) pair; [`Kind::new`] would reject a combination
+//! a platform doesn't offer with the reason, so callers never fall into a silent gap. Today every
+//! pair exists: iOS's foldable is the iPhone Duo (iOS 27.1 runtimes on, [`crate::duo`]).
 
 use std::fmt;
 
@@ -84,7 +85,6 @@ impl std::error::Error for Unsupported {}
 /// The sub-platform that offers `form_factor` on `platform`, or why none does.
 pub fn sub_platform(platform: Platform, form_factor: FormFactor) -> Result<SubPlatform, Unsupported> {
     use FormFactor as F;
-    let unsupported = |reason| Unsupported { platform, form_factor, reason };
     match (platform, form_factor) {
         (Platform::Ios, F::Phone) => Ok(SubPlatform::Apple(AppleOs::Ios)),
         (Platform::Ios, F::Tablet) => Ok(SubPlatform::Apple(AppleOs::IpadOs)),
@@ -92,7 +92,8 @@ pub fn sub_platform(platform: Platform, form_factor: FormFactor) -> Result<SubPl
         (Platform::Ios, F::Tv) => Ok(SubPlatform::Apple(AppleOs::TvOs)),
         (Platform::Ios, F::Vision) => Ok(SubPlatform::Apple(AppleOs::VisionOs)),
         (Platform::Ios, F::Auto) => Ok(SubPlatform::Apple(AppleOs::CarPlay)),
-        (Platform::Ios, F::Foldable) => Err(unsupported("no Apple device or simulator runtime folds; foldables are Android-only")),
+        // The iPhone Duo (iOS 27.1 runtimes on): an iPhone, so iOS.
+        (Platform::Ios, F::Foldable) => Ok(SubPlatform::Apple(AppleOs::Ios)),
         (Platform::Android, F::Phone | F::Tablet | F::Foldable) => Ok(SubPlatform::Android(AndroidOs::Mobile)),
         (Platform::Android, F::Watch) => Ok(SubPlatform::Android(AndroidOs::WearOs)),
         (Platform::Android, F::Tv) => Ok(SubPlatform::Android(AndroidOs::Tv)),
@@ -158,10 +159,19 @@ impl Kind {
             (Platform::Ios, F::Tv) => (1920, 1080, Density::Scale(1), Shape::Rectangle),
             (Platform::Ios, F::Vision) => (2732, 2048, Density::Scale(2), Shape::Rectangle),
             (Platform::Ios, F::Auto) => (800, 480, Density::Scale(2), Shape::Rectangle),
-            // `Kind::new` never builds this.
-            (Platform::Ios, F::Foldable) => (0, 0, Density::Scale(1), Shape::Rectangle),
+            // The iPhone Duo unfolded: its inner panel as it lies open (`duo::INNER_PX` turned).
+            (Platform::Ios, F::Foldable) => (crate::duo::INNER_PX.1, crate::duo::INNER_PX.0, Density::Scale(3), Shape::Rounded),
         };
-        let fold = (self.form_factor == F::Foldable).then_some(Fold { angle: 180.0, folded_width: 1080, folded_height: 2092 });
+        let fold = match (self.platform, self.form_factor) {
+            // The Pixel Fold, open flat; its cover screen folded.
+            (Platform::Android, F::Foldable) => Some(Fold { angle: 180.0, folded_width: 1080, folded_height: 2092 }),
+            // The iPhone Duo boots closed, on its outer screen.
+            (Platform::Ios, F::Foldable) => {
+                let (w, h) = crate::duo::OUTER_PX;
+                Some(Fold { angle: crate::duo::CLOSED as f32, folded_width: w, folded_height: h })
+            }
+            _ => None,
+        };
         Profile { kind: *self, width, height, density, shape, fold, inputs: self.inputs().to_vec() }
     }
 
@@ -348,7 +358,9 @@ fn last_segment(id: &str) -> String {
 pub fn apple_kind(device_type_id: &str, runtime_id: &str) -> Option<Kind> {
     let ty = last_segment(device_type_id);
     let rt = last_segment(runtime_id);
-    let form_factor = if ty.starts_with("ipad") {
+    let form_factor = if crate::duo::folds(device_type_id) {
+        FormFactor::Foldable
+    } else if ty.starts_with("ipad") {
         FormFactor::Tablet
     } else if ty.starts_with("iphone") || ty.starts_with("ipod") {
         FormFactor::Phone
@@ -364,6 +376,12 @@ pub fn apple_kind(device_type_id: &str, runtime_id: &str) -> Option<Kind> {
         return None;
     };
     Kind::new(Platform::Ios, form_factor).ok()
+}
+
+/// An Apple device type's form factor, from its identifier and product family: the iPhone Duo
+/// (`...SimDeviceType.iPhone-Duo`) is a foldable, other types follow their family.
+pub fn apple_type_form_factor(device_type_id: &str, product_family: &str) -> Option<FormFactor> {
+    if crate::duo::folds(device_type_id) { Some(FormFactor::Foldable) } else { apple_family_form_factor(product_family) }
 }
 
 /// An Apple device type's form factor, from its product family (`iPhone`, `Apple Watch`, ...).
@@ -423,6 +441,78 @@ pub fn android_profile(get: impl Fn(&str) -> Option<String>) -> Profile {
     profile
 }
 
+/// Whether a new device of `form_factor` on `platform` can run `runtime`: an Apple runtime
+/// identifier (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`, whose OS must be the form factor's:
+/// iOS for phones, tablets and the Duo, watchOS, tvOS, xrOS) or an Android system image
+/// (`system-images;android-36;google_apis;arm64-v8a`, whose tag decides watch, TV, automotive and
+/// XR, as [`android_profile`] reads it; phones, tablets and foldables share the mobile images, as
+/// `create` allows). What a "new device" form offers as runtimes for a device type.
+pub fn runtime_fits(platform: Platform, form_factor: FormFactor, runtime: &str) -> bool {
+    match platform {
+        Platform::Ios => {
+            let os = runtime.rsplit('.').next().unwrap_or(runtime).split('-').next().unwrap_or_default();
+            let want: &[&str] = match form_factor {
+                FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable | FormFactor::Auto => &["iOS"],
+                FormFactor::Watch => &["watchOS"],
+                FormFactor::Tv => &["tvOS"],
+                FormFactor::Vision => &["xrOS", "visionOS"],
+            };
+            want.contains(&os)
+        }
+        Platform::Android => {
+            let tag = runtime.split(';').nth(2).unwrap_or_default().to_owned();
+            let image = android_profile(|k| (k == "tag.id").then(|| tag.clone())).kind.form_factor;
+            let mobile = |f: FormFactor| matches!(f, FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable);
+            image == form_factor || (mobile(image) && mobile(form_factor))
+        }
+    }
+}
+
+/// The hardware profile (the SDK's `ai_glasses_device`) that only an `ai-glasses` image boots.
+pub const ANDROID_GLASSES_DEVICE: &str = "ai_glasses_device";
+
+/// [`runtime_fits`] for a chosen hardware profile too: Android XR has two (the headset and the
+/// display glasses) whose images differ by tag, so the glasses profile takes only `ai-glasses`
+/// images and the headset anything else XR. Every other profile fits what its form factor does.
+pub fn runtime_fits_profile(platform: Platform, form_factor: FormFactor, profile: &str, runtime: &str) -> bool {
+    if !runtime_fits(platform, form_factor, runtime) {
+        return false;
+    }
+    if platform == Platform::Android && form_factor == FormFactor::Vision {
+        let tag = runtime.split(';').nth(2).unwrap_or_default();
+        return (profile == ANDROID_GLASSES_DEVICE) == is_glasses_tag(tag);
+    }
+    true
+}
+
+/// The ABI the host's own system images use (`arm64-v8a` on Apple silicon and arm64 Linux).
+pub fn host_abi() -> &'static str {
+    if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" }
+}
+
+/// Orders runtimes oldest to newest, so the last is the one to prefer. An Android image ranks by
+/// whether its ABI is `host_abi` first (an image the host can't run natively is last resort),
+/// then its API level, then its tag; an Apple runtime by its version. Numbers compare as numbers
+/// (`iOS-9-0` before `iOS-26-5`, `android-9` before `android-36`); a codename such as
+/// `android-Baklava` is newer than any number.
+pub fn runtime_order(platform: Platform, a: &str, b: &str, host_abi: &str) -> std::cmp::Ordering {
+    fn numbers(s: &str) -> Vec<u64> {
+        s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).map(|p| p.parse().unwrap_or(u64::MAX)).collect()
+    }
+    let key = |r: &str| -> (bool, Vec<u64>, String) {
+        match platform {
+            Platform::Android => {
+                let mut parts = r.split(';');
+                let api = parts.nth(1).unwrap_or_default().trim_start_matches("android-");
+                let (tag, abi) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+                (abi == host_abi, numbers(api), tag.to_owned())
+            }
+            Platform::Ios => (true, numbers(r.rsplit('.').next().unwrap_or(r).split_once('-').map_or("", |(_, v)| v)), String::new()),
+        }
+    };
+    key(a).cmp(&key(b)).then_with(|| a.cmp(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +523,7 @@ mod tests {
         let expect = [
             (FormFactor::Phone, Platform::Ios, Some("ios")),
             (FormFactor::Tablet, Platform::Ios, Some("ipados")),
-            (FormFactor::Foldable, Platform::Ios, None),
+            (FormFactor::Foldable, Platform::Ios, Some("ios")),
             (FormFactor::Watch, Platform::Ios, Some("watchos")),
             (FormFactor::Tv, Platform::Ios, Some("tvos")),
             (FormFactor::Auto, Platform::Ios, Some("carplay")),
@@ -450,18 +540,30 @@ mod tests {
             assert_eq!(Kind::new(p, f).ok().map(|k| k.sub_platform.as_str()), sub, "{f:?} on {p:?}");
         }
         assert_eq!(matrix().len(), 14);
-        // A foldable iPhone is the only gap.
-        assert_eq!(matrix().iter().filter(|(.., k)| k.is_err()).count(), 1);
+        // Every form factor exists on both platforms (the iPhone Duo is iOS's foldable).
+        assert!(matrix().iter().all(|(.., k)| k.is_ok()));
+        assert_eq!(Kind::new(Platform::Android, FormFactor::Vision).map(|k| k.label()), Ok("Android XR · Vision".to_owned()));
+        assert_eq!(Kind::new(Platform::Ios, FormFactor::Foldable).map(|k| k.label()), Ok("iOS · Foldable".to_owned()));
     }
 
     #[test]
     fn unsupported_pairs_say_why() {
-        let e = Kind::new(Platform::Ios, FormFactor::Foldable).expect_err("no foldable iPhone");
-        assert_eq!(
-            e.to_string(),
-            "foldable is not supported on iOS: no Apple device or simulator runtime folds; foldables are Android-only"
-        );
-        assert_eq!(Kind::new(Platform::Android, FormFactor::Vision).map(|k| k.label()), Ok("Android XR · Vision".to_owned()));
+        let e = Unsupported { platform: Platform::Ios, form_factor: FormFactor::Auto, reason: "a reason" };
+        assert_eq!(e.to_string(), "auto is not supported on iOS: a reason");
+    }
+
+    #[test]
+    fn the_iphone_duo_is_ios_s_foldable() {
+        let duo = Kind::new(Platform::Ios, FormFactor::Foldable).expect("duo").profile();
+        assert_eq!((duo.width, duo.height, duo.density, duo.shape), (2853, 2007, Density::Scale(3), Shape::Rounded));
+        let fold = duo.fold.expect("a hinge");
+        assert_eq!((fold.folded_width, fold.folded_height, fold.posture()), (1398, 2034, Posture::Closed));
+        assert!(duo.inputs.contains(&InputMethod::Hinge));
+        let dt = "com.apple.CoreSimulator.SimDeviceType.";
+        let k = apple_kind(&format!("{dt}iPhone-Duo"), "com.apple.CoreSimulator.SimRuntime.iOS-27-1").expect("kind");
+        assert_eq!((k.form_factor, k.sub_platform.as_str()), (FormFactor::Foldable, "ios"));
+        assert_eq!(apple_type_form_factor(&format!("{dt}iPhone-Duo"), "iPhone"), Some(FormFactor::Foldable));
+        assert_eq!(apple_type_form_factor(&format!("{dt}iPhone-17"), "iPhone"), Some(FormFactor::Phone));
     }
 
     #[test]
@@ -601,5 +703,57 @@ mod tests {
         assert_eq!(labels, ["Eye tracking", "Hand tracking", "Keyboard"]);
         let vision = Kind::new(Platform::Ios, FormFactor::Vision).expect("visionOS");
         assert_eq!(vision.inputs().iter().map(|i| i.label(Platform::Ios)).collect::<Vec<_>>(), ["Gaze", "Pinch", "Keyboard"]);
+    }
+
+    /// A new device's runtimes: an Apple device type's own OS, an Android image whose tag boots
+    /// its form factor (the mobile ones shared).
+    #[test]
+    fn runtimes_fit_the_form_factor_they_boot() {
+        let ios = "com.apple.CoreSimulator.SimRuntime.iOS-26-5";
+        let watch = "com.apple.CoreSimulator.SimRuntime.watchOS-26-0";
+        let xr = "com.apple.CoreSimulator.SimRuntime.xrOS-26-0";
+        assert!(runtime_fits(Platform::Ios, FormFactor::Phone, ios) && runtime_fits(Platform::Ios, FormFactor::Tablet, ios));
+        assert!(!runtime_fits(Platform::Ios, FormFactor::Phone, watch));
+        assert!(runtime_fits(Platform::Ios, FormFactor::Watch, watch) && !runtime_fits(Platform::Ios, FormFactor::Watch, ios));
+        assert!(runtime_fits(Platform::Ios, FormFactor::Vision, xr));
+        let apis = "system-images;android-36;google_apis;arm64-v8a";
+        let wear = "system-images;android-34;android-wear;arm64-v8a";
+        let tv = "system-images;android-34;google-tv;arm64-v8a";
+        for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable] {
+            assert!(runtime_fits(Platform::Android, f, apis), "{f:?}");
+            assert!(!runtime_fits(Platform::Android, f, wear) && !runtime_fits(Platform::Android, f, tv), "{f:?}");
+        }
+        assert!(runtime_fits(Platform::Android, FormFactor::Watch, wear) && !runtime_fits(Platform::Android, FormFactor::Watch, apis));
+        assert!(runtime_fits(Platform::Android, FormFactor::Tv, tv));
+    }
+
+    #[test]
+    fn the_xr_profile_picks_its_images() {
+        let headset = "system-images;android-36;android-xr;arm64-v8a";
+        let glasses = "system-images;android-36;ai-glasses;arm64-v8a";
+        let apis = "system-images;android-36;google_apis;arm64-v8a";
+        let fits = |profile, image| runtime_fits_profile(Platform::Android, FormFactor::Vision, profile, image);
+        assert!(fits("xr_headset_device", headset) && !fits("xr_headset_device", glasses));
+        assert!(fits(ANDROID_GLASSES_DEVICE, glasses) && !fits(ANDROID_GLASSES_DEVICE, headset));
+        assert!(!fits("xr_headset_device", apis), "the form factor still decides first");
+        // Neighbours: other profiles follow their form factor.
+        assert!(runtime_fits_profile(Platform::Android, FormFactor::Foldable, "pixel_fold", apis));
+        assert!(!runtime_fits_profile(Platform::Android, FormFactor::Foldable, "pixel_fold", glasses));
+    }
+
+    #[test]
+    fn newest_prefers_the_host_abi_then_the_api_then_the_tag() {
+        use std::cmp::Ordering::Less;
+        let img = |api: &str, tag: &str, abi: &str| format!("system-images;android-{api};{tag};{abi}");
+        let order = |a: &str, b: &str| runtime_order(Platform::Android, a, b, "arm64-v8a");
+        // x86_64 sorts after arm64-v8a alphabetically, but isn't the host's.
+        assert_eq!(order(&img("36", "google_apis", "x86_64"), &img("34", "google_apis", "arm64-v8a")), Less);
+        assert_eq!(order(&img("9", "google_apis", "arm64-v8a"), &img("36", "google_apis", "arm64-v8a")), Less, "9 < 36");
+        assert_eq!(order(&img("35", "google_apis", "arm64-v8a"), &img("36", "aosp", "arm64-v8a")), Less);
+        assert_eq!(order(&img("36", "aosp", "arm64-v8a"), &img("36", "google_apis", "arm64-v8a")), Less, "then the tag");
+        assert_eq!(order(&img("36", "google_apis", "arm64-v8a"), &img("Baklava", "google_apis", "arm64-v8a")), Less);
+        let ios = |v: &str| format!("com.apple.CoreSimulator.SimRuntime.iOS-{v}");
+        assert_eq!(runtime_order(Platform::Ios, &ios("9-0"), &ios("26-5"), "x86_64"), Less);
+        assert_eq!(runtime_order(Platform::Ios, &ios("26-5"), &ios("27-0"), "x86_64"), Less);
     }
 }

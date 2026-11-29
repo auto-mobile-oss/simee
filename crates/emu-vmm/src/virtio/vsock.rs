@@ -1067,7 +1067,7 @@ mod tests {
 
     /// Host → guest throughput through one pipe, as `adb push`/`install` stream: the guest posts
     /// 4 KiB receive buffers (Linux's default) and returns credit as it reads.
-    ///     cargo test --release -p emu-vmm vsock_throughput -- --ignored --nocapture
+    ///     cargo test --release -p simee-emu-vmm vsock_throughput -- --ignored --nocapture
     #[test]
     #[ignore = "benchmark"]
     fn vsock_throughput() {
@@ -1187,7 +1187,7 @@ mod tests {
 
     /// Guest → host throughput through one pipe, as `adb pull`/`exec-out` stream: the guest
     /// sends 64 KiB packets (Linux's largest) into a sink.
-    ///     cargo test --release -p emu-vmm vsock_throughput_to_host -- --ignored --nocapture
+    ///     cargo test --release -p simee-emu-vmm vsock_throughput_to_host -- --ignored --nocapture
     #[test]
     #[ignore = "benchmark"]
     fn vsock_throughput_to_host() {
@@ -1345,7 +1345,7 @@ mod tests {
 
     /// `adb push` end to end: a host client writes into the bridge, the guest reads 4 KiB
     /// buffers and returns credit every 64 KiB.
-    ///     cargo test --release -p emu-vmm adb_throughput -- --ignored --nocapture
+    ///     cargo test --release -p simee-emu-vmm adb_throughput -- --ignored --nocapture
     #[test]
     #[ignore = "benchmark"]
     fn adb_throughput_to_guest() {
@@ -1380,7 +1380,7 @@ mod tests {
 
     /// `adb pull` end to end: the guest sends 64 KiB packets as its credit allows, a host client
     /// reads them off the bridge.
-    ///     cargo test --release -p emu-vmm adb_throughput -- --ignored --nocapture
+    ///     cargo test --release -p simee-emu-vmm adb_throughput -- --ignored --nocapture
     #[test]
     #[ignore = "benchmark"]
     fn adb_throughput_to_host() {
@@ -1417,7 +1417,7 @@ mod tests {
     /// Request/response through one pipe, as a qemud service or `adb shell` round trip: the guest
     /// sends 64 bytes and waits (spinning, as a busy guest would be in its interrupt handler) for
     /// the echo. Kicks and interrupts per packet are what each round costs vCPU0.
-    ///     cargo test --release -p emu-vmm vsock_ping_pong -- --ignored --nocapture
+    ///     cargo test --release -p simee-emu-vmm vsock_ping_pong -- --ignored --nocapture
     #[test]
     #[ignore = "benchmark"]
     fn vsock_ping_pong() {
@@ -1473,6 +1473,8 @@ mod tests {
         sent
     }
 
+    // Unix only: it binds the adb bridge, which answers `Unsupported` on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_stalled_adb_client_holds_up_neither_other_pipes_nor_other_sessions() {
         let (mut g, mut stalled, adb) = adb_guest();
@@ -1517,6 +1519,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(g.credit(adb), BUF_ALLOC);
+    }
+
+    /// `network loss` is the NAT's, and adb rides vsock outside it. The control: a NAT at 100%
+    /// loss does lose a ping, so the loss is live. Then adb's channel carries bytes both ways.
+    /// adb has no path through the NAT, so a change that sent it through would stall here.
+    #[cfg(unix)]
+    #[test]
+    fn adb_loses_nothing_while_the_nat_drops_every_packet() {
+        assert!(crate::net::tests::full_loss_drops_a_ping(), "the NAT at 100% loss must lose a ping");
+        let (mut g, mut client, adb) = adb_guest();
+        client.write_all(b"CNXN").expect("write");
+        assert_eq!(g.recv_on(adb).1, b"CNXN", "host to guest");
+        g.send(OP_RW, adb.0, adb.1, b"AUTH");
+        client.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        let mut b = [0u8; 4];
+        client.read_exact(&mut b).expect("guest to host");
+        assert_eq!(&b, b"AUTH");
     }
 
     #[test]

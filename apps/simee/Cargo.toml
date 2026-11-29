@@ -5,7 +5,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "mcp"]
+categories = ["command-line-utilities", "development-tools::testing", "emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
 
 [[bin]]
 name = "simee"
@@ -14,16 +19,36 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# `simee mcp --http` over TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`); see docs/mcp.md.
+tls = ["sim-mcp/tls"]
+# `stream_start` and H.264 `video:` camera sources on Linux: OpenH264, built from its C++ source
+# (needs a C++ compiler; `nasm` makes it several times faster on x86_64). Off by default; macOS
+# uses VideoToolbox and AVFoundation without it.
+openh264 = ["sim-api/openh264"]
+# HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
+# Off by default: it builds ring's C, which the cross-target clippy has no toolchain for.
+inspect = ["sim-api/inspect"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sim-android.workspace = true
 sim-api.workspace = true
 sim-core.workspace = true
+sim-host.workspace = true
 sim-mcp.workspace = true
+toml_edit.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# The pipe's access list, read back in `tests/transport.rs`.
+sim-winpipe.workspace = true
 
 [dev-dependencies]
 emu-avd.workspace = true
 png.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sim-android = { workspace = true, features = ["testing"] }

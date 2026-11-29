@@ -248,7 +248,7 @@ pub fn plan(from: Option<Point>, to: Point, screen: Size) -> Vec<(Duration, (f64
 }
 
 /// Whether a move to `to` on a screen of `screen` points leaves the pointer exactly there: not on
-/// an edge (where a clamped target lands and the guest stops it) nor in a corner's [`CORNER`]
+/// an edge (where a clamped target lands and the guest stops it) nor in a corner's `CORNER`
 /// square (the rounded corner stops it short), so a later call can move on from `to`.
 pub fn lands_at(to: Point, screen: Size) -> bool {
     let near = |v: f64, max: f64, margin: f64| v <= margin || v >= max - margin;

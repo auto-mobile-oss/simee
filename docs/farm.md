@@ -50,7 +50,7 @@ The wait reads the tree through libproc (`sim_coresim::procs`) once a second: th
 table (pid, parent, name), then the CPU time of the device's own processes. It used to spawn a
 host-wide `ps -Ao pid=,ppid=,time=,args=` instead, 6.5-8.4 % of a core during a `boot_many` on a
 host with ~2000 processes. Measured on this host with ~1200 processes and no device booted
-(`cargo test -p sim-coresim --release poll_cost -- --ignored --nocapture --test-threads=1`, median
+(`cargo test -p simee-coresim --release poll_cost -- --ignored --nocapture --test-threads=1`, median
 of 3): the `ps` listing cost 38.2 ms of CPU per poll; the table costs 0.24 ms, and reading CPU
 costs 1.1 µs per process, so a poll of a 100-300 process device costs about 0.35-0.6 ms. Each wait
 reads the table itself, so 8 waits at once cost about 4 ms a second, where one shared `ps` listing
@@ -155,7 +155,8 @@ device's own launchd database) and stops 74 daemons no AutoMobile tool and no si
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji and Apple Intelligence's model catalog.
-The list and what was kept on purpose is `SLIM` in `crates/sim-api/src/ios.rs`.
+The list, each job's rationale and safety note, and what was kept on purpose are a table, `SLIM`
+and `KEPT` in `crates/sim-core/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
 
 | per device | fresh | clone | slim clone |
 | --- | --- | --- | --- |
@@ -318,6 +319,58 @@ AutoMobile harness (`scripts/automobile-harness.sh`: getApple, observe, pressBut
 both, and a reboot of the iOS 27.2 device with `--profile slim` settled in 20 s on all CPU (no
 spinning client, unlike sleepd).
 
+### Parking spares
+
+A booted spare that waits for a lease still costs the host: a settled iPhone 17 on iOS 27.2 idled
+at about 1.25 % of a core (45 CPU-s an hour) and ran deferred bursts. `simee park` stops its
+processes with SIGSTOP, so it costs about nothing. `simee unpark` continued them in 70-90 ms, and
+an app launch completed about 5 s later, far less than a boot and settle (20-50 s for a slim clone,
+105 s for a fresh device).
+The measurements are in [#474's research](https://github.com/kaeawc/simee/issues/474) (a loaded host, so noisy:
+none of them is in [benchmarks.md](benchmarks.md) yet); the API's rules are in
+[api.md](api.md#parking-park-unpark).
+
+```sh
+# Boot four clones and park the last two once they settle: two warm spares at ~0 CPU.
+simee boot-many farm-1 farm-2 farm-3 farm-4 --park-spare 2
+# A lease takes a spare: continued, then ready once it answers inside and its resume burst ends.
+simee unpark farm-4            # device=… continued=… cont_ms=… answer_ms=… ready_ms=…
+simee park farm-3              # park a settled device later (refused if it isn't settled)
+```
+
+Run the farm through `simee serve` (or `simee mcp`): while any device is parked it stops the jobs
+`launchd_sim` starts in it every 5 s. A park from a CLI with no server gets one park's passes and
+says so.
+
+The guards, from the research:
+
+- **Park only a spare you expect to idle for more than about 5 minutes.** A resume costs a burst of
+  CPU (deferred timers firing at once), about as much as the idle a 1-minute park skipped, so a
+  short park saves nothing. A 10-minute park saved about 62 % of the spare's CPU and a 60-minute
+  one about 89 %. Parking after the post-boot deferred burst (about 10 minutes after boot) also
+  keeps that burst out of every lease. `boot-many --park-spare` doesn't wait for it, by choice:
+  it parks each spare as soon as it settles, so the boot returns with the spares at about 0 CPU,
+  and the burst lands in the first lease's unpark, inside its readiness wait. A farm that wants
+  it out of the lease boots without `--park-spare` and runs `simee park` on the spares about 10
+  minutes later.
+- **Park only a device nobody is using.** A park refuses a device that a call in the same simee
+  process is using (`busy`), and calls that start meanwhile wait and then unpark it. A tool
+  outside that process (another server, a CLI with no server) isn't seen: park through the
+  server the farm's clients use.
+- **Unpark before anything outside simee touches the device.** `simctl io`, `simctl launch`,
+  `xcodebuild test` and AutoMobile hang on a parked device until it is unparked. simee's own
+  methods that need the device unpark first on their own (the result says `unparked: true`);
+  `info`, `processes`, `screen` and `screenshot`, and everything the MCP server reads on its own
+  (resources, subscriptions, confirmations), leave it parked. A lease that hands the device to
+  another tool calls `unpark` (with `ready`, the default) first.
+- **`launchd_sim` is never stopped**, so the simulator service keeps answering for every device.
+- `devices` shows each simulator's `parked` and `parked_since`; `devices_usage` shows a parked
+  device near 0 % of a core.
+
+Still to measure on a quiet host (#653's device check): 5 park and unpark cycles for the medians
+of `cont_ms`, `ready_ms` and the 60-s burst, a parked slim clone, and several parked devices at
+once.
+
 ### Forwarding to `simee serve`
 
 A CLI call that runs in its own process costs several times more than one forwarded to a running
@@ -356,11 +409,30 @@ simee boot-many farm-1 farm-2 farm-3 farm-4 -j 2 --first-port 5554
 ```
 
 `boot_many` on AVDs (`sim_android::Android::boot_many`) starts at most `concurrency` emulators at
-once, each on its own console/adb port pair handed out from `first_port` (default 5554) by one
+once, each on its own console/adb port pair handed out from `first_port` (default 5554, or the
+first of `SIMEE_EMU_PORTS`; see "Console-port range") by one
 allocator, and waits for each to report `sys.boot_completed`. Each device's result is `device`,
 `boot_s`, `console_port` and `serial` (`emulator-<port>`), or `error`; `failed` counts errors and
 `unsettled` is always 0. It runs in the calling process (`IN_CALLER`): the emulators are its
 children. One call boots one platform's devices.
+
+### Console-port range (`SIMEE_EMU_PORTS`)
+
+Every simee Android boot picks its console/adb pair from one range: 5554-5682 by default (the
+range stock's `emulator` uses), or `SIMEE_EMU_PORTS=<first>-<last>` (`5700-5798`: an even first
+port; each emulator takes `p` and `p + 1`). It covers the API's `boot` and `boot_many`
+(`first_port` must lie inside it), the desktop's Boot button and row click, and `emu` itself when
+no `-port` is given (the variable is inherited, and the desktop's `emu_ports` setting is passed on
+to the emu it starts). Each boot takes the lowest free even port of the range, and a full range
+refuses with `no free console/adb port pair in 5700..5798` (`boot_many` reports how many pairs it
+found). A bad value is refused with a message, never replaced by the default. An explicit port
+(`emu -port N`) always wins and is not moved into the range.
+
+Farms and lanes on a shared host should set it, so simee never takes 5554-5599, which other
+tools and the owner's own emulators use: `emulator-5554` is then left for them. The default stays
+5554+ so that adb's auto-discovery of 5555-5585 and every script that addresses `emulator-5554`
+upward keep working; emu does announce an instance above 5585 to the adb server (at boot and every
+few seconds), but that is not exercised against every client.
 
 There is no Android `settle`: sim-android has no settle rule in Rust (the Android bench script,
 `scripts/farm-bench-android.sh`, judges it from the host: `sys.boot_completed`, then the emu
