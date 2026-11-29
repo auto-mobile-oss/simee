@@ -279,7 +279,9 @@ impl Adb {
         };
         let mut removed = false;
         for name in system {
-            let added = l.added.contains(name);
+            // A tmpfs over the store with no list is simee's too: an install from before the list
+            // existed (what `distrust_ca` also assumes).
+            let added = l.added.contains(name) || (l.overlay && l.added.is_empty());
             match ours(Store::System, name) {
                 // Still the simee CA, in simee's tmpfs.
                 Some(true) if added => {
@@ -412,6 +414,25 @@ mod tests {
         // Before Android 14 nothing is bound over the APEX store.
         rig.fake.put("sdk", b"33\n");
         assert_eq!(adb.plan_inspection_ca(ROOT, false).expect("plan").plan, android_plan(33, true));
+    }
+
+    /// A tmpfs over the system store with no added list (a build from before #769 crashed): it
+    /// is simee's, so off removes the CA and the mounts rather than answering "nothing removed".
+    #[test]
+    fn off_removes_what_a_build_from_before_the_added_list_left() {
+        let rig = AdbRig::new("inspect-nolist");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca(NAME, ROOT).expect("trust");
+        rig.fake.forget_ca_added();
+        assert!(rig.fake.ca_names("ca.ovl") == [NAME]);
+        let sys = vec![NAME.to_owned()];
+        assert!(adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"), "answers truthfully");
+        assert!(rig.fake.ca_names("ca.ovl").is_empty(), "the tmpfs is gone");
+        // A tmpfs with a list that doesn't name the file still leaves it (someone else's).
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("another");
+        rig.fake.ca_file("ca.ovl", NAME, ROOT.as_bytes());
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"), "not in a non-empty list");
+        assert!(rig.fake.ca_names("ca.ovl").contains(&NAME.to_owned()));
     }
 
     /// A CA `cert_install` put in both stores (or a person put in the user store) is inspection's

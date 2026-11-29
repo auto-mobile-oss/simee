@@ -138,12 +138,13 @@ impl AndroidPlan {
         match self {
             AndroidPlan::Root(_) => None,
             AndroidPlan::Manual => Some(format!(
-                "this image has no root shell (a Play Store image), so the device doesn't trust the simee CA yet. The \
+                "this image has no root shell (a Play Store image), so simee can't add its CA or see whether you did. The \
                  certificate is at {MANUAL_CERT_PATH}: in Settings, search \"CA certificate\", choose it there and confirm. \
-                 Chrome trusts it then; other apps only when their network security config trusts user CAs (an app's own \
-                 debug build can). Until then the device refuses decrypted connections, and each host that refuses is \
-                 tunnelled undecrypted: turn inspection off and on again after installing. Turning inspection off doesn't \
-                 remove a CA installed this way: remove it from {MANUAL_REMOVE}. A google_apis image needs none of this"
+                 The device trusts the simee CA only if you installed it from Settings; Chrome then does, other apps only \
+                 when their network security config trusts user CAs (an app's own debug build can). A host that refuses \
+                 the CA is tunnelled undecrypted: turn inspection off and on again after installing. Turning inspection \
+                 off doesn't remove a CA installed this way: remove it from {MANUAL_REMOVE}. A google_apis image needs \
+                 none of this"
             )),
         }
     }
@@ -179,6 +180,8 @@ mod tests {
             let note = p.note().expect("a note");
             assert!(note.contains(MANUAL_CERT_PATH) && note.contains("CA certificate") && note.contains("Chrome"), "{note}");
             assert!(note.contains("doesn't remove") && note.contains(MANUAL_REMOVE), "off leaves it: {note}");
+            assert!(note.contains("only if you installed it from Settings"), "conditional: {note}");
+            assert!(!note.contains("doesn't trust the simee CA yet") && !note.contains("nothing is decrypted"), "{note}");
             assert!(p.summary().starts_with("manual"));
         }
         let refusal = no_root_refusal();

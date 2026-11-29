@@ -158,6 +158,10 @@ pub struct Debug {
     pub logs: Vec<String>,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
+    /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
+    /// shown beside a chip that retries with `trust: "manual"`. Cleared when it works or the
+    /// device changes.
+    pub inspect_refusal: Option<String>,
     pub flows: Vec<sim_netshape::proxy::Flow>,
     pub busy: usize,
     /// Each device's contrast, keyboard and mute switches as last set from here, for the devices
@@ -346,6 +350,7 @@ impl Debug {
             self.mem = crate::data::Memory::default();
             self.certs.clear();
             self.net_state = Value::Null;
+            self.inspect_refusal = None;
         }
         self.android = android;
     }
@@ -765,6 +770,9 @@ impl Debug {
                     continue;
                 }
                 Err(e) => {
+                    if tag == Tag::Done(INSPECT_LABEL) && e.contains("trust: \"manual\"") {
+                        self.inspect_refusal = Some(e.clone());
+                    }
                     status = Some(format!("{tag:?}: {e}"));
                     continue;
                 }
@@ -849,7 +857,12 @@ impl Debug {
                     }
                     status = Some(line);
                 }
-                Tag::Done(label) => status = Some(format!("{label}: done")),
+                Tag::Done(label) => {
+                    if label == INSPECT_LABEL {
+                        self.inspect_refusal = None;
+                    }
+                    status = Some(format!("{label}: done"));
+                }
             }
         }
         (changed, status)
@@ -1022,6 +1035,9 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
+/// The label of the action that turns HTTPS inspection on or off.
+const INSPECT_LABEL: &str = "HTTPS inspection";
+
 /// One line for HTTPS inspection's state in `network_state`.
 pub fn inspect_summary(v: &Value) -> String {
     if let Some(stale) = v.get("stale").filter(|s| s.is_object()) {
@@ -1038,10 +1054,10 @@ pub fn inspect_summary(v: &Value) -> String {
     if v["inspecting"] != true {
         return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
     }
-    // The manual path (#873): no store trusts the CA until the person installs it, so nothing is
-    // decrypted yet: say what to do, never "decrypting".
+    // The manual path (#873): simee can't tell whether the person installed the CA, so say what
+    // decrypts only once they have, never "decrypting" and never "nothing is decrypted".
     if let Some(note) = v["trust_note"].as_str() {
-        return format!("on, but nothing is decrypted until the device trusts the simee CA: {note}");
+        return format!("on: decrypts only what trusts the simee CA, which is trusted only if you installed it from Settings: {note}");
     }
     match v["pinned"].as_array().map_or(0, Vec::len) {
         0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
@@ -1065,8 +1081,7 @@ fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
         (false, false) => ("Inspect HTTPS", "Inspect HTTPS", true),
     };
     let summary = inspect_summary(&d.net_state);
-    let action =
-        DebugAction::Api { label: "HTTPS inspection", method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
+    let action = DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
     let chip = row()
         .key("net-inspect")
         .role("button")
@@ -1082,8 +1097,39 @@ fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
         .on_press(act::<S>(action))
         .child(icon(&icons::LOCK, 13.0).color(t.text))
         .child(text(shown).font(type_::LABEL).color(t.text));
-    let line = (inspecting || stale || d.net_state["inspected_by"].is_number())
+    let mut line = (inspecting || stale || d.net_state["inspected_by"].is_number())
         .then(|| text(summary).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate().w_full());
+    // No root shell: the refusal, and the way forward the API offers, as a control.
+    if let (Some(why), false) = (&d.inspect_refusal, inspecting) {
+        let manual = DebugAction::Api {
+            label: INSPECT_LABEL,
+            method: "network_inspect",
+            params: json!({"on": true, "trust": "manual"}),
+            then: Some(Tag::NetState),
+        };
+        line = Some(
+            col()
+                .key("net-inspect-refused")
+                .w_full()
+                .gap(3.0)
+                .child(text(why.clone()).key("net-inspect-refusal").font(type_::MONO_CAPTION).color(t.text).w_full())
+                .child(
+                    row()
+                        .key("net-inspect-manual")
+                        .role("button")
+                        .label("Inspect HTTPS, installing the CA by hand")
+                        .help("Leaves the simee CA in Download for you to install from Settings; it stays trusted after inspection is off until you remove it")
+                        .h(18.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .hover(t.hover)
+                        .on_press(act::<S>(manual))
+                        .child(text("Install the CA by hand").font(type_::LABEL).color(t.text)),
+                ),
+        );
+    }
     (chip, line)
 }
 
@@ -1288,7 +1334,41 @@ mod tests {
         assert!(inspect_summary(&json!({"inspecting": true, "pinned": []})).starts_with("on: decrypting"));
         let manual = inspect_summary(&json!({"inspecting": true, "pinned": [], "trust_note": "install it from Settings"}));
         assert!(!manual.contains("decrypting") && manual.ends_with("install it from Settings"), "{manual}");
+        assert!(manual.contains("only if you installed it") && !manual.contains("nothing is decrypted"), "{manual}");
         assert!(inspect_summary(&json!({"inspecting": false})).starts_with("off"));
+    }
+
+    /// A refusal for no root shell is kept for the pane (with its retry chip) and cleared when
+    /// inspection turns on.
+    #[test]
+    fn a_no_root_refusal_is_kept_until_inspection_turns_on() {
+        fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+            match (method, params.get("trust")) {
+                ("network_inspect", None) => Err("this image has no root shell; pass trust: \"manual\" to install it yourself".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        let on = |trust: Option<&str>| {
+            let mut params = json!({"on": true});
+            if let Some(t) = trust {
+                params["trust"] = json!(t);
+            }
+            DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params, then: None }
+        };
+        d.perform("A1", on(None));
+        while d.busy > 0 {
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(d.inspect_refusal.as_deref().is_some_and(|e| e.contains("no root shell")));
+        d.perform("A1", on(Some("manual")));
+        while d.busy > 0 {
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(d.inspect_refusal.is_none(), "turning it on by hand clears the refusal");
     }
 
     #[test]

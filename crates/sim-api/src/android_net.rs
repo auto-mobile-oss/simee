@@ -506,6 +506,17 @@ mod tests {
         run(&mut s, "network_inspect", json!({"on": false})).expect("off");
         assert_eq!(adb.ca_names("ca.user").len(), 1, "cert_install's now");
         assert!(adb.ca_names("ca.ovl").is_empty(), "the system copy was inspection's");
+        // cert_remove takes both files, the record still names them, and cert_install puts the
+        // CA back under the same names: it is the person's, and off leaves it.
+        run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        run(&mut s, "cert_remove", json!({"fingerprint": sha})).expect("remove");
+        for scope in ["system", "user"] {
+            let out = run(&mut s, "cert_install", json!({"pem": ca.pem(), "scope": scope})).expect("cert_install");
+            assert_eq!(out["already"], json!(false), "{out}");
+        }
+        run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!(adb.ca_names("ca.user").len(), 1, "the reinstalled user CA stays");
+        assert_eq!(adb.ca_names("ca.ovl").len(), 1, "and the system one");
         std::fs::remove_dir_all(root).ok();
     }
 

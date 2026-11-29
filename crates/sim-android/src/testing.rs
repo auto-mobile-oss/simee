@@ -577,6 +577,11 @@ impl FakeAdb {
         let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
     }
 
+    /// What a build from before the added list left: the tmpfs holds the CAs, nothing lists them.
+    pub fn forget_ca_added(&self) {
+        let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
+    }
+
     /// Whether the simee CA was left in the fake guest's Download folder (the manual path).
     pub fn ca_offered(&self) -> bool {
         self.log.with_file_name("ca.offered").exists()

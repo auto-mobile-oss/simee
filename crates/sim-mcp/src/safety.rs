@@ -616,6 +616,14 @@ fn what_it_does(
         "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
+        "network_inspect" if args.get("on") == Some(&Value::Bool(true)) && args.get("trust").and_then(Value::as_str) == Some("manual") => {
+            format!(
+                "route {on}'s HTTPS through simee's proxy and leave its simee root CA in Download for you to install from \
+                 Settings: simee adds nothing to the device's stores itself, and a CA you install stays trusted after inspection \
+                 is turned off until you remove it in Settings; whoever holds that CA's key can read and change the device's TLS \
+                 traffic. Requests' headers and bodies (tokens, cookies) are recorded once the device trusts it"
+            )
+        }
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) => format!(
             "make {on} trust this host's simee root CA and decrypt its HTTPS: requests' headers and bodies (tokens, cookies) are \
              recorded"
