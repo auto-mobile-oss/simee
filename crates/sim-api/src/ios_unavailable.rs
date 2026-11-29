@@ -39,6 +39,21 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, _: &dyn crate::progre
     call(s, "boot_many", p)
 }
 
+/// No simulator is ever parked here: nothing to continue before a method.
+pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<bool, String> {
+    Ok(false)
+}
+
+/// Nothing to sweep: no simulator runs here.
+pub(crate) fn sweep_parked(_: &crate::park::Store, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// No simulator runs here, so none is parked.
+pub(crate) fn parked_states(_: &[String]) -> std::collections::HashMap<String, (bool, Option<u64>)> {
+    std::collections::HashMap::new()
+}
+
 /// Listings are empty; every other method names a device that can't exist here.
 pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {

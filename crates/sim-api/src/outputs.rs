@@ -96,6 +96,11 @@ const DEFS: &[(&str, &str)] = &[
             foreground_cpu_pct?: number|null",
     ),
     ("reading", "{property: string, id: string, area_id: number, status: string, value: any}"),
+    ("parked", "{...@parked_fields}"),
+    (
+        "parked_fields",
+        "device: string, stopped: number, procs: number, passes: number, gone: number, stop_ms: number, errors?: [string], note?: string",
+    ),
 ];
 
 /// (method, what a successful call returns). `null` is a call with nothing to report.
@@ -116,7 +121,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{form_factor: string, platform: string, supported: boolean, sub_platform?: string|null, label?: string,
             inputs?: [{input: string, label: string}], profile?: @profile, reason?: string}]",
     ),
-    ("devices", "[@device]"),
+    ("devices", "[{...@device_fields, parked?: boolean, parked_since?: string|null}]"),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
         "device_types",
@@ -134,7 +139,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "boot_many",
         "{concurrency: number, all_s: number, failed: number, unsettled: number, cancelled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: number,
-            serial?: string, settled?: boolean, settle_s?: number, settle_error?: string}], admission?: @admission, pacing?: @pacing}",
+            serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
+            parked?: number, admission?: @admission, pacing?: @pacing}",
+    ),
+    ("park", "{...@parked_fields, settle_check_s?: number}"),
+    (
+        "unpark",
+        "{device: string, parked: boolean, continued: number, recovered: number, gone: number, skipped: number, cont_ms: number,
+            parked_s: number|null, ready_ms: number|null, ready?: boolean, answer_ms?: number, ready_error?: string, errors?: [string]}",
     ),
     ("admission_check", "@admission"),
     ("settle", "{settle_s: number, ...@load}"),

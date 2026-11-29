@@ -32,6 +32,11 @@ use crate::params::{
 pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{not_settled, put_load, round, rule as settle_rule};
 
+mod park;
+pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
+#[cfg(test)]
+pub(crate) use park::{park_options, unpark_options};
+
 /// Shaping proxies, one per device, owned by this (long-running) process.
 static PROXIES: std::sync::Mutex<Option<std::collections::HashMap<String, sim_netshape::proxy::Proxy>>> = std::sync::Mutex::new(None);
 
@@ -1840,6 +1845,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
         return Err("give `devices`: a list of UDIDs or names".into());
     }
     let concurrency = crate::params::concurrency(p)?;
+    let spares = park_spare(p, udids.len())?;
     // Settles by default: the slot is held through the settle wait, so K bounds the boot
     // storms in flight (what the K sweep measured), not just the service's boot calls.
     let mut exact = Vec::with_capacity(udids.len());
@@ -1850,12 +1856,56 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
         runtimes.push(info.runtime_id);
     }
     let plan = boot_plan(p, concurrency.min(udids.len()), true, || build_shapers(&runtimes))?;
+    if spares > 0 && plan.settle.is_none() {
+        return Err("park_spare parks devices once they settle: leave settle on".into());
+    }
     let start = std::time::Instant::now();
-    let results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()));
+    let mut results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()));
     let failed = results.iter().filter(|r| r.get("error").is_some()).count();
     let unsettled = results.iter().filter(|r| r["settled"] == json!(false)).count();
-    Ok(json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
-        "unsettled": unsettled, "devices": results}))
+    let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
+        "unsettled": unsettled});
+    if spares > 0 {
+        r["parked"] = json!(park_spares(&mut results, spares));
+    }
+    r["devices"] = Value::Array(results);
+    Ok(r)
+}
+
+/// `boot_many`'s `park_spare`: how many of the devices, counted from the end of the list, to
+/// park once they settle (at most all of them).
+fn park_spare(p: &Value, devices: usize) -> Result<usize, String> {
+    match p.get("park_spare") {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => match v.as_u64() {
+            Some(n) if n as usize <= devices => Ok(n as usize),
+            Some(n) => Err(format!("park_spare is {n}, more than the {devices} devices given")),
+            None => Err(format!("park_spare must be a whole number of devices, not {v}")),
+        },
+    }
+}
+
+/// Parks the last `n` of `results`' devices that booted and settled, putting each park's result
+/// (`parked`) or why it failed (`park_error`) in its entry; returns how many parked.
+fn park_spares(results: &mut [Value], n: usize) -> usize {
+    let first = results.len().saturating_sub(n);
+    let mut parked = 0;
+    for r in &mut results[first..] {
+        if r["settled"] != json!(true) {
+            let why = if r.get("error").is_some() { "didn't boot, so not parked" } else { "not settled, so not parked" };
+            r["park_error"] = json!(why);
+            continue;
+        }
+        let Some(udid) = r["device"].as_str().map(str::to_owned) else { continue };
+        match park::park_udid(&udid) {
+            Ok(done) => {
+                r["parked"] = done;
+                parked += 1;
+            }
+            Err(e) => r["park_error"] = json!(e),
+        }
+    }
+    parked
 }
 
 /// Rejects a `create` whose device type isn't the requested form factor. CarPlay (auto) is valid
@@ -1959,6 +2009,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        "park" => park::park(s, p),
+        "unpark" => park::unpark(s, p),
         "settle" => {
             let d = s.device(p)?;
             if d.state() != DeviceState::Booted {
@@ -3061,6 +3113,28 @@ mod tests {
         assert_eq!(get(&mut kept, 1), MAX_SETS + 1, "let go of, so made again");
         assert!(kept.get_or_try(&None, || Err("refused".into())).is_err());
         assert_eq!(kept.len(), MAX_SETS);
+    }
+
+    #[test]
+    fn park_spare_counts_from_the_end_and_never_past_the_list() {
+        assert_eq!(park_spare(&json!({}), 3), Ok(0));
+        assert_eq!(park_spare(&json!({"park_spare": 2}), 3), Ok(2));
+        assert_eq!(park_spare(&json!({"park_spare": 3}), 3), Ok(3));
+        assert!(park_spare(&json!({"park_spare": 4}), 3).expect_err("too many").contains("more than the 3 devices"));
+        assert!(park_spare(&json!({"park_spare": "two"}), 3).is_err());
+        let mut results = vec![
+            json!({"device": "A", "settled": true}),
+            json!({"device": "B", "error": "boot failed"}),
+            json!({"device": "C", "settled": false}),
+        ];
+        // Neither of the last two can park: one didn't boot, one didn't settle (nothing signalled).
+        assert_eq!(park_spares(&mut results, 2), 0);
+        assert_eq!(results[1]["park_error"], "didn't boot, so not parked");
+        assert_eq!(results[2]["park_error"], "not settled, so not parked");
+        assert!(results[0].get("park_error").is_none() && results[0].get("parked").is_none(), "the first isn't a spare");
+        assert_eq!(park_options(&json!({})), Ok(false));
+        assert_eq!(unpark_options(&json!({})), Ok((true, Duration::from_secs(30))));
+        assert!(unpark_options(&json!({"ready_timeout_s": -1})).is_err());
     }
 
     /// A session connects on the set of the call in hand, not the one of the call before.
