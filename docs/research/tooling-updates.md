@@ -31,7 +31,7 @@ approval, and keeping track of and cleaning up tools, images and devices nobody 
   and `match list` **[sourced: `simctl runtime` help]**.
 - **Cleanup potential on this host [measured]:** about 23 GB of system images that no AVD in the
   default AVD home uses, about 12 GB recoverable by rewriting two dense images sparse, 475 MB of
-  simee renderer that emu doesn't load (the SDK's own `emulator/lib64` wins), 24 empty AVD
+  simee renderer that emu doesn't load (the SDK's own `emulator/lib64` wins), 20 empty AVD
   directories with no `.ini`, and 71.8 GB of simulator runtimes, each in use within the last 10
   days.
 - **Recommendation:** add `tooling_*` methods to `sim-api` (inventory, check, stage, apply,
