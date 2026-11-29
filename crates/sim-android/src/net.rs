@@ -36,6 +36,11 @@ pub struct Socket {
     /// A TCP socket's state, numbered as macOS's `TSI_S_*` are (what `sim_debug` names): see
     /// [`tsi_state`]. `None` for UDP.
     pub tcp_state: Option<i32>,
+    /// What the kernel counted for a TCP socket (`ss -i`: `bytes_received`, `bytes_acked`, the
+    /// payload the peer has acknowledged, so bytes still in flight aren't counted yet). `None` for
+    /// UDP, which has no per-socket counters, and when `ss` is missing or can't name the socket's inode.
+    pub bytes_in: Option<u64>,
+    pub bytes_out: Option<u64>,
 }
 
 /// What [`Adb::sockets`] found, and whether it could look at every process (as root).
@@ -61,12 +66,16 @@ pub struct UidTraffic {
 const MARK: &str = "@net:";
 
 /// The kernel's socket tables, the socket fds of every process it may read, the process table
-/// (toybox `ps -A -o PID,UID,USER,NAME`, [`parse_ps`]) and
-/// each package's uid, in one shell, as root when `su 0` works.
+/// (toybox `ps -A -o PID,UID,USER,NAME`, [`parse_ps`]) and each package's uid, in one shell, as
+/// root when `su 0` works. `{ss}` is [`SS`] when the caller wants bytes.
 const SOCKETS: &str = "s='for f in tcp tcp6 udp udp6; do echo @net:$f; cat /proc/net/$f 2>&1; done; \
-echo @net:fd; ls -l /proc/[0-9]*/fd 2>/dev/null; echo @net:ps; ps -A -o PID,UID,USER,NAME; \
+{ss}echo @net:fd; ls -l /proc/[0-9]*/fd 2>/dev/null; echo @net:ps; ps -A -o PID,UID,USER,NAME; \
 echo @net:packages; pm list packages -U'; \
 if su 0 true 2>/dev/null; then echo @net:root; su 0 sh -c \"$s\"; else sh -c \"$s\"; fi";
+
+/// `ss`'s TCP counters per socket inode ([`parse_ss`]): `-e` prints the inode, `-i` the counters.
+/// A guest with no `ss` prints nothing here.
+const SS: &str = "echo @net:ss; ss -tine 2>/dev/null; ";
 
 /// The per-uid counters: xt_qtaguid where the kernel still has it (Android 9 and older), else the
 /// first `dumpsys` that prints the eBPF map (connectivity's from Android 12, netstats', netd's on
@@ -158,9 +167,10 @@ impl Adb {
     }
 
     /// The device's internet sockets, by process then fd, those no process could be matched to
-    /// last: one adb call.
-    pub fn sockets(&self) -> Result<Sockets, String> {
-        sockets_from(&self.shell(SOCKETS, self.deadlines.query)?)
+    /// last: one adb call. With `bytes`, the call's shell also runs `ss -tine` (a few milliseconds
+    /// in the guest, no more round trips) and each TCP socket it lists has its counters.
+    pub fn sockets(&self, bytes: bool) -> Result<Sockets, String> {
+        sockets_from(&self.shell(&SOCKETS.replace("{ss}", if bytes { SS } else { "" }), self.deadlines.query)?)
     }
 
     /// Bytes each uid moved since boot, busiest first (uids that moved none are left out): one
@@ -389,6 +399,33 @@ fn parts(out: &str) -> HashMap<&str, String> {
     parts
 }
 
+/// TCP bytes per socket inode in `ss -tine` output (the `bytes_in`, `bytes_out` it counted): a
+/// line with `ino:<n>` opens a socket, and the `bytes_received:` and `bytes_acked:` tokens on it
+/// and on the lines under it (the default layout indents the `-i` info below the socket's line;
+/// `-O` puts it all on one) belong to it. `ss` prints a counter only once it is above zero, so a
+/// socket whose info line is there but has neither counter has moved nothing, and one with no info
+/// line (a short read) says nothing.
+fn parse_ss(text: &str) -> HashMap<u64, (u64, u64)> {
+    let mut map = HashMap::new();
+    let mut current: Option<u64> = None;
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let value = |key: &str| tokens.iter().find_map(|t| t.strip_prefix(key)).and_then(|v| v.parse::<u64>().ok());
+        if let Some(inode) = value("ino:") {
+            current = Some(inode);
+        }
+        let Some(inode) = current else { continue };
+        let info = tokens.iter().any(|t| t.starts_with("rto:") || t.starts_with("cwnd:") || t.starts_with("mss:"));
+        if !info && value("bytes_received:").is_none() && value("bytes_acked:").is_none() {
+            continue;
+        }
+        let entry = map.entry(inode).or_insert((0, 0));
+        entry.0 = entry.0.max(value("bytes_received:").unwrap_or(0));
+        entry.1 = entry.1.max(value("bytes_acked:").unwrap_or(0));
+    }
+    map
+}
+
 /// The sockets in [`SOCKETS`]'s output.
 fn sockets_from(out: &str) -> Result<Sockets, String> {
     let parts = parts(out);
@@ -402,11 +439,16 @@ fn sockets_from(out: &str) -> Result<Sockets, String> {
     let fds = parse_fds(part("fd"));
     let procs = parse_ps(part("ps"));
     let packages = parse_package_uids(part("packages"));
+    let counters = parse_ss(part("ss"));
     let name_of = |pid: i32| procs.iter().find(|p| p.pid == pid).map(|p| p.name.clone());
     let (mut held, mut loose) = (Vec::new(), Vec::new());
     for (table, protocol, v6) in tables {
         for e in parse_proc_net(part(table), v6).into_iter().filter(|e| e.inode != 0) {
             let tcp_state = if protocol == 6 { tsi_state(e.state) } else { None };
+            let (bytes_in, bytes_out) = match counters.get(&e.inode).filter(|_| protocol == 6) {
+                Some(&(i, o)) => (Some(i), Some(o)),
+                None => (None, None),
+            };
             let socket = |pid: Option<i32>, fd: Option<i32>, process: String| Socket {
                 pid,
                 fd,
@@ -416,6 +458,8 @@ fn sockets_from(out: &str) -> Result<Sockets, String> {
                 local: e.local,
                 remote: e.remote,
                 tcp_state,
+                bytes_in,
+                bytes_out,
             };
             match fds.get(&e.inode) {
                 Some(holders) => held.extend(holders.iter().map(|&(pid, fd)| {
@@ -636,10 +680,62 @@ package:com.android.settings uid:1000
         assert_eq!(fds.len(), 4, "only sockets: {fds:?}");
     }
 
+    /// `ss -tine` as iproute2 prints it by default (the socket's line, then its `-i` info indented
+    /// under it) for the sockets in `TCP` and `TCP6` above: the three established ones, with the
+    /// counters `ss` prints once they are above zero. Written from `ss(8)`'s field names and
+    /// that layout, not recorded from a guest: no emulator runs on the host this was written on.
+    const SS: &str = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10086 ino:18002 sk:1a cgroup:/ <->
+\t cubic wscale:9,7 rto:204 rtt:3.1/1.5 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1900 bytes_received:51200 segs_out:20 segs_in:60 send 37.4Mbps lastsnd:1520 lastrcv:20 lastack:20 pacing_rate 74.8Mbps rcv_space:64240
+ESTAB 0 0 [::ffff:10.0.2.15]:45056 [::ffff:216.58.46.46]:443 uid:10086 ino:18004 sk:1b cgroup:/ <->
+\t cubic wscale:9,7 rto:204 rtt:3.1/1.5 mss:1428 cwnd:10 segs_out:2 segs_in:1 send 36.9Mbps lastsnd:900 lastrcv:900 lastack:900
+";
+
     fn listing(root: bool) -> String {
         let fds = if root { FDS } else { "" };
         let root = if root { "@net:root\n" } else { "" };
-        format!("{root}@net:tcp\n{TCP}@net:tcp6\n{TCP6}@net:udp\n{UDP}@net:udp6\n@net:fd\n{fds}@net:ps\n{PS}@net:packages\n{PACKAGES}")
+        format!(
+            "{root}@net:tcp\n{TCP}@net:tcp6\n{TCP6}@net:udp\n{UDP}@net:udp6\n@net:ss\n{SS}@net:fd\n{fds}@net:ps\n{PS}@net:packages\n{PACKAGES}"
+        )
+    }
+
+    #[test]
+    fn ss_counters_are_read_per_inode_in_both_layouts() {
+        let counters = parse_ss(SS);
+        assert_eq!(counters.get(&18002), Some(&(51_200, 1_900)));
+        assert_eq!(counters.get(&18004), Some(&(0, 0)), "ss prints a counter only above zero: an info line with none moved nothing");
+        assert_eq!(counters.len(), 2, "the header line names no socket: {counters:?}");
+        // `ss -O` puts a socket's info on its own line; a counter belongs to the socket before it.
+        let oneline = "ESTAB 0 0 10.0.2.15:1 1.2.3.4:443 uid:1 ino:7 sk:1 cubic rto:204 mss:1448 bytes_acked:11 bytes_received:22\n\
+                       ESTAB 0 0 10.0.2.15:2 1.2.3.4:443 uid:1 ino:8 sk:2 cubic rto:204 bytes_received:5\n";
+        let counters = parse_ss(oneline);
+        assert_eq!((counters.get(&7), counters.get(&8)), (Some(&(22, 11)), Some(&(5, 0))));
+        // A socket with a header and no info line says nothing; garbage and a missing `ss` give none.
+        assert!(parse_ss("ESTAB 0 0 a:1 b:2 uid:1 ino:9 sk:3\n").is_empty());
+        assert!(parse_ss("").is_empty() && parse_ss("garbage\n\t cubic rto:1 bytes_acked:9\n").is_empty());
+    }
+
+    #[test]
+    fn sockets_join_ss_counters_by_inode_and_udp_has_none() {
+        let found = sockets_from(&listing(true)).expect("sockets");
+        type Counted = (Option<i32>, i32, Option<u64>, Option<u64>);
+        let counted: Vec<Counted> = found.sockets.iter().map(|s| (s.pid, s.protocol, s.bytes_in, s.bytes_out)).collect();
+        assert_eq!(
+            counted,
+            [
+                (Some(612), 6, None, None), // a listener: no info line
+                (Some(4321), 6, Some(51_200), Some(1_900)),
+                (Some(4321), 6, Some(0), Some(0)),
+                (None, 6, None, None),  // inode 18001: ss lists no such socket
+                (None, 17, None, None), // UDP has no per-socket counters
+            ]
+        );
+        // Without root the sockets are named by uid, but the counters still join: they key on the inode.
+        let found = sockets_from(&listing(false)).expect("sockets");
+        assert_eq!(found.sockets.iter().filter(|s| s.bytes_in == Some(51_200)).count(), 1);
+        // A guest with no `ss` still lists its sockets, without counters.
+        let no_ss = listing(true).replace(SS, "");
+        assert!(sockets_from(&no_ss).expect("sockets").sockets.iter().all(|s| s.bytes_in.is_none() && s.bytes_out.is_none()));
     }
 
     #[test]
@@ -893,12 +989,17 @@ mod device_tests {
     fn sockets_and_traffic_come_from_one_adb_call_each() {
         let (android, root, adb, _emulator) = device("sockets");
         let a = android.device("phone").expect("device").adb(&android).expect("adb");
-        let found = a.sockets().expect("sockets");
+        let found = a.sockets(true).expect("sockets");
         assert!(found.as_root, "the fake has su");
         assert!(found.sockets.iter().any(|s| s.pid == Some(4321) && s.process == "com.example.app"), "{:?}", found.sockets);
         let traffic = a.traffic().expect("traffic");
         assert_eq!((traffic[0].uid, traffic[0].process.as_str()), (10086, "com.example.app"));
         assert_eq!(adb.calls().len(), 2, "{:?}", adb.calls());
+        // Without `bytes` the shell never runs `ss`, and no socket has counters.
+        let plain = a.sockets(false).expect("sockets");
+        assert!(plain.sockets.iter().all(|s| s.bytes_in.is_none() && s.bytes_out.is_none()), "{:?}", plain.sockets);
+        assert!(!adb.calls().last().expect("call").contains("@net:ss"), "{:?}", adb.calls());
+        assert!(found.sockets.iter().any(|s| s.bytes_in == Some(51_200) && s.bytes_out == Some(1_900)), "{:?}", found.sockets);
         std::fs::remove_dir_all(root).ok();
     }
 }

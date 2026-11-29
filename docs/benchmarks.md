@@ -1383,6 +1383,12 @@ Claims that would belong in the README once someone runs them:
   the emulator package (`-provision-renderer -dry-run`), which wasn't run without the owner's
   go-ahead; the host load was also 15 to 17, not under 16.
 
+- What `connections` with `bytes` costs on iOS (#649): the one `nettop -n -x -L 1 -J bytes_in,bytes_out -p <pid>...`
+  spawn it adds to the 2.5 ms, spawn-free call in the introspection table above, on a device with
+  a few dozen connected sockets, and on Android the `ss -tine` it adds inside the one adb call.
+  Neither was run: the change was written on a Linux host with no simulator service and no
+  emulator, and the iOS call is only made when a client asks (the desktop's Network requests
+  stream does, every 2 seconds).
 - The idle cost of a `net-segment` (#539): host CPU and resident memory of an emu process with a
   second NIC joined to a segment of two and of four members, against the same AVD with none, on a
   quiet host after boot (`emu -avd <avd> -net-segment dir=<dir>,subnet=1,member=<k>`, then
