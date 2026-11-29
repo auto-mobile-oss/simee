@@ -45,6 +45,7 @@ pub mod pixels;
 pub mod platform;
 pub mod plist;
 pub mod pointer;
+pub mod r8;
 pub mod reuse;
 pub mod rotation;
 pub mod segment;

@@ -62,6 +62,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "limit" => Int,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
+        // ui_updates on Android (#743): the app's R8 mapping.txt on the host
+        "mapping" => Str,
         // link, unlink, links and link_status (docs/design/device-links.md)
         "link" => Str,
         "active" => Bool,

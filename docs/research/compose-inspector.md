@@ -115,7 +115,7 @@ composable.
 | Debuggable build, Compose 1.13.0 | Counted. Full JVMTI environment, lambdas told apart |
 | Debuggable build, Compose 1.8.1 | Counted, the same counts (`ComposerImpl`; lambdas are classes there) |
 | Debuggable build made by R8 (`minifyEnabled` with `debuggable`) | Counted, names intact: R8 does not obfuscate a debuggable build |
-| Release build (R8, obfuscated), not debuggable | Refused: no Compose runtime found by name (see below) |
+| Release build (R8, obfuscated), not debuggable | Refused without its mapping file: no Compose runtime found by name; counted with the runtime's names given (see below) |
 | `com.google.android.photopicker` (on the image, not debuggable, R8 without obfuscation) | Counted after the image was opened to agents (below). Names kept, no source files (`go/retraceme_…`) |
 | `com.android.settings` (its app list is Compose) | Refused: a system-user app can load no code from its data directory (`avc: denied { execute } ... scontext=u:r:system_app`) |
 | Google's Play apps on the image (Contacts, Maps, Gmail, Drive, Photos, Dialer, Messages) | Obfuscated: `startRestartGroup` is in none of their dex files, as in the release build |
@@ -151,9 +151,25 @@ environment it had.
 `r8-map-id`. Nothing in the running app names a composable, so there is nothing to find without
 the build's `mapping.txt`. With the three runtime names taken from the mapping by hand and passed
 to the agent (`start,<file>,Luo;,U,P`), it counted the release build correctly: the same
-12/12/236 pattern, under names like `t00.d`. Doing that from a mapping file (the runtime's names,
-then each composable's name and line through its residual line numbers) is follow-up work; today
-a minified app is refused with that reason.
+12/12/236 pattern, under names like `t00.d`.
+
+`ui_updates` does that from the build's mapping file (#743): `mapping` is the host path of its
+`mapping.txt`. `sim_core::r8` parses it (R8's format: class lines, member lines with residual
+`a:b:` and original `:c:d` line ranges, inlined frames sharing one residual range, `sourceFile`,
+`residualsignature` and `synthesized` metadata; other metadata, outlines included, is skipped)
+and `sim_core::compose_inspector` takes from it the composer class (`GapComposer`, else
+`ComposerImpl`, else `LinkComposer`) with `startRestartGroup(int)` and `skipToGroupEnd()` under
+their minified names, which the agent's `start` gets. Each node is then retraced the way R8's
+`retrace` does: the method's first line through the residual ranges to the innermost source
+frame there, its file from `sourceFile` or derived from the class name (`MainActivityKt` is
+`MainActivity.kt`), overloads that share a name and lines told apart by their minified
+signature. A node the mapping doesn't know keeps the app's names, and `limits` counts them.
+The parser is a few hundred lines with no new dependency; Sentry's `proguard` crate retraces
+too, but its mapper looks up minified names (finding the composer is the reverse lookup, a walk
+over its records anyway) and it would add `thiserror` and `watto`. Measured so far only against unit fixtures shaped like the sample's mapping: no device
+run of a release build through `mapping` yet. Composable lambdas stay one node,
+`ComposableLambdaImpl.invoke`: the agent finds that class and its `_block` field by their
+source names.
 
 **More than one process.** An agent sees its own process. simee attaches to every process of the
 package that allows it and adds the counts up. A process whose activity had been stopped did not
@@ -195,7 +211,7 @@ process exits.
 
 ## In simee
 
-`ui_updates {device, app, source: "inspector", duration_s?(5), top?(50)}` on a running Android
+`ui_updates {device, app, source: "inspector", duration_s?(5), top?(50), mapping?}` on a running Android
 device (`crates/sim-api/src/android_ui_updates.rs`): the window is one `start` and one `stop` of
 the agent, so every call counts from zero. The result is the shared shape: `nodes` are
 composables by recompositions, each with `skips`, `file` and `line`; `updates` and `skips` are
@@ -216,7 +232,8 @@ Performance pane is not on main, so there is no "UI updates" section.
   `Box` with content), `@NonRestartableComposable` ones and those that return a value are not
   nodes. The Layout Inspector has the same blind spot for the same reason.
 - No time per composable and no per-frame timeline: the agent counts.
-- Minified apps need their mapping file, which `ui_updates` does not take yet (#743).
+- Minified apps need their mapping file (`mapping`), and their composable lambdas are one node.
+  The `method_trace` source (#723) does not take a mapping yet.
 - System-user apps can't be read at all.
 - If a call is interrupted between `start` and `stop`, the breakpoints stay set until the next
   window's `stop` or the app's exit.
