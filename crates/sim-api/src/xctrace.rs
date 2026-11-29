@@ -223,7 +223,9 @@ esac
 
     #[test]
     fn a_recording_that_never_saves_is_stopped_at_the_deadline() {
-        let fake = Fake::new("hang", "sleep 30");
+        // `exec`: the stand-in itself sleeps, so stopping it closes its pipes on a host where only
+        // the child, not its process group, is killed (anything but macOS).
+        let fake = Fake::new("hang", "exec sleep 30");
         let tool = fake.tool();
         // The deadline itself, without waiting three minutes for it.
         let args = xctrace::record_args(SWIFTUI_TEMPLATE, "UDID-1", 1, 1, "/nonexistent/x.trace");
