@@ -125,8 +125,18 @@ impl Flow {
     }
 
     /// Bytes its kept bodies hold.
-    fn held(&self) -> usize {
+    fn body_held(&self) -> usize {
         self.request_body.as_ref().map_or(0, Body::held) + self.response_body.as_ref().map_or(0, Body::held)
+    }
+
+    /// Bytes its header lists hold, counted as HTTP/2 counts a header list's size.
+    fn headers_held(&self) -> usize {
+        crate::hpack::list_size(&self.request_headers) + crate::hpack::list_size(&self.response_headers)
+    }
+
+    /// Bytes it holds of the log's budget: its bodies and its header lists.
+    fn held(&self) -> usize {
+        self.body_held() + self.headers_held()
     }
 
     /// The flow without its bodies (their sizes stay).
@@ -152,9 +162,11 @@ impl Flow {
 /// The most flows a proxy keeps; the oldest go first.
 pub const MAX_FLOWS: usize = 500;
 
-/// The most body bytes a proxy holds, the log's and those still arriving together; past it the
-/// oldest logged flows' bodies go (their sizes and headers stay), and a body arriving when none
-/// are left to free stops being kept (`truncated`).
+/// The most body and header-list bytes a proxy holds, the log's and those still arriving together;
+/// past it the oldest logged flows' bodies go (their sizes and headers stay), then their header
+/// lists (a header list counts as HTTP/2 counts it: name and value lengths plus 32 per field), and
+/// a body arriving when none are left to free stops being kept (`truncated`), a header list
+/// keeping only the fields that fit.
 pub const MAX_HELD: usize = 64 << 20;
 
 #[derive(Default)]
@@ -172,7 +184,7 @@ pub(crate) struct Shared {
     stop: AtomicBool,
     connections: AtomicU64,
     flow_seq: AtomicU64,
-    /// Body bytes held: the log's and those in flight.
+    /// Body and header bytes held: the log's and those in flight.
     pub(crate) budget: Arc<crate::capture::Budget>,
     /// The inspector, and how many times it has been set: a connection that started under an
     /// earlier one is closed (it was decrypting, or watching, with what is no longer on).
@@ -265,19 +277,28 @@ impl Shared {
         }
     }
 
-    /// Frees logged bodies, oldest first, until the budget has `need` bytes of room (or none are
-    /// left to free).
+    /// Frees logged bodies, oldest first, until the budget has `need` bytes of room, and then
+    /// (bodies being worth less than knowing what was asked) the oldest flows' header lists; or
+    /// until none are left to free.
     fn free(log: &mut Log, budget: &crate::capture::Budget, need: usize) {
-        let mut i = 0;
-        while budget.used() + need > budget.max() && i < log.flows.len() {
-            let freed = log.flows[i].held();
-            if freed > 0 {
-                log.flows[i].request_body = None;
-                log.flows[i].response_body = None;
-                log.held -= freed;
-                budget.give(freed);
+        for bodies in [true, false] {
+            let mut i = 0;
+            while budget.used() + need > budget.max() && i < log.flows.len() {
+                let f = &mut log.flows[i];
+                let freed = if bodies { f.body_held() } else { f.headers_held() };
+                if freed > 0 {
+                    if bodies {
+                        f.request_body = None;
+                        f.response_body = None;
+                    } else {
+                        f.request_headers = Vec::new();
+                        f.response_headers = Vec::new();
+                    }
+                    log.held -= freed;
+                    budget.give(freed);
+                }
+                i += 1;
             }
-            i += 1;
         }
     }
 
@@ -301,8 +322,15 @@ impl Shared {
                 f.request_body = None;
                 f.response_body = None;
             }
-            self.budget.give(log.held);
-            log.held = 0;
+            // What the log still holds is its header lists, redacted.
+            let held: usize = log.flows.iter().map(Flow::held).sum();
+            if held < log.held {
+                self.budget.give(log.held - held);
+            } else {
+                // A short value read longer once redacted.
+                self.budget.add(held - log.held);
+            }
+            log.held = held;
         }
     }
 
@@ -903,6 +931,60 @@ mod tests {
         assert!(proxy.flow(all[MAX_FLOWS - 1].seq).is_some_and(|f| f.response_body.is_some()));
         assert_eq!(proxy.flows_since(all[MAX_FLOWS - 2].seq, false).len(), 1);
         assert!(!proxy.inspecting() && proxy.pinned().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Header lists are held against the same budget as bodies: the log counts them, gives up the
+    /// oldest flows' bodies and then their headers to stay within it, and keeps the count true
+    /// when a flow leaves the log.
+    #[test]
+    fn the_log_counts_header_lists_in_its_budget() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-hdr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let flow_with = |n: usize| {
+            let mut f = Flow::connection("GET", "a.test", 443);
+            // One header list of about `n` bytes, by HTTP/2's count.
+            f.request_headers = vec![("x-pad".to_owned(), "h".repeat(n - 5 - 32))];
+            f
+        };
+        let one = MAX_HELD / 4;
+        proxy.shared.record(flow_with(one));
+        assert_eq!(proxy.held_bytes(), one, "a header list is counted");
+        for _ in 0..3 {
+            proxy.shared.record(flow_with(one));
+        }
+        assert_eq!(proxy.held_bytes(), 4 * one);
+        // The fifth would pass the budget: the oldest flow's headers go, its status and sizes stay.
+        let mut f = flow_with(one);
+        f.status = Some(200);
+        proxy.shared.record(f);
+        let all = proxy.flows_since(0, false);
+        assert_eq!(all.len(), 5);
+        assert!(all[0].request_headers.is_empty() && all[1].request_headers.len() == 1, "the oldest give theirs up first");
+        assert!(proxy.held_bytes() <= MAX_HELD, "{}", proxy.held_bytes());
+        // Leaving the log gives the count back.
+        for _ in 0..MAX_FLOWS {
+            proxy.shared.record(Flow::connection("GET", "a.test", 443));
+        }
+        assert_eq!(proxy.held_bytes(), 0, "{}", proxy.held_bytes());
+        // Bodies go before headers do.
+        let quarter = "b".repeat(one);
+        let with_body = || {
+            let mut f = flow_with(one - 1);
+            f.response_body = Some(Body { size: quarter.len() as u64, encoding: "utf8".into(), data: quarter.clone(), ..Body::default() });
+            f
+        };
+        let other = Proxy::start(dir.join("q.conf")).expect("proxy");
+        other.shared.record(with_body());
+        other.shared.record(flow_with(one));
+        assert_eq!(other.held_bytes(), 3 * one - 1);
+        other.shared.record(flow_with(one));
+        other.shared.record(flow_with(one));
+        let all = other.flows_since(0, true);
+        assert!(all[0].response_body.is_none() && all[0].request_headers.len() == 1, "its body went, its headers stayed");
+        assert!(all.iter().all(|f| f.request_headers.len() == 1));
+        assert!(other.held_bytes() <= MAX_HELD);
         std::fs::remove_dir_all(dir).ok();
     }
 

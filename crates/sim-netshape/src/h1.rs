@@ -234,7 +234,7 @@ impl H1 {
                     x.authority = named.unwrap_or(host);
                     x.path = path;
                     let f = framing(&head.headers, false)?;
-                    x.request_headers = head.headers;
+                    x.set_request_headers(head.headers);
                     self.open.push_back(x);
                     self.sending = !matches!(f, Framing::None);
                     self.req.state = if self.sending { State::Body(f) } else { State::Head(Vec::new()) };
@@ -286,7 +286,7 @@ impl H1 {
                     x.responded = Some(now);
                     let no_body = x.method.eq_ignore_ascii_case("HEAD") || status == 204 || status == 304 || status == 101;
                     let f = if no_body { Framing::None } else { framing(&head.headers, true)? };
-                    x.response_headers = head.headers;
+                    x.set_response_headers(head.headers);
                     if status == 101 {
                         done.extend(self.open.pop_front());
                         self.stop("the connection was upgraded");
