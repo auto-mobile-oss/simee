@@ -1,0 +1,237 @@
+//! A guest's trusted CAs (#685), over adb: what its stores hold, and its user store's CAs added
+//! and removed. The system store's own changes are `inspect.rs`'s ([`Adb::trust_ca`]), which
+//! HTTPS inspection shares.
+//!
+//! - **System CAs** are the files of the store apps read: `/apex/com.android.conscrypt/cacerts`
+//!   on Android 14 and later, `/system/etc/security/cacerts` before (and whenever simee's tmpfs
+//!   covers it, which then holds the image's CAs and the ones simee added). Every app trusts them.
+//!   The shell user can read them, so they list on any image.
+//! - **User CAs** are `/data/misc/user/0/cacerts-added`: what Settings > Install a certificate
+//!   adds, and what [`Adb::trust_user_ca`] writes there as root. Apps targeting API 24 and later
+//!   trust them only when their network security config says `<certificates src="user"/>`.
+//!   System CAs a person turned off are copies in `cacerts-removed`. Both directories are
+//!   readable only by root, so without `su` (google_play images) the user store isn't listed.
+//!
+//! Each file comes back as base64 (`toybox base64`), so a DER file survives adb's text channel.
+
+use base64::Engine as _;
+
+use crate::apps::Adb;
+use crate::inspect::{ADDED, APEX_STORE, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
+
+use sim_core::ca_trust::TRUST_STORE_CHANGED;
+pub use sim_core::ca_trust::USER_STORE;
+/// Copies of the system CAs a person turned off in Settings.
+pub const DISABLED_STORE: &str = "/data/misc/user/0/cacerts-removed";
+
+pub use sim_core::cert::Store;
+
+/// One file of a CA store, as read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreFile {
+    pub store: Store,
+    /// Its file name (`<subject_hash_old>.<n>`).
+    pub name: String,
+    /// Its bytes: PEM (with text around it, as the image's are) or DER (as Settings writes them).
+    pub bytes: Vec<u8>,
+}
+
+/// A guest's CA stores.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// The system store apps read now.
+    pub system_dir: String,
+    /// Whether simee's tmpfs covers the system store.
+    pub overlay: bool,
+    /// Every file of the system store and, when [`Listing::root`], the user store.
+    pub files: Vec<StoreFile>,
+    /// System-store files simee added (only while its tmpfs covers the store).
+    pub added: Vec<String>,
+    /// System CAs turned off in Settings, by file name.
+    pub disabled: Vec<String>,
+    /// Whether the listing ran as root (so the user store was read).
+    pub root: bool,
+}
+
+const LIST: &str = "@simee-ca:list";
+
+/// The listing script: runs as root when it can (the user store is root's), else as the shell.
+fn list_script() -> String {
+    let (s, a) = (SYSTEM_STORE, APEX_STORE);
+    format!(
+        "S={s}; O=0; grep -q \" $S \" /proc/mounts && O=1; \
+         [ $O = 0 ] && [ -d {a} ] && S={a}; \
+         echo \"@simee-ca:store $O $S\"; \
+         for f in $S/*; do [ -f \"$f\" ] && echo \"@simee-ca:file system ${{f##*/}}\" && base64 \"$f\" 2>/dev/null; done; \
+         [ $O = 1 ] && [ -f {ADDED} ] && sed \"s/^/@simee-ca:added /\" {ADDED}; \
+         for f in {USER_STORE}/*; do [ -f \"$f\" ] && echo \"@simee-ca:file user ${{f##*/}}\" && base64 \"$f\" 2>/dev/null; done; \
+         for f in {DISABLED_STORE}/*; do [ -f \"$f\" ] && echo \"@simee-ca:disabled ${{f##*/}}\"; done; \
+         echo {OK}"
+    )
+}
+
+/// Reads the listing script's output. Lines between a file's mark and the next mark are its base64.
+pub fn parse_listing(out: &str) -> Result<Listing, String> {
+    if !out.contains(OK) {
+        let detail: Vec<&str> = out.lines().filter(|l| !l.starts_with("@simee-ca:")).take(3).collect();
+        return Err(format!("listing the CA stores: {}", if detail.is_empty() { "no answer".to_owned() } else { detail.join("; ") }));
+    }
+    let mut l = Listing { root: !out.contains(NO_ROOT), ..Listing::default() };
+    let mut current: Option<(Store, String, String)> = None;
+    let finish = |cur: &mut Option<(Store, String, String)>, l: &mut Listing| {
+        if let Some((store, name, b64)) = cur.take()
+            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
+        {
+            l.files.push(StoreFile { store, name, bytes });
+        }
+    };
+    for line in out.lines().map(str::trim) {
+        let Some(mark) = line.strip_prefix("@simee-ca:") else {
+            if let Some((_, _, b64)) = &mut current {
+                b64.push_str(line);
+            }
+            continue;
+        };
+        finish(&mut current, &mut l);
+        let mut words = mark.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("store"), Some(overlay), Some(dir)) => {
+                l.overlay = overlay == "1";
+                l.system_dir = dir.to_owned();
+            }
+            (Some("file"), Some(store), Some(name)) if valid_name(name) => {
+                let store = if store == "user" { Store::User } else { Store::System };
+                current = Some((store, name.to_owned(), String::new()));
+            }
+            (Some("added"), Some(name), None) if valid_name(name) => l.added.push(name.to_owned()),
+            (Some("disabled"), Some(name), None) if valid_name(name) => l.disabled.push(name.to_owned()),
+            _ => {}
+        }
+    }
+    finish(&mut current, &mut l);
+    Ok(l)
+}
+
+impl Adb {
+    /// The guest's CA stores: the system store apps read, and the user store when it has `su`.
+    pub fn ca_listing(&self) -> Result<Listing, String> {
+        let script = list_script();
+        let command =
+            format!("echo {LIST}; if su 0 true 2>/dev/null; then su 0 sh -c '{script}'; else echo {NO_ROOT}; sh -c '{script}'; fi");
+        parse_listing(&self.run(&["shell", &command], self.deadlines.install)?.1)
+    }
+
+    /// Adds the CA `pem` to the guest's user store as the file `name`, owned by the system user
+    /// as Settings leaves it, and sends [`TRUST_STORE_CHANGED`] (as Settings does) so a running
+    /// Chrome reads the store again. Apps that trust user CAs see it from their next TLS session.
+    pub fn trust_user_ca(&self, name: &str, pem: &str) -> Result<(), String> {
+        if !valid_name(name) || !valid_pem(pem) {
+            return Err("not a CA certificate simee can install".into());
+        }
+        let d = USER_STORE;
+        let script = format!(
+            "mkdir -p {d} && chown system:system {d} && chmod 755 {d} || exit 1; \
+             printf \"%s\" \"{pem}\" > {d}/{name} && chown system:system {d}/{name} && chmod 644 {d}/{name} || exit 1; \
+             restorecon -R {d} 2>/dev/null; \
+             am broadcast -a {TRUST_STORE_CHANGED} >/dev/null 2>&1; \
+             [ -e {d}/{name} ] && echo {OK}"
+        );
+        as_root(self, &format!("install user {name}"), &script).map(|_| ())
+    }
+
+    /// Removes the file `name` from the guest's user store, and sends [`TRUST_STORE_CHANGED`]
+    /// when there was one.
+    pub fn distrust_user_ca(&self, name: &str) -> Result<(), String> {
+        if !valid_name(name) {
+            return Err("not a CA file name".into());
+        }
+        let d = USER_STORE;
+        let script = format!(
+            "if [ -e {d}/{name} ]; then rm -f {d}/{name}; am broadcast -a {TRUST_STORE_CHANGED} >/dev/null 2>&1; fi; \
+             [ ! -e {d}/{name} ] && echo {OK}"
+        );
+        as_root(self, &format!("remove user {name}"), &script).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A CA (`CN=Example Root CA, O=Example Org, C=US`; its `subject_hash_old` is 0297e8ef).
+    #[cfg(unix)]
+    pub(crate) const ROOT: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
+
+    #[test]
+    fn a_listing_reads_both_stores_and_what_simee_added() {
+        let out = "@simee-ca:list\n@simee-ca:store 1 /system/etc/security/cacerts\n@simee-ca:file system 0297e8ef.0\nAAEC\nAwQ=\n\
+                   @simee-ca:file system 1a2b3c4d.0\nBQY=\n@simee-ca:added 1a2b3c4d.0\n@simee-ca:file user de2cfb10.0\nBwg=\n\
+                   @simee-ca:disabled 0297e8ef.0\n@simee-ca:file system ../etc\nAA==\n@simee-ca:ok\n";
+        let l = parse_listing(out).expect("listing");
+        assert!(l.overlay && l.root);
+        assert_eq!(l.system_dir, "/system/etc/security/cacerts");
+        let files: Vec<(Store, &str, &[u8])> = l.files.iter().map(|f| (f.store, f.name.as_str(), f.bytes.as_slice())).collect();
+        assert_eq!(
+            files,
+            [
+                (Store::System, "0297e8ef.0", &[0u8, 1, 2, 3, 4][..]),
+                (Store::System, "1a2b3c4d.0", &[5, 6]),
+                (Store::User, "de2cfb10.0", &[7, 8])
+            ],
+            "a name that isn't a store's is skipped"
+        );
+        assert_eq!((l.added, l.disabled), (vec!["1a2b3c4d.0".to_owned()], vec!["0297e8ef.0".to_owned()]));
+    }
+
+    #[test]
+    fn a_listing_without_root_or_an_answer() {
+        let l = parse_listing("@simee-ca:list\n@simee-ca:noroot\n@simee-ca:store 0 /apex/com.android.conscrypt/cacerts\n@simee-ca:ok\n")
+            .expect("listing");
+        assert!(!l.root && !l.overlay && l.files.is_empty());
+        assert_eq!(l.system_dir, "/apex/com.android.conscrypt/cacerts");
+        assert!(parse_listing("error: device offline").expect_err("no answer").contains("device offline"));
+    }
+
+    #[test]
+    fn store_names_are_checked() {
+        assert!(valid_name("0297e8ef.0") && valid_name("0297e8ef.12"));
+        assert!(!valid_name("0297e8ef") && !valid_name("0297e8eg.0") && !valid_name("0297e8ef.x") && !valid_name("../x.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_cas_go_in_and_come_out_and_list() {
+        let rig = crate::testing::AdbRig::new("certs-user");
+        let adb = rig.adb("emulator-5584");
+        let pem = ROOT;
+        adb.trust_user_ca("0297e8ef.0", pem).expect("trust");
+        let l = adb.ca_listing().expect("list");
+        assert!(l.root);
+        let user: Vec<&str> = l.files.iter().filter(|f| f.store == Store::User).map(|f| f.name.as_str()).collect();
+        assert_eq!(user, ["0297e8ef.0"]);
+        let read = sim_core::cert::Cert::parse(&l.files.iter().find(|f| f.store == Store::User).expect("file").bytes).expect("cert");
+        assert_eq!(read.subject_hash_old(), "0297e8ef");
+        adb.distrust_user_ca("0297e8ef.0").expect("distrust");
+        assert!(adb.ca_listing().expect("list").files.iter().all(|f| f.store != Store::User));
+        // The log has a line per line of a command: the PEM spans several.
+        let log = rig.fake.calls().join("\n");
+        assert!(log.contains("@simee-ca:install user 0297e8ef.0"), "{log}");
+        assert!(log.contains("chown system:system /data/misc/user/0/cacerts-added/0297e8ef.0"), "{log}");
+        // Without su: the user store isn't listed, and nothing is written.
+        rig.fake.no_root();
+        assert!(!adb.ca_listing().expect("list").root);
+        assert!(adb.trust_user_ca("0297e8ef.0", pem).expect_err("no su").contains("google_apis"));
+    }
+}

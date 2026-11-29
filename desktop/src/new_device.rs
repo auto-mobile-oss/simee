@@ -1,14 +1,27 @@
-//! The device list's New device button and its sheet (#602): creates an iOS device in the default
-//! device set or an Android AVD from an installed system image, through the API's `create`, as
-//! `simee create` does.
+//! The device list's New device button and its create-device window (#602, #835): creates an iOS
+//! device in the default device set or an Android AVD from an installed system image, through the
+//! API's `create`, as `simee create` does.
 //!
-//! The sheet asks for the platform, the device type (iOS) or hardware profile (Android), the
-//! runtime or system image, and a name. Its lists come from the API's `device_types` and
-//! `runtimes` for the platform; the runtimes offered are the ones that fit the device type
-//! ([`sim_core::form_factor::runtime_fits_profile`]: on Android the hardware profile too, so the XR
-//! headset never gets the glasses' image); when none fits, the sheet says so and offers nothing.
-//! The newest is the host's ABI's first, then by API level. A create outlives its sheet: closed
-//! and reopened, its result is still reported. Create only creates: the new device is listed under
+//! The window walks four steps, with Back and Next:
+//!
+//! 1. **Platform and form factor**: iOS or Android, then one tile per form factor, each with the
+//!    device's icon from [`sim_core::device_icons`] (the website's devices page draws the same
+//!    ones). A pair the support matrix refuses ([`Kind::new`]) is disabled with the matrix's
+//!    reason, and so is one the host has no device type for once the catalog has loaded.
+//! 2. **Device type** (iOS) or **hardware profile** (Android): the API's `device_types` of that
+//!    form factor (a type the service names no form factor for is offered under every one).
+//! 3. **Runtime** or **system image**: the API's `runtimes` that fit the device type
+//!    ([`sim_core::form_factor::runtime_fits_profile`]: on Android the hardware profile too, so
+//!    the XR headset never gets the glasses' image); when none fits, the step says so and Next
+//!    is refused. The newest is the host's ABI's first, then by API level.
+//! 4. **Options**: the name (the device type's on iOS; on Android the profile's with the API
+//!    level, `pixel_fold_36`, unique in the list, until one is typed) and what the device gets
+//!    from its profile: screen, density, shape, the fold and its inputs. `create` takes no screen,
+//!    density or input of its own, so these are shown, not asked.
+//!
+//! ←/→ (and ↑/↓ a row of tiles) move between tiles, ↑/↓ through a step's list, Return is Next
+//! (Create on the last step) and Escape cancels. A create outlives its window: closed and
+//! reopened, its result is still reported. Create only creates: the new device is listed under
 //! Not running, and booting it (a click on its row) goes through admission as any boot does.
 //!
 //! Every API call runs on a thread of its own (a device type listing asks the simulator service,
@@ -18,66 +31,159 @@
 use std::sync::mpsc;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{Color, El, Icon, Key, KeyEvent, LineCap, Shape as Drawing, TextEdit, Tx, canvas, col, el, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
-use sim_core::form_factor::{FormFactor, host_abi, runtime_fits_profile, runtime_order};
+use sim_core::device_icons::{self, BOX};
+use sim_core::form_factor::{
+    Density, FormFactor, InputMethod, Kind, Profile, Shape, Unsupported, host_abi, runtime_fits_profile, runtime_order,
+};
 use sim_core::platform::Platform;
 
+use crate::State;
 use crate::admission::Call;
-use crate::{State, icons};
 
-/// What the sheet says while its create runs.
+/// What the window says while its create runs.
 const CREATING: &str = "Creating…";
 
-/// What a sheet opened over a running create says, until the create lands.
+/// What the window says while it lists the platform's catalog.
+const LOADING: &str = "Loading…";
+
+/// What a window opened over a running create says, until the create lands.
 const STILL_CREATING: &str = "A device is still being created";
 
 /// The name field's key.
 pub const NAME_KEY: &str = "new-device-name";
 
-/// Which list is open over the sheet.
+/// Tiles in a row of the first step.
+const TILES_PER_ROW: usize = 4;
+
+/// How the window checks a (platform, form factor) pair: [`Kind::new`], or a stand-in in tests.
+pub type KindOf = fn(Platform, FormFactor) -> Result<Kind, Unsupported>;
+
+/// The window's steps, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Picker {
+pub enum Step {
+    Kind,
     Type,
     Runtime,
+    Options,
 }
 
-/// What the sheet shows and has chosen.
+impl Step {
+    pub const ALL: [Step; 4] = [Step::Kind, Step::Type, Step::Runtime, Step::Options];
+
+    fn index(self) -> usize {
+        Step::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+
+    fn next(self) -> Option<Step> {
+        Step::ALL.get(self.index() + 1).copied()
+    }
+
+    fn back(self) -> Option<Step> {
+        self.index().checked_sub(1).map(|i| Step::ALL[i])
+    }
+
+    /// The step's name, in the platform's words.
+    pub fn title(self, platform: Platform) -> &'static str {
+        match (self, platform) {
+            (Step::Kind, _) => "Form factor",
+            (Step::Type, Platform::Ios) => "Device type",
+            (Step::Type, Platform::Android) => "Hardware profile",
+            (Step::Runtime, Platform::Ios) => "Runtime",
+            (Step::Runtime, Platform::Android) => "System image",
+            (Step::Options, _) => "Options",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Step::Kind => "kind",
+            Step::Type => "type",
+            Step::Runtime => "runtime",
+            Step::Options => "options",
+        }
+    }
+}
+
+/// What the window shows and has chosen.
 pub struct Form {
     pub platform: Platform,
+    pub form_factor: FormFactor,
+    pub step: Step,
     pub types: Vec<DeviceTypeInfo>,
     pub runtimes: Vec<RuntimeInfo>,
+    /// The catalog has landed, so a form factor with no device type can say so.
+    pub loaded: bool,
     /// The chosen device type, an index into `types`.
     pub device_type: Option<usize>,
     /// The chosen runtime or system image, by identifier.
     pub runtime: Option<String>,
     /// The name was typed, so a new device type no longer renames it.
     pub named: bool,
-    pub picking: Option<Picker>,
     pub error: Option<String>,
-    /// What the sheet waits for ("Loading…", "Creating…").
+    /// What the window waits for ("Loading…", "Creating…").
     pub busy: Option<&'static str>,
+    kind_of: KindOf,
 }
 
 impl Form {
-    fn new(platform: Platform) -> Form {
+    fn new(platform: Platform, kind_of: KindOf) -> Form {
         Form {
             platform,
+            form_factor: FormFactor::Phone,
+            step: Step::Kind,
             types: Vec::new(),
             runtimes: Vec::new(),
+            loaded: false,
             device_type: None,
             runtime: None,
             named: false,
-            picking: None,
             error: None,
             busy: None,
+            kind_of,
         }
     }
 
+    /// The kind a form factor's tile makes on this platform, or why it's disabled: the support
+    /// matrix's reason, or (once the catalog is in) that the host has no device type for it.
+    pub fn tile(&self, form_factor: FormFactor) -> Result<Kind, String> {
+        let kind = (self.kind_of)(self.platform, form_factor).map_err(|u| sentence(u.reason))?;
+        if self.loaded && !self.types.iter().any(|t| t.form_factor == Some(form_factor)) {
+            return Err(no_types(kind));
+        }
+        if self.loaded && !self.has_runtime_for(kind) {
+            return Err(NEEDS_DUO_RUNTIME.into());
+        }
+        Ok(kind)
+    }
+
+    /// Whether some installed runtime runs a device type of `kind`: always true but for the iPhone
+    /// Duo, which only iOS 27.1 and later runtimes have.
+    fn has_runtime_for(&self, kind: Kind) -> bool {
+        if kind.platform != Platform::Ios || kind.form_factor != FormFactor::Foldable {
+            return true;
+        }
+        let of = || self.types.iter().filter(|t| t.form_factor == Some(FormFactor::Foldable));
+        of().any(|t| self.runtimes.iter().any(|r| runtime_fits_profile(self.platform, FormFactor::Foldable, &t.identifier, &r.identifier)))
+    }
+
+    /// The chosen kind, if its tile is enabled.
+    pub fn kind(&self) -> Option<Kind> {
+        self.tile(self.form_factor).ok()
+    }
+
+    /// The device types the chosen form factor offers, as indices into `types`: its own, then
+    /// those the service names no form factor for.
+    pub fn kind_types(&self) -> Vec<usize> {
+        let of = |want: Option<FormFactor>| self.types.iter().enumerate().filter(move |(_, t)| t.form_factor == want).map(|(i, _)| i);
+        of(Some(self.form_factor)).chain(of(None)).collect()
+    }
+
     pub fn chosen_type(&self) -> Option<&DeviceTypeInfo> {
-        self.device_type.and_then(|i| self.types.get(i))
+        self.device_type.filter(|i| self.kind_types().contains(i)).and_then(|i| self.types.get(i))
     }
 
     /// The runtimes the chosen device type (and, on Android, hardware profile) can run: none if
@@ -103,6 +209,78 @@ impl Form {
         let what = if self.platform == Platform::Android { "image" } else { "runtime" };
         Some(format!("No installed {what} fits {}. {hint}", t.name))
     }
+
+    fn chosen_runtime(&self) -> Option<&RuntimeInfo> {
+        self.runtime.as_ref().and_then(|id| self.runtimes.iter().find(|r| &r.identifier == id))
+    }
+
+    /// What the new device gets: the kind's reference profile for the chosen image, with an iOS
+    /// device type's own screen, or an Android foldable's hardware.
+    pub fn profile(&self) -> Option<Profile> {
+        let kind = self.kind()?;
+        let t = self.chosen_type()?;
+        let tag = self.runtime.as_deref().and_then(|r| r.split(';').nth(2)).unwrap_or_default();
+        let mut p = kind.image_profile(tag);
+        match self.platform {
+            Platform::Ios if t.screen_width > 0.0 && t.screen_height > 0.0 => {
+                let scale = Density::Scale(t.screen_scale.round().max(1.0) as u32);
+                p = p.with_screen(t.screen_width as u32, t.screen_height as u32, scale);
+            }
+            Platform::Android if kind.form_factor == FormFactor::Foldable => {
+                if let Some(h) = sim_core::fold::device(&t.identifier) {
+                    p = p.with_screen(h.lcd.0, h.lcd.1, Density::Dpi(h.lcd.2));
+                    if let Some(fold) = &mut p.fold {
+                        fold.angle = h.hinge.default;
+                        if let Some(r) = h.hinge.folded {
+                            (fold.folded_width, fold.folded_height) = (r.width, r.height);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(p)
+    }
+
+    /// Whether the step's choice lets Next go on, or why not.
+    pub fn ready(&self) -> Result<(), String> {
+        match self.step {
+            Step::Kind => self.tile(self.form_factor).map(|_| ()),
+            Step::Type => self.chosen_type().map(|_| ()).ok_or_else(|| format!("Choose a {}", self.type_word())),
+            Step::Runtime => match self.no_fit() {
+                Some(why) => Err(why),
+                None if self.chosen_runtime().is_none() => Err(format!("Choose a {}", self.runtime_word())),
+                None => Ok(()),
+            },
+            Step::Options => Ok(()),
+        }
+    }
+
+    fn type_word(&self) -> &'static str {
+        if self.platform == Platform::Android { "hardware profile" } else { "device type" }
+    }
+
+    fn runtime_word(&self) -> &'static str {
+        if self.platform == Platform::Android { "system image" } else { "runtime" }
+    }
+}
+
+/// Why the iOS Foldable tile is disabled when the host has the iPhone Duo but no runtime for it.
+const NEEDS_DUO_RUNTIME: &str = "Needs an iOS 27.1+ runtime with the iPhone Duo.";
+
+/// A reason as a sentence: capitalised, with a full stop.
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    let out: String = c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect());
+    if out.ends_with('.') { out } else { format!("{out}.") }
+}
+
+/// Why a supported kind's tile is disabled: the host lists no device type for it.
+fn no_types(kind: Kind) -> String {
+    if kind.platform == Platform::Ios && kind.form_factor == FormFactor::Auto {
+        return "CarPlay is a display an iPhone attaches, not a device type: create an iPhone and attach CarPlay from its toolbar.".into();
+    }
+    format!("No {} device types are available on this host.", kind.label())
 }
 
 /// A call in flight.
@@ -113,14 +291,15 @@ enum Job {
 
 type Pending = Option<(Job, mpsc::Receiver<Result<Value, String>>)>;
 
-/// The sheet and its line to the API.
+/// The window and its line to the API.
 pub struct NewDevice {
     call: Call,
+    kind_of: KindOf,
     waker: Option<rune::Waker>,
-    /// The catalog being listed. Closing the sheet leaves it to land on nothing.
+    /// The catalog being listed. Closing the window leaves it to land on nothing.
     pending: Pending,
-    /// The create being made. Kept on its own, so a sheet closed and opened again while it runs
-    /// neither loses its result nor starts a second create.
+    /// The create being made. Kept on its own, so a window closed and opened again while it
+    /// runs neither loses its result nor starts a second create.
     creating: Pending,
     pub form: Option<Form>,
     pub name: TextEdit,
@@ -137,7 +316,16 @@ impl Default for NewDevice {
 
 impl NewDevice {
     pub fn with_call(call: Call) -> Self {
-        NewDevice { call, waker: None, pending: None, creating: None, form: None, name: TextEdit::new(""), select_on_click: false }
+        NewDevice {
+            call,
+            kind_of: Kind::new,
+            waker: None,
+            pending: None,
+            creating: None,
+            form: None,
+            name: TextEdit::new(""),
+            select_on_click: false,
+        }
     }
 
     /// Calls run on their own thread from now on, waking the window when they land.
@@ -155,17 +343,17 @@ impl NewDevice {
     }
 }
 
-/// The platform a new sheet starts on: iOS where the host has the simulator service.
+/// The platform a new window starts on: iOS where the host has the simulator service.
 fn first_platform() -> Platform {
     if cfg!(target_os = "macos") { Platform::Ios } else { Platform::Android }
 }
 
-/// The New device button: opens the sheet and lists the first platform's device types.
+/// The New device button: opens the window and lists the first platform's catalog.
 pub fn open(s: &mut State) {
     if s.new_device.form.is_some() {
         return;
     }
-    let mut form = Form::new(first_platform());
+    let mut form = Form::new(first_platform(), s.new_device.kind_of);
     if s.new_device.creating.is_some() {
         form.error = Some(STILL_CREATING.into());
     }
@@ -174,25 +362,29 @@ pub fn open(s: &mut State) {
     load(s, first_platform());
 }
 
-/// Cancel, Escape or a press outside: closes the sheet. A create already sent still lands, and
+/// Cancel, Escape or a press outside: closes the window. A create already sent still lands, and
 /// says so on the status line.
 pub fn cancel(s: &mut State) {
     s.new_device.form = None;
 }
 
-/// Shows `platform`'s device types and runtimes, once the API has listed them.
+/// Shows `platform`'s form factors, once the API has listed its catalog. The chosen form factor
+/// stays when the platform offers it.
 pub fn set_platform(s: &mut State, platform: Platform) {
+    let kind_of = s.new_device.kind_of;
     let Some(form) = &mut s.new_device.form else { return };
     if form.platform == platform || form.busy == Some(CREATING) {
         return;
     }
-    *form = Form { named: form.named, ..Form::new(platform) };
+    let keep = kind_of(platform, form.form_factor).is_ok();
+    let form_factor = if keep { form.form_factor } else { FormFactor::Phone };
+    *form = Form { named: form.named, form_factor, ..Form::new(platform, kind_of) };
     load(s, platform);
 }
 
 fn load(s: &mut State, platform: Platform) {
     if let Some(form) = &mut s.new_device.form {
-        form.busy = Some("Loading…");
+        form.busy = Some(LOADING);
     }
     let p = platform.as_str();
     start(s, Job::Catalog(platform), move |call| {
@@ -249,15 +441,20 @@ pub fn poll(s: &mut State) -> bool {
 fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
     match job {
         Job::Catalog(platform) => {
-            let names: Vec<String> = s.devices.iter().map(|d| d.udid.clone()).collect();
+            let names = taken(s);
             let Some(form) = s.new_device.form.as_mut().filter(|f| f.platform == platform) else { return };
             form.busy = None;
             match answer.and_then(|v| catalog(&v, platform)) {
                 Ok((types, runtimes)) => {
                     form.types = types;
                     form.runtimes = runtimes;
-                    let phone = form.types.iter().position(|t| t.form_factor == Some(FormFactor::Phone));
-                    form.device_type = phone.or((!form.types.is_empty()).then_some(0));
+                    form.loaded = true;
+                    // The chosen form factor if the host has it, else the first it has.
+                    if form.tile(form.form_factor).is_err()
+                        && let Some(f) = FormFactor::ALL.into_iter().find(|f| form.tile(*f).is_ok())
+                    {
+                        form.form_factor = f;
+                    }
                     if form.types.is_empty() {
                         form.error = Some(format!("No {} device types are available on this host", platform.label()));
                     } else if form.runtimes.is_empty() {
@@ -269,10 +466,10 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
                 Err(e) => form.error = Some(e),
             }
         }
-        // The sheet that sent it may be gone, or another opened since: the result is reported
-        // either way, and only the sheet still waiting on it closes or shows the refusal.
+        // The window that sent it may be gone, or another opened since: the result is reported
+        // either way, and only the window still waiting on it closes or shows the refusal.
         Job::Create(name) => {
-            // A sheet opened over this create no longer has a reason to say it's running.
+            // A window opened over this create no longer has a reason to say it's running.
             if let Some(form) = s.new_device.form.as_mut().filter(|f| f.error.as_deref() == Some(STILL_CREATING)) {
                 form.error = None;
             }
@@ -295,6 +492,11 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
     }
 }
 
+/// The names the list already has, which a suggested AVD name avoids.
+fn taken(s: &State) -> Vec<String> {
+    s.devices.iter().map(|d| d.udid.clone()).collect()
+}
+
 /// The device types and available runtimes in a catalog answer, runtimes oldest first (the host's
 /// ABI, then the API level, then the tag: the last is the one to prefer).
 fn catalog(v: &Value, platform: Platform) -> Result<(Vec<DeviceTypeInfo>, Vec<RuntimeInfo>), String> {
@@ -305,15 +507,16 @@ fn catalog(v: &Value, platform: Platform) -> Result<(Vec<DeviceTypeInfo>, Vec<Ru
     Ok((types, runtimes))
 }
 
-/// The newest fitting runtime, kept if the one chosen still fits, and the name the device type
-/// suggests until one is typed.
+/// The form factor's first device type unless one of its own is chosen, the newest fitting
+/// runtime unless the chosen one still fits, and the name the device type suggests until one is
+/// typed.
 fn choose_defaults(form: &mut Form, name: &mut TextEdit, taken: &[String]) {
+    if form.chosen_type().is_none() {
+        form.device_type = form.kind_types().first().copied();
+    }
     let fitting: Vec<String> = form.fitting().iter().map(|r| r.identifier.clone()).collect();
     if !form.runtime.as_ref().is_some_and(|r| fitting.contains(r)) {
         form.runtime = fitting.last().cloned();
-    }
-    if let Some(why) = form.no_fit() {
-        form.error = Some(why);
     }
     if !form.named {
         *name = TextEdit::new(default_name(form, taken));
@@ -334,7 +537,7 @@ pub fn default_name(form: &Form, taken: &[String]) -> String {
         return t.name.clone();
     }
     let base: String = t.name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let api = form.runtimes.iter().find(|r| Some(&r.identifier) == form.runtime.as_ref()).map(|r| r.version.clone());
+    let api = form.chosen_runtime().map(|r| r.version.clone());
     let base = match api.filter(|a| !a.is_empty()) {
         Some(api) => format!("{}_{api}", base.trim_matches('_')),
         None => base.trim_matches('_').to_owned(),
@@ -348,18 +551,149 @@ pub fn default_name(form: &Form, taken: &[String]) -> String {
     name
 }
 
-/// Picks entry `i` of the open list.
-pub fn pick(s: &mut State, picker: Picker, i: usize) {
-    let names: Vec<String> = s.devices.iter().map(|d| d.udid.clone()).collect();
+/// A press on a form factor's tile: chooses it, or says why it can't be (the matrix's reason).
+pub fn choose_form_factor(s: &mut State, form_factor: FormFactor) {
+    let names = taken(s);
     let Some(form) = &mut s.new_device.form else { return };
-    form.picking = None;
-    match picker {
-        Picker::Type if i < form.types.len() => form.device_type = Some(i),
-        Picker::Runtime => form.runtime = form.fitting().get(i).map(|r| r.identifier.clone()),
-        Picker::Type => return,
+    if form.busy == Some(CREATING) {
+        return;
+    }
+    if let Err(why) = form.tile(form_factor) {
+        form.error = Some(why);
+        return;
+    }
+    if form.form_factor != form_factor {
+        form.form_factor = form_factor;
+        form.device_type = None;
     }
     form.error = None;
     choose_defaults(form, &mut s.new_device.name, &names);
+}
+
+/// Picks entry `i` of the device type step's list.
+pub fn pick_type(s: &mut State, i: usize) {
+    let names = taken(s);
+    let Some(form) = &mut s.new_device.form else { return };
+    let Some(&index) = form.kind_types().get(i) else { return };
+    form.device_type = Some(index);
+    form.error = None;
+    choose_defaults(form, &mut s.new_device.name, &names);
+}
+
+/// Picks entry `i` of the runtime step's list.
+pub fn pick_runtime(s: &mut State, i: usize) {
+    let names = taken(s);
+    let Some(form) = &mut s.new_device.form else { return };
+    let Some(id) = form.fitting().get(i).map(|r| r.identifier.clone()) else { return };
+    form.runtime = Some(id);
+    form.error = None;
+    choose_defaults(form, &mut s.new_device.name, &names);
+}
+
+/// Next: on to the next step when this one's choice is made, else says what's missing. On the
+/// last step it creates.
+pub fn next(s: &mut State) {
+    let Some(form) = &mut s.new_device.form else { return };
+    if form.busy.is_some() {
+        return;
+    }
+    if let Err(why) = form.ready() {
+        form.error = Some(why);
+        return;
+    }
+    match form.step.next() {
+        Some(step) => {
+            form.step = step;
+            if form.error.as_deref() != Some(STILL_CREATING) {
+                form.error = None;
+            }
+        }
+        None => create(s),
+    }
+}
+
+/// Back: the step before, keeping every choice.
+pub fn back(s: &mut State) {
+    let Some(form) = &mut s.new_device.form else { return };
+    if form.busy == Some(CREATING) {
+        return;
+    }
+    if let Some(step) = form.step.back() {
+        form.step = step;
+        if form.error.as_deref() != Some(STILL_CREATING) {
+            form.error = None;
+        }
+    }
+}
+
+/// An arrow key on a step: moves the choice. Tiles move along their rows (←/→) and between rows
+/// (↑/↓), skipping disabled ones; lists move by one.
+fn step_by(s: &mut State, key: &Key) -> bool {
+    let Some(form) = &s.new_device.form else { return false };
+    let delta: isize = match (form.step, key) {
+        (Step::Kind, Key::Left) | (Step::Type | Step::Runtime, Key::Up) => -1,
+        (Step::Kind, Key::Right) | (Step::Type | Step::Runtime, Key::Down) => 1,
+        (Step::Kind, Key::Up) => -(TILES_PER_ROW as isize),
+        (Step::Kind, Key::Down) => TILES_PER_ROW as isize,
+        _ => return false,
+    };
+    let moved = |at: usize, len: usize| -> Option<usize> {
+        let to = at as isize + delta;
+        (0..len as isize).contains(&to).then_some(to as usize)
+    };
+    enum Move {
+        Tile(FormFactor),
+        Type(usize),
+        Runtime(usize),
+        Nothing,
+    }
+    let to = match form.step {
+        Step::Kind => {
+            let all = FormFactor::ALL;
+            let mut at = all.iter().position(|f| *f == form.form_factor).unwrap_or(0);
+            let mut found = Move::Nothing;
+            while let Some(to) = moved(at, all.len()) {
+                at = to;
+                if form.tile(all[to]).is_ok() {
+                    found = Move::Tile(all[to]);
+                    break;
+                }
+            }
+            found
+        }
+        Step::Type => {
+            let types = form.kind_types();
+            let at = form.device_type.and_then(|d| types.iter().position(|i| *i == d)).unwrap_or(0);
+            moved(at, types.len()).map_or(Move::Nothing, Move::Type)
+        }
+        Step::Runtime => {
+            let fitting = form.fitting();
+            let at = fitting.iter().position(|r| Some(&r.identifier) == form.runtime.as_ref()).unwrap_or(0);
+            moved(at, fitting.len()).map_or(Move::Nothing, Move::Runtime)
+        }
+        Step::Options => Move::Nothing,
+    };
+    match to {
+        Move::Tile(f) => choose_form_factor(s, f),
+        Move::Type(i) => pick_type(s, i),
+        Move::Runtime(i) => pick_runtime(s, i),
+        Move::Nothing => {}
+    }
+    true
+}
+
+/// The window's keys while no text field has them: arrows move, Return is Next, Escape cancels.
+/// The window's own `on_key` asks first too, so the keys work wherever focus is.
+pub fn on_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+    if s.new_device.form.is_none() || k.mods.cmd || k.mods.ctrl || k.mods.alt {
+        return false;
+    }
+    match &k.key {
+        Key::Escape => cancel(s),
+        Key::Enter => next(s),
+        other => return step_by(s, other),
+    }
+    true
 }
 
 /// What `create` is asked, or why the form can't ask yet.
@@ -368,6 +702,7 @@ pub fn params(form: &Form, name: &str) -> Result<Value, String> {
     if name.is_empty() {
         return Err("Give the device a name".into());
     }
+    let kind = form.tile(form.form_factor)?;
     let t = form.chosen_type().ok_or("Choose a device type")?;
     if let Some(why) = form.no_fit() {
         return Err(why);
@@ -381,13 +716,12 @@ pub fn params(form: &Form, name: &str) -> Result<Value, String> {
                 return Err("An AVD's name takes letters, digits, '.', '_' and '-' only".into());
             }
             let mut p = json!({ "platform": "android", "name": name, "system_image": runtime });
-            if let Some(f) = t.form_factor {
-                // The form factor and the image (filtered to the profile by `Form::fitting`) decide
-                // every other profile; `create`'s `device` takes a foldable's hardware only.
-                p["form_factor"] = json!(f.as_str());
-                if f == FormFactor::Foldable {
-                    p["device"] = json!(t.identifier);
-                }
+            // The form factor and the image (filtered to the profile by `Form::fitting`) decide
+            // every other profile; `create`'s `device` takes a foldable's hardware only.
+            let f = t.form_factor.unwrap_or(kind.form_factor);
+            p["form_factor"] = json!(f.as_str());
+            if f == FormFactor::Foldable {
+                p["device"] = json!(t.identifier);
             }
             p
         }
@@ -429,44 +763,17 @@ fn button(key: &str, label: &str, primary: bool, enabled: bool, t: Theme) -> El 
         .px(12.0)
         .center_y()
         .radius(radius::SM)
-        .fill(if primary { tok::accent(0, true) } else { t.control_off })
+        .fill(if primary && enabled { tok::accent(0, true) } else { t.control_off })
         .child(text(label.to_owned()).font(type_::LABEL).color(if enabled { t.text } else { t.text_secondary }))
 }
 
-fn field(label: &str, control: El, t: Theme) -> El {
-    col().w_full().gap(4.0).child(text(label.to_owned()).font(type_::SECTION).color(t.text_secondary)).child(control)
-}
-
-/// A picker's face: what's chosen, and a chevron; a press opens its list.
-fn picker(key: &str, what: &str, chosen: Option<String>, picker: Picker, enabled: bool, t: Theme) -> El {
-    let shown = chosen.clone().unwrap_or_else(|| "—".into());
-    row()
-        .key(key.to_owned())
-        .role("button")
-        .label(format!("{what}: {shown}"))
-        .disabled(!enabled)
-        .w_full()
-        .h(30.0)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(radius::SM)
-        .fill(t.control_off)
-        .on_press(move |s: &mut State| {
-            if let Some(form) = &mut s.new_device.form {
-                form.picking = if form.picking == Some(picker) { None } else { Some(picker) };
-            }
-        })
-        .child(text(shown).font(type_::BODY).color(t.text).grow(1.0).min_w(0.0).truncate())
-        .child(rune::icon(&icons::CHEVRON_DOWN, 13.0).color(t.text_secondary))
-}
-
-fn segment(key: &str, label: &str, on: bool, platform: Platform, t: Theme) -> El {
+fn segment(key: &str, label: &str, on: bool, platform: Platform, enabled: bool, t: Theme) -> El {
     row()
         .key(key.to_owned())
         .role("radio")
         .label(label.to_owned())
         .checked(on)
+        .disabled(!enabled)
         .h(28.0)
         .px(14.0)
         .center_y()
@@ -476,7 +783,231 @@ fn segment(key: &str, label: &str, on: bool, platform: Platform, t: Theme) -> El
         .child(text(label.to_owned()).font(type_::LABEL).color(t.text))
 }
 
-/// The name field's keys: Return creates, Escape closes the sheet.
+/// A device's icon, as the website's devices page draws it: a drawing, or its screen's outline
+/// with a hinge on a foldable.
+pub fn device_icon(key: &str, kind: Kind, size: f32, color: Color, hinge: Color) -> El {
+    let scale = size / BOX;
+    let frame = col().key(format!("{key}-icon")).size(size, size).items_center().justify_center().a11y_hidden();
+    match device_icons::for_kind(kind) {
+        device_icons::Icon::Drawn(d) => {
+            let shape = Drawing::new().view_box(BOX, BOX).stroke_svg(d, device_icons::STROKE, LineCap::Round, color);
+            frame.child(canvas(shape).size(size, size))
+        }
+        device_icons::Icon::Screen { width, height, radius, hinge: folds } => {
+            let (w, h) = (width * scale, height * scale);
+            let mut screen = el().size(w, h).radius(radius * scale).border(device_icons::STROKE * scale, color);
+            if folds {
+                screen = screen.items_center().justify_center().child(el().w(1.0).h(h - device_icons::HINGE_INSET * scale).fill(hinge));
+            }
+            frame.child(screen)
+        }
+    }
+}
+
+/// The steps across the top: done, current and to come.
+fn steps(form: &Form, t: Theme) -> El {
+    let mut out = row().key("new-device-steps").role("list").label("Steps").w_full().gap(6.0).center_y();
+    for (i, step) in Step::ALL.into_iter().enumerate() {
+        let at = step.index().cmp(&form.step.index());
+        let (dot, fg) = match at {
+            std::cmp::Ordering::Less => (t.control_off, t.text),
+            std::cmp::Ordering::Equal => (tok::accent(0, true), t.text),
+            std::cmp::Ordering::Greater => (t.control_off, t.text_secondary),
+        };
+        if i > 0 {
+            out = out.child(el().w(14.0).h(1.0).fill(t.separator));
+        }
+        out = out.child(
+            row()
+                .key(format!("new-device-step-{}", step.key()))
+                .role("listitem")
+                .label(format!("Step {} of 4: {}", i + 1, step.title(form.platform)))
+                .checked(at == std::cmp::Ordering::Equal)
+                .gap(6.0)
+                .center_y()
+                .child(
+                    col()
+                        .size(18.0, 18.0)
+                        .radius(9.0)
+                        .fill(dot)
+                        .items_center()
+                        .justify_center()
+                        .child(text((i + 1).to_string()).font(type_::SECTION).color(fg)),
+                )
+                .child(text(step.title(form.platform)).font(type_::LABEL).color(fg)),
+        );
+    }
+    out
+}
+
+/// One form factor's tile: its icon and name, chosen, or disabled with its reason.
+fn tile(form: &Form, ff: FormFactor, enabled: bool, t: Theme) -> El {
+    let kind = form.tile(ff);
+    let on = form.form_factor == ff && kind.is_ok();
+    let key = format!("new-device-ff-{}", ff.as_str());
+    let ready = kind.is_ok() && enabled;
+    let (fg, sub) = if ready { (t.text, t.text_secondary) } else { (t.text_secondary, t.text_secondary) };
+    let below = match &kind {
+        Ok(k) => k.sub_platform.label().to_owned(),
+        Err(why) if why == NEEDS_DUO_RUNTIME => "Needs iOS 27.1+".to_owned(),
+        Err(_) => "Unavailable".to_owned(),
+    };
+    let help = match &kind {
+        Ok(k) => k.label(),
+        Err(why) => why.clone(),
+    };
+    // A refused pair still shows its form factor's shape, from the other platform's kind.
+    let shown = kind.clone().ok().or_else(|| Platform::ALL.into_iter().find_map(|p| Kind::new(p, ff).ok()));
+    let mut tile = col()
+        .key(key.clone())
+        .role("radio")
+        .label(format!("{} {}", form.platform.label(), ff.label()))
+        .help(help)
+        .checked(on)
+        .disabled(!ready)
+        .w(112.0)
+        .h(104.0)
+        .padding(6.0)
+        .gap(2.0)
+        .items_center()
+        .justify_center()
+        .radius(radius::MD)
+        .fill(if on { tok::accent(0, true).alpha(0.22) } else { t.control_off })
+        .border(1.0, if on { tok::accent(0, true) } else { Color::TRANSPARENT })
+        .children(shown.map(|k| device_icon(&key, k, 48.0, fg, sub).opacity(if ready { 1.0 } else { 0.4 })))
+        .child(text(ff.label()).font(type_::LABEL).color(fg))
+        .child(text(below).font(type_::SECTION).color(sub));
+    if ready {
+        tile = tile.hover(t.hover).on_press(move |s: &mut State| choose_form_factor(s, ff));
+    } else {
+        // Pressed, it says why on the status line.
+        tile = tile.on_press(move |s: &mut State| choose_form_factor(s, ff));
+    }
+    tile
+}
+
+fn kind_step(form: &Form, enabled: bool, t: Theme) -> El {
+    let android = form.platform == Platform::Android;
+    let platforms = row()
+        .key("new-device-platform")
+        .role("radiogroup")
+        .label("Platform")
+        .gap(4.0)
+        .child(segment("new-device-ios", "iOS", !android, Platform::Ios, enabled, t))
+        .child(segment("new-device-android", "Android", android, Platform::Android, enabled, t));
+    let mut tiles = col().key("new-device-tiles").role("radiogroup").label("Form factor").gap(8.0);
+    for chunk in FormFactor::ALL.chunks(TILES_PER_ROW) {
+        let mut line = row().gap(8.0);
+        for ff in chunk {
+            line = line.child(tile(form, *ff, enabled, t));
+        }
+        tiles = tiles.child(line);
+    }
+    col().w_full().gap(12.0).child(platforms).child(tiles)
+}
+
+/// A step's list of choices: one row each, the chosen one checked.
+fn choices(prefix: &str, rows: Vec<(String, String, bool)>, pick: fn(&mut State, usize), t: Theme) -> El {
+    let mut items = col().w_full().gap(2.0);
+    for (i, (name, detail, chosen)) in rows.into_iter().enumerate() {
+        let mark: Option<El> = chosen.then(|| rune::icon(&CHECK, 13.0).color(t.text));
+        items = items.child(
+            row()
+                .key(format!("{prefix}-{i}"))
+                .role("radio")
+                .label(name.clone())
+                .checked(chosen)
+                .w_full()
+                .h(36.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if chosen { t.control_off } else { Color::TRANSPARENT })
+                .hover(t.hover)
+                .on_press(move |s: &mut State| pick(s, i))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(name).font(type_::BODY).color(t.text).truncate())
+                        .child(text(detail).font(type_::SECTION).color(t.text_secondary).truncate()),
+                )
+                .children(mark),
+        );
+    }
+    items.scroll(rune::ScrollSpec { stick_bottom: false }).max_h(250.0).shrink().min_h(0.0)
+}
+
+/// The chosen kind's icon and name, over the later steps.
+fn chosen_kind(form: &Form, t: Theme) -> Option<El> {
+    let kind = form.kind()?;
+    Some(
+        row()
+            .key("new-device-chosen")
+            .gap(10.0)
+            .center_y()
+            .child(device_icon("new-device-chosen", kind, 32.0, t.text, t.text_secondary))
+            .child(text(kind.label()).font(type_::TITLE).color(t.text)),
+    )
+}
+
+fn type_detail(t: &DeviceTypeInfo) -> String {
+    if t.screen_width <= 0.0 || t.screen_height <= 0.0 {
+        return t.identifier.rsplit('.').next().unwrap_or(&t.identifier).to_owned();
+    }
+    let density = match t.platform {
+        Platform::Android => format!("{} dpi", (t.screen_scale * 160.0).round()),
+        Platform::Ios => format!("@{}x", t.screen_scale.round()),
+    };
+    format!("{} × {} px, {density}", t.screen_width, t.screen_height)
+}
+
+fn type_step(form: &Form, t: Theme) -> El {
+    let rows = form
+        .kind_types()
+        .into_iter()
+        .filter_map(|i| form.types.get(i).map(|ty| (ty.name.clone(), type_detail(ty), form.device_type == Some(i))))
+        .collect();
+    col().w_full().gap(10.0).children(chosen_kind(form, t)).child(choices("new-device-type-item", rows, pick_type, t))
+}
+
+fn runtime_step(form: &Form, t: Theme) -> El {
+    let rows =
+        form.fitting().into_iter().map(|r| (r.name.clone(), r.identifier.clone(), Some(&r.identifier) == form.runtime.as_ref())).collect();
+    col().w_full().gap(10.0).children(chosen_kind(form, t)).child(choices("new-device-runtime-item", rows, pick_runtime, t))
+}
+
+/// One line of what the device gets.
+fn fact(name: &str, value: String, t: Theme) -> El {
+    row()
+        .key(format!("new-device-fact-{}", name.to_ascii_lowercase()))
+        .w_full()
+        .gap(10.0)
+        .child(text(name.to_owned()).font(type_::LABEL).color(t.text_secondary).w(110.0))
+        .child(text(value).font(type_::BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
+}
+
+fn density(d: Density) -> String {
+    match d {
+        Density::Dpi(dpi) => format!("{dpi} dpi"),
+        Density::Scale(s) => format!("@{s}x"),
+    }
+}
+
+fn shape(s: Shape) -> &'static str {
+    match s {
+        Shape::Rectangle => "Rectangle",
+        Shape::Rounded => "Rounded corners",
+        Shape::Round => "Round",
+    }
+}
+
+fn inputs(list: &[InputMethod], platform: Platform) -> String {
+    list.iter().map(|i| i.label(platform)).collect::<Vec<_>>().join(", ")
+}
+
+/// The name field's keys: Return creates, Escape closes the window.
 fn name_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
     match k.key {
         Key::Enter => create(s),
@@ -486,22 +1017,8 @@ fn name_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
-/// The sheet over the window while it's open, and the list a picker opened over the sheet.
-pub fn sheet(s: &State, t: Theme) -> Vec<El> {
-    let Some(form) = &s.new_device.form else { return Vec::new() };
-    let creating = form.busy == Some(CREATING);
-    let ready = form.busy.is_none();
+fn options_step(s: &State, form: &Form, t: Theme) -> El {
     let android = form.platform == Platform::Android;
-    let platforms = row()
-        .key("new-device-platform")
-        .role("radiogroup")
-        .label("Platform")
-        .gap(4.0)
-        .child(segment("new-device-ios", "iOS", !android, Platform::Ios, t))
-        .child(segment("new-device-android", "Android", android, Platform::Android, t));
-    let (type_label, runtime_label) = if android { ("Hardware profile", "System image") } else { ("Device type", "Runtime") };
-    let runtime_name =
-        form.runtime.as_ref().map(|id| form.runtimes.iter().find(|r| &r.identifier == id).map_or(id.clone(), |r| r.name.clone()));
     let name = rune::text_input(&s.new_device.name, type_::BODY)
         .key(NAME_KEY)
         .label("Name")
@@ -534,34 +1051,78 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
             }
         })
         .on_input_key(name_key);
+    let mut facts = col().key("new-device-facts").w_full().gap(4.0);
+    if let Some(ty) = form.chosen_type() {
+        facts = facts.child(fact(Step::Type.title(form.platform), ty.name.clone(), t));
+    }
+    if let Some(r) = form.chosen_runtime() {
+        facts = facts.child(fact(Step::Runtime.title(form.platform), r.name.clone(), t));
+    }
+    if let Some(p) = form.profile() {
+        facts = facts.child(fact("Screen", format!("{} × {} px, {}", p.width, p.height, density(p.density)), t)).child(fact(
+            "Shape",
+            shape(p.shape).to_owned(),
+            t,
+        ));
+        if let Some(fold) = p.fold {
+            let posture = format!("{:?}", fold.posture()).to_ascii_lowercase();
+            facts =
+                facts.child(fact("Fold", format!("{} × {} px outer screen, boots {posture}", fold.folded_width, fold.folded_height), t));
+        }
+        facts = facts.child(fact("Inputs", inputs(&p.inputs, form.platform), t));
+    }
+    col()
+        .w_full()
+        .gap(12.0)
+        .children(chosen_kind(form, t))
+        .child(col().w_full().gap(4.0).child(text("Name").font(type_::SECTION).color(t.text_secondary)).child(name))
+        .child(facts)
+}
+
+/// The window over the main window while it's open.
+pub fn sheet(s: &State, t: Theme) -> Vec<El> {
+    let Some(form) = &s.new_device.form else { return Vec::new() };
+    let creating = form.busy == Some(CREATING);
+    let ready = form.busy.is_none();
+    let body = match form.step {
+        Step::Kind => kind_step(form, !creating, t),
+        Step::Type => type_step(form, t),
+        Step::Runtime => runtime_step(form, t),
+        Step::Options => options_step(s, form, t),
+    };
     let status = form.error.clone().map(|e| (e, tok::accent(2, true))).or(form.busy.map(|b| (b.to_owned(), t.text_secondary)));
     let status = status.map(|(line, color)| text(line).key("new-device-status").font(type_::LABEL).color(color).wrap());
+    let last = form.step == Step::Options;
+    let forward = if creating {
+        CREATING
+    } else if last {
+        "Create"
+    } else {
+        "Next"
+    };
+    let can_go = ready && form.ready().is_ok();
     let buttons = row()
         .w_full()
         .gap(8.0)
-        .child(el().grow(1.0))
         .child(button("new-device-cancel", "Cancel", false, true, t).on_press(cancel))
-        .child(button("new-device-create", if creating { "Creating…" } else { "Create" }, true, ready, t).on_press(create));
+        .child(el().grow(1.0))
+        .child(button("new-device-back", "Back", false, ready && form.step != Step::Kind, t).on_press(back))
+        .child(button(if last { "new-device-create" } else { "new-device-next" }, forward, true, can_go, t).on_press(next));
     let card = col()
         .key("new-device-sheet")
         .role("dialog")
         .label("New device")
-        .w(420.0)
+        .w(520.0)
         .padding(16.0)
-        .gap(12.0)
+        .gap(14.0)
         .radius(radius::MD)
         .fill(t.card)
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
+        .on_key(on_key)
         .child(text("New device").font(type_::TITLE).color(t.text))
-        .child(platforms)
-        .child(field(
-            type_label,
-            picker("new-device-type", type_label, form.chosen_type().map(|t| t.name.clone()), Picker::Type, ready, t),
-            t,
-        ))
-        .child(field(runtime_label, picker("new-device-runtime", runtime_label, runtime_name, Picker::Runtime, ready, t), t))
-        .child(field("Name", name, t))
+        .child(steps(form, t))
+        .child(body.key(format!("new-device-{}", form.step.key())))
         .children(status)
         .child(buttons);
     // Like the admission sheet: dropped from the top over a dimmed window, with a top area of its
@@ -575,64 +1136,7 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
         .child(crate::panes::drag_band(row().key("new-device-drag-band").w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
         .child(el().h(8.0))
         .child(card);
-    let mut out = vec![scrim];
-    if let Some(which) = form.picking {
-        out.push(list(form, which, t));
-    }
-    out
-}
-
-/// The open picker's list, under its face; a pick or a press outside closes it.
-fn list(form: &Form, which: Picker, t: Theme) -> El {
-    let (anchor, prefix) = match which {
-        Picker::Type => ("new-device-type", "new-device-type-item"),
-        Picker::Runtime => ("new-device-runtime", "new-device-runtime-item"),
-    };
-    let chosen = |i: usize| match which {
-        Picker::Type => form.device_type == Some(i),
-        Picker::Runtime => form.fitting().get(i).map(|r| &r.identifier) == form.runtime.as_ref(),
-    };
-    let names: Vec<String> = match which {
-        Picker::Type => form.types.iter().map(|t| t.name.clone()).collect(),
-        Picker::Runtime => form.fitting().iter().map(|r| r.name.clone()).collect(),
-    };
-    let mut items = col().w_full().gap(2.0);
-    for (i, name) in names.into_iter().enumerate() {
-        let mark: Option<El> = chosen(i).then(|| rune::icon(&CHECK, 13.0).color(t.text));
-        items = items.child(
-            row()
-                .key(format!("{prefix}-{i}"))
-                .role("menuitem")
-                .label(name.clone())
-                .w_full()
-                .h(28.0)
-                .px(8.0)
-                .gap(8.0)
-                .center_y()
-                .radius(radius::SM)
-                .hover(t.hover)
-                .on_press(move |s: &mut State| pick(s, which, i))
-                .child(text(name).font(type_::BODY).color(t.text).grow(1.0).min_w(0.0).truncate())
-                .children(mark),
-        );
-    }
-    col()
-        .key("new-device-list")
-        .role("menu")
-        .anchored(anchor, rune::Side::Bottom, rune::Align::Start, 4.0)
-        .modal(true, |s: &mut State| {
-            if let Some(form) = &mut s.new_device.form {
-                form.picking = None;
-            }
-        })
-        .w(388.0)
-        .max_h(280.0)
-        .padding(4.0)
-        .radius(radius::MD)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .shadow(6.0, 18.0, Color::BLACK.alpha(0.45))
-        .child(items.scroll(rune::ScrollSpec { stick_bottom: false }).shrink().min_h(0.0))
+    vec![scrim]
 }
 
 /// The chosen entry's check mark.
@@ -648,28 +1152,44 @@ static CHECK: Icon = Icon {
 /// platform, and a `create` that answers with the device it would make.
 pub fn fake_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let platform = p["platform"].as_str().unwrap_or("ios");
-    let kind = |id: &str, name: &str, ff: &str, platform: &str| {
-        json!({"identifier": id, "name": name, "model": "", "product_family": "", "screen_width": 0.0, "screen_height": 0.0,
-               "screen_scale": 2.0, "platform": platform, "form_factor": ff})
+    let kind = |id: &str, name: &str, ff: &str, platform: &str, (w, h, scale): (f64, f64, f64)| {
+        json!({"identifier": id, "name": name, "model": "", "product_family": "", "screen_width": w, "screen_height": h,
+               "screen_scale": scale, "platform": platform, "form_factor": ff})
     };
+    let none = (0.0, 0.0, 2.0);
     let runtime = |id: &str, name: &str, version: &str, platform: &str| json!({"identifier": id, "name": name, "version": version, "build": "", "available": true, "platform": platform});
     match (method, platform) {
         ("device_types", "ios") => Ok(json!([
-            kind("com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-46mm", "Apple Watch Series 10 (46mm)", "watch", "ios"),
-            kind("com.apple.CoreSimulator.SimDeviceType.iPhone-17", "iPhone 17", "phone", "ios"),
-            kind("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4", "iPad Pro 11-inch (M4)", "tablet", "ios"),
+            kind(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-46mm",
+                "Apple Watch Series 10 (46mm)",
+                "watch",
+                "ios",
+                (416.0, 496.0, 2.0)
+            ),
+            kind("com.apple.CoreSimulator.SimDeviceType.iPhone-17", "iPhone 17", "phone", "ios", (1206.0, 2622.0, 3.0)),
+            kind("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4", "iPad Pro 11-inch (M4)", "tablet", "ios", none),
+            kind("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max", "iPhone 17 Pro Max", "phone", "ios", (1320.0, 2868.0, 3.0)),
+            kind("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo", "iPhone Duo", "foldable", "ios", (1398.0, 2034.0, 3.0)),
+            kind("com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K", "Apple TV 4K (3rd generation)", "tv", "ios", none),
+            kind("com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro", "Apple Vision Pro", "vision", "ios", none),
         ])),
         ("runtimes", "ios") => Ok(json!([
             runtime("com.apple.CoreSimulator.SimRuntime.iOS-26-5", "iOS 26.5", "26.5", "ios"),
             runtime("com.apple.CoreSimulator.SimRuntime.iOS-27-0", "iOS 27.0", "27.0", "ios"),
+            runtime("com.apple.CoreSimulator.SimRuntime.iOS-27-2", "iOS 27.2", "27.2", "ios"),
             runtime("com.apple.CoreSimulator.SimRuntime.watchOS-26-0", "watchOS 26.0", "26.0", "ios"),
+            runtime("com.apple.CoreSimulator.SimRuntime.tvOS-26-0", "tvOS 26.0", "26.0", "ios"),
         ])),
         ("device_types", "android") => Ok(json!([
-            kind("phone", "Phone", "phone", "android"),
-            kind("pixel_fold", "Pixel Fold", "foldable", "android"),
-            kind("wearos_large_round", "Wear OS Large Round", "watch", "android"),
-            kind("xr_headset_device", "XR Headset", "vision", "android"),
-            kind("ai_glasses_device", "AI Glasses", "vision", "android"),
+            kind("phone", "Phone", "phone", "android", (720.0, 1280.0, 2.0)),
+            kind("pixel_fold", "Pixel Fold", "foldable", "android", (2208.0, 1840.0, 2.625)),
+            kind("wearos_large_round", "Wear OS Large Round", "watch", "android", (454.0, 454.0, 2.0)),
+            kind("xr_headset_device", "XR Headset", "vision", "android", (2560.0, 2558.0, 1.5)),
+            kind("ai_glasses_device", "AI Glasses", "vision", "android", (450.0, 450.0, 1.0)),
+            kind("surface_duo", "Surface Duo", "foldable", "android", (2784.0, 1800.0, 2.5)),
+            kind("tablet", "Tablet", "tablet", "android", (2560.0, 1600.0, 2.0)),
+            kind("tv_1080p", "Television (1080p)", "tv", "android", (1920.0, 1080.0, 2.0)),
         ])),
         ("runtimes", "android") => Ok(json!([
             runtime("system-images;android-34;android-wear;arm64-v8a", "Android 34 (android-wear)", "34", "android"),
@@ -682,18 +1202,45 @@ pub fn fake_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     }
 }
 
-/// The headless `new-device` scene: the sheet open on iOS, its lists from the stand-in API.
-pub fn scene(s: &mut State) {
+/// The window open on `platform` with the stand-in API's catalog.
+fn scene_on(s: &mut State, platform: Platform) {
     crate::demo(s);
     s.new_device = NewDevice::with_call(fake_call);
     open(s);
+    set_platform(s, platform);
 }
 
-/// The headless `new-device-android` scene: the sheet on Android with a foldable chosen.
+/// The headless `new-device` scene: step 1 on iOS, the iPhone chosen; the iPhone Duo enables the
+/// Foldable tile, and the host has no CarPlay device type, so that tile says why.
+pub fn scene(s: &mut State) {
+    scene_on(s, Platform::Ios);
+}
+
+/// The headless `new-device-android` scene: step 1 on Android with the foldable chosen.
 pub fn android_scene(s: &mut State) {
-    scene(s);
-    set_platform(s, Platform::Android);
-    pick(s, Picker::Type, 1);
+    scene_on(s, Platform::Android);
+    choose_form_factor(s, FormFactor::Foldable);
+}
+
+/// The headless `new-device-type` scene: step 2, the iPhones.
+pub fn type_scene(s: &mut State) {
+    scene_on(s, Platform::Ios);
+    next(s);
+}
+
+/// The headless `new-device-runtime` scene: step 3, the iOS runtimes an iPhone runs.
+pub fn runtime_scene(s: &mut State) {
+    type_scene(s);
+    next(s);
+}
+
+/// The headless `new-device-options` scene: step 4 for an Android foldable, its name suggested
+/// and what its profile gives it.
+pub fn options_scene(s: &mut State) {
+    android_scene(s);
+    next(s);
+    next(s);
+    next(s);
 }
 
 #[cfg(test)]
@@ -728,6 +1275,7 @@ mod tests {
         CREATED.with(|c| c.borrow_mut().clear());
         let mut rt = Runtime::new(s, crate::admission::view, (1240.0, 870.0), Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::on_key);
         rt.frame(0.0);
         rt
     }
@@ -739,105 +1287,243 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
+    fn key(rt: &mut Runtime<State>, k: Key) {
+        rt.key(KeyEvent::from(k));
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Next three times, to the Options step, and a frame to lay it out.
+    fn to_options(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            next(s);
+            next(s);
+            next(s);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+
     fn created() -> Vec<Value> {
         CREATED.with(|c| c.borrow().clone())
     }
 
-    /// #602: New device opens the sheet on iOS with its lists from the API, a phone and the newest
-    /// iOS runtime chosen and the type's name; Create asks `create` for exactly that, closes the
-    /// sheet, says where the device is and rescans.
+    fn form(rt: &Runtime<State>) -> &Form {
+        rt.state.new_device.form.as_ref().expect("the window")
+    }
+
+    /// Opens the window on `platform`.
+    fn open_on(rt: &mut Runtime<State>, platform: Platform) {
+        press(rt, "new-device-button");
+        press(rt, if platform == Platform::Android { "new-device-android" } else { "new-device-ios" });
+        assert_eq!(form(rt).platform, platform);
+    }
+
+    /// A catalog of the stand-in's, minus what `drop` matches in a type or runtime identifier.
+    fn without(method: &str, p: &Value, drop: &str) -> Result<Value, String> {
+        let mut v = fake_call(&mut Session::default(), method, p)?;
+        v.as_array_mut().expect("a list").retain(|e| !e["identifier"].as_str().unwrap_or_default().contains(drop));
+        Ok(v)
+    }
+    fn no_duo(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        without(method, p, "iPhone-Duo")
+    }
+    fn no_27_1(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        without(method, p, "iOS-27-2")
+    }
+
+    /// The owner's rule: the iPhone Duo enables iOS Foldable when its type exists and an iOS 27.1+
+    /// runtime is installed; step 3 lists only the runtimes that have it.
     #[test]
-    fn creates_an_ios_device() {
+    fn ios_foldable_follows_the_iphone_duo_and_its_runtimes() {
         let mut rt = runtime(recording);
-        press(&mut rt, "new-device-button");
-        let form = rt.state.new_device.form.as_ref().expect("the sheet");
-        assert_eq!(form.platform, first_platform());
-        if form.platform == Platform::Android {
-            return; // A host without the simulator service starts on Android: the next test.
+        open_on(&mut rt, Platform::Ios);
+        assert!(form(&rt).tile(FormFactor::Foldable).is_ok());
+        press(&mut rt, "new-device-ff-foldable");
+        assert_eq!(form(&rt).form_factor, FormFactor::Foldable);
+        press(&mut rt, "new-device-next");
+        press(&mut rt, "new-device-next");
+        let ids: Vec<String> = form(&rt).fitting().iter().map(|r| r.identifier.clone()).collect();
+        assert_eq!(ids, ["com.apple.CoreSimulator.SimRuntime.iOS-27-2"], "iOS 26.5 and 27.0 lack the Duo");
+
+        let mut rt = runtime(no_duo);
+        open_on(&mut rt, Platform::Ios);
+        let why = form(&rt).tile(FormFactor::Foldable).expect_err("no Duo type");
+        assert!(why.contains("No iOS · Foldable device types"), "{why}");
+
+        let mut rt = runtime(no_27_1);
+        open_on(&mut rt, Platform::Ios);
+        let why = form(&rt).tile(FormFactor::Foldable).expect_err("no 27.1+ runtime");
+        assert_eq!(why, "Needs an iOS 27.1+ runtime with the iPhone Duo.");
+        press(&mut rt, "new-device-ff-foldable");
+        assert_eq!(form(&rt).form_factor, FormFactor::Phone);
+        assert_eq!(form(&rt).error.as_deref(), Some(why.as_str()));
+    }
+
+    /// #835: step 1 has a tile per form factor with the shared icons; the host's catalog decides
+    /// which are enabled, and a disabled one says why on its tooltip and when pressed.
+    #[test]
+    fn step_one_has_a_tile_per_form_factor() {
+        let mut rt = runtime(recording);
+        open_on(&mut rt, Platform::Ios);
+        assert_eq!(form(&rt).step, Step::Kind);
+        assert_eq!(form(&rt).form_factor, FormFactor::Phone, "the phone is the default");
+        for ff in FormFactor::ALL {
+            assert!(rt.find(&format!("new-device-ff-{}", ff.as_str())).is_some(), "{ff:?}'s tile");
+            assert!(rt.find(&format!("new-device-ff-{}-icon", ff.as_str())).is_some(), "{ff:?}'s icon");
         }
-        assert_eq!(form.chosen_type().map(|t| t.name.as_str()), Some("iPhone 17"));
-        assert_eq!(form.runtime.as_deref(), Some("com.apple.CoreSimulator.SimRuntime.iOS-27-0"), "the newest that fits");
-        assert_eq!(rt.state.new_device.name.text, "iPhone 17");
-        // The watch's runtimes are watchOS's only.
-        press(&mut rt, "new-device-type");
-        assert!(rt.find("new-device-list").is_some());
-        press(&mut rt, "new-device-type-item-0");
-        let form = rt.state.new_device.form.as_ref().expect("the sheet");
-        assert_eq!(form.fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["watchOS 26.0"]);
+        // The stand-in lists the iPhone Duo and an iOS 27.2 runtime; CarPlay is no device type.
+        assert!(form(&rt).tile(FormFactor::Foldable).is_ok(), "the Duo enables Foldable");
+        let carplay = form(&rt).tile(FormFactor::Auto).expect_err("no CarPlay type");
+        assert!(carplay.contains("attach CarPlay"));
+        press(&mut rt, "new-device-ff-auto");
+        assert_eq!(form(&rt).form_factor, FormFactor::Phone, "a disabled tile isn't chosen");
+        assert_eq!(form(&rt).error.as_deref(), Some(carplay.as_str()));
+        press(&mut rt, "new-device-ff-watch");
+        assert_eq!(form(&rt).form_factor, FormFactor::Watch);
+        assert!(form(&rt).error.is_none());
         assert_eq!(rt.state.new_device.name.text, "Apple Watch Series 10 (46mm)");
-        press(&mut rt, "new-device-type");
+    }
+
+    fn refuses_ios_tv(platform: Platform, ff: FormFactor) -> Result<Kind, Unsupported> {
+        if (platform, ff) == (Platform::Ios, FormFactor::Tv) {
+            return Err(Unsupported { platform, form_factor: ff, reason: "tvOS is off on this test host" });
+        }
+        Kind::new(platform, ff)
+    }
+
+    /// #835: a pair the support matrix refuses is disabled with `Kind::new`'s reason, can't be
+    /// chosen by a press or the arrows, and switching to a platform that refuses the chosen form
+    /// factor falls back to the phone.
+    #[test]
+    fn an_unsupported_pair_is_refused_with_its_reason() {
+        let mut rt = runtime(recording);
+        rt.state.new_device.kind_of = refuses_ios_tv;
+        open_on(&mut rt, Platform::Android);
+        press(&mut rt, "new-device-ff-tv");
+        assert_eq!(form(&rt).form_factor, FormFactor::Tv);
+        press(&mut rt, "new-device-ios");
+        assert_eq!(form(&rt).form_factor, FormFactor::Phone, "iOS refuses TV here");
+        assert_eq!(form(&rt).tile(FormFactor::Tv), Err("TvOS is off on this test host.".into()));
+        press(&mut rt, "new-device-ff-tv");
+        assert_eq!(form(&rt).error.as_deref(), Some("TvOS is off on this test host."));
+        assert_eq!(form(&rt).form_factor, FormFactor::Phone);
+        // The arrows skip it: from Watch (index 3), → goes past TV to Vision.
+        press(&mut rt, "new-device-ff-watch");
+        key(&mut rt, Key::Right);
+        assert_eq!(form(&rt).form_factor, FormFactor::Vision);
+        // Kind::new itself refuses nothing today: every pair has a kind.
+        assert!(sim_core::form_factor::matrix().iter().all(|(_, _, k)| k.is_ok()));
+    }
+
+    /// #602, #835: an iPhone, walked step by step: defaults at every step (the first phone, the
+    /// newest iOS runtime, the type's name), Back keeps the choices, and Create asks `create` for
+    /// exactly what was chosen, closes the window and rescans.
+    #[test]
+    fn creates_an_ios_device_step_by_step() {
+        let mut rt = runtime(recording);
+        open_on(&mut rt, Platform::Ios);
+        press(&mut rt, "new-device-next");
+        assert_eq!(form(&rt).step, Step::Type);
+        assert!(rt.find("new-device-chosen-icon").is_some(), "the kind's icon heads the step");
+        assert_eq!(form(&rt).chosen_type().map(|t| t.name.as_str()), Some("iPhone 17"));
+        assert!(rt.find("new-device-type-item-1").is_some() && rt.find("new-device-type-item-2").is_none(), "the phones only");
         press(&mut rt, "new-device-type-item-1");
-        press(&mut rt, "new-device-runtime");
+        assert_eq!(rt.state.new_device.name.text, "iPhone 17 Pro Max");
+        press(&mut rt, "new-device-next");
+        assert_eq!(form(&rt).step, Step::Runtime);
+        assert_eq!(form(&rt).fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["iOS 26.5", "iOS 27.0", "iOS 27.2"]);
+        assert_eq!(form(&rt).runtime.as_deref(), Some("com.apple.CoreSimulator.SimRuntime.iOS-27-2"), "the newest that fits");
         press(&mut rt, "new-device-runtime-item-0");
+        press(&mut rt, "new-device-back");
+        assert_eq!(form(&rt).step, Step::Type);
+        assert_eq!(form(&rt).chosen_type().map(|t| t.name.as_str()), Some("iPhone 17 Pro Max"), "Back keeps the choice");
+        press(&mut rt, "new-device-next");
+        press(&mut rt, "new-device-next");
+        assert_eq!(form(&rt).step, Step::Options);
+        let screen = form(&rt).profile().expect("a profile");
+        assert_eq!((screen.width, screen.height, screen.density), (1320, 2868, Density::Scale(3)), "the type's own screen");
+        assert!(rt.find("new-device-fact-inputs").is_some());
         press(&mut rt, "new-device-create");
         assert_eq!(
             created(),
-            [json!({"platform": "ios", "name": "iPhone 17", "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
-                    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5"})]
+            [
+                json!({"platform": "ios", "name": "iPhone 17 Pro Max", "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max",
+                    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5"})
+            ]
         );
         assert!(rt.state.new_device.form.is_none() && rt.find("new-device-sheet").is_none());
-        assert_eq!(rt.state.status.as_deref(), Some("Created iPhone 17: it's listed under Not running"));
+        assert_eq!(rt.state.status.as_deref(), Some("Created iPhone 17 Pro Max: it's listed under Not running"));
     }
 
-    /// #602: on Android, a foldable profile and an installed image: the wear image isn't
-    /// offered, the AVD's name is safe and unique, and `create` gets the form factor and the
-    /// foldable's hardware.
+    /// #602, #835: an Android foldable from the keyboard: the arrows choose the tile and the
+    /// hardware, Return goes on, the wear image isn't offered, the AVD's name is safe and unique,
+    /// the options show the fold, and `create` gets the form factor and the foldable's hardware.
     #[test]
-    fn creates_an_android_foldable() {
+    fn creates_an_android_foldable_from_the_keyboard() {
         let mut rt = runtime(recording);
-        press(&mut rt, "new-device-button");
-        press(&mut rt, "new-device-android");
-        press(&mut rt, "new-device-type");
-        press(&mut rt, "new-device-type-item-1");
-        let form = rt.state.new_device.form.as_ref().expect("the sheet");
-        assert_eq!(form.fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Android 36 (google_apis)"]);
-        assert_eq!(rt.state.new_device.name.text, "pixel_fold_36");
-        // A name the list already has gets a suffix.
+        open_on(&mut rt, Platform::Android);
         rt.update(|s, _| {
             s.devices.push(crate::android_info(
-                "pixel_fold_36",
+                "surface_duo_36",
                 FormFactor::Foldable,
                 "android-36;google_apis",
                 sim_core::device::DeviceState::Shutdown,
             ))
         });
-        rt.update(|s, _| pick(s, Picker::Type, 1));
-        assert_eq!(rt.state.new_device.name.text, "pixel_fold_36_2");
-        press(&mut rt, "new-device-create");
+        press(&mut rt, "new-device-ff-tablet");
+        key(&mut rt, Key::Right);
+        assert_eq!(form(&rt).form_factor, FormFactor::Foldable);
+        key(&mut rt, Key::Enter);
+        assert_eq!(form(&rt).step, Step::Type);
+        assert_eq!(form(&rt).chosen_type().map(|t| t.identifier.as_str()), Some("pixel_fold"));
+        key(&mut rt, Key::Down);
+        assert_eq!(form(&rt).chosen_type().map(|t| t.identifier.as_str()), Some("surface_duo"));
+        key(&mut rt, Key::Enter);
+        assert_eq!(form(&rt).fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Android 36 (google_apis)"]);
+        key(&mut rt, Key::Enter);
+        assert_eq!(form(&rt).step, Step::Options);
+        assert_eq!(rt.state.new_device.name.text, "surface_duo_36_2", "unique in the list");
+        let p = form(&rt).profile().expect("a profile");
+        assert!(p.fold.is_some() && p.inputs.contains(&InputMethod::Hinge));
+        assert!(rt.find("new-device-fact-fold").is_some());
+        rt.update(|s, _| next(s));
         assert_eq!(
             created(),
-            [json!({"platform": "android", "name": "pixel_fold_36_2", "system_image": "system-images;android-36;google_apis;arm64-v8a",
-                    "form_factor": "foldable", "device": "pixel_fold"})]
+            [json!({"platform": "android", "name": "surface_duo_36_2", "system_image": "system-images;android-36;google_apis;arm64-v8a",
+                    "form_factor": "foldable", "device": "surface_duo"})]
         );
         assert!(rt.state.new_device.form.is_none());
     }
 
-    /// A refused create keeps the sheet with the API's reason; a bad name is caught before any
-    /// call; Cancel closes it with nothing made.
+    /// Escape cancels from any step with nothing made; a refused create keeps the window with
+    /// the API's reason; a bad AVD name is caught before any call.
     #[test]
-    fn a_refused_create_says_why_and_cancel_makes_nothing() {
+    fn escape_cancels_and_a_refused_create_says_why() {
         let mut rt = runtime(refusing);
-        press(&mut rt, "new-device-button");
-        press(&mut rt, "new-device-android");
+        open_on(&mut rt, Platform::Android);
+        press(&mut rt, "new-device-next");
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.new_device.form.is_none() && rt.find("new-device-scrim").is_none());
+        open_on(&mut rt, Platform::Android);
+        to_options(&mut rt);
+        assert_eq!(rt.state.new_device.name.text, "phone_36");
         press(&mut rt, "new-device-create");
-        let form = rt.state.new_device.form.as_ref().expect("still open");
-        assert_eq!(form.error.as_deref(), Some("an AVD named phone_36 already exists"));
+        assert_eq!(form(&rt).error.as_deref(), Some("an AVD named phone_36 already exists"));
         assert!(rt.find("new-device-status").is_some());
         rt.update(|s, _| s.new_device.name = TextEdit::new("my phone"));
         press(&mut rt, "new-device-create");
-        assert!(rt.state.new_device.form.as_ref().and_then(|f| f.error.as_deref()).is_some_and(|e| e.contains("letters, digits")));
+        assert!(form(&rt).error.as_deref().is_some_and(|e| e.contains("letters, digits")));
         press(&mut rt, "new-device-cancel");
-        assert!(rt.state.new_device.form.is_none() && rt.find("new-device-scrim").is_none());
+        assert!(rt.state.new_device.form.is_none());
         assert!(rt.state.status.is_none());
     }
 
     /// #660: focusing the name field selects the prefilled name, so typing replaces it (as in a
-    /// rename field). A name the user typed is theirs: focusing it again selects nothing.
+    /// rename field). A name the user typed is theirs: a new type no longer renames it.
     #[test]
     fn typing_replaces_the_prefilled_name() {
         let mut rt = runtime(recording);
-        press(&mut rt, "new-device-button");
-        press(&mut rt, "new-device-android");
+        open_on(&mut rt, Platform::Android);
+        to_options(&mut rt);
         assert_eq!(rt.state.new_device.name.text, "phone_36");
         press(&mut rt, NAME_KEY);
         let edit = &rt.state.new_device.name;
@@ -845,37 +1531,32 @@ mod tests {
         rt.key(KeyEvent::from(Key::Text("lane-smoke-sheet".into())));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.new_device.name.text, "lane-smoke-sheet", "typing replaced it");
-        // Away and back: the typed name keeps the caret where it was put, nothing selected.
-        press(&mut rt, "new-device-platform");
-        press(&mut rt, NAME_KEY);
-        let edit = &rt.state.new_device.name;
-        assert_eq!(edit.text, "lane-smoke-sheet");
-        assert_eq!(edit.range().0, edit.range().1, "a typed name isn't selected on focus");
-        // A new sheet prefills and selects again.
+        for _ in 0..3 {
+            press(&mut rt, "new-device-back");
+        }
+        press(&mut rt, "new-device-ff-tablet");
+        assert_eq!(form(&rt).chosen_type().map(|t| t.name.as_str()), Some("Tablet"));
+        assert_eq!(rt.state.new_device.name.text, "lane-smoke-sheet", "a typed name stays");
+        // A new window prefills again.
         press(&mut rt, "new-device-cancel");
-        press(&mut rt, "new-device-button");
-        press(&mut rt, "new-device-android");
+        open_on(&mut rt, Platform::Android);
+        to_options(&mut rt);
         press(&mut rt, NAME_KEY);
         assert_eq!(rt.state.new_device.name.range(), (0, 8));
     }
 
-    /// In the live window the calls run on a thread: the sheet says Loading… until the lists land.
+    /// In the live window the calls run on a thread: the window says Loading… until the lists land.
     #[test]
     fn the_lists_load_off_the_ui_thread() {
         let mut rt = runtime(fake_call);
         rt.state.new_device.connect(std::sync::Arc::new(|| {}));
         press(&mut rt, "new-device-button");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while rt.state.new_device.busy() {
-            assert!(std::time::Instant::now() < deadline, "the lists never landed");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            rt.frame(1.0 / 60.0);
-        }
-        let form = rt.state.new_device.form.as_ref().expect("the sheet");
+        wait(&mut rt);
+        let form = form(&rt);
         assert!(form.busy.is_none() && !form.types.is_empty() && form.runtime.is_some());
     }
 
-    /// The sheet's top area still moves the window, as the admission sheet's does.
+    /// The window's top area still moves the main window, as the admission sheet's does.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_window_drags_under_the_sheet() {
@@ -890,7 +1571,7 @@ mod tests {
     /// Whether the gated stand-ins may answer `create`.
     static GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    /// `create` answers only once the test opens the gate, so the sheet closes while it runs.
+    /// `create` answers only once the test opens the gate, so the window closes while it runs.
     fn gated(inner: Call, s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         while method == "create" && !GATE.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -913,63 +1594,78 @@ mod tests {
         }
     }
 
+    /// Opens a live window on Android and walks it to the Options step.
+    fn live_to_options(rt: &mut Runtime<State>) {
+        press(rt, "new-device-button");
+        wait(rt);
+        press(rt, "new-device-android");
+        wait(rt);
+        to_options(rt);
+    }
+
     /// #627: an XR headset gets the headset image though the glasses image is newer, and the glasses
     /// profile gets only the glasses image; both ask `create` for a Vision device.
     #[test]
     fn the_xr_profile_picks_its_image() {
         let mut rt = runtime(recording);
-        press(&mut rt, "new-device-button");
-        press(&mut rt, "new-device-android");
         for (i, name, image, tag) in
-            [(3, "XR Headset", "Android 36 (android-xr)", "android-xr"), (4, "AI Glasses", "Android 37 (ai-glasses)", "ai-glasses")]
+            [(0, "XR Headset", "Android 36 (android-xr)", "android-xr"), (1, "AI Glasses", "Android 37 (ai-glasses)", "ai-glasses")]
         {
-            press(&mut rt, "new-device-type");
+            open_on(&mut rt, Platform::Android);
+            press(&mut rt, "new-device-ff-vision");
+            press(&mut rt, "new-device-next");
             press(&mut rt, &format!("new-device-type-item-{i}"));
-            let form = rt.state.new_device.form.as_ref().expect("the sheet");
-            assert_eq!(form.chosen_type().map(|t| t.name.as_str()), Some(name));
-            assert_eq!(form.fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), [image], "{name}");
+            assert_eq!(form(&rt).chosen_type().map(|t| t.name.as_str()), Some(name));
+            assert_eq!(form(&rt).fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), [image], "{name}");
+            rt.update(|s, _| {
+                next(s);
+                next(s);
+            });
+            rt.frame(1.0 / 60.0);
             press(&mut rt, "new-device-create");
             let made = created().pop().expect("a create");
             assert_eq!(made["form_factor"], "vision");
             assert!(made["system_image"].as_str().is_some_and(|i| i.contains(tag)), "{name}: {made}");
-            rt.update(|s, _| open(s));
-            press(&mut rt, "new-device-button");
-            press(&mut rt, "new-device-android");
         }
     }
 
-    /// #627: with no image for the type, the sheet says so with a hint and creates nothing, not
-    /// offering every image.
+    /// #627: with no image for the type, the runtime step says so with a hint and Next is
+    /// refused, not offering every image.
     #[test]
     fn a_type_no_image_fits_says_so() {
         let mut rt = runtime(recording);
-        press(&mut rt, "new-device-button");
-        press(&mut rt, "new-device-android");
+        open_on(&mut rt, Platform::Android);
         rt.update(|s, _| {
-            let form = s.new_device.form.as_mut().expect("the sheet");
+            let form = s.new_device.form.as_mut().expect("the window");
             form.runtimes
                 .retain(|r| !r.identifier.contains("google_apis") && !r.identifier.contains("xr") && !r.identifier.contains("glasses"));
-            pick(s, Picker::Type, 0);
+            pick_type(s, 0);
+            next(s);
+            next(s);
         });
-        let form = rt.state.new_device.form.as_ref().expect("the sheet");
-        assert!(form.fitting().is_empty() && form.runtime.is_none());
-        let error = form.error.clone().expect("the line");
+        let f = form(&rt);
+        assert_eq!(f.step, Step::Runtime);
+        assert!(f.fitting().is_empty() && f.runtime.is_none());
+        rt.update(|s, _| next(s));
+        rt.frame(1.0 / 60.0);
+        let error = form(&rt).error.clone().expect("the line");
         assert!(error.starts_with("No installed image fits Phone.") && error.contains("emu -provision"), "{error}");
+        assert_eq!(form(&rt).step, Step::Runtime, "Next is refused");
         rt.frame(1.0 / 60.0);
         assert!(rt.find("new-device-status").is_some());
-        press(&mut rt, "new-device-create");
         assert!(created().is_empty());
         // The wear profile still has its image.
-        rt.update(|s, _| pick(s, Picker::Type, 2));
-        let form = rt.state.new_device.form.as_ref().expect("the sheet");
-        assert_eq!(form.runtime.as_deref(), Some("system-images;android-34;android-wear;arm64-v8a"));
-        assert!(form.error.is_none());
+        press(&mut rt, "new-device-back");
+        press(&mut rt, "new-device-back");
+        press(&mut rt, "new-device-ff-watch");
+        assert_eq!(form(&rt).runtime.as_deref(), Some("system-images;android-34;android-wear;arm64-v8a"));
+        assert!(form(&rt).error.is_none());
     }
 
-    /// #627: cancelling while Creating… and opening the sheet again keeps the create: its result
-    /// is reported and rescanned, a refusal is reported, and the new sheet can't start another.
+    /// #627: cancelling while Creating… and opening the window again keeps the create: its result
+    /// is reported and rescanned, a refusal is reported, and the new window can't start another.
     #[test]
-    fn a_reopened_sheet_keeps_its_create() {
+    fn a_reopened_window_keeps_its_create() {
         for (call, said) in [
             (gated_ok as Call, "Created phone_36: it's listed under Not running"),
             (gated_refusing as Call, "phone_36 wasn't created: an AVD named phone_36 already exists"),
@@ -977,10 +1673,7 @@ mod tests {
             GATE.store(false, std::sync::atomic::Ordering::SeqCst);
             let mut rt = runtime(call);
             rt.state.new_device.connect(std::sync::Arc::new(|| {}));
-            press(&mut rt, "new-device-button");
-            wait(&mut rt);
-            press(&mut rt, "new-device-android");
-            wait(&mut rt);
+            live_to_options(&mut rt);
             press(&mut rt, "new-device-create");
             assert_eq!(rt.state.new_device.form.as_ref().and_then(|f| f.busy), Some("Creating…"));
             press(&mut rt, "new-device-cancel");
@@ -989,26 +1682,22 @@ mod tests {
             GATE.store(true, std::sync::atomic::Ordering::SeqCst);
             wait(&mut rt);
             assert_eq!(rt.state.status.as_deref(), Some(said));
-            let form = rt.state.new_device.form.as_ref().expect("the reopened sheet stays");
+            let form = form(&rt);
             assert!(form.busy.is_none() && !form.types.is_empty());
         }
-        // While the create runs, a reopened sheet's Create is refused.
+        // While the create runs, a reopened window's Create is refused.
         GATE.store(false, std::sync::atomic::Ordering::SeqCst);
         let mut rt = runtime(gated_ok);
         rt.state.new_device.connect(std::sync::Arc::new(|| {}));
-        press(&mut rt, "new-device-button");
-        wait(&mut rt);
-        press(&mut rt, "new-device-android");
-        wait(&mut rt);
+        live_to_options(&mut rt);
         press(&mut rt, "new-device-create");
         press(&mut rt, "new-device-cancel");
         press(&mut rt, "new-device-button");
         rt.update(|s, _| create(s));
-        assert!(rt.state.new_device.form.as_ref().and_then(|f| f.error.as_deref()).is_some_and(|e| e.contains("still being created")));
+        assert!(form(&rt).error.as_deref().is_some_and(|e| e.contains("still being created")));
         GATE.store(true, std::sync::atomic::Ordering::SeqCst);
         wait(&mut rt);
-        let form = rt.state.new_device.form.as_ref().expect("the reopened sheet stays");
-        assert!(form.error.is_none(), "the line goes once the create has landed: {:?}", form.error);
+        assert!(form(&rt).error.is_none(), "the line goes once the create has landed: {:?}", form(&rt).error);
     }
 
     /// #627: the newest image is the host's ABI's, whatever sorts last alphabetically.
@@ -1022,6 +1711,24 @@ mod tests {
         let answer = json!({"types": [], "runtimes": [runtime(other, "37"), runtime(host_abi(), "9"), runtime(host_abi(), "36"), runtime(host_abi(), "35")]});
         let (_, runtimes) = catalog(&answer, Platform::Android).expect("a catalog");
         let ids: Vec<&str> = runtimes.iter().map(|r| r.version.as_str()).collect();
-        assert_eq!(ids, ["37", "9", "35", "36"].map(|v| v), "the other ABI first (the last resort), then by API");
+        assert_eq!(ids, ["37", "9", "35", "36"], "the other ABI first (the last resort), then by API");
+    }
+
+    /// Every step's scene builds and shows its step.
+    #[test]
+    fn every_step_has_a_scene() {
+        for (scene, step) in [
+            (scene as fn(&mut State), Step::Kind),
+            (android_scene, Step::Kind),
+            (type_scene, Step::Type),
+            (runtime_scene, Step::Runtime),
+            (options_scene, Step::Options),
+        ] {
+            let mut s = crate::init();
+            scene(&mut s);
+            let f = s.new_device.form.as_ref().expect("the window");
+            assert_eq!(f.step, step);
+            assert!(f.error.is_none(), "{:?}", f.error);
+        }
     }
 }

@@ -8,7 +8,7 @@
 //! name, platform?(ios|android); iOS: device_type      `;` starts a platform's parameters
 //! text? | base64?                                      `|` is "one of these"
 //! device, level(0-100)                                 (a-b) is a range; (x) is the default
-//! profile?("slim")                                     a quoted (x) is the one choice, no default
+//! kind?("x")                                           a quoted (x) is the one choice, no default
 //! ```
 //!
 //! [`input_schema`] reads that grammar, so a new method (or a new parameter on one) is described
@@ -115,6 +115,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" => Int,
         "bodies" | "reveal" => Bool,
+        // network_inspect on Android without root: "manual" (#873).
+        "trust" => Str,
+        // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.
+        "pem" | "fingerprint" => Str,
         "screenshot" => Bool,
         "booted" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes" | "offline"
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
@@ -216,7 +220,7 @@ fn parse_atom(atom: &str, only: Option<&'static str>) -> Option<Param> {
             param.choices = alts.iter().map(|a| literal(a)).collect();
         } else if alts.len() == 1 && is_choice(body) && !body.trim().starts_with('.') {
             // `timeout_s?(600)` is a default; `name(slim)`, with no `?`, is the one choice there is,
-            // and so is `profile?("slim")`, quoted: optional, with nothing applied when left out.
+            // and so is `kind?("x")`, quoted: optional, with nothing applied when left out.
             if optional && !body.trim().starts_with('"') {
                 param.default = Some(literal(body));
             } else {
@@ -449,13 +453,21 @@ mod tests {
         assert_eq!(boot["required"], json!(["device"]));
         assert_eq!(boot["properties"]["env"]["type"], "object");
         assert_eq!(boot["properties"]["settle_foreground"]["default"], true);
-        // #223: leaving `profile` out applies none, so the schema names `slim` without defaulting to it.
-        assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &json!(["slim"])));
-        assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], json!(["slim"]));
-        // `profile`'s `name(slim)` has no `?`: the iOS dispatcher requires it, and `slim` is its one value.
+        // #223: leaving `profile` out applies none, so the schema names the profiles without defaulting to one.
+        let profiles = json!(["slim", "automobile"]);
+        assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &profiles));
+        assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], profiles);
+        // #871: `create` writes one before the first boot, as AutoMobile does; no default either.
+        let create = schema("create");
+        assert_eq!((create["properties"]["profile"].get("default"), &create["properties"]["profile"]["enum"]), (None, &profiles));
+        assert_eq!(create["properties"]["profile"]["description"], "iOS only");
+        // `profile`'s `name(slim|automobile)` has no `?`: the dispatcher requires it.
+        // A quoted single value on an optional parameter is its one choice, not a default.
+        let quoted = parse_atom("kind?(\"x\")", None).expect("a parameter");
+        assert_eq!((quoted.optional, quoted.choices, quoted.default), (true, vec![json!("x")], None));
         let profile = schema("profile");
         assert_eq!(profile["required"], json!(["device", "name"]));
-        assert_eq!((profile["properties"]["name"]["enum"].clone(), profile["properties"]["name"].get("default")), (json!(["slim"]), None));
+        assert_eq!((profile["properties"]["name"]["enum"].clone(), profile["properties"]["name"].get("default")), (profiles, None));
         assert_eq!(boot["properties"]["audio"]["default"], false);
         assert_eq!(schema("boot_many")["properties"]["first_port"]["default"], 5554);
         assert_eq!(schema("boot_many")["properties"]["devices"], json!({"type": "array", "items": {"type": "string"}}));
@@ -639,9 +651,12 @@ mod tests {
         };
         other("boot", json!({"audio": true}));
         other("contrast_check", json!({"settle_ms": 10}));
-        // `profile` has no default: leaving it out applies none, and `slim` is the one it may name.
+        // `profile` has no default: leaving it out applies none.
         let boot = schema("boot");
-        assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &json!(["slim"])));
+        assert_eq!(
+            (boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]),
+            (None, &json!(["slim", "automobile"]))
+        );
         #[cfg(target_os = "macos")]
         assert_ne!(
             parsed("boot", Platform::Ios, &json!({})),

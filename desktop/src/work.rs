@@ -47,8 +47,19 @@ pub const QUEUE_LIMIT: usize = 32;
 pub struct Worker<T> {
     jobs: Option<mpsc::Sender<Job<T>>>,
     pending: Arc<AtomicUsize>,
+    /// Of those, the read-only queries ([`Worker::query`]): what input needn't wait behind.
+    queries: Arc<AtomicUsize>,
     cancelled: Arc<AtomicBool>,
     outbox: Outbox,
+}
+
+/// Counts one query while it is queued or running: dropped when it ends, or unrun.
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl<T: Send + 'static> Worker<T> {
@@ -68,7 +79,7 @@ impl<T: Send + 'static> Worker<T> {
                 left.fetch_sub(1, Ordering::AcqRel);
             }
         });
-        Worker { jobs: spawned.is_ok().then_some(tx), pending, cancelled, outbox }
+        Worker { jobs: spawned.is_ok().then_some(tx), pending, queries: Arc::default(), cancelled, outbox }
     }
 
     /// Queues `job` behind the ones already queued; `false` (and the job dropped, which the
@@ -90,6 +101,25 @@ impl<T: Send + 'static> Worker<T> {
     /// No job queued or running: whatever the jobs sent has been sent.
     pub fn idle(&self) -> bool {
         self.pending.load(Ordering::Acquire) == 0
+    }
+
+    /// [`Worker::run`] for a job that only reads (a poll of the device's state): it queues the
+    /// same way, but [`Worker::only_queries`] doesn't count it, so input sent around the worker
+    /// needn't wait behind it.
+    pub fn query(&self, job: impl FnOnce(&T) -> Outcome + Send + 'static) -> bool {
+        // Counted before `run` counts it pending, so a query never reads as other work.
+        self.queries.fetch_add(1, Ordering::AcqRel);
+        let counted = Counted(self.queries.clone());
+        self.run(move |t| {
+            let _counted = counted;
+            job(t)
+        })
+    }
+
+    /// Nothing but queries queued or running: input sent around the worker can't overtake work
+    /// whose effect it must follow.
+    pub fn only_queries(&self) -> bool {
+        self.pending.load(Ordering::Acquire) <= self.queries.load(Ordering::Acquire)
     }
 }
 

@@ -39,6 +39,25 @@ pub fn folds(device_type_id: &str) -> bool {
     device_type_id.rsplit('.').next() == Some("iPhone-Duo")
 }
 
+/// The first iOS runtime that has the iPhone Duo: 27.1.
+pub const MIN_IOS: (u32, u32) = (27, 1);
+
+/// Whether an iOS runtime identifier (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`, with any
+/// trailing build tag such as `iOS-27-2-iPhone19-4`) is 27.1 or later, so it carries the iPhone Duo.
+pub fn runtime_has_duo(runtime_id: &str) -> bool {
+    let last = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+    let mut parts = last.split('-');
+    if parts.next() != Some("iOS") {
+        return false;
+    }
+    let mut num = || parts.next().and_then(|p| p.parse::<u32>().ok());
+    match (num(), num()) {
+        (Some(major), Some(minor)) => (major, minor) >= MIN_IOS,
+        (Some(major), None) => major > MIN_IOS.0,
+        _ => false,
+    }
+}
+
 /// The screen a method's `display` parameter names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -172,6 +191,22 @@ pub fn swap_args(angle: f64) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_ios_27_1_and_later_runtimes_have_the_duo() {
+        let rt = |v: &str| format!("com.apple.CoreSimulator.SimRuntime.{v}");
+        for yes in ["iOS-27-1", "iOS-27-2", "iOS-27-2-iPhone19-4", "iOS-28-0", "iOS-28"] {
+            assert!(runtime_has_duo(&rt(yes)), "{yes}");
+        }
+        for no in ["iOS-26-5", "iOS-27-0", "iOS-27", "watchOS-27-2", "tvOS-27-2", "xrOS-27-2"] {
+            assert!(!runtime_has_duo(&rt(no)), "{no}");
+        }
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        let fits = |id: &str| {
+            crate::form_factor::runtime_fits_profile(crate::platform::Platform::Ios, crate::form_factor::FormFactor::Foldable, duo, &rt(id))
+        };
+        assert!(fits("iOS-27-1") && !fits("iOS-27-0") && !fits("watchOS-27-2"));
+    }
+
     use super::*;
 
     #[test]

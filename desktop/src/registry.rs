@@ -104,6 +104,7 @@ pub static SECTIONS: &[SectionSpec] = &[
     SectionSpec { id: "biometrics", label: "Biometrics", icon: &icons::FINGERPRINT, pane: PaneId::Tools, platforms: IOS },
     SectionSpec { id: "status-bar", label: "Status bar", icon: &icons::SIGNAL, pane: PaneId::Tools, platforms: IOS },
     SectionSpec { id: "location", label: "Location", icon: &icons::PIN, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: crate::overlays::SECTION, label: "Dev overlays", icon: &crate::overlays::GRID, pane: PaneId::Tools, platforms: IOS },
     // The method table's tools, grouped by name ([`crate::tools::Group`]): the same sections on
     // both platforms, after iOS's controls. iOS's Audio is its controls' section above.
     SectionSpec { id: "state", label: "State", icon: &icons::ISLAND, pane: PaneId::Tools, platforms: BOTH },
@@ -117,6 +118,13 @@ pub static SECTIONS: &[SectionSpec] = &[
     SectionSpec { id: "car", label: "Car", icon: &icons::CAR, pane: PaneId::Tools, platforms: BOTH },
     SectionSpec { id: "capture", label: "Screen, streaming and logs", icon: &icons::TERMINAL, pane: PaneId::Tools, platforms: BOTH },
     SectionSpec { id: "input", label: "Input", icon: &icons::SELECT, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec {
+        id: crate::overlays::SECTION,
+        label: "Dev overlays",
+        icon: &crate::overlays::GRID,
+        pane: PaneId::Tools,
+        platforms: ANDROID,
+    },
     SectionSpec { id: "more", label: "More", icon: &icons::PLUS, pane: PaneId::Tools, platforms: BOTH },
     // The Network pane's shaping presets.
     SectionSpec { id: "shaping", label: "Shaping", icon: &icons::GAUGE, pane: PaneId::Network, platforms: BOTH },
@@ -124,7 +132,7 @@ pub static SECTIONS: &[SectionSpec] = &[
 
 /// Where tools come from: each gives the tools it has for a device. A tool listed twice (same id)
 /// keeps its first.
-pub static PROVIDERS: &[fn(&Context) -> Vec<Tool>] = &[crate::tools::curated, crate::tools::from_methods];
+pub static PROVIDERS: &[fn(&Context) -> Vec<Tool>] = &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools];
 
 /// A section as the pane lists it, in the user's order.
 #[derive(Clone)]
