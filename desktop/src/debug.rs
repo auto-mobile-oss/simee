@@ -325,12 +325,13 @@ impl Debug {
         }
     }
 
-    /// The Network pane's request rows: the sockets and, on iOS, the shaping proxy's log.
+    /// The Network pane's request rows: the sockets (with their bytes, the Size column) and, on
+    /// iOS, the shaping proxy's log.
     fn list_requests(&mut self, udid: &str) {
         if !self.android {
             self.submit(udid, Tag::Flows, "network_flows", json!({}));
         }
-        self.submit(udid, Tag::Connections, "connections", json!({}));
+        self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
     }
 
     /// Reads the chosen app's preference stores, if one is chosen.
@@ -1120,6 +1121,31 @@ mod tests {
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    static CONNECTIONS_PARAMS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+    fn connections_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        if method == "connections" {
+            CONNECTIONS_PARAMS.lock().map_err(|e| e.to_string())?.push(params.clone());
+        }
+        Ok(json!([]))
+    }
+
+    /// #688: the requests listing asks `connections` for bytes, or the Size column reads "—" on
+    /// every row. Both the pane's load and its interval listing send the flag.
+    #[test]
+    fn the_requests_listing_asks_for_bytes() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), connections_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        assert!(d.due("A", 0.0).is_some());
+        wait_idle(&mut d);
+        let sent = std::mem::take(&mut *CONNECTIONS_PARAMS.lock().expect("params"));
+        assert!(sent.len() >= 2, "{sent:?}");
+        assert!(sent.iter().all(|p| p == &json!({"bytes": true})), "{sent:?}");
     }
 
     /// #662: only the pane on screen loads. The Network pane lists sockets every interval while it

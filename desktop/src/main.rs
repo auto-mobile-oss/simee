@@ -733,6 +733,7 @@ fn demo(s: &mut State) {
         local: "10.0.0.2:51000".into(),
         remote: "17.253.4.125:443".into(),
         state: "ESTABLISHED".into(),
+        ..Default::default()
     }];
     s.debug.traffic = vec![sim_debug::net::Traffic { pid: 980, process: "nsurlsessiond".into(), bytes_in: 1_400_000, bytes_out: 52_000 }];
     s.debug.containers = vec![sim_debug::storage::App {

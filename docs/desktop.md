@@ -383,8 +383,8 @@ yet shows "—", and its tooltip says why. What fills each row:
 | Status | the outcome (ok, refused, failed, open, closed); no HTTP status (#645) | the socket's outcome; no HTTP status (#646) |
 | Host | the proxy's host name; a socket's address (#651) | a socket's address (#651) |
 | Path | — (#645) | — (#646) |
-| Size | the proxy's bytes; — for a socket (#649) | — (#649) |
-| Duration | the proxy's; a socket's ≈ time seen open | ≈ time seen open |
+| Size | the proxy's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP | a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root for them, so an image without `su 0` shows —); — for UDP |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a socket's start, so no row has it yet, #649) | ≈ time seen open (the same) |
 | App | the socket's process; — for a proxied request (#650) | the socket's app |
 | Headers, bodies | — (#645; HTTPS needs #182) | — (#646, #647) |
 | Run (replay) | dimmed (#648) | dimmed (#648) |
