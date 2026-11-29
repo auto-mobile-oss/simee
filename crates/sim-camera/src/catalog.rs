@@ -86,8 +86,8 @@ pub const SYNTHETIC: &[SyntheticKind] = &[
     SyntheticKind {
         prefix: "video",
         example: "video:/path/to/clip.mp4",
-        description: "a movie file's first video track, looped at its own frame rate (macOS: decoded with AVFoundation)",
-        supported: cfg!(target_os = "macos"),
+        description: "a movie file's first video track, looped at its own frame rate (macOS: anything AVFoundation decodes; Linux: H.264 in a build with the openh264 feature, Motion JPEG and uncompressed)",
+        supported: cfg!(any(target_os = "macos", target_os = "linux")),
     },
     SyntheticKind { prefix: "solid", example: "solid:#336699", description: "one colour (name or hex)", supported: true },
 ];

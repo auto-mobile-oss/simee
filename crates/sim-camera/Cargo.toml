@@ -15,6 +15,13 @@ include = ["/Cargo.toml", "/LICENSE", "/fixtures", "/src"]
 [lib]
 doctest = false
 
+# `video:` files of H.264 on Linux: Cisco's OpenH264 decoder, built from its C++ source (needs a C++
+# compiler, `nasm` makes it faster), so opt-in like `simee-encode`'s: the Linux cross-clippy from
+# macOS has no C++ cross toolchain. Without it a Linux build plays Motion JPEG and uncompressed
+# movies, and says so for anything else. macOS decodes with AVFoundation and needs neither.
+[features]
+openh264 = ["dep:openh264"]
+
 # No Android or iOS stack here, behind a feature or not: emu links this crate for its camera HAL,
 # and a feature simee enabled would reach emu too when both build in one cargo invocation (features
 # unify). `device:` sources are read by `sim-api`; emu reads them as a `feed:` from the server.
@@ -38,6 +45,7 @@ objc2-foundation.workspace = true
 # V4L2 enumeration: `open` and `ioctl` on /dev/video*.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+openh264 = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

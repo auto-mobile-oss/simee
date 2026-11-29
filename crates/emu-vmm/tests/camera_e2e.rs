@@ -23,7 +23,7 @@
 //! - a relink mid-stream (`Cameras::link`, and a server-side relink of a served feed) changes the
 //!   frames' source: the old source's frames, then the new one's, never back; the other camera
 //!   keeps its own source;
-//! - a `video:` file (a clip the test writes; macOS only, where `video:` plays) shows only the
+//! - a `video:` file (a clip the test writes; macOS and Linux, where `video:` plays) shows only the
 //!   clip's frames, every one of them, and loops.
 //!
 //! emu stands in for a source that has no frame yet, and the tests accept exactly those stand-ins
@@ -50,7 +50,7 @@ use sim_core::yuv::{self, CameraFormat};
 use simee_emu_vmm::pipe::camera::{CameraService, Cameras, Facing};
 use simee_emu_vmm::pipe::{HostMsg, PipeCtx, PipeHandler, PipeService, WorkerEvent};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "../../sim-camera/tests/support/mov.rs"]
 mod mov;
 
@@ -503,11 +503,11 @@ fn a_host_camera_reaches_both_cameras() {
     }
 }
 
-/// A `video:` file on both cameras (macOS, where it plays): a 4-frame clip the test writes,
+/// A `video:` file on both cameras (macOS and Linux, where it plays): a 4-frame clip the test writes,
 /// uncompressed so every frame decodes to its pixels. The HAL carries no timestamp, so this checks
 /// what a guest can tell: after emu's stand-ins, every frame is one of the clip's, drawn at the
 /// camera's size; every one of them shows; and an earlier one follows a later one (the file loops).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_video_file_plays_and_loops_on_both_cameras() {
     let clip = mov::write("emu-e2e-video");
@@ -531,15 +531,15 @@ fn a_video_file_plays_and_loops_on_both_cameras() {
     }
 }
 
-/// A `video:` file that isn't there: an I/O error naming it on macOS, where `video:` plays; and
-/// Unsupported anywhere else, where no `video:` plays.
+/// A `video:` file that isn't there: an I/O error naming it on macOS and Linux, where `video:`
+/// plays; and Unsupported anywhere else.
 #[test]
-fn a_missing_video_file_is_an_io_error_on_macos_and_unsupported_elsewhere() {
+fn a_missing_video_file_is_an_io_error_where_video_plays_and_unsupported_elsewhere() {
     let path = PathBuf::from("/tmp").join(format!("emu-e2e-missing-{}.mov", std::process::id()));
     let err = synth::open(&SourceSpec::Video(path)).err();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(matches!(&err, Some(sim_camera::Error::Io(m)) if m.contains("emu-e2e-missing")), "{err:?}");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert!(matches!(&err, Some(sim_camera::Error::Unsupported(m)) if m.contains("macOS")), "{err:?}");
 }
 
