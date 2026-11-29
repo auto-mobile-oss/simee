@@ -67,6 +67,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "address" | "record" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" => Bool,
         "limit" => Int,
+        // launch's SwiftUI tracer, for ui_updates
+        "ui_trace" => Bool,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host
@@ -79,6 +81,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // boot, boot_many, create and clone's admission, and admission_check (#275)
         "admission" => Str,
         "admission_timeout_s" | "count" => Int,
+        // farm_ceiling (#207)
+        "ceiling" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
         // park, unpark and boot_many's spares (#653)
@@ -135,6 +139,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "charging" | "ac" | "present" => Bool,
         "status" | "health" | "voice" | "data" | "number" => Str,
         "rssi" => Int,
+        // emu's memory report (#776): the balloon's target.
+        "target_mib" => Int,
         "intensity" => Num,
         "values" => Numbers,
         "rules" => Objects,

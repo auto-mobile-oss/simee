@@ -126,6 +126,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          same as `admission`",
     ),
     (
+        "farm_status",
+        "iOS: set?",
+        "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and \
+         emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, \
+         method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
+         admits now, ceiling included, and the verdict and reasons for one more)",
+    ),
+    (
+        "farm_ceiling",
+        "ceiling?",
+        "Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process (0 clears it; none \
+         is set by default). Admission applies it: a boot past it is held (admission wait waits, refuse fails) with the reason. \
+         Returns ceiling",
+    ),
+    (
         "settle",
         "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
@@ -372,8 +387,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, set?",
-        "Launch an app (iOS: args, env, shaped, malloc_stack_logging); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity)",
+        "device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace?, set?",
+        "Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity)",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: the third-party packages, with all the system's too)"),
@@ -641,7 +656,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "certs",
         "device; iOS: set?",
         "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
-         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee \
+         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee \
          (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
          trusted (iOS: null, its per-root trust settings aren't read). Android: the \
          store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
@@ -659,7 +674,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "cert_remove",
         "device, fingerprint; iOS: set?",
-        "Stop trusting a CA added to the device, by its SHA-256 as certs lists it (colons and case don't matter): Android's \
+        "Stop trusting a CA added to the device, by its SHA-256 or the start of it, at least 16 hex digits as `certs` prints them (colons and case don't matter; a start that fits several CAs is refused with them named): Android's \
          user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA \
          the image or runtime ships is refused",
     ),
@@ -777,6 +792,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          11 letters and digits; text is one line (its runs of spaces arrive as one), sent in several parts when long",
     ),
     (
+        "memory",
+        "device, target_mib?",
+        "The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the \
+         emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, \
+         waiting for the guest's driver, or active), reporting (free page reporting on: pages the guest leaves free go back to \
+         the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what \
+         the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, \
+         caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks \
+         the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused past the guest's RAM less 256 MiB or a tenth, whichever is \
+         more, from boot on; needs -balloon, which software mode lacks), then reports; the guest gives memory back under pressure on its own",
+    ),
+    (
         "sensor",
         "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?",
         "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation \
@@ -876,6 +903,12 @@ pub struct Session {
     /// The iOS device set the environment names, instead of `SIMEE_IOS_DEVICE_SET`'s.
     #[cfg(test)]
     pub(crate) fake_env_set: Option<Option<String>>,
+    /// The farm's directory (queue and ceiling); `None`: no farm, as with no state directory.
+    #[cfg(test)]
+    pub(crate) fake_farm_dir: Option<std::path::PathBuf>,
+    /// The devices the farm counts as running, instead of the host's.
+    #[cfg(test)]
+    pub(crate) fake_running: Option<Vec<Value>>,
 }
 
 impl Session {
@@ -906,6 +939,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "boot",
     "boot_many",
     "admission_check",
+    "farm_status",
+    "farm_ceiling",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -1016,6 +1051,7 @@ const ANDROID_ONLY: &[&str] = &[
     "sms",
     "sensor",
     "shake",
+    "memory",
     "xr",
     "vehicle",
     "touchpad",
@@ -1284,15 +1320,32 @@ fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
     Ok(())
 }
 
-/// The admission verdict on starting `items` on this host now. Each call first lets the
-/// estimate learn from the idle devices running.
+/// The admission verdict on starting `items` on this host now, the farm's ceiling included
+/// (#207). Each call first lets the estimate learn from the idle devices running.
 /// At most `concurrency` of them boot at once.
 fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
+    observe(s);
+    let mut a = host_admission(s, items, concurrency);
+    crate::farm::cap(s, &mut a);
+    a
+}
+
+/// Lets the estimate learn from the idle devices running (not on a test's fake host).
+pub(crate) fn observe(s: &mut Session) {
+    #[cfg(test)]
+    if s.fake_host.is_some() {
+        return;
+    }
+    observe_running(s);
+}
+
+/// The host's verdict on starting `items` now, by the estimate as it stands (no ceiling).
+pub(crate) fn host_admission(s: &Session, items: &[Item], concurrency: usize) -> Admission {
     #[cfg(test)]
     if let Some(h) = &s.fake_host {
         return admit(h, items, concurrency, sim_host::admission::seed, &Limits::default());
     }
-    observe_running(s);
+    let _ = s;
     let host = HostState::from_report(&sim_host::global().report(sim_host::Thresholds::default()));
     let est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()).clone();
     admit(&host, items, concurrency, |p, f| est.cost(p, f), &Limits::default())
@@ -1406,15 +1459,19 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let mut a = judge_now(s, &items, 1);
     gate(mode, &a)?;
     let mut pacing = None;
+    // A waiting boot takes its turn in the host's queue (#207), held until it has booted.
+    let mut ticket = None;
     if mode == Mode::Wait && !items.is_empty() {
         let wait = wait_options(p)?;
+        let devices = booting.iter().map(|(udid, _)| udid.clone()).collect();
+        ticket = crate::farm::join(s, method, &items, devices);
         let paced = pace(
             &items,
             |_| true,
             &SystemClock::start(),
             wait,
             call_cancelled,
-            |rest| judge_now(s, rest, 1),
+            |rest| crate::farm::queued(judge_now(s, rest, 1), ticket.as_ref()),
             |_| (),
             |step| progress(method, step),
         );
@@ -1433,6 +1490,9 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     if call_cancelled() {
         return Err(format!("`{method}` was cancelled before {doing} {subject}; nothing was done"));
+    }
+    if let Some(t) = ticket.as_mut() {
+        let _ = t.booting();
     }
     let result = match booting {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
@@ -1481,6 +1541,11 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
     }
     let wait = wait_options(p)?;
     let clock = SystemClock::start();
+    // The devices not running take their turn in the host's queue (#207), held until the last
+    // chunk has booted; `concurrency` of them still boot at once within the turn.
+    let starting: Vec<String> = targets.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect();
+    let ticket =
+        std::cell::RefCell::new(if starting.is_empty() { None } else { crate::farm::join(s, "boot_many", &new(&targets), starting) });
     let session = std::cell::RefCell::new(s);
     let chunks = std::cell::RefCell::new(Vec::<Vec<String>>::new());
     let paced = pace(
@@ -1489,8 +1554,11 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
         &clock,
         wait,
         call_cancelled,
-        |rest| judge_now(&mut session.borrow_mut(), &new(rest), concurrency),
+        |rest| crate::farm::queued(judge_now(&mut session.borrow_mut(), &new(rest), concurrency), ticket.borrow().as_ref()),
         |chunk| {
+            if let Some(t) = ticket.borrow_mut().as_mut() {
+                let _ = t.booting();
+            }
             chunks.borrow_mut().push(chunk.iter().map(|t| t.udid.clone()).collect());
             boot_window(&fleet, p, chunk, concurrency, &mut tally.borrow_mut())
         },
@@ -1946,6 +2014,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
+        m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         "help" => Ok(METHODS
             .iter()
             .map(|(m, params, doc)| {
@@ -2890,6 +2959,157 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// A farm directory of its own under /tmp, for one test.
+    fn farm_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::path::Path::new("/tmp").join(format!("sim-api-farm-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        d
+    }
+
+    fn running_rows(n: usize) -> Vec<Value> {
+        (0..n).map(|i| json!({"id": format!("dev{i}"), "platform": "android", "form_factor": "phone"})).collect()
+    }
+
+    #[test]
+    fn the_ceiling_is_off_until_set_shared_by_every_client_and_holds_boots_past_it() {
+        let dir = farm_dir("ceiling");
+        let client = || Session {
+            fake_host: Some(fake_host(64, None)),
+            fake_farm_dir: Some(dir.clone()),
+            fake_running: Some(running_rows(2)),
+            ..Session::default()
+        };
+        let (mut a, mut b) = (client(), client());
+        let check = json!({"platform": "android", "count": 1});
+        // Off by default: admission is what it was.
+        let before = call(&mut a, "admission_check", &check).expect("check");
+        let unfarmed = call(&mut Session { fake_host: Some(fake_host(64, None)), ..Session::default() }, "admission_check", &check);
+        assert_eq!(Ok(before.clone()), unfarmed, "no ceiling: the same verdict as without a farm");
+        assert_eq!(before["verdict"], "admit");
+        let st = call(&mut a, "farm_status", &json!({})).expect("status");
+        assert_eq!((st["ceiling"].clone(), st["running"].as_u64(), st["queue"].clone()), (Value::Null, Some(2), json!([])), "{st}");
+        let android = st["headroom"].as_array().and_then(|h| h.iter().find(|r| r["platform"] == "android")).expect("android");
+        assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
+        assert_eq!(call(&mut a, "farm_ceiling", &json!({})).expect("read"), json!({"ceiling": null}));
+        // Set by one client, read and applied by the other.
+        assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set"), json!({"ceiling": 3}));
+        let partly = call(&mut b, "admission_check", &json!({"platform": "android", "count": 2})).expect("check");
+        assert_eq!((partly["verdict"].as_str(), partly["predicted"]["admissible"].as_u64()), (Some("hold"), Some(1)), "{partly}");
+        assert!(partly["reasons"][0].as_str().is_some_and(|r| r.starts_with("ceiling: 2 more Android phone devices would make 4")));
+        assert_eq!(call(&mut b, "admission_check", &check).expect("one fits")["verdict"], "admit");
+        call(&mut b, "farm_ceiling", &json!({"ceiling": 2})).expect("set");
+        let full = call(&mut a, "admission_check", &check).expect("check");
+        assert_eq!(full["verdict"], "hold");
+        assert_eq!(full["reasons"][0], "ceiling: 2 devices run and the farm's ceiling is 2 (farm_ceiling)");
+        let st = call(&mut a, "farm_status", &json!({})).expect("status");
+        let android = st["headroom"].as_array().and_then(|h| h.iter().find(|r| r["platform"] == "android")).expect("android");
+        assert_eq!((st["ceiling"].as_u64(), android["verdict"].as_str(), android["admissible"].as_u64()), (Some(2), Some("hold"), Some(0)));
+        // 0 clears it, for both.
+        assert_eq!(call(&mut b, "farm_ceiling", &json!({"ceiling": 0})).expect("clear")["ceiling"], Value::Null);
+        assert_eq!(call(&mut a, "admission_check", &check).expect("check"), before);
+        assert!(call(&mut a, "farm_ceiling", &json!({"ceiling": "six"})).is_err());
+        // Without a state directory there is nothing to set, and the status says so.
+        let mut none = Session { fake_host: Some(fake_host(64, None)), fake_running: Some(Vec::new()), ..Session::default() };
+        assert_eq!(call(&mut none, "farm_ceiling", &json!({"ceiling": 2})), Err(crate::farm::NO_STATE.to_owned()));
+        assert_eq!(call(&mut none, "farm_status", &json!({})).expect("status")["dir"], Value::Null);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_refused_boot_past_the_ceiling_does_nothing() {
+        let (mut s, root) = short_android_session("farm-refuse");
+        fake_adb(&root);
+        let dir = farm_dir("refuse");
+        s.fake_host = Some(fake_host(64, None));
+        s.fake_farm_dir = Some(dir.clone());
+        s.fake_running = Some(running_rows(1));
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        call(&mut s, "farm_ceiling", &json!({"ceiling": 1})).expect("set");
+        let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
+        assert!(err.starts_with("admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
+        let err = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "refuse"})).expect_err("refused");
+        assert!(err.starts_with("admission hold: ceiling: "), "{err}");
+        assert!(s.android.backend().device("pixel").expect("pixel").running.is_none(), "nothing was started");
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_waiting_boot_takes_its_turn_behind_another_process() {
+        let (mut s, root) = short_android_session("farm-queue");
+        fake_adb(&root);
+        let dir = farm_dir("queue");
+        // A host that admits: only the queue holds the boot.
+        s.fake_host = Some(fake_host(64, None));
+        s.fake_farm_dir = Some(dir.clone());
+        s.fake_running = Some(Vec::new());
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        // Another process's boot is queued first: its own handle on the directory, as a process has.
+        let other = sim_host::farm::Farm::at(&dir);
+        let entry = sim_host::farm::Entry {
+            pid: 4242,
+            method: "boot".into(),
+            subject: "1 more iOS phone device".into(),
+            devices: vec!["X".into()],
+        };
+        let mut first = other.join(entry).expect("first");
+        first.booting().expect("booting");
+        let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("held");
+        assert!(
+            err.starts_with("admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
+            "{err}"
+        );
+        let r = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "wait", "admission_timeout_s": 0})).expect("paced");
+        let e = r["devices"][0]["error"].as_str().expect("error");
+        assert!(e.starts_with("not started: the host didn't admit it within 0 s of waiting (hold: queue: 1 boot ahead"), "{e}");
+        // The ones that gave up left the queue; the other process's boot is still there, booting.
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        let q = st["queue"].as_array().expect("queue");
+        assert_eq!(q.len(), 1, "{st}");
+        assert_eq!((q[0]["position"].as_u64(), q[0]["pid"].as_u64(), q[0]["state"].as_str()), (Some(1), Some(4242), Some("booting")));
+        // A boot that waits, seen from a second client while it waits: second in line.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let (root, dir) = (root.clone(), dir.clone());
+            std::thread::spawn(move || {
+                let (mut w, _) = android_session_in(std::path::Path::new("/tmp"), "farm-queue");
+                let _ = root;
+                w.fake_host = Some(fake_host(64, None));
+                w.fake_farm_dir = Some(dir);
+                w.fake_running = Some(Vec::new());
+                tx.send(()).ok();
+                call(&mut w, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 30, "timeout_s": 1}))
+            })
+        };
+        rx.recv().expect("started");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let q = loop {
+            let q = call(&mut s, "farm_status", &json!({})).expect("status")["queue"].clone();
+            if q.as_array().is_some_and(|q| q.len() == 2) || std::time::Instant::now() > deadline {
+                break q;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(q[0]["pid"], 4242, "{q}");
+        assert_eq!(
+            (q[1]["position"].as_u64(), q[1]["state"].as_str(), q[1]["devices"].clone()),
+            (Some(2), Some("waiting"), json!(["pixel"]))
+        );
+        // The first boot ends: the waiting one is the head, admitted, and starts booting (here it
+        // fails, with no emulator to run: past admission, not held by it).
+        drop(first);
+        let done = waiter.join().expect("joined");
+        if let Err(e) = &done {
+            assert!(!e.starts_with("admission"), "it got past the queue: {e}");
+        }
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        assert_eq!(st["queue"], json!([]), "a finished boot leaves the queue: {st}");
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn a_failed_chunk_fails_its_devices_and_keeps_the_ones_already_booted() {
         let ok = json!({"devices": [{"device": "a", "boot_s": 1.0}], "failed": 0, "unsettled": 1});
@@ -3708,6 +3928,7 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),
         ("shutdown", "signals the advertised process, which is this one"),

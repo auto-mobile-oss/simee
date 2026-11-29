@@ -158,7 +158,9 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
-  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `agtrace.rs` (AttributeGraph trace
+  files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
+  and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
   `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `perfetto.rs` (a Perfetto trace's
   ftrace print events and track events, read from the protobuf with no schema and no
@@ -263,7 +265,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834), the iOS backend's methods (`ios.rs`; on
   non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), server
-  and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
+  and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
   FFI; its one optional dependency set is the off-by-default `tls` feature: rustls on the ring
@@ -326,7 +328,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab,
   modules, input names, vendor HALs), `tcg-bench.py` (an image under plain QEMU TCG with stock's
   disk layout: the software-mode CPU spike, no KVM or GPU needed).
-- `docs/research/` — `network-shaping.md`, `audio-camera.md`; `docs/automobile-tool-matrix.md`.
+- `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
   `docs/ios-versions.md` (each feature on each iOS and tvOS runtime).

@@ -112,6 +112,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: pipx install yamllint==1.38.0
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
+      - run: bash scripts/test-xcode-env.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0

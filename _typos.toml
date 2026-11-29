@@ -9,6 +9,9 @@ extend-exclude = [
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
+  "*.ag-trace",
+  "crates/sim-core/testdata/xctrace-*.xml",
   # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # gfxstream's headers, vendored as they ship.

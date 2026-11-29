@@ -35,6 +35,7 @@ mod certs;
 mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
+mod farm;
 mod forward;
 pub mod frames;
 mod inspect;
@@ -62,7 +63,13 @@ pub mod shutdown;
 mod stream;
 mod tooling;
 mod transport;
+// Only the iOS backend measures; the files and the runner are tested on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_trace;
 mod usage;
+// Only the iOS backend measures; the files and the runner are tested on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

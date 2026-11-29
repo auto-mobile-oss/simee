@@ -26,11 +26,7 @@ const USER_NOTE: &str = "apps targeting API 24 and later trust user CAs only whe
 /// be a CA.
 pub(crate) fn given(p: &Value) -> Result<Cert, String> {
     let text = crate::params::need_str(p, "pem")?;
-    let cert = Cert::parse(text.as_bytes()).or_else(|e| {
-        use base64::Engine as _;
-        let der = base64::engine::general_purpose::STANDARD.decode(text.split_whitespace().collect::<String>()).map_err(|_| e.clone())?;
-        Cert::from_der(&der).map_err(|_| e)
-    })?;
+    let cert = Cert::parse_text(text)?;
     if !cert.is_ca {
         return Err(format!(
             "`{}` isn't a CA certificate (its basic constraints say it can't sign others): a device never uses it as a root",
@@ -83,6 +79,11 @@ pub(crate) fn entry(c: &Cert, store: Store, removable: bool, simee: &[String], n
         "is_ca": c.is_ca,
         "store": store.as_str(),
         "removable": removable,
+        // Whether the CA was added to the device; Android's system rows (which know) overwrite
+        // these with what the store says.
+        "added": removable,
+        "file": null,
+        "disabled": null,
         "simee": simee.iter().any(|s| s.eq_ignore_ascii_case(&c.sha256)),
     })
 }
@@ -153,7 +154,6 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                     let mut v = entry(&c, f.store, added, &simee, now);
                     v["file"] = json!(f.name);
                     if f.store == Store::System {
-                        v["added"] = json!(added);
                         v["disabled"] = json!(l.disabled.contains(&f.name));
                     }
                     Some(v)
@@ -203,13 +203,16 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                 "store": store.as_str(), "file": name, "note": note}))
         }
         "cert_remove" => {
-            let sha = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+            let given = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
             let l = adb.ca_listing()?;
-            let matches: Vec<(&sim_android::certs::StoreFile, Cert)> =
-                l.files.iter().filter_map(|f| Cert::parse(&f.bytes).ok().filter(|c| c.sha256 == sha).map(|c| (f, c))).collect();
-            let Some((_, cert)) = matches.first() else {
-                return Err(format!("no CA with SHA-256 {sha} on this device{}: `certs` lists them", root_note(l.root)));
+            let parsed: Vec<(&sim_android::certs::StoreFile, Cert)> =
+                l.files.iter().filter_map(|f| Cert::parse(&f.bytes).ok().map(|c| (f, c))).collect();
+            let Some(sha) = sim_core::cert::resolve(&given, parsed.iter().map(|(_, c)| c.sha256.as_str()))? else {
+                return Err(format!("no CA with SHA-256 {given} on this device{}: `certs` lists them", root_note(l.root)));
             };
+            let matches: Vec<&(&sim_android::certs::StoreFile, Cert)> =
+                parsed.iter().filter(|(_, c)| c.sha256.eq_ignore_ascii_case(&sha)).collect();
+            let (_, cert) = matches[0];
             let removable: Vec<&sim_android::certs::StoreFile> =
                 matches.iter().map(|(f, _)| *f).filter(|f| f.store == Store::User || l.added.contains(&f.name)).collect();
             if removable.is_empty() {
@@ -243,6 +246,7 @@ fn root_note(root: bool) -> &'static str {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::{Store, entry};
     use serde_json::{Value, json};
 
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
@@ -348,7 +352,7 @@ wpI3ow==
         let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
         assert_eq!((listed["system"].clone(), listed["user"].clone(), listed["overlay"].clone()), (json!(1), json!(0), json!(false)));
         assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": ROOT_SHA})).expect_err("gone").contains("no CA"));
-        assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": "abc"})).expect_err("bad").contains("64 hex"));
+        assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": "abc"})).expect_err("bad").contains("16 to 64 hex"));
         assert!(
             run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "both"})).expect_err("scope").contains("unknown scope")
         );
@@ -356,6 +360,33 @@ wpI3ow==
     }
 
     /// The host's simee CA on the device is marked, and the listing says it is trusted.
+    /// The start `certs` prints removes a CA (a start that fits two is refused in `sim_core::cert::resolve`'s test).
+    #[test]
+    fn android_removes_by_the_start_certs_prints() {
+        let (mut s, _root, _adb, _emulator) = session("certsprefix", "prefixphone");
+        run(&mut s, "prefixphone", "cert_install", json!({"pem": ROOT})).expect("install");
+        let short = &ROOT_SHA[..16];
+        let gone = run(&mut s, "prefixphone", "cert_remove", json!({"fingerprint": short})).expect("by prefix");
+        assert_eq!(gone["sha256"], json!(ROOT_SHA));
+        let err = run(&mut s, "prefixphone", "cert_remove", json!({"fingerprint": &ROOT_SHA[..15]})).expect_err("too short");
+        assert!(err.contains("16 to 64 hex digits"), "{err}");
+        assert!(run(&mut s, "prefixphone", "cert_remove", json!({"fingerprint": short})).expect_err("gone").contains("no CA"));
+    }
+
+    /// iOS rows carry the Android rows' fields: `added` is known there (the trust store's rows),
+    /// `file` and `disabled` are null.
+    #[test]
+    fn a_row_has_the_same_fields_on_both_platforms() {
+        let root = sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("root");
+        let user = entry(&root, Store::User, true, &[], 0);
+        let system = entry(&root, Store::System, false, &[], 0);
+        let shape = |v: &Value| (v["added"].clone(), v["removable"].clone(), v["file"].clone(), v["disabled"].clone());
+        assert_eq!(shape(&user), (json!(true), json!(true), Value::Null, Value::Null));
+        assert_eq!(shape(&system), (json!(false), json!(false), Value::Null, Value::Null));
+        let keys = |v: &Value| v.as_object().expect("row").keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&user), keys(&system));
+    }
+
     #[test]
     fn android_says_whether_the_inspection_ca_is_trusted() {
         let (mut s, root, _adb, _emulator) = session("certs-simee", "certsimee");

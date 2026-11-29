@@ -346,7 +346,13 @@ enum Cmd {
     /// Uninstall an app.
     Uninstall { device: String, bundle_id: String },
     /// Launch an app; prints its pid.
-    Launch { device: String, bundle_id: String },
+    Launch {
+        device: String,
+        bundle_id: String,
+        /// iOS: insert the SwiftUI tracer, so `ui_updates` can count the app's view body evaluations.
+        #[arg(long)]
+        ui_trace: bool,
+    },
     /// Terminate an app.
     Terminate { device: String, bundle_id: String },
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
@@ -1294,8 +1300,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id } => {
-            writeln!(out, "{}", call("launch", json!({"device": device, "bundle_id": bundle_id}))?["pid"])?
+        Cmd::Launch { device, bundle_id, ui_trace } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id});
+            if ui_trace {
+                params["ui_trace"] = json!(true);
+            }
+            writeln!(out, "{}", call("launch", params)?["pid"])?
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::Apps { device, all } => {

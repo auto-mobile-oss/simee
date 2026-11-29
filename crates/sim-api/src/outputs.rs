@@ -176,6 +176,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [string]}",
     ),
     ("admission_check", "@admission"),
+    (
+        "farm_status",
+        r#"{ceiling: number|null, running: number, devices: [object], queue: [{position: number, pid: number, method: string,
+            subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
+            headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
+            reasons: [string]}], dir: string|null}"#,
+    ),
+    ("farm_ceiling", "{ceiling: number|null}"),
     ("settle", "{settle_s: number, ...@load}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),
@@ -434,6 +442,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", "null"),
+    (
+        "memory",
+        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"active", reporting: boolean, balloon_bytes: number,
+            target_bytes: number, reported_bytes: number, released_bytes: number,
+            guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
+    ),
     ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
     (
         "fold",

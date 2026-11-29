@@ -13,6 +13,7 @@ pub mod queue;
 pub mod rng;
 pub mod snd;
 pub mod vsock;
+pub mod wifi;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,8 @@ pub const ID_NET: u32 = 1;
 pub const ID_BLOCK: u32 = 2;
 pub const ID_RNG: u32 = 4;
 pub const ID_BALLOON: u32 = 5;
+/// mac80211_hwsim's wireless simulation device.
+pub const ID_WIFI: u32 = 29;
 
 /// What a device receives when the driver sets DRIVER_OK.
 pub struct Activation {
@@ -166,6 +169,26 @@ impl Doorbell {
             s = self.cv.wait(s).unwrap_or_else(|p| p.into_inner());
         }
     }
+
+    /// Blocks until rung (`Some(true)`), `timeout` passes (`Some(false)`) or stopped (`None`).
+    pub fn wait_timeout(&self, timeout: std::time::Duration) -> Option<bool> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if s.1 {
+                return None;
+            }
+            if s.0 {
+                s.0 = false;
+                return Some(true);
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Some(false);
+            }
+            s = self.cv.wait_timeout(s, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +320,17 @@ mod tests {
         irq.raise(INT_CONFIG);
         irq.ack(INT_USED_RING);
         assert_eq!((line.calls(), irq.status()), (3, 0), "one signal per used-ring raise, no status kept");
+    }
+
+    #[test]
+    fn a_timed_wait_returns_on_a_ring_a_timeout_or_a_stop() {
+        use std::time::Duration;
+        let d = Doorbell::default();
+        d.ring();
+        assert_eq!(d.wait_timeout(Duration::from_secs(10)), Some(true));
+        assert_eq!(d.wait_timeout(Duration::from_millis(5)), Some(false), "the ring was taken");
+        d.stop();
+        assert_eq!(d.wait_timeout(Duration::from_secs(10)), None);
     }
 
     #[test]
