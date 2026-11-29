@@ -105,7 +105,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's defaults). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -147,7 +147,8 @@
           "profile": {
             "description": "iOS only",
             "enum": [
-              "slim"
+              "slim",
+              "automobile"
             ],
             "type": "string"
           },

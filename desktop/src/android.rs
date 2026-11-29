@@ -199,15 +199,21 @@ impl Screen {
         self.console.as_ref().is_some_and(|c| c.run(move |find: &Lookup| job(&find()?)))
     }
 
-    /// Types key strokes: as display socket taps when it can carry them and no console work is
-    /// queued ahead (which would otherwise land after them), else on the console worker, joined
+    /// Runs a read-only console job (a poll of the hinge) after the ones queued, as
+    /// [`Screen::console`] does, but typing doesn't wait behind it or join a stroke job across it.
+    pub fn query(&self, job: impl FnOnce(&sim_android::Device) -> Outcome + Send + 'static) -> bool {
+        self.console.as_ref().is_some_and(|c| c.query(move |find: &Lookup| job(&find()?)))
+    }
+
+    /// Types key strokes: as display socket taps when it can carry them and no console work but
+    /// queries is queued ahead (which would otherwise land after them), else on the console worker, joined
     /// to the stroke job queued last if it hasn't started (key repeat on a stalled emulator is
     /// one queued session, not one per key).
     pub fn strokes(&self, strokes: Vec<KeyStroke>) {
         let mut tail = lock(&self.tail);
         let Some(console) = &self.console else { return };
         if let Some(keys) = display_keys(&strokes)
-            && console.idle()
+            && console.only_queries()
         {
             drop(tail);
             keys.into_iter().for_each(|k| self.send(&Input::Key(k)));
@@ -467,6 +473,37 @@ mod tests {
         }
         screen.strokes(vec![stroke('e')]);
         assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080", "key 30", "key 48", "key 18"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hinge poll on the console doesn't hold typing back (#154): a plain key typed while a
+    /// query runs taps over the display socket at once, and the query doesn't end a stroke job.
+    #[test]
+    fn typing_never_waits_behind_a_query() {
+        let dir = PathBuf::from("/tmp").join(format!("rs-query-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let mut lines = BufReader::new(conn).lines();
+            (0..4).map(|_| lines.next().expect("line").expect("utf8")).collect::<Vec<_>>()
+        });
+        let outbox = Outbox::default();
+        let screen = Screen::connect("pixel", dir.clone(), 1080, console(outbox.clone())).expect("connect");
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        assert!(screen.query(move |_| {
+            gate.recv().ok();
+            Ok(None)
+        }));
+        let worker = screen.console.as_ref().expect("console");
+        assert!(!worker.idle() && worker.only_queries(), "a query is out, and nothing else");
+        screen.strokes(vec![stroke('a')]);
+        // The key reached the socket while the query still holds the worker.
+        assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080", "key 30"]);
+        release.send(()).expect("release");
+        wait_idle(&screen);
+        assert!(screen.console.as_ref().is_some_and(|w| w.idle() && w.only_queries()), "the count lets go with the job");
         let _ = std::fs::remove_dir_all(dir);
     }
 

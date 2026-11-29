@@ -60,8 +60,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse); iOS: device_type, runtime, set?; Android: system_image, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse); iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
+         iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
+         as AutoMobile provisions a simulator; returned as `profile`, with `preset_error` when the write failed). \
          Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails \
          fast, creating nothing, unless the verdict is admit",
     ),
@@ -69,13 +71,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot",
         "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+         settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's defaults). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
         "devices, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), \
-         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), park_spare?, set?; Android: first_port?(5554)",
+         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), park_spare?, set?; Android: first_port?(5554)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once \
@@ -125,11 +127,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "profile",
-        "device, name(slim), undo?; iOS: set?",
+        "device, name(slim|automobile; automobile: iOS), undo?; iOS: set?",
         "Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages \
          disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot; \
          Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image). \
-         Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured)",
+         Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). \
+         iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
     ),
     (
         "clone",
@@ -590,9 +593,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, \
          and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each \
-         way; proxy_port is the inspection proxy's, null while not inspecting; injected false). stale: a simee process that \
-         exited left the device inspected (its CA trusted, or its proxy set): network_inspect {on: false} cleans it up; \
-         inspected_by: another live simee process's pid",
+         way; proxy_port is the inspection proxy's, null while not inspecting; injected false). trust_note: while inspecting \
+         after trust: \"manual\", the CA left in Download and how to install it (not trusted until the person does). stale: a simee process that \
+         exited left the device inspected (its CA trusted in the system or user store, or its proxy set): network_inspect \
+         {on: false} cleans it up; inspected_by: another live simee process's pid",
     ),
     (
         "network_flows",
@@ -605,11 +609,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_inspect",
-        "device, on, body_limit?(bytes, default 1048576); iOS: set?",
-        "Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on \
-         (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. \
-         Off closes decrypted connections and removes every simee CA the device's record lists and its proxy setting, from any \
-         simee process (after one that crashed too). Needs the `inspect` build feature to turn on, not to turn off",
+        "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"); iOS: set?",
+        "Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its \
+         system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store \
+         image, is refused unless trust: \"manual\", which leaves the CA in Download for the person to install from \
+         Settings and says how in trust_note; trust: \"manual\" on an image with a root shell is refused: simee installs \
+         the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes \
+         the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and \
+         its proxy setting, from any simee process (after one that crashed too); after trust: \"manual\" it removes \
+         only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays \
+         trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off",
     ),
     (
         "network_clear",
@@ -617,6 +626,33 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
          emu, and airplane mode off)",
+    ),
+    // A device's trusted CAs (#685), beside HTTPS inspection, whose CA they report on.
+    (
+        "certs",
+        "device; iOS: set?",
+        "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
+         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee \
+         (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
+         trusted (iOS: null, its per-root trust settings aren't read). Android: the \
+         store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
+         iOS: the roots added to the device's trust store, and its runtime's system roots",
+    ),
+    (
+        "cert_install",
+        "device, pem, scope?(system|user); iOS: set?",
+        "Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). \
+         Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a \
+         tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only \
+         by apps whose network security config opts in. iOS: a root in the device's trust store (simctl keychain \
+         add-root-cert), needs it booted; scope user only",
+    ),
+    (
+        "cert_remove",
+        "device, fingerprint; iOS: set?",
+        "Stop trusting a CA added to the device, by its SHA-256 as certs lists it (colons and case don't matter): Android's \
+         user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA \
+         the image or runtime ships is refused",
     ),
     (
         "audio_state",
@@ -925,6 +961,10 @@ const ALL_PLATFORMS: &[&str] = &[
     // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
     "network_flows",
     "network_inspect",
+    // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
+    "certs",
+    "cert_install",
+    "cert_remove",
     // Android: the guest's /proc and package manager over adb; emu's hardware definitions (#420).
     "settle",
     "profile",
@@ -1938,6 +1978,12 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             match platform {
                 Platform::Ios => crate::ios::call(&mut s.ios, method, p),
                 Platform::Android => {
+                    // Asked for, not silently dropped: a new AVD has no launchd to preset.
+                    if !matches!(p.get("profile"), None | Some(Value::Null)) {
+                        return Err(
+                            "`create` takes `profile` for iOS devices only (on Android, call `profile` on the booted device)".into()
+                        );
+                    }
                     let device = crate::params::str_param(p, "device");
                     let info =
                         s.android.backend().create_device(need_str(p, "name")?, need_str(p, "system_image")?, form_factor, device)?;
@@ -2206,6 +2252,8 @@ pub(crate) mod tests {
         assert_eq!((fold["platform"].as_str(), fold["form_factor"].as_str()), (Some("android"), Some("foldable")));
         let wear = "system-images;android-34;android-wear;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "watch", "system_image": wear})).expect("watch");
+        let err = call(&mut s, "create", &json!({"platform": "android", "name": "p", "system_image": mobile, "profile": "automobile"}));
+        assert!(err.expect_err("iOS only").starts_with("`create` takes `profile` for iOS devices only"));
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "t", "system_image": wear, "form_factor": "tablet"}));
         assert!(err.expect_err("tablet from Wear").contains("boots Wear OS · Watch devices, not tablet"));
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "v", "system_image": mobile, "form_factor": "vision"}));

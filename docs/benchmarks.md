@@ -1373,6 +1373,10 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
+  idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
+  protocol; and any vCPU stall while the guest reports free pages during settle.
+
 - What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
   cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
   the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md

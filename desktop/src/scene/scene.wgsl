@@ -174,7 +174,9 @@ fn outside(p: vec2f, b: vec2f) -> f32 {
     if (abs(dr.base.a - 1.0) < 0.5) {
         // The live screen: its own pixels, and over them what the cover glass mirrors.
         let glass = (reflectance + (1.0 - reflectance) * grazing) * studio(mirrored, rough);
-        return vec4f(frame + vec3f(min(glass, 0.2) * SCREEN_SHEEN * fr.eye.w), 1.0);
+        // params.w dims a display turning off as a fold ends (0 full, 1 dark).
+        let shown = frame * (1.0 - clamp(dr.params.w, 0.0, 1.0));
+        return vec4f(shown + vec3f(min(glass, 0.2) * SCREEN_SHEEN * fr.eye.w), 1.0);
     }
 
     let metallic = dr.params.x;

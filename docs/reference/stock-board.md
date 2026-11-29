@@ -35,7 +35,8 @@ Captured from a running stock instance (`/sys/firmware/fdt`, `/proc/iomem`, `/pr
 | 31 | `a003e00` | blk: vendor.img (GPT: vendor) | vde |
 
 simee adds vsock at slot 24 and, for images that enable `VirtioSndCard` and for Automotive, virtio-snd at slot 18
-(stock puts both on PCI; the guest drivers bind on either transport).
+(stock puts both on PCI; the guest drivers bind on either transport). With `-balloon` (off by default) simee also adds
+virtio-balloon at slot 14, which the stock board leaves empty; without it the board is unchanged.
 
 ## PCI devices (stock)
 
