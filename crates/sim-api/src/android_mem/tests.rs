@@ -448,9 +448,29 @@ fn the_perf_store_lists_and_deletes_what_mem_heap_keeps() {
 #[test]
 fn a_dump_the_disk_cant_hold_is_refused_with_where_and_what_to_do() {
     let dir = PathBuf::from("/tmp").join(format!("sa-room-{}", std::process::id()));
-    let e = super::room(&dir, u64::MAX / 2, 0).expect_err("no room");
+    let e = super::room(&dir, u64::MAX / 2, u64::MAX, 0).expect_err("no room");
     assert!(e.contains("free where simee keeps records") && e.contains("SIMEE_PERF_DIR") && e.contains(&dir.display().to_string()), "{e}");
-    assert!(super::room(&dir, 1, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
+    assert!(super::room(&dir, 1, u64::MAX, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
     // The headroom is kept free too.
-    assert!(super::room(&dir, u64::MAX / 4, u64::MAX / 2).is_err());
+    assert!(super::room(&dir, u64::MAX / 4, u64::MAX, u64::MAX / 2).is_err());
+}
+
+#[test]
+fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
+    use sim_core::perf::tier::Retention;
+    let (mut s, root, adb, _emulator) = session("heap-budget");
+    adb.put("hprof.sample", &hprof());
+    // The store would delete a record this big as it added it: a 1 KB budget against a dump of a few hundred bytes
+    // is fine, a 100-byte one is not. The retention is the store's own file.
+    let store = super::store().expect("store");
+    let before = store.retention();
+    store.set_retention(&Retention { records_gb: 1e-7, ..Retention::default() }).expect("retention");
+    let e = run(&mut s, "mem_heap", json!({"pid": 4321})).expect_err("over budget");
+    store.set_retention(&before).expect("restore");
+    assert!(e.contains("records_gb") && e.contains("perf_retention") && e.contains("deleted as it is added"), "{e}");
+    assert!(!adb.calls().iter().any(|c| c.starts_with("pull ")), "nothing was pulled");
+    assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0), "no record directory is left");
+    assert!(run(&mut s, "mem_heap", json!({"pid": 4321})).is_ok());
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
 }

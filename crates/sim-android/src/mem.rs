@@ -161,6 +161,13 @@ impl Adb {
         room(size)?;
         let partial = Partial(to.with_extension("hprof.partial"), false);
         let host = partial.0.to_str().ok_or("the dump's path isn't text")?;
+        // Made owner-only before adb writes into it (the dump holds the app's memory); adb keeps the mode.
+        sim_core::perf::private_file()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&partial.0)
+            .map_err(|e| format!("{}: {e}", partial.0.display()))?;
         let (ok, pulled) = self.run(&["pull", device, host], limit)?;
         if !ok {
             return Err(format!(

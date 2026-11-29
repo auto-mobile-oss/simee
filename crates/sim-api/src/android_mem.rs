@@ -120,9 +120,16 @@ fn free_bytes(path: &Path) -> Option<u64> {
     }
 }
 
-/// Fails a dump of `incoming` bytes unless the host's disk, where the store keeps records, would keep
-/// `headroom` free after it.
-fn room(root: &Path, incoming: u64, headroom: u64) -> Result<(), String> {
+/// Fails a dump of `incoming` bytes that the store would delete as it is added (a record over
+/// `budget`, the store's `records_gb`), or unless the host's disk, where the store keeps records,
+/// would keep `headroom` free after it.
+fn room(root: &Path, incoming: u64, budget: u64, headroom: u64) -> Result<(), String> {
+    if incoming > budget {
+        return Err(format!(
+            "the dump is {incoming} bytes, more than the {budget} the performance store keeps for records together (`records_gb`): it \
+             would be deleted as it is added. Raise it with `perf_retention`, or dump an app with a smaller heap"
+        ));
+    }
     match free_bytes(root).filter(|free| *free < incoming.saturating_add(headroom)) {
         Some(free) => Err(format!(
             "the dump is {incoming} bytes and the host has {free} free where simee keeps records ({}): it needs that and {headroom} more; \
@@ -152,7 +159,9 @@ fn capture(android: &Android, d: &Device, target: &Target, opts: &Options, store
     let dir = records.create_dir(&device, &id).map_err(|e| format!("can't make a record for the dump: {e}"))?;
     let file = format!("{id}.hprof");
     let to = dir.join(&file);
-    let dumped = match adb.dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| room(store.root(), bytes, HEADROOM)) {
+    let dumped = match adb
+        .dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| room(store.root(), bytes, store.retention().records_bytes(), HEADROOM))
+    {
         Ok(dumped) => dumped,
         Err(e) => {
             // Nothing was committed, so the store doesn't list this directory: it goes.
