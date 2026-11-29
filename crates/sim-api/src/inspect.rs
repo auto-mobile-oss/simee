@@ -161,6 +161,11 @@ pub(crate) struct Record {
     /// isn't listed: off leaves it).
     #[serde(default)]
     pub android_names: Vec<String>,
+    /// Android: the guest's boot id when `android_names` were written. The system store's tmpfs
+    /// and APEX binds don't survive a reboot, so under another boot (or none recorded) those
+    /// names are stale and off never unmounts on their say-so; the user store's names stay.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub android_boot: String,
     /// Android: each user-store file inspection wrote (#873), as `android_names`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub android_user_names: Vec<String>,
@@ -198,6 +203,7 @@ impl Record {
             since_ms: sim_netshape::capture::now_ms(),
             ca_sha256: old.ca_sha256,
             android_names: old.android_names,
+            android_boot: old.android_boot,
             android_user_names: old.android_user_names,
             android_manual: old.android_manual,
             device_proxy: old.device_proxy,
