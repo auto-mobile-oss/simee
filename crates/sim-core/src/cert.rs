@@ -241,6 +241,13 @@ pub fn date(unix: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// A Unix millisecond's UTC time, `YYYY-MM-DD HH:MM:SS`.
+pub fn datetime_ms(unix_ms: i64) -> String {
+    let secs = unix_ms.div_euclid(1000);
+    let rem = secs.rem_euclid(86_400);
+    format!("{} {:02}:{:02}:{:02}", date(secs), rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
 /// One DER element: its tag, its contents, what follows it, and the whole element.
 type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
 
