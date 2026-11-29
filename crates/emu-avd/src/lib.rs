@@ -1017,6 +1017,9 @@ pub struct Probe<'a> {
     pub args: &'a dyn Fn(i32) -> Option<String>,
     /// The TCP ports the process listens on.
     pub listening: &'a dyn Fn(i32) -> Vec<u16>,
+    /// Every PID on the host; asked only for an AVD whose `multiinstance.lock` is held but that
+    /// has no PID lock (a stock emulator run with `-read-only`, #822).
+    pub pids: &'a dyn Fn() -> Vec<i32>,
 }
 
 /// The console and adb ports a stock emulator was started with: `-port N` (adb is `N + 1`) or
@@ -1087,32 +1090,53 @@ impl Env {
     ) -> Vec<Running> {
         avds.into_iter()
             .filter(|(name, _)| !skip.iter().any(|r| r.avd_name == *name))
-            .filter_map(|(name, dir)| {
-                let bytes = std::fs::read(dir.join("hardware-qemu.ini.lock")).ok()?;
-                let digits: String = bytes.iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
-                let pid: i32 = digits.parse().ok()?;
-                let r = Running {
-                    pid,
-                    avd_name: name.to_owned(),
-                    console_port: 0,
-                    adb_port: 0,
-                    avd_dir: Some(dir.to_path_buf()),
-                    simee: false,
-                };
-                if !r.alive() {
-                    return None;
-                }
-                // A reused PID is some other program: it must be a qemu started for this AVD.
-                let args = (probe.args)(pid)?;
-                if !qemu_args_run_avd(&args, &r.avd_name) {
-                    return None;
-                }
-                let (console_port, adb_port) =
-                    ports_from_args(&args).or_else(|| console_port_from_listening(&(probe.listening)(pid)).map(|c| (c, c + 1)))?;
-                Some(Running { console_port, adb_port, ..r })
+            .flat_map(|(name, dir)| match stock_pid_lock(dir) {
+                Some(pid) => stock_instance(name, dir, pid, probe).into_iter().collect(),
+                None => stock_read_only_instances(name, dir, probe),
             })
             .collect()
     }
+}
+
+/// The PID in `<avd>/hardware-qemu.ini.lock`, if the file is there and holds one.
+fn stock_pid_lock(dir: &Path) -> Option<i32> {
+    let bytes = std::fs::read(dir.join("hardware-qemu.ini.lock")).ok()?;
+    let digits: String = bytes.iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
+    digits.parse().ok()
+}
+
+/// A stock instance of AVD `name` still to be checked against process `pid`.
+fn stock_candidate(name: &str, dir: &Path, pid: i32) -> Running {
+    Running { pid, avd_name: name.to_owned(), console_port: 0, adb_port: 0, avd_dir: Some(dir.to_path_buf()), simee: false }
+}
+
+/// The stock instance of AVD `name` that process `pid` is, if it is alive and a qemu for it.
+fn stock_instance(name: &str, dir: &Path, pid: i32, probe: &Probe) -> Option<Running> {
+    let r = stock_candidate(name, dir, pid);
+    r.alive().then(|| stock_instance_args(r, probe)).flatten()
+}
+
+/// `r` with the ports from its process's command line, when that is a qemu for its AVD (a reused
+/// PID is some other program).
+fn stock_instance_args(r: Running, probe: &Probe) -> Option<Running> {
+    let args = (probe.args)(r.pid)?;
+    if !qemu_args_run_avd(&args, &r.avd_name) {
+        return None;
+    }
+    let (console_port, adb_port) =
+        ports_from_args(&args).or_else(|| console_port_from_listening(&(probe.listening)(r.pid)).map(|c| (c, c + 1)))?;
+    Some(Running { console_port, adb_port, ..r })
+}
+
+/// Stock emulators run with `-read-only` write no `hardware-qemu.ini.lock` (nor a `pid_<pid>.ini`);
+/// all they leave is `multiinstance.lock`, held while they run. When it is held, the qemu
+/// processes whose command line names the AVD are its instances (read-only runs may be several).
+fn stock_read_only_instances(name: &str, dir: &Path, probe: &Probe) -> Vec<Running> {
+    let Ok(f) = std::fs::File::open(dir.join("multiinstance.lock")) else { return Vec::new() };
+    if !matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return Vec::new();
+    }
+    (probe.pids)().into_iter().filter_map(|pid| stock_instance_args(stock_candidate(name, dir, pid), probe)).collect()
 }
 
 /// Every advertised emulator whose process is still alive.
@@ -1305,7 +1329,7 @@ mod tests {
             }
         }
         let args = |_pid: i32| Some("/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd X -port 5750".to_owned());
-        let probe = Probe { args: &|pid| args(pid).map(|a| a.replace(" X ", " live ")), listening: &|_| vec![] };
+        let probe = Probe { args: &|pid| args(pid).map(|a| a.replace(" X ", " live ")), listening: &|_| vec![], pids: &Vec::new };
         let skip = [Running { pid: 1, avd_name: "simee".into(), console_port: 5600, adb_port: 5601, avd_dir: None, simee: true }];
         let found = env.stock_instances_among_with(&env.list_avds(), &skip, &probe);
         let names: Vec<&str> = found.iter().map(|r| r.avd_name.as_str()).collect();
@@ -1319,13 +1343,66 @@ mod tests {
         let probe = Probe {
             args: &|_| Some("qemu-system-aarch64-headless -avd noport -no-window".to_owned()),
             listening: &|_| vec![5557, 5556, 51686],
+            pids: &Vec::new,
         };
         let found = env.stock_instances_among_with(&env.list_avds(), &skip, &probe);
         let noport = found.iter().find(|r| r.avd_name == "noport").expect("noport");
         assert_eq!(noport.console_port, 5556);
         // A PID that now belongs to another program is not an emulator.
-        let probe = Probe { args: &|_| Some("/usr/bin/vim notes.txt".to_owned()), listening: &|_| vec![] };
+        let probe = Probe { args: &|_| Some("/usr/bin/vim notes.txt".to_owned()), listening: &|_| vec![], pids: &Vec::new };
         assert!(env.stock_instances_among_with(&env.list_avds(), &skip, &probe).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_read_only_stock_instance_is_found_by_its_held_multiinstance_lock() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: None, avd_home: tmp.clone() };
+        let mut held = Vec::new();
+        // `ro` and `twin` are run read-only (lock held, no PID lock); `idle` ran once (lock free);
+        // `fresh` never ran.
+        for (name, hold) in [("ro", true), ("twin", true), ("idle", false), ("fresh", false)] {
+            let dir = tmp.join(format!("{name}.avd"));
+            std::fs::create_dir_all(&dir).expect("avd dir");
+            std::fs::write(tmp.join(format!("{name}.ini")), format!("path={}\n", dir.display())).expect("pointer");
+            if name != "fresh" {
+                let f = std::fs::File::create(dir.join("multiinstance.lock")).expect("lock");
+                if hold {
+                    f.lock().expect("hold");
+                    held.push(f);
+                }
+            }
+        }
+        let table = [
+            (4001, "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd ro -port 5556 -read-only -no-window"),
+            (4002, "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd ro -port 5558 -read-only"),
+            (4003, "/usr/bin/vim -avd ro"),
+            (4004, "qemu-system-aarch64-headless -avd idle -port 5560"),
+            (4005, "qemu-system-aarch64-headless -avd twin -no-window -read-only"),
+        ];
+        let probe = Probe {
+            args: &|pid| table.iter().find(|(p, _)| *p == pid).map(|(_, a)| (*a).to_owned()),
+            listening: &|pid| if pid == 4005 { vec![5563, 5562] } else { vec![] },
+            pids: &|| table.iter().map(|(p, _)| *p).collect(),
+        };
+        let found = env.stock_instances_among_with(&env.list_avds(), &[], &probe);
+        let mut got: Vec<(&str, i32, u16, u16)> = found.iter().map(|r| (r.avd_name.as_str(), r.pid, r.console_port, r.adb_port)).collect();
+        got.sort();
+        // `idle`'s lock is free, so a qemu naming it is not its instance; `vim` isn't a qemu.
+        assert_eq!(got, [("ro", 4001, 5556, 5557), ("ro", 4002, 5558, 5559), ("twin", 4005, 5562, 5563)]);
+        assert!(found.iter().all(|r| !r.simee && r.emulator() == "stock"));
+        // A PID lock keeps the old path: the process table isn't scanned.
+        std::fs::write(tmp.join("ro.avd/hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
+        let probe = Probe {
+            args: &|_| Some("qemu-system-aarch64 -avd ro -port 5600".to_owned()),
+            listening: &|_| vec![],
+            pids: &|| panic!("a PID lock names the process"),
+        };
+        let found = env.stock_instances_among_with(&["ro".to_owned()], &[], &probe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, std::process::id() as i32);
+        drop(held);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1347,6 +1424,7 @@ mod tests {
                 Some("qemu-system-aarch64 -avd a -ports 5600,5700".to_owned())
             },
             listening: &|_| panic!("ports are in the args: no lsof"),
+            pids: &Vec::new,
         };
         let found = env.stock_instances_among_with(&["a".to_owned()], &[], &probe);
         assert_eq!(asked.get(), 1, "only the named AVD's process is asked about");
