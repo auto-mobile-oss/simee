@@ -718,37 +718,52 @@ fn write_atomic(target: &Path, text: &str, seen: Option<Stamp>, private: bool) -
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = target.file_name().context("config path has no file name")?.to_string_lossy();
     let tmp = dir.join(format!(".{name}.simee-{}.tmp", std::process::id()));
-    let mut tightened = false;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<bool> {
         let mut f = std::fs::File::create(&tmp)?;
-        match std::fs::metadata(target) {
-            #[cfg(unix)]
-            Ok(meta) if private && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 => {
-                use std::os::unix::fs::PermissionsExt;
-                tightened = true;
-                f.set_permissions(std::fs::Permissions::from_mode(meta.permissions().mode() & 0o700))?;
+        let tightened = match std::fs::metadata(target) {
+            Ok(meta) => {
+                let narrowed = if private { owner_only(&meta.permissions()) } else { None };
+                let tightened = narrowed.is_some();
+                f.set_permissions(narrowed.unwrap_or_else(|| meta.permissions()))?;
+                tightened
             }
-            Ok(meta) => f.set_permissions(meta.permissions())?,
             #[cfg(unix)]
             Err(_) => {
                 use std::os::unix::fs::PermissionsExt;
                 f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                false
             }
             #[cfg(not(unix))]
-            Err(_) => {}
-        }
+            Err(_) => false,
+        };
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         if stamp(target) != seen {
             return Err(Changed.into());
         }
         std::fs::rename(&tmp, target)?;
-        Ok(())
+        Ok(tightened)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.with_context(|| format!("writing {}", target.display())).map(|()| tightened)
+    result.with_context(|| format!("writing {}", target.display()))
+}
+
+/// `permissions` narrowed to the owner, when they let group or others in; `None` when they don't,
+/// and on Windows, where a file keeps the access list it inherits.
+fn owner_only(permissions: &std::fs::Permissions) -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = permissions.mode();
+        (mode & 0o077 != 0).then(|| std::fs::Permissions::from_mode(mode & 0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = permissions;
+        None
+    }
 }
 
 /// Merges the entry into the client's file and writes it (or, with `dry_run`, describes it). The
