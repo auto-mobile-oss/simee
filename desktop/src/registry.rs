@@ -104,19 +104,20 @@ pub static SECTIONS: &[SectionSpec] = &[
     SectionSpec { id: "biometrics", label: "Biometrics", icon: &icons::FINGERPRINT, pane: PaneId::Tools, platforms: IOS },
     SectionSpec { id: "status-bar", label: "Status bar", icon: &icons::SIGNAL, pane: PaneId::Tools, platforms: IOS },
     SectionSpec { id: "location", label: "Location", icon: &icons::PIN, pane: PaneId::Tools, platforms: IOS },
-    // Android's tools, grouped by name ([`crate::tools::Group`]).
-    SectionSpec { id: "state", label: "State", icon: &icons::ISLAND, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "network", label: "Network", icon: &icons::GLOBE, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "files", label: "Files", icon: &icons::FOLDER, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "apps", label: "Apps and processes", icon: &icons::CPU, pane: PaneId::Tools, platforms: ANDROID },
+    // The method table's tools, grouped by name ([`crate::tools::Group`]): the same sections on
+    // both platforms, after iOS's controls. iOS's Audio is its controls' section above.
+    SectionSpec { id: "state", label: "State", icon: &icons::ISLAND, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "network", label: "Network", icon: &icons::GLOBE, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "files", label: "Files", icon: &icons::FOLDER, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "apps", label: "Apps and processes", icon: &icons::CPU, pane: PaneId::Tools, platforms: BOTH },
     SectionSpec { id: "audio", label: "Audio", icon: &icons::SPEAKER_OFF, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "notifications", label: "Notifications", icon: &icons::BELL, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "camera", label: "Camera", icon: &icons::CAMERA, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "pairing", label: "Pairing", icon: &icons::KEY, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "car", label: "Car", icon: &icons::CAR, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "capture", label: "Screen, streaming and logs", icon: &icons::TERMINAL, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "input", label: "Input", icon: &icons::SELECT, pane: PaneId::Tools, platforms: ANDROID },
-    SectionSpec { id: "more", label: "More", icon: &icons::PLUS, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "notifications", label: "Notifications", icon: &icons::BELL, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "camera", label: "Camera", icon: &icons::CAMERA, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "pairing", label: "Pairing", icon: &icons::KEY, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "car", label: "Car", icon: &icons::CAR, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "capture", label: "Screen, streaming and logs", icon: &icons::TERMINAL, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "input", label: "Input", icon: &icons::SELECT, pane: PaneId::Tools, platforms: BOTH },
+    SectionSpec { id: "more", label: "More", icon: &icons::PLUS, pane: PaneId::Tools, platforms: BOTH },
     // The Network pane's shaping presets.
     SectionSpec { id: "shaping", label: "Shaping", icon: &icons::GAUGE, pane: PaneId::Network, platforms: BOTH },
 ];

@@ -1,0 +1,30 @@
+name: macOS lint and feature builds
+description: >-
+  The macOS clippy runs and the off-by-default feature builds with their tests (simee-mcp's `tls`,
+  simee-api's `inspect`), on the `ci` profile and the `macos` rust-cache entry. One definition for
+  the two macOS jobs: on a pull request the first of them to finish its own work runs it (the
+  `macos-lint-claim` action); a push to main runs it in `lint-test`, the job that saves the
+  `macos` entry, so the entry holds what these steps build. The clippy runs are always the whole
+  workspace's; the feature tests run for a change that can reach their crates.
+inputs:
+  tests:
+    description: "The `changes` job's `tests` output: `all`, or the crates whose tests the change can reach."
+    default: all
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+    # The off-by-default features macOS ships, both on at once (see ci.yml's `linux` job):
+    # simee-mcp's `tls` (#481; macOS is where the TLS code runs for users) and HTTPS inspection
+    # (#182; macOS is where the desktop ships it). `lint-test`'s test list runs the same crates
+    # with them off.
+    - shell: bash
+      run: cargo clippy --locked --workspace --all-targets --features simee/tls,simee/inspect --profile ci -- -D warnings
+    # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
+    - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      with:
+        tool: cargo-nextest
+    - if: inputs.tests == 'all' || contains(format(' {0} ', inputs.tests), ' simee-mcp ') || contains(format(' {0} ', inputs.tests), ' simee-netshape ') || contains(format(' {0} ', inputs.tests), ' simee-api ')
+      shell: bash
+      run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar

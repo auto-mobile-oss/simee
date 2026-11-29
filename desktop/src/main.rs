@@ -446,6 +446,7 @@ impl State {
                 if info.state == DeviceState::Booted {
                     match Live::connect(ctx, &info.udid, self.native.clone(), waker) {
                         Ok(live) => {
+                            live.set_visible(self.visible);
                             self.debug.data_path = Some(live.data_path());
                             self.live = Some(live);
                             self.status = None;
@@ -611,6 +612,10 @@ impl debug::Queue for State {
 
     fn pin(&mut self, tool: &tools::Tool) {
         registry::toggle_favorite(self, tool);
+    }
+
+    fn ask(&mut self, tool: &tools::Tool) {
+        palette::confirm(self, tool);
     }
 }
 
@@ -1033,7 +1038,8 @@ fn setup(s: &mut State, waker: Waker) {
     }
 }
 
-/// The window went off screen or came back: a hidden window's Android screen reads no frames.
+/// The window went off screen or came back: a hidden window's Android screen reads no frames, and
+/// its iOS device's capture thread parks.
 fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     s.visible = visible;
     if visible && s.prefs.current.frame_rate {
@@ -1042,6 +1048,9 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     }
     if let Some(sc) = &s.screen {
         sc.set_visible(visible);
+    }
+    if let Some(live) = &s.live {
+        live.set_visible(visible);
     }
 }
 

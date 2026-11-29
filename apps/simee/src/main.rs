@@ -265,14 +265,26 @@ enum Cmd {
     Shutdown { device: String },
     /// Erase all content and settings (device must be shut down).
     Erase { device: String },
-    /// Save the screen as a PNG.
+    /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
         device: String,
-        /// Where to write the PNG; `-` writes it to stdout.
+        /// Where to write the image; `-` writes it to stdout. A `.jpg` or `.jpeg` path is JPEG unless `--format` says otherwise.
         path: String,
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
+        /// Shrink each side by this factor (over 0, at most 1).
+        #[arg(long, conflicts_with = "max_size")]
+        scale: Option<f64>,
+        /// Shrink so the longest side is at most this many pixels (0: full size).
+        #[arg(long)]
+        max_size: Option<u64>,
+        /// `png` (default) or `jpeg`.
+        #[arg(long)]
+        format: Option<String>,
+        /// JPEG quality, 1-100 (default 80).
+        #[arg(long)]
+        quality: Option<u64>,
     },
     /// Tap at a point, in pixels from the top-left of the screen.
     Tap {
@@ -881,6 +893,43 @@ fn absolute(path: &str) -> String {
     std::path::absolute(path).map_or_else(|_| path.to_owned(), |p| p.display().to_string())
 }
 
+/// Whether a screenshot path names a JPEG file (`.jpg`, `.jpeg`, any case).
+fn jpeg_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+}
+
+/// What a `screenshot` command asked of the image's shape.
+struct ShotAsk {
+    scale: Option<f64>,
+    max_size: Option<u64>,
+    jpeg: bool,
+}
+
+/// A server that predates the shaping parameters ignores them and answers with the full-size PNG,
+/// which would be saved as `shot.jpg` with exit 0. A reply that lacks what the request implies
+/// (`format` for JPEG; `image_width` for a `scale` below 1 or a `max_size` under the screen's
+/// longest side) fails instead.
+fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
+    let stale = || {
+        anyhow::anyhow!(
+            "the server answered the screenshot at full size as a PNG, ignoring --scale/--max-size/--format: `simee serve` is older than this CLI; restart it"
+        )
+    };
+    if ask.jpeg && reply["format"].as_str() != Some("jpeg") {
+        return Err(stale());
+    }
+    let longest = reply["width"].as_u64().unwrap_or(0).max(reply["height"].as_u64().unwrap_or(0));
+    let shrinks = ask.scale.is_some_and(|s| s < 1.0 && (longest as f64 * s).round() < longest as f64)
+        || ask.max_size.is_some_and(|m| m > 0 && m < longest);
+    if shrinks && reply.get("image_width").is_none() {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 /// Runs one device command and prints its result to `out` (and an in-device program's stderr to
 /// `err`).
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
@@ -1122,16 +1171,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
-        // To stdout: the PNG comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display } if path == "-" => {
-            let (_, png) = transport.call_binary("screenshot", json!({"device": device, "display": display}))?;
-            out.write_all(&png.context("the screenshot came back without its PNG")?)?;
-            out.flush()?;
-        }
-        // To a file: the process that runs the method writes it, so its bytes never cross the
-        // socket.
-        Cmd::Screenshot { device, path, display } => {
-            drop(call("screenshot", json!({"device": device, "path": absolute(&path), "display": display}))?)
+        // To stdout: the image comes back raw (a binary reply from a server), never as base64.
+        Cmd::Screenshot { device, path, display, scale, max_size, format, quality } => {
+            let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
+            let ask = ShotAsk {
+                scale,
+                max_size,
+                jpeg: format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("jpeg") || f.eq_ignore_ascii_case("jpg")),
+            };
+            let mut params = json!({"device": device, "display": display});
+            for (key, value) in
+                [("scale", json!(scale)), ("max_size", json!(max_size)), ("format", json!(format)), ("quality", json!(quality))]
+            {
+                if !value.is_null() {
+                    params[key] = value;
+                }
+            }
+            if path == "-" {
+                let (reply, image) = transport.call_binary("screenshot", params)?;
+                check_shot_reply(&ask, &reply)?;
+                out.write_all(&image.context("the screenshot came back without its image")?)?;
+                out.flush()?;
+            } else {
+                // To a file: the process that runs the method writes it, so its bytes never cross
+                // the socket.
+                params["path"] = json!(absolute(&path));
+                let reply = call("screenshot", params)?;
+                check_shot_reply(&ask, &reply)?;
+            }
         }
         Cmd::Tap { device, x, y, hold, display } => {
             call("tap", json!({"device": device, "x": x, "y": y, "hold_ms": hold, "display": display}))?;
@@ -1575,6 +1642,24 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 mod tests {
     use super::*;
 
+    /// A reply without the shape that was asked for (an older server ignoring the parameters) fails.
+    #[test]
+    fn a_screenshot_reply_must_carry_the_shape_asked_for() {
+        let jpeg = ShotAsk { scale: None, max_size: None, jpeg: true };
+        let small = ShotAsk { scale: Some(0.5), max_size: None, jpeg: false };
+        let cap = ShotAsk { scale: None, max_size: Some(1024), jpeg: false };
+        let plain = ShotAsk { scale: None, max_size: None, jpeg: false };
+        let old = json!({"width": 1179, "height": 2556});
+        for (ask, what) in [(&jpeg, "jpeg"), (&small, "scale"), (&cap, "max_size")] {
+            let e = check_shot_reply(ask, &old).expect_err(what).to_string();
+            assert!(e.contains("restart"), "{what}: {e}");
+        }
+        assert!(check_shot_reply(&plain, &old).is_ok());
+        assert!(check_shot_reply(&jpeg, &json!({"width": 10, "height": 20, "format": "jpeg"})).is_ok());
+        assert!(check_shot_reply(&small, &json!({"width": 10, "height": 20, "image_width": 5, "image_height": 10})).is_ok());
+        assert!(check_shot_reply(&cap, &json!({"width": 800, "height": 600})).is_ok(), "already fits");
+    }
+
     /// #409: `--set` goes with every method a command calls, as an absolute path, before or after
     /// the subcommand; a `set` the params already have stays; with no set at all (a test's
     /// transport) nothing is added.
@@ -1829,7 +1914,22 @@ mod tests {
         // A file is still written by whichever process runs the method, the server here.
         std::fs::remove_file(&file).ok();
         assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", file.to_str().expect("path")]), (Vec::new(), None));
-        assert_eq!(std::fs::read(&file).ok(), Some(png));
+        assert_eq!(std::fs::read(&file).ok(), Some(png.clone()));
+        // Scaled and as JPEG (#200), here and on the server; a .jpg path is JPEG by itself.
+        let (full_w, _) = sim_core::frame::png_size(&png).expect("size");
+        for transport in [&mut local, &mut server] {
+            let (jpeg, failed) = output_bytes(transport, &["screenshot", "pixel", "-", "--format", "jpeg", "--quality", "50"]);
+            assert_eq!(failed, None);
+            assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]), "{jpeg:?}");
+            let (small, failed) = output_bytes(transport, &["screenshot", "pixel", "-", "--max-size", "1"]);
+            assert_eq!(failed, None);
+            assert_eq!(sim_core::frame::png_size(&small).map(|(w, h)| w.max(h)), Some(1), "full width {full_w}");
+        }
+        let jpg = root.join("shot.JPG");
+        assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", jpg.to_str().expect("path")]), (Vec::new(), None));
+        assert!(std::fs::read(&jpg).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
+        let (_, failed) = output_bytes(&mut local, &["screenshot", "pixel", "-", "--format", "webp"]);
+        assert!(failed.expect("refused").contains("WebP"));
         std::fs::remove_file(&socket).ok();
         std::fs::remove_dir_all(root).ok();
     }
