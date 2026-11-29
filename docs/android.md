@@ -1185,6 +1185,36 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `sys.boot_completed` only after the first frame. Numbers in
   [benchmarks](benchmarks.md#emulator-internals).
 
+- **The balloon on stock images (#914).** With `-balloon`, an API 36 google_apis image
+  (BE2A.250530.026.F3) boots with the device present and no driver: the guest lists it as
+  `virtio:d00000005v554D4551` with no driver bound, and `virtio_balloon.ko` sits in
+  `/system_dlkm/lib/modules` with `alias virtio:d00000005v* virtio_balloon` in that directory's
+  `modules.alias`. The device id and features are right; nothing loads the module:
+  - First stage loads the ramdisk's `modules.load` (virtio_mmio, blk, console, rng, pci, vsock;
+    no balloon). The vendor's `dlkm_loader` (Cuttlefish's, started from `init.ranchu.rc` at
+    early-init) loads `/vendor/lib/modules/modules.load` (51 modules, no balloon), and
+    `/system_dlkm/lib/modules/modules.load` is empty. The ranchu rc's only other `modprobe` is
+    for `zram.ko`.
+  - ueventd's modalias loading is off: neither `/system/etc/ueventd.rc` nor the vendor's has
+    `modalias_handling`. It would only search `/vendor` and `/odm` anyway.
+  - The stock emulator never gets this far: its board has no balloon, so no image lists the
+    module. A device or device tree change can't make the guest load it.
+  So `sim-android`'s `memory` (the API's and MCP's `memory`) loads it. When emu's console says
+  `waiting` and the guest has booted, it runs `modprobe -d /system_dlkm/lib/modules
+  virtio_balloon` over adb as root (`sim_core::memory::LOAD_DRIVER`; adbd's uid 0 or `su 0`), then
+  waits up to 3 s for the device to start. A guest with no `su` (google_play images, user builds)
+  or no module reports `balloon: no_driver` instead of waiting for good. emu's console `memory`
+  (`adb emu memory`) keeps saying `waiting` until something loads the driver.
+- **Balloon statistics.** Linux queues its first statistics buffer and kicks the stats queue in
+  `virtballoon_probe`, before DRIVER_OK. The mmio transport ignores notifies until DRIVER_OK, so
+  the device never held a buffer to return and `guest_*` stayed `-` for good. The balloon now
+  serves every queue's pending buffers when it activates (QEMU re-polls the stats queue on
+  DRIVER_OK the same way). Checked on a lane AVD of the same image, 2026-11-29: `memory` went
+  `active` with no manual step, and its `guest` totals matched `/proc/meminfo` read right after.
+  `MemTotal` matched exactly (2,022,008 kB). On a guest still settling, `MemFree` and
+  `MemAvailable` were within 0.5% on two of three calls 5 s apart and within 18% and 4% on the
+  third, where free memory moved between the two reads.
+
 ## Development
 
 ```bash

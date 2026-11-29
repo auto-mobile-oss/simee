@@ -787,7 +787,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, target_mib?",
         "The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the \
          emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, \
-         waiting for the guest's driver, or active), reporting (free page reporting on: pages the guest leaves free go back to \
+         waiting for the guest's driver, no_driver, or active; a booted guest without the driver gets virtio_balloon loaded \
+         over adb as root, since stock images never load it, and no_driver means it can't be: no su, or no module), reporting (free page reporting on: pages the guest leaves free go back to \
          the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what \
          the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, \
          caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks \

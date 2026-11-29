@@ -14,6 +14,10 @@ pub enum Balloon {
     None,
     /// The device is there but no driver has it running.
     Waiting,
+    /// The guest has booted with no balloon driver loaded, and simee couldn't load one (no root
+    /// shell, or no `virtio_balloon.ko` in the image): the balloon will wait for good. Only
+    /// `sim-android` says this, after [`LOAD_DRIVER`]; emu's console says `waiting`.
+    NoDriver,
     /// The guest's driver has the device running.
     Active,
 }
@@ -23,12 +27,69 @@ impl Balloon {
         match self {
             Balloon::None => "none",
             Balloon::Waiting => "waiting",
+            Balloon::NoDriver => "no_driver",
             Balloon::Active => "active",
         }
     }
 
     pub fn parse(s: &str) -> Option<Balloon> {
-        [Balloon::None, Balloon::Waiting, Balloon::Active].into_iter().find(|b| b.name() == s)
+        [Balloon::None, Balloon::Waiting, Balloon::NoDriver, Balloon::Active].into_iter().find(|b| b.name() == s)
+    }
+}
+
+/// The guest shell command (`adb shell`) that loads the balloon's driver when the guest has booted
+/// without it (#914). Stock images build `virtio_balloon` as a module in `system_dlkm` and never
+/// load it: their boot loads the modules `modules.load` lists (first stage's, then the vendor's
+/// `dlkm_loader`), the stock board has no balloon so none lists it, and ueventd's modalias
+/// loading is off. As root (adbd's uid 0, or `su 0`, which google_apis images have) it runs
+/// `modprobe -d <dir> virtio_balloon` from the first module directory that has it. Prints one
+/// `@balloon:` line that [`DriverLoad::parse`] reads.
+pub const LOAD_DRIVER: &str = "if [ -d /sys/bus/virtio/drivers/virtio_balloon ]; then echo @balloon:bound; \
+elif [ \"$(getprop sys.boot_completed)\" != 1 ]; then echo @balloon:booting; \
+else r=; if [ \"$(id -u)\" != 0 ]; then if su 0 true 2>/dev/null; then r='su 0'; else echo @balloon:noroot; exit 0; fi; fi; \
+$r sh -c 'for d in /system_dlkm/lib/modules /vendor/lib/modules /system/lib/modules; do \
+if [ -f $d/virtio_balloon.ko ]; then if modprobe -d $d virtio_balloon; then echo @balloon:loaded; else echo @balloon:failed; fi; exit 0; fi; \
+done; echo @balloon:nomodule'; fi";
+
+/// What [`LOAD_DRIVER`] found or did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverLoad {
+    /// The driver was there already (built in, or loaded before).
+    Bound,
+    /// The guest hasn't finished booting: try again later.
+    Booting,
+    /// `modprobe` loaded it just now.
+    Loaded,
+    /// No root shell to load it with (a google_play image, a user build).
+    NoRoot,
+    /// No `virtio_balloon.ko` in the module directories.
+    NoModule,
+    /// `modprobe` refused it.
+    Failed,
+}
+
+impl DriverLoad {
+    /// The `@balloon:` line in [`LOAD_DRIVER`]'s output; `None` when there is none (adb failed).
+    pub fn parse(out: &str) -> Option<DriverLoad> {
+        out.lines().find_map(|l| match l.trim().strip_prefix("@balloon:")? {
+            "bound" => Some(DriverLoad::Bound),
+            "booting" => Some(DriverLoad::Booting),
+            "loaded" => Some(DriverLoad::Loaded),
+            "noroot" => Some(DriverLoad::NoRoot),
+            "nomodule" => Some(DriverLoad::NoModule),
+            "failed" => Some(DriverLoad::Failed),
+            _ => None,
+        })
+    }
+
+    /// Where a balloon still waiting after this stands: the guest will never load a driver on
+    /// its own after one of the failures, so the balloon has no driver for good; a guest still
+    /// booting, or a driver that is there (its device may yet start), is still waiting.
+    pub fn waiting_balloon(self) -> Balloon {
+        match self {
+            DriverLoad::NoRoot | DriverLoad::NoModule | DriverLoad::Failed => Balloon::NoDriver,
+            DriverLoad::Bound | DriverLoad::Booting | DriverLoad::Loaded => Balloon::Waiting,
+        }
     }
 }
 
@@ -224,6 +285,52 @@ mod tests {
         assert!(Report::parse_line(&bad).expect_err("bad number").contains("bad `released="));
         // `balloon_bytes` is its own key: `balloon=` doesn't match it, nor it `balloon=`.
         assert_eq!(Report::parse_line(&active().to_line()).map(|r| r.balloon_bytes), Ok(256 << 20));
+    }
+
+    #[test]
+    fn no_driver_is_a_state_of_its_own() {
+        let mut r = active();
+        r.balloon = Balloon::NoDriver;
+        assert!(r.to_line().contains(" balloon=no_driver "), "{}", r.to_line());
+        assert_eq!(Report::parse_line(&r.to_line()), Ok(r));
+        assert_eq!(Balloon::parse("waiting"), Some(Balloon::Waiting));
+    }
+
+    #[test]
+    fn the_driver_load_reads_its_marker_line() {
+        for (out, load) in [
+            ("@balloon:bound\n", DriverLoad::Bound),
+            ("@balloon:booting\n", DriverLoad::Booting),
+            ("@balloon:loaded\n", DriverLoad::Loaded),
+            ("@balloon:noroot\n", DriverLoad::NoRoot),
+            ("@balloon:nomodule\n", DriverLoad::NoModule),
+            // modprobe's own complaint comes first, on stderr merged in.
+            ("modprobe: failed to load virtio_balloon\r\n@balloon:failed\r\n", DriverLoad::Failed),
+        ] {
+            assert_eq!(DriverLoad::parse(out), Some(load), "{out:?}");
+        }
+        assert_eq!(DriverLoad::parse("error: device offline\n"), None);
+        assert_eq!(DriverLoad::parse("@balloon:popped\n"), None);
+        // Failures leave no driver for good; the rest are still waiting.
+        assert_eq!(DriverLoad::NoRoot.waiting_balloon(), Balloon::NoDriver);
+        assert_eq!(DriverLoad::NoModule.waiting_balloon(), Balloon::NoDriver);
+        assert_eq!(DriverLoad::Failed.waiting_balloon(), Balloon::NoDriver);
+        assert_eq!(DriverLoad::Booting.waiting_balloon(), Balloon::Waiting);
+        assert_eq!(DriverLoad::Loaded.waiting_balloon(), Balloon::Waiting);
+    }
+
+    /// The command is one line for `adb shell`, looks in system_dlkm first (where API 36 keeps
+    /// the module), and has no single quote inside the part it hands `sh -c`.
+    #[test]
+    fn the_load_command_is_one_shell_line_rooted_at_system_dlkm() {
+        assert!(!LOAD_DRIVER.contains('\n'));
+        assert!(LOAD_DRIVER.contains("for d in /system_dlkm/lib/modules "));
+        assert!(LOAD_DRIVER.contains("modprobe -d $d virtio_balloon"));
+        let inner = LOAD_DRIVER.split("sh -c '").nth(1).expect("an inner script");
+        assert_eq!(inner.matches('\'').count(), 1, "only the closing quote: {inner}");
+        for marker in ["bound", "booting", "loaded", "noroot", "nomodule", "failed"] {
+            assert!(LOAD_DRIVER.contains(&format!("echo @balloon:{marker}")), "{marker}");
+        }
     }
 
     #[test]

@@ -260,7 +260,15 @@ impl VirtioDevice for Balloon {
             if s.snap.reporting { "on" } else { "off" },
             if act.features & F_STATS_VQ != 0 { "on" } else { "off" }
         );
+        let n = roles.len() as u16; // at most four
         s.active = Some(Active { mem: act.mem, irq: act.irq, queues, stats_head: None, partial: HashMap::new() });
+        drop(s);
+        // Linux queues its first statistics and kicks the stats queue in probe, before DRIVER_OK,
+        // and the transport ignores notifies until then: serve what each queue holds already, or
+        // the device never holds a stats buffer to return and the guest never sends stats (#914).
+        for q in 0..n {
+            self.notify(q);
+        }
         Ok(())
     }
 
@@ -424,15 +432,27 @@ mod tests {
 
     /// A balloon activated with `features`, one queue laid out per role.
     fn rig(features: u64) -> Rig {
+        rig_after(features, |_, _| {})
+    }
+
+    /// [`rig`], with `before` run on the guest's RAM and queues before the device is activated
+    /// (what a driver does between setting the queues up and DRIVER_OK).
+    fn rig_after(features: u64, before: impl FnOnce(&GuestRam, &mut [Driver])) -> Rig {
         let mem = Arc::new(GuestRam::new(RAM_BASE, RAM).expect("ram"));
         let line = Arc::new(TestLine::default());
         let control = Arc::new(Control::default());
         let fake = Fake::default();
         let mut dev = Balloon::with_release(control.clone(), Box::new(fake.clone()));
-        let drivers: Vec<Driver> = (0..roles(features).len()).map(|i| Driver::at(RAM_BASE + 0x1000 + i as u64 * 0x1000, 8)).collect();
+        let mut drivers: Vec<Driver> = (0..roles(features).len()).map(|i| Driver::at(RAM_BASE + 0x1000 + i as u64 * 0x1000, 8)).collect();
+        before(&mem, &mut drivers);
         let queues: Vec<Option<QueueConfig>> = drivers.iter().map(|d| Some(d.cfg)).collect();
         dev.activate(Activation { mem: mem.clone(), irq: Arc::new(Interrupt::new(line.clone())), queues, features }).expect("activate");
         Rig { mem, line, control, fake, dev, drivers }
+    }
+
+    /// `entries` as the guest lays out `struct virtio_balloon_stat`s: a le16 tag, a le64 value.
+    fn stat_bytes(entries: &[(u16, u64)]) -> Vec<u8> {
+        entries.iter().flat_map(|(t, v)| t.to_le_bytes().into_iter().chain(v.to_le_bytes())).collect()
     }
 
     const ALL: u64 = F_STATS_VQ | F_DEFLATE_ON_OOM | F_REPORTING;
@@ -586,6 +606,50 @@ mod tests {
         r.drivers[STATS as usize].push(&r.mem, &[(buf, bytes.len() as u32, false)]);
         r.dev.notify(STATS);
         assert_eq!(r.control.snapshot().stats_updates, 2, "a fresh set counts");
+    }
+
+    /// Linux primes the stats queue with its first statistics and kicks it in probe, before it
+    /// sets DRIVER_OK: the transport drops that notify, so activation must pick the buffer up or
+    /// the guest never sends statistics again (#914: guest stats stayed null on API 36).
+    #[test]
+    fn stats_queued_before_driver_ok_are_read_at_activation_and_held() {
+        let buf = RAM_BASE + 0x8000;
+        let entries = [(stat::MEMFREE, 125u64 << 20), (stat::MEMTOT, 2_022_008u64 << 10), (stat::AVAIL, 900u64 << 20)];
+        let bytes = stat_bytes(&entries);
+        let mut r = rig_after(ALL, |mem, drivers| {
+            mem.write(buf, &bytes).expect("stats");
+            drivers[STATS as usize].push(mem, &[(buf, bytes.len() as u32, false)]);
+        });
+        let snap = r.control.snapshot();
+        assert_eq!(snap.stats_updates, 1, "the primed buffer is read when the device starts");
+        assert_eq!(
+            (snap.stat(stat::MEMTOT), snap.stat(stat::MEMFREE), snap.stat(stat::AVAIL)),
+            (Some(2_022_008 << 10), Some(125 << 20), Some(900 << 20))
+        );
+        assert_eq!(r.drivers[STATS as usize].used_idx(&r.mem), 0, "held for the host's first request");
+        assert!(r.control.request_stats(), "the host can ask for fresh statistics");
+        assert_eq!(r.drivers[STATS as usize].used_idx(&r.mem), 1);
+        // The guest refreshes and queues the buffer again: a fresh set.
+        let fresh = stat_bytes(&[(stat::MEMFREE, 100u64 << 20), (stat::MEMTOT, 2_022_008u64 << 10)]);
+        r.mem.write(buf, &fresh).expect("stats");
+        r.drivers[STATS as usize].push(&r.mem, &[(buf, fresh.len() as u32, false)]);
+        r.dev.notify(STATS);
+        let snap = r.control.snapshot();
+        assert_eq!((snap.stats_updates, snap.stat(stat::MEMFREE)), (2, Some(100 << 20)));
+    }
+
+    /// Activation drains what every queue already holds, not only the stats queue: a report
+    /// queued before DRIVER_OK is served (and returned) too.
+    #[test]
+    fn a_report_queued_before_driver_ok_is_served_at_activation() {
+        let run = RAM_BASE + 0x20_0000;
+        let r = rig_after(ALL, |mem, drivers| {
+            drivers[REPORT as usize].push(mem, &[(run, 0x20_0000, true)]);
+        });
+        assert_eq!(r.fake.calls(), [(run, 0x20_0000)]);
+        assert_eq!(r.drivers[REPORT as usize].used_idx(&r.mem), 1);
+        assert_eq!(r.drivers[STATS as usize].used_idx(&r.mem), 0, "an empty queue gives nothing back");
+        assert!(!r.control.request_stats(), "no stats buffer was queued, so none is held");
     }
 
     #[test]

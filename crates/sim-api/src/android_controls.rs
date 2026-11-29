@@ -10,18 +10,19 @@
 //! `network speed|delay|loss`, airplane mode, `android_net.rs`) are the issue's other two.
 
 use serde_json::{Value, json};
-use sim_android::Device;
 use sim_android::controls::{
     Battery, BatteryChange, BatteryHealth, BatteryStatus, Call, CallAction, Cellular, CellularChange, Registration, Shake,
 };
+use sim_android::{Android, Device};
 
 use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module answers.
 pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms", "sensor", "shake", "memory"];
 
-/// Answers one of [`METHODS`] for the device `d`.
-pub(crate) fn call(d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+/// Answers one of [`METHODS`] for the device `d` (`android` is adb's, which `memory` may use to
+/// load the balloon's driver).
+pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "battery" => d.battery(&battery_change(p)?).map(|b| battery_json(&b)),
         "cellular" => d.cellular(&cellular_change(p)?).map(|c| cellular_json(&c)),
@@ -41,7 +42,7 @@ pub(crate) fn call(d: &Device, method: &str, p: &Value) -> Result<Value, String>
             (None, Some(_)) => Err("give the sensor's `name` to set its `values`".into()),
             (Some(name), v) => d.sensor(name, v.as_deref()).map(|values| json!({"name": name, "values": values})),
         },
-        "memory" => d.memory(target_mib(p)?).map(|r| memory_json(&r)),
+        "memory" => d.memory(android, target_mib(p)?).map(|r| memory_json(&r)),
         _ => d.shake(&shake_options(p)?, &crate::call_cancelled).map(|()| Value::Null),
     }
 }
