@@ -732,7 +732,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS)",
+        "Rotate the device 90° clockwise from its current orientation (iOS: as the device reports it, so a turn made elsewhere counts), or to an orientation (iOS)",
     ),
     (
         "fold",

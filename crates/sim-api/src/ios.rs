@@ -1464,14 +1464,28 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     Ok(Value::Null)
 }
 
-/// The orientation simee last set per device (UDID), so `rotate` without one turns 90° from there.
+/// The orientation simee last set per device (UDID): `rotate` without one turns 90° from the
+/// device's own orientation, and from this only when the device can't be asked.
 static ORIENTATIONS: std::sync::Mutex<Option<std::collections::HashMap<String, Orientation>>> = std::sync::Mutex::new(None);
+
+/// Where an unspecified `rotate` turns from: what the device reports (it may have been turned
+/// by another process); the cache when the read is unavailable or the device lies flat.
+fn rotate_start(read: sim_coresim::Result<Option<Orientation>>, cached: Option<Orientation>) -> sim_coresim::Result<Orientation> {
+    match read {
+        Ok(Some(o)) => Ok(o),
+        Ok(None) | Err(sim_coresim::Error::Unavailable(_)) => Ok(cached.unwrap_or(Orientation::Portrait)),
+        Err(e) => Err(e),
+    }
+}
 
 fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
     let udid = device.info().udid;
     let mut guard = ORIENTATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let known = guard.get_or_insert_with(Default::default);
-    let next = wanted.unwrap_or_else(|| known.get(&udid).copied().unwrap_or(Orientation::Portrait).clockwise());
+    let next = match wanted {
+        Some(o) => o,
+        None => rotate_start(device.orientation(), known.get(&udid).copied()).map_err(err)?.clockwise(),
+    };
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
@@ -3024,6 +3038,18 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn rotate_starts_from_the_device_not_the_cache() {
+        use sim_core::hid::Orientation::{LandscapeLeft, Portrait};
+        let unavailable = || Err(sim_coresim::Error::Unavailable("no".into()));
+        assert_eq!(super::rotate_start(Ok(Some(LandscapeLeft)), Some(Portrait)).expect("start"), LandscapeLeft);
+        // Fallbacks: the cache when the read is unavailable or the device is flat, else portrait.
+        assert_eq!(super::rotate_start(unavailable(), Some(LandscapeLeft)).expect("start"), LandscapeLeft);
+        assert_eq!(super::rotate_start(Ok(None), Some(LandscapeLeft)).expect("start"), LandscapeLeft);
+        assert_eq!(super::rotate_start(unavailable(), None).expect("start"), Portrait);
+        assert!(super::rotate_start(Err(sim_coresim::Error::Invalid("x".into())), None).is_err());
+    }
 
     #[test]
     fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {
