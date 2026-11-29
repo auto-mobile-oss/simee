@@ -15,7 +15,6 @@ use std::f32::consts::{PI, TAU};
 /// A column-major 4x4 matrix.
 pub type Mat4 = [[f32; 4]; 4];
 
-#[cfg(test)]
 pub const IDENTITY: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 /// `a * b`: `b` applies first.

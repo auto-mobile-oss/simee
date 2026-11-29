@@ -237,6 +237,9 @@ pub struct State {
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
     pub view3d: scene::Toggle,
+    /// The second device standing beside the selected one in the 3D view (a head unit showing
+    /// the iPhone's CarPlay screen), when there is one ([`scene::Companion`]).
+    pub companion: Option<scene::Companion>,
     /// The screenshot previews in the window's bottom-right corner ([`shot_preview`]).
     pub previews: shot_preview::Previews,
     /// Seconds the mark has been moving (a job running, a device starting or stopping), and the
@@ -527,6 +530,7 @@ impl State {
 fn init() -> State {
     let (view3d, view3d_status) = scene::Toggle::from_process();
     State {
+        companion: None,
         devices: Vec::new(),
         selected: std::env::var("SIMEE_DEVICE").ok(),
         pixels: Pixels::new(),
@@ -1400,7 +1404,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // change of what the body adds (the 3D view on or off, a device with a body) refits the
     // window, but only one still at the size it was last fitted to. A window the user sized or
     // moved to another size is left alone: the 3D margin shrinks the screen there.
-    let bleed = scene::bleed(s);
+    let bleed = scene::fit_bleed(s);
+    let paired = scene::paired(s);
     let refit_3d = s.sized_for.is_some() && s.fitted_bleed != bleed;
     if let Some(size) = live_size
         && (s.sized_for != Some(size) || refit_3d)
@@ -1417,7 +1422,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // widen or narrow the fit.
         if first {
             if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-                let (w, h) = fit_window(size, form_factor, bezel, bleed);
+                let (w, h) = fit_window(size, form_factor, bezel, bleed, paired);
                 let to = (w + panes::chrome_delta(&s.prefs.current, true), h);
                 s.fitted_to = Some(to);
                 tx.resize_window(to);
@@ -1425,7 +1430,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.fitted_to = None;
             }
         } else if at_fit {
-            let (w, h) = fit_window(size, form_factor, bezel, bleed);
+            let (w, h) = fit_window(size, form_factor, bezel, bleed, paired);
             let to = fit_on_display((w + panes::chrome_delta(&s.prefs.current, true), h), placement.as_ref());
             s.fitted_to = Some(to);
             tx.resize_window(to);
@@ -1638,19 +1643,22 @@ const FIT_CHROME_H: f32 = panes::TITLE_H + 60.0;
 /// window budgets on top, so the screen is drawn at the size it has without one. With the 3D view
 /// on, `bleed` is the body's reach past its screen ([`scene::bleed`], zero otherwise) and the
 /// margin each side is the band or that share of the screen, whichever is wider
-/// ([`scene::screen_rect`]): the window budgets that instead, so the 3D view shows the screen at
+/// ([`scene::screen_rect_sides`]): the window budgets that instead, so the 3D view shows the screen at
 /// the size the flat view does. A landscape tablet's screen (2560x1600 is 1216 points wide at
 /// that height) would make the window wider than a laptop's display, so a tablet's wide screen is
-/// shown shorter instead, as far as fits [`MAX_WINDOW_W`] (in 3D too: the margin comes out of
+/// shown shorter instead, as far as fits [`MAX_WINDOW_W`], and so is a `paired` device's, with its companion's
+/// reach beside it in the margin ([`scene::fit_bleed`]) (in 3D too: the margin comes out of
 /// the screen there, which is a little smaller than the flat view's). Other form factors (an
 /// unfolded foldable, automotive, TV) keep the full-height screen.
-fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2]) -> (f32, f32) {
+fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], paired: bool) -> (f32, f32) {
     const CHROME_W: f32 = 240.0 + 32.0 + 340.0;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
     let full_w = android::SCREEN_POINTS * aspect;
     let band = if bezel { bezel::BAND } else { 0.0 };
     // A landscape tablet keeps its laptop-sized window: the margin comes out of the screen there.
-    let screen_w = if form_factor == Some(FormFactor::Tablet) {
+    // So does a pair (#506): the head unit beside the phone is several screens wide, and the
+    // fit would ask for a window about 4000 points across.
+    let screen_w = if form_factor == Some(FormFactor::Tablet) || paired {
         let room = MAX_WINDOW_W - CHROME_W;
         full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
     } else {
@@ -1787,6 +1795,7 @@ fn main() {
             ("apple-tv", apple_tv_scene),
             ("auto", auto_scene),
             ("carplay", carplay_scene),
+            ("carplay-pair", scene::carplay_pair_scene),
             ("vision-pro", vision_pro_scene),
             ("android-xr", android_xr_scene),
             ("glasses", glasses_scene),
@@ -3501,14 +3510,14 @@ mod tests {
     fn landscape_tablets_fit_a_laptop_display() {
         // Phones and portrait tablets keep the full-height screen.
         let tablet = Some(FormFactor::Tablet);
-        let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2]);
+        let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], false);
         assert_eq!(phone.1, android::SCREEN_POINTS + FIT_CHROME_H);
         assert!(
-            fit_window((1600, 2560), tablet, false, [0.0; 2]).1 == phone.1
-                && fit_window((1600, 2560), tablet, false, [0.0; 2]).0 < MAX_WINDOW_W
+            fit_window((1600, 2560), tablet, false, [0.0; 2], false).1 == phone.1
+                && fit_window((1600, 2560), tablet, false, [0.0; 2], false).0 < MAX_WINDOW_W
         );
         // A Pixel Tablet in landscape would be 1828 points wide at full height: it is shorter.
-        let (w, h) = fit_window((2560, 1600), tablet, false, [0.0; 2]);
+        let (w, h) = fit_window((2560, 1600), tablet, false, [0.0; 2], false);
         assert_eq!(w, MAX_WINDOW_W);
         let screen = (w - 612.0, h - FIT_CHROME_H);
         assert!((screen.0 / screen.1 - 1.6).abs() < 1e-3, "the screen keeps its aspect: {screen:?}");
@@ -3528,26 +3537,41 @@ mod tests {
             ((1920, 1080), FormFactor::Tv),
             ((720, 1280), FormFactor::Phone),
         ] {
-            assert_eq!(fit_window(size, Some(ff), false, [0.0; 2]), full(size), "{ff:?} {size:?}");
+            assert_eq!(fit_window(size, Some(ff), false, [0.0; 2], false), full(size), "{ff:?} {size:?}");
         }
-        assert_eq!(fit_window((2208, 1840), None, false, [0.0; 2]), full((2208, 1840)), "an unknown form factor keeps its size");
-        assert_eq!(fit_window((2560, 1600), Some(FormFactor::Tablet), false, [0.0; 2]).0, MAX_WINDOW_W);
+        assert_eq!(fit_window((2208, 1840), None, false, [0.0; 2], false), full((2208, 1840)), "an unknown form factor keeps its size");
+        assert_eq!(fit_window((2560, 1600), Some(FormFactor::Tablet), false, [0.0; 2], false).0, MAX_WINDOW_W);
     }
 
     /// A device with a bezel has a band of stage around its screen: the window budgets it, so
     /// the screen is drawn as tall as it was before the bezel; a landscape tablet keeps its
     /// laptop-sized window instead, its screen narrower by the band.
+    /// #506: a pair's fit never asks for more than a laptop's width. The head unit beside the
+    /// phone makes the margin several screens wide, and a phone's full-height screen with that
+    /// margin would be a window about 2600 points across (tablets are held the same way).
+    #[test]
+    fn a_pairs_fit_is_held_to_the_laptop_width() {
+        let phone = Some(FormFactor::Phone);
+        let bleed = [2.4, 0.18];
+        let unheld = fit_window((402, 874), phone, true, bleed, false);
+        assert!(unheld.0 > 1.5 * MAX_WINDOW_W, "the full-height phone with the pair's margin is {} wide", unheld.0);
+        let held = fit_window((402, 874), phone, true, bleed, true);
+        assert!(held.0 <= MAX_WINDOW_W + 1.0, "{held:?}");
+        assert!(held.1 < unheld.1, "the screen is shown shorter instead");
+        assert!(fit_window((402, 874), phone, true, [0.02; 2], true).0 < MAX_WINDOW_W, "a small margin needs no holding");
+    }
+
     #[test]
     fn the_fitted_window_budgets_the_bezel_band() {
         let band = 2.0 * bezel::BAND;
-        let phone = fit_window((720, 1280), Some(FormFactor::Phone), true, [0.0; 2]);
+        let phone = fit_window((720, 1280), Some(FormFactor::Phone), true, [0.0; 2], false);
         assert_eq!(phone, (612.0 + android::SCREEN_POINTS * 0.5625 + band, android::SCREEN_POINTS + FIT_CHROME_H + band));
-        let tablet = fit_window((2560, 1600), Some(FormFactor::Tablet), true, [0.0; 2]);
+        let tablet = fit_window((2560, 1600), Some(FormFactor::Tablet), true, [0.0; 2], false);
         assert_eq!(tablet.0, MAX_WINDOW_W, "a landscape tablet stays within the laptop cap");
         assert_eq!(tablet.1, (MAX_WINDOW_W - 612.0 - band) / 1.6 + FIT_CHROME_H + band);
         // No bezel, no band: a TV is the window it had.
         assert_eq!(
-            fit_window((1920, 1080), Some(FormFactor::Tv), false, [0.0; 2]),
+            fit_window((1920, 1080), Some(FormFactor::Tv), false, [0.0; 2], false),
             (612.0 + android::SCREEN_POINTS * 1920.0 / 1080.0, android::SCREEN_POINTS + FIT_CHROME_H)
         );
     }
@@ -3561,7 +3585,7 @@ mod tests {
         let size = s.screen_size();
         let bezel = s.selected_info().and_then(controls::bezel).is_some();
         assert!(bezel);
-        let window = fit_window(size, Some(FormFactor::Phone), bezel, [0.0; 2]);
+        let window = fit_window(size, Some(FormFactor::Phone), bezel, [0.0; 2], false);
         let mut rt = Runtime::new(s, view::view, window, Env::new(true, 2.0));
         rt.frame(0.0);
         let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
@@ -3592,7 +3616,7 @@ mod tests {
         s.view3d = scene::Toggle { on: fit_3d, supported: true, ..Default::default() };
         let bezel = s.selected_info().and_then(controls::bezel).is_some();
         let form_factor = s.selected_info().and_then(|i| i.form_factor);
-        let (w, h) = fit_window(s.screen_size(), form_factor, bezel, scene::bleed(&s));
+        let (w, h) = fit_window(s.screen_size(), form_factor, bezel, scene::bleed(&s), false);
         s.view3d.on = show_3d;
         let size = (w - 612.0 + chrome.0, h - FIT_CHROME_H + chrome.1);
         if split {
