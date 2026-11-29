@@ -9,7 +9,14 @@ name: Windows
 on:
   push:
     branches: [main]
+  # A pull request that changes only what this job doesn't build or run skips it: the docs, the
+  # website and the desktop (their own workspaces; the desktop doesn't build here yet, #250).
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "website/**"
+      - "desktop/**"
+      - "**/*.md"
   workflow_dispatch:
 
 concurrency:

@@ -22,11 +22,17 @@ name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` prof
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
-`desktop`, `emu`, `streaming` and `macos` (desktop or emu) as true/false: whether the change can
-affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS release build
-of emu, or the streaming tests (the Chromium WHEP playback tests and the MediaMTX job: the
-workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts that
-fetch MediaMTX and Chrome, Cargo.lock, and what every job reads).
+`desktop`, `emu`, `streaming`, `kvm`, `arm64` and `macos` (desktop or emu) as true/false: whether
+the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
+release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
+the workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts
+that fetch MediaMTX and Chrome, Cargo.lock, and what every job reads), the `kvm-x86` job (what
+`simee-emu-kvm`'s tests build) or the `kvm-arm64-smoke` job (the crates whose Linux build depends
+on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
+lints and tests the rest the same way). It also prints `tests`: the workspace crates whose
+tests the change can reach on macOS (the changed crates and every crate that depends on one,
+dev dependencies included), or `all`. The macOS lint-test job tests the listed crates among
+them; the `linux` job still tests the whole workspace on every change.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -69,6 +75,10 @@ BUILD_CFGS = {
 }
 MAC.update({n: v[0] for n, v in BUILD_CFGS.items()})
 LINUX.update({n: v[1] for n, v in BUILD_CFGS.items()})
+# Linux on any architecture: the architecture and the build scripts' cfgs left open, so code
+# gated on them counts as compiled (ev3's unknown).
+ARCH_KEYS = ("target_arch",) + tuple(BUILD_CFGS)
+LINUX_ANY = {k: v for k, v in LINUX.items() if k not in ARCH_KEYS}
 LINT_ATTRS = ("allow", "expect", "warn", "deny", "forbid")
 
 
@@ -145,6 +155,16 @@ def unknowns(e, env, out):
             unknowns(a, env, out)
     elif e[0] not in ("kv", "name") or e[1] not in env:
         out.add(repr(e))
+    return out
+
+
+def predicates(e, out):
+    """The names cfg(e) turns on (`target_arch`, `unix`, `hv_kvm`, ...)."""
+    if e[0] in ("all", "any", "not"):
+        for a in e[1]:
+            predicates(a, out)
+    elif e[0] in ("kv", "name"):
+        out.add(e[1])
     return out
 
 
@@ -582,6 +602,27 @@ def macos_reasons(crate):
     return reasons
 
 
+def arch_crates(crates):
+    """The crates whose Linux build depends on the architecture: a cfg in a file compiled on
+    Linux, or a target section of its Cargo.toml, names the architecture or a cfg a build script
+    sets, or its build script reads the target architecture. An x86_64 run doesn't cover these."""
+    arch = lambda e: not predicates(e, set()).isdisjoint(ARCH_KEYS)
+    out = set()
+    for n, c in crates.items():
+        for h, _ in c.sections:
+            m = re.match(r"target\.'?(.+?)'?\.(dependencies|build-dependencies|dev-dependencies)$", h)
+            if m and (not m.group(1).startswith("cfg(") or arch(parse_cfg(m.group(1)[3:]))):
+                out.add(n)
+        for f, on in compiled(c, LINUX_ANY).items():
+            if not on:
+                continue
+            mods, uses, text = scan(f)
+            if (any(arch(e) for _, _, e in uses) or any(arch(e) for _, cfgs, _ in mods for e in cfgs)
+                    or f.endswith("build.rs") and "CARGO_CFG_TARGET_ARCH" in text):
+                out.add(n)
+    return out
+
+
 def read_list():
     """{crate: comment} from .config/macos-tests.txt."""
     out = {}
@@ -637,9 +678,14 @@ def cmd_check():
             errors.append("%s: %s can behave differently on macOS (%s) but the macOS job doesn't test it: add it"
                           % (LIST, n, "; ".join(derived[n][:3])))
     ci = read(".github/workflows/ci.yml")
-    for k in JOBS:
+    for k in JOBS + (TESTS,):
         if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
             errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
+    # A renamed crate would leave its gate with nothing to match, and its job never running.
+    for name, user in ((KVM_CRATE, ".github/workflows/ci.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
+        if name not in crates or "-p %s " % name not in read(user):
+            errors.append("%s doesn't build `-p %s`, the crate scripts/ci-scope.py scopes its KVM job by: name the "
+                          "crate it builds there" % (user, name))
     sw_errors, sw_crates = software_errors(crates)
     errors += sw_errors
     errors += build_cfg_errors(crates)
@@ -886,8 +932,8 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
                         r"|scripts/ci-scope\.py$)")
 # What runs scripts in these jobs: the workflow and its actions (every job), and cargo's config
 # (its runner, scripts/sign-run.sh, runs the macOS tests and the desktop's).
-SCRIPT_USERS = ((".github/workflows/ci.yml", {"lint", "desktop", "emu"}), (".github/actions", {"lint", "desktop", "emu"}),
-                (".cargo/config.toml", {"lint", "desktop"}))
+SCRIPT_USERS = ((".github/workflows/ci.yml", {"lint", "desktop", "emu", "kvm", "arm64"}),
+                (".github/actions", {"lint", "desktop", "emu", "kvm", "arm64"}), (".cargo/config.toml", {"lint", "desktop"}))
 SCRIPT_REF = re.compile(r"(?<![\w./-])scripts/[\w.-]+(?:/[\w.-]+)*")
 SHELL = re.compile(r"#!\s*/\S*(sh|bash)\b|#!\s*/usr/bin/env\s+(sh|bash)\b")
 # A shell variable holding the script's own directory (sign-run.sh's `here="$(cd "$(dirname "$0")" && pwd)"`).
@@ -947,12 +993,18 @@ def script_scopes(rust_refs):
     return out, unresolved
 
 
-JOBS = ("lint", "desktop", "emu", "streaming")
+JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64")
+# The crates whose tests a change reaches go under this key, ALL for every crate.
+TESTS, ALL = "tests", "all"
 
 # The files outside the crates that the streaming tests read: MediaMTX's test config and the
 # scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
 STREAMING_PATHS = re.compile(r"^(tests/mediamtx/|scripts/(?:chrome-fetch|mediamtx-fetch|mediamtx)\.sh$)")
 STREAMING_CRATE = "simee-whep-tests"
+# The crate whose ignored test the `kvm-x86` job runs, and the one scripts/kvm-smoke.sh boots a
+# guest with (`kvm-arm64-smoke`).
+KVM_CRATE = "simee-emu-kvm"
+ARM64_SMOKE_CRATE = "simee-emu-vmm"
 
 
 def tree_scopes(paths):
@@ -965,6 +1017,17 @@ def tree_scopes(paths):
     # What the streaming tests build and run, dev dependencies included (the encoder's tests
     # read the publisher's parser, and its examples the AVD directory).
     stream = closure(crates, STREAMING_CRATE, dev=True)
+    # The two KVM jobs' crates, and the files of theirs that some Linux build compiles.
+    linux = {"kvm": closure(crates, KVM_CRATE, dev=True), "arm64": set()}
+    for n in arch_crates(crates) | {ARM64_SMOKE_CRATE}:
+        linux["arm64"] |= closure(crates, n, dev=True)
+    linux_build = {job: {} for job in linux}
+    for job, names in linux.items():
+        for n in sorted(names):
+            linux_build[job].update(compiled(crates[n], LINUX_ANY))
+    # A crate's tests are reached by a change to it or to a crate it builds from.
+    users = {n: {m for m in crates if n in closure(crates, m, dev=True)} for n in crates}
+    crate_of = lambda f: next((n for d, n in by_dir if f.startswith(d)), None)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
     for n, c in crates.items():
         on_mac.update(compiled(c, MAC))
@@ -981,9 +1044,11 @@ def tree_scopes(paths):
     used_scripts, unresolved = script_scopes(refs)
     # What the code a job builds include_str!s or include_bytes!s counts for that job, whatever
     # the file is (a .md included is read like a source); an include it can't resolve, all jobs.
-    included = {}
+    included, includers = {}, {}
     for job, files, envs in (("lint", on_mac, ((MAC, None),)), ("emu", release, ((MAC, {"test": False}),)),
-                             ("desktop", desk_build, ((MAC, {"test": False}), (LINUX, {"test": False})))):
+                             ("desktop", desk_build, ((MAC, {"test": False}), (LINUX, {"test": False}))),
+                             ("kvm", linux_build["kvm"], ((LINUX_ANY, None),)),
+                             ("arm64", linux_build["arm64"], ((LINUX_ANY, None),))):
         for f, on in files.items():
             if not on or not f.endswith(".rs"):
                 continue
@@ -991,26 +1056,37 @@ def tree_scopes(paths):
                 for p, ln in includes(f, env, overrides):
                     if p and not p.startswith("..") and os.path.isfile(os.path.join(ROOT, p)):
                         included.setdefault(p, set()).add(job)
+                        if job == "lint":
+                            includers.setdefault(p, set()).add(f)
                     else:
                         unresolved.append("%s:%d includes %s" % (f, ln, p or "a path ci-scope can't read"))
     need = {k: ["(unresolved: %s)" % u for u in dict.fromkeys(unresolved)] for k in JOBS}
+    need[TESTS] = [ALL] if unresolved else []
     here = set()
     for p in paths:
         if not os.path.lexists(os.path.join(ROOT, p)):
             continue
         here.add(p)
         hit = set(included.get(p, ()))
-        owner = next((n for d, n in by_dir if p.startswith(d)), None)
+        owner = crate_of(p)
+        # The tests p reaches: every crate's (None), or those of the crates in `tested`.
+        tested = set()
+        for f in sorted(includers.get(p, set()) | refs.get(p, set())):
+            tested |= users.get(crate_of(f), set())
         if p in refs:
             hit.add("lint")
         if STREAMING_PATHS.match(p):
             hit.add("streaming")
         if EVERYTHING.match(p):
             hit |= set(JOBS)
+            tested = None
         elif p == "Cargo.lock" or p.startswith(".config/"):
-            hit |= {"lint", "emu", "streaming"} if p == "Cargo.lock" else {"lint", "streaming"}
+            hit |= {"lint", "emu", "streaming", "kvm", "arm64"} if p == "Cargo.lock" else {"lint", "streaming"}
+            tested = None
         elif p in used_scripts:
             hit |= used_scripts[p]
+            if "lint" in used_scripts[p]:
+                tested = None
         elif p.startswith("desktop/"):
             if not p.endswith(".md"):
                 hit.add("desktop")
@@ -1021,8 +1097,12 @@ def tree_scopes(paths):
                         hit.add("lint")
                 else:
                     hit.add("lint")
+                if "lint" in hit:
+                    tested |= users[owner]
                 if owner in stream:
                     hit.add("streaming")
+                # A Rust file the module trees know counts only if some Linux build compiles it.
+                hit |= {job for job in linux if owner in linux[job] and linux_build[job].get(p, True)}
                 rel = p[len(crates[owner].dir) + 1:]
                 outside_build = rel.split("/")[0] in ("tests", "examples", "benches")
                 # A Rust file no module tree reaches (not declared yet) counts; one the trees
@@ -1034,8 +1114,10 @@ def tree_scopes(paths):
                     hit.add("desktop")
         elif not NONE.search(p):
             hit |= set(JOBS)
+            tested = None
         for k in hit:
             need[k].append(p)
+        need[TESTS] += [ALL] if tested is None else sorted(tested)
     return need, here
 
 
@@ -1056,16 +1138,17 @@ def scopes(paths, trees=None):
     so a renamed, deleted or newly gated file is judged by what it was too. A path no tree has
     can't be judged and needs every job."""
     paths = [p.strip() for p in paths if p.strip()]
-    need, seen = {k: [] for k in JOBS}, set()
+    need, seen = {k: [] for k in JOBS + (TESTS,)}, set()
     for tree in trees or [ROOT]:
         got, here = at_root(tree, tree_scopes, paths)
         seen |= here
-        for k in JOBS:
+        for k in need:
             need[k] += [p for p in got[k] if p not in need[k]]
     for p in paths:
         if p not in seen:
             for k in JOBS:
                 need[k].append(p)
+            need[TESTS].append(ALL)
     return need
 
 
@@ -1118,6 +1201,8 @@ def cmd_changes(args):
         why = ", ".join(need[k][:5]) + (" ..." if len(need[k]) > 5 else "") if need[k] else "nothing it reads changed"
         print("ci-scope: %s: %s" % (k, why), file=sys.stderr)
     print("macos=%s" % ("true" if need["desktop"] or need["emu"] else "false"))
+    tests = need.get(TESTS, [ALL])
+    print("%s=%s" % (TESTS, ALL if ALL in tests else " ".join(sorted(set(tests)))))
     return 0
 
 
