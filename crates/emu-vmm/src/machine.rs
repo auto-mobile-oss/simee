@@ -377,6 +377,9 @@ pub struct MachineConfig {
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// Wi-Fi (#836): a mac80211_hwsim radio whose `wlan0` associates with an access point,
+    /// "AndroidWifi", in front of a second NAT.
+    pub wifi: bool,
     /// The vehicle HAL channel (`qemud:car`, console `car`). Like stock, only for car images;
     /// other guests asking for the pipe are refused.
     pub car: Option<Arc<pipe::car::Car>>,
@@ -669,15 +672,15 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         Box::new(virtio::net::LinkOnly)
     } else {
-        match crate::net::Nat::new(crate::net::Config { network: cfg.network.clone(), ..Default::default() }) {
-            Ok(n) => Box::new(n),
-            Err(e) => {
-                eprintln!("emu: net: no NAT ({e}); the network is link only");
-                Box::new(virtio::net::LinkOnly)
-            }
-        }
+        nat(&cfg.network, cfg.wifi, "net", "the network is link only")
     };
     slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
+    // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
+    // address (10.0.2.16, from the AP's DHCP) on the same 10.0.2.0/24 as eth0's.
+    if cfg.wifi {
+        slots[slots::WIFI as usize] =
+            Some(Box::new(virtio::wifi::Wifi::new(nat(&cfg.network, true, "wifi", "wlan0 associates but reaches nothing"))));
+    }
     // The segment's NIC, a second virtio-net: no NAT, no gateway, only the other members.
     if let Some(spec) = &cfg.net_segment {
         match crate::net::segment::SegmentPort::open(spec) {
@@ -1026,6 +1029,19 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
         ticker.hold_until(until);
     }
     display.blank();
+}
+
+/// A NAT for one of the guest's networks, sharing the console's conditions; link only if it
+/// can't start. With Wi-Fi there are two, each taking half the flows one would.
+fn nat(network: &Arc<Mutex<sim_core::network::Conditions>>, wifi: bool, what: &str, fallback: &str) -> Box<dyn virtio::net::Backend> {
+    let limits = crate::net::Limits::shared(if wifi { 2 } else { 1 });
+    match crate::net::Nat::new(crate::net::Config { network: network.clone(), limits, ..Default::default() }) {
+        Ok(n) => Box::new(n),
+        Err(e) => {
+            eprintln!("emu: {what}: no NAT ({e}); {fallback}");
+            Box::new(virtio::net::LinkOnly)
+        }
+    }
 }
 
 #[cfg(test)]
