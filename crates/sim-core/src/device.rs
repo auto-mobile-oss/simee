@@ -44,6 +44,32 @@ impl DeviceState {
     }
 }
 
+/// Which emulator runs a booted Android device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runner {
+    /// The SDK's own emulator.
+    Stock,
+    /// simee's `emu`.
+    Simee,
+}
+
+impl Runner {
+    /// The runner an advertisement's `emulator=` value names: `simee` for emu, anything else
+    /// (stock's advertisements carry no such key) for the stock emulator.
+    pub fn from_advertised(emulator: Option<&str>) -> Self {
+        if emulator.is_some_and(|e| e.trim() == "simee") { Self::Simee } else { Self::Stock }
+    }
+
+    /// `stock` or `simee`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "stock",
+            Self::Simee => "simee",
+        }
+    }
+}
+
 /// One device: an Apple simulator device or an Android virtual device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -59,6 +85,10 @@ pub struct DeviceInfo {
     pub form_factor: Option<FormFactor>,
     /// iPadOS, watchOS, Wear OS, ...; `None` when the device type isn't recognized.
     pub sub_platform: Option<SubPlatform>,
+    /// The emulator running an Android device (stock or simee's); `None` for a device that isn't
+    /// running and for iOS.
+    #[serde(default)]
+    pub runner: Option<Runner>,
 }
 
 impl DeviceInfo {
@@ -409,7 +439,23 @@ mod tests {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
+    }
+
+    #[test]
+    fn runner_names_the_advertised_emulator() {
+        assert_eq!(Runner::from_advertised(Some("simee")), Runner::Simee);
+        assert_eq!(Runner::from_advertised(Some("qemu")), Runner::Stock);
+        assert_eq!(Runner::from_advertised(None), Runner::Stock);
+        let mut d = dev("A", "Pixel", DeviceState::Booted);
+        d.runner = Some(Runner::Simee);
+        let json = serde_json::to_value(&d).expect("json");
+        assert_eq!(json["runner"].as_str(), Some("simee"));
+        assert_eq!(serde_json::from_value::<DeviceInfo>(json).expect("parse"), d);
+        let mut old = serde_json::to_value(dev("B", "x", DeviceState::Shutdown)).expect("json");
+        old.as_object_mut().expect("object").remove("runner");
+        assert_eq!(serde_json::from_value::<DeviceInfo>(old).expect("parse").runner, None);
     }
 
     #[test]

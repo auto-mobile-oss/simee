@@ -47,7 +47,7 @@ pub use emu_avd::Env;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{Avd, NewAvd, Running};
-use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
 use sim_core::gesture::{Phase, Sample, pace, pace_samples};
@@ -358,6 +358,7 @@ impl Android {
             platform: Platform::Android,
             form_factor: None,
             sub_platform: None,
+            runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
         };
         let avd = dir.and_then(|dir| self.env.load_in(name, dir.to_path_buf()).ok());
         if let Some(avd) = &avd {
@@ -2022,6 +2023,15 @@ mod tests {
         assert!(err.contains("stock emulator") && err.contains("emulator-5750") && err.contains("needs simee's emu"), "{err}");
         assert!(err.contains("simee boot phone"), "{err}");
         assert_eq!(d.running.as_ref().map(Running::emulator), Some("stock"));
+    }
+
+    #[test]
+    fn running_devices_say_which_emulator_runs_them() {
+        let f = fixture("runner");
+        let run = |name: &str, simee| Running { pid: 1, avd_name: name.into(), console_port: 5750, adb_port: 5751, avd_dir: None, simee };
+        let running = [run("a", true), run("b", false)];
+        let runner = |n| f.android.describe_in(n, None, &running).info.runner;
+        assert_eq!((runner("a"), runner("b"), runner("c")), (Some(Runner::Simee), Some(Runner::Stock), None));
     }
 
     #[test]
