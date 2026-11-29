@@ -9,6 +9,8 @@ extend-exclude = [
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
+  "crates/sim-core/testdata/compose-inspector-*.txt",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]
@@ -35,6 +37,8 @@ parm = "parm"
 pn = "pn"
 nd = "nd"
 ba = "ba"
+# ART's debugger thread as `ps -T` prints it, cut at 15 characters: "ADB-JDWP Connec".
+connec = "connec"
 # A simulator's unique device identifier (simctl, CoreSimulator).
 udid = "udid"
 # Kernel log levels (KERN_CRIT): "emergencies, alerts, criticals".

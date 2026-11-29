@@ -946,3 +946,67 @@ shell)
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
 "#;
+
+const COMPOSE_START: &str =
+    "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
+const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
+
+/// The script behind [`compose_guest`]: `ps`, the probe, `push`, and an app whose "agent" writes
+/// the files beside the script that `start` and `stop` name.
+const COMPOSE_GUEST: &str = r#"here="$(dirname "$0")"
+echo "$*" >> "$here/adb.log"
+[ "$1" = "-s" ] && shift 2
+flag() { [ -e "$here/$1" ]; }
+case "$1 $2" in
+  "push "*) echo "1 file pushed"; exit 0;;
+  "shell ps -A -o PID,USER,NAME")
+printf '  PID USER NAME\n    1 root init\n 4321 u0_a190 com.example.app\n 4400 u0_a190 com.example.app:remote\n 4500 u0_a191 com.example.application\n  800 system com.android.settings\n'; exit 0;;
+  "shell echo abi "*)
+echo "abi $(cat "$here/abi" 2>/dev/null || echo arm64-v8a)"
+if flag user; then echo "debuggable 0"; else echo "debuggable 1"; fi
+if flag closed; then echo "threads 4321 0"; echo "threads 4400 0"; else echo "threads 4321 1"; echo "threads 4400 1"; fi
+flag norunas || echo "runas /data/user/0/com.example.app"
+echo "data dataDir=/data/user/0/com.example.app"
+if flag pushed; then echo "pushed /data/local/tmp/$(cat "$here/pushed")"; else echo "pushed /data/local/tmp/simee-compose-inspector-*.so"; fi
+exit 0;;
+  "shell "*"attach-agent"*"=start,"*)
+if flag nocompose; then
+  printf 'simee-compose-inspector 1\nstatus error no Compose runtime found\nend\n' > "$here/start-4321"
+else
+  cp "$here/start.txt" "$here/start-4321"
+fi
+flag silent || cp "$here/start-4321" "$here/start-4400"
+flag unplaced || echo placed
+exit 0;;
+  "shell "*"attach-agent"*"=stop,"*)
+cp "$here/stop.txt" "$here/stop-4321"
+case "$2" in *"for p in 4321 4400;"*) cp "$here/stop.txt" "$here/stop-4400";; esac
+echo "Total frames rendered: 120"; echo "Total frames rendered: 3"; exit 0;;
+  "shell "*"cat start-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/start-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell "*"cat stop-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/stop-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell rm -f /data/local/tmp/"*) exit 0;;
+  "shell "*"rm -f "*) exit 0;;
+esac
+echo "fake guest: unhandled: $*" >&2
+exit 2
+"#;
+
+/// Makes the `adb` in `platform_tools` a guest for the Compose inspector: an app
+/// `com.example.app` with a second process, whose "agent" answers `start` with [`COMPOSE_START`]
+/// and `stop` with a report of one composable, `Counter`, with 5 starts and 2 skips in each
+/// process. `flags` change what the guest is: `closed` (no process allows an agent),
+/// `norunas` (the app isn't debuggable), `user` (not a userdebug image), `pushed` (the agent is
+/// already in /data/local/tmp), `nocompose` (start answers an error), `silent` (the second
+/// process never answers), `unplaced` (the copy into the app fails). Calls are logged to
+/// `adb.log` beside it, as [`fake_adb`]'s are.
+pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
+    std::fs::create_dir_all(platform_tools).expect("platform-tools");
+    write_script(&platform_tools.join("adb"), COMPOSE_GUEST);
+    std::fs::write(platform_tools.join("start.txt"), COMPOSE_START).expect("start");
+    std::fs::write(platform_tools.join("stop.txt"), COMPOSE_STOP).expect("stop");
+    for flag in flags {
+        let body =
+            if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
+        std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}
