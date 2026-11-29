@@ -279,6 +279,11 @@ impl Instance {
                 eprintln!("{n}");
             }
         }
+        // `-sensors-on-change` relies on the HAL replaying continuous sensors (API 31+).
+        let (sensor_feed, notice) = emu_vmm::pipe::sensors::Feed::for_image(opts.sensors_on_change, avd.api_level());
+        if let Some(n) = notice {
+            eprintln!("{n}");
+        }
         let display = gpu_lib64.as_ref().map(|_| std::sync::Arc::new(emu_vmm::display::FrameStore::default()));
         // The frame monitor's long frames are judged against the panel the guest paces to.
         if let Some(d) = &display {
@@ -293,7 +298,7 @@ impl Instance {
             display,
             gpu_lib64,
             inputs: Default::default(),
-            sensors: std::sync::Arc::new(emu_vmm::pipe::sensors::Sensors::new(avd.sensor_mask())),
+            sensors: std::sync::Arc::new(emu_vmm::pipe::sensors::Sensors::new(avd.sensor_mask()).with_feed(sensor_feed)),
             clipboard: Default::default(),
             fingerprint: Default::default(),
             gps: Default::default(),

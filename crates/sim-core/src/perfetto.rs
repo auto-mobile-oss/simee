@@ -1,0 +1,690 @@
+//! A reader for the parts of a Perfetto trace simee needs, and nothing else: ftrace `print` events
+//! (the lines `android.os.Trace` writes: `B|pid|name`, `E|pid`) and track events (what an app's own
+//! tracing library writes: slices and instants with a name, on a thread's track).
+//!
+//! A trace is a protobuf `Trace { repeated TracePacket packet = 1; }`. The reader walks the wire
+//! format by field number and skips every field it has no use for, so it reads traces from any
+//! Perfetto version without the schema, without `trace_processor_shell` and without a protobuf
+//! crate. Field numbers are from Perfetto's `protos/perfetto/trace/*.proto` (Apache-2.0).
+//!
+//! Timestamps come out in nanoseconds on the boot clock: ftrace events as written (the kernel's
+//! trace clock is `boot` on Android), track events through the sequence's clock when it has one
+//! (the Perfetto SDK writes deltas on a clock of its own and snapshots it against the boot clock).
+
+use std::collections::HashMap;
+
+/// One field of a protobuf message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Value<'a> {
+    /// Wire types 0, 1 and 5: a varint, a fixed64 or a fixed32.
+    Int(u64),
+    /// Wire type 2: bytes, a string or a nested message.
+    Bytes(&'a [u8]),
+}
+
+impl<'a> Value<'a> {
+    fn int(self) -> Option<u64> {
+        match self {
+            Value::Int(v) => Some(v),
+            Value::Bytes(_) => None,
+        }
+    }
+
+    fn bytes(self) -> Option<&'a [u8]> {
+        match self {
+            Value::Bytes(b) => Some(b),
+            Value::Int(_) => None,
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        self.bytes().map(|b| String::from_utf8_lossy(b).into_owned())
+    }
+}
+
+/// The fields of one message, in order. Ends at the first malformed field (`bad` says so).
+struct Fields<'a> {
+    buf: &'a [u8],
+    at: usize,
+    bad: bool,
+}
+
+fn fields(buf: &[u8]) -> Fields<'_> {
+    Fields { buf, at: 0, bad: false }
+}
+
+impl<'a> Fields<'a> {
+    fn varint(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = *self.buf.get(self.at)?;
+            self.at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.at.checked_add(n)?;
+        let bytes = self.buf.get(self.at..end)?;
+        self.at = end;
+        Some(bytes)
+    }
+
+    fn field(&mut self) -> Option<(u32, Value<'a>)> {
+        let key = self.varint()?;
+        let number = u32::try_from(key >> 3).ok()?;
+        let value = match key & 7 {
+            0 => Value::Int(self.varint()?),
+            1 => Value::Int(u64::from_le_bytes(self.take(8)?.try_into().ok()?)),
+            2 => {
+                let len = usize::try_from(self.varint()?).ok()?;
+                Value::Bytes(self.take(len)?)
+            }
+            5 => Value::Int(u64::from(u32::from_le_bytes(self.take(4)?.try_into().ok()?))),
+            _ => return None,
+        };
+        Some((number, value))
+    }
+}
+
+impl<'a> Iterator for Fields<'a> {
+    type Item = (u32, Value<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.bad || self.at >= self.buf.len() {
+            return None;
+        }
+        let field = self.field();
+        self.bad = field.is_none();
+        field
+    }
+}
+
+/// An ftrace `print` event: one line a process wrote to the kernel's trace marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Print {
+    /// Boot-clock nanoseconds.
+    pub ts: u64,
+    /// The thread that wrote it.
+    pub tid: u32,
+    /// The line, without its trailing newline: `B|1234|Recomposer:recompose`.
+    pub text: String,
+}
+
+/// What a track event marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Begin,
+    End,
+    Instant,
+}
+
+/// One frame of a call stack attached to a track event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackFrame {
+    pub function: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+/// A track event: a slice's begin or end, or an instant, on a thread's track.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackEvent {
+    /// Boot-clock nanoseconds.
+    pub ts: u64,
+    /// The event's track: slices nest per track.
+    pub track: u64,
+    /// The process and thread of the event's track, when the trace describes the track (the tail
+    /// of a trace doesn't: a track is described once, when it is first used).
+    pub pid: Option<u32>,
+    pub tid: Option<u32>,
+    pub phase: Phase,
+    /// Empty on a slice's end, and on an event whose interned name the trace lost.
+    pub name: String,
+    pub categories: Vec<String>,
+    /// The call stack the writer attached (androidx.tracing 2 does, on instants).
+    pub stack: Vec<StackFrame>,
+}
+
+/// What [`read`] found in a trace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trace {
+    /// In time order.
+    pub prints: Vec<Print>,
+    /// In time order.
+    pub track_events: Vec<TrackEvent>,
+    /// The boot-clock time of the tracing service's first clock snapshot: when the capture began
+    /// (the service snapshots its clocks as it starts; nothing marks the end). `None` for a trace
+    /// an app wrote itself.
+    pub start: Option<u64>,
+    /// The trace says it lost data: an ftrace buffer overran, or a writer's packets were dropped.
+    pub lost: bool,
+    /// Packets were compressed (`compressed_packets`), which this reader doesn't inflate.
+    pub compressed: bool,
+}
+
+// TracePacket
+const PACKET_FTRACE_EVENTS: u32 = 1;
+const PACKET_CLOCK_SNAPSHOT: u32 = 6;
+const PACKET_TIMESTAMP: u32 = 8;
+const PACKET_SEQUENCE_ID: u32 = 10;
+const PACKET_TRACK_EVENT: u32 = 11;
+const PACKET_INTERNED_DATA: u32 = 12;
+const PACKET_SEQUENCE_FLAGS: u32 = 13;
+const PACKET_PREVIOUS_PACKET_DROPPED: u32 = 42;
+const PACKET_COMPRESSED: u32 = 50;
+const PACKET_TIMESTAMP_CLOCK_ID: u32 = 58;
+const PACKET_DEFAULTS: u32 = 59;
+const PACKET_TRACK_DESCRIPTOR: u32 = 60;
+/// `SEQ_INCREMENTAL_STATE_CLEARED`: the sequence's interned names and incremental clocks start over.
+const FLAG_STATE_CLEARED: u64 = 1;
+/// Perfetto's builtin boot clock.
+const CLOCK_BOOTTIME: u64 = 6;
+/// Clock ids from here up belong to one packet sequence.
+const FIRST_SEQUENCE_CLOCK: u64 = 64;
+
+/// A sequence-scoped clock, as its last snapshot fixed it against the boot clock.
+#[derive(Clone, Copy)]
+struct SeqClock {
+    /// The clock's own value at the snapshot.
+    at: u64,
+    /// The boot clock at the snapshot.
+    boot: u64,
+    /// Timestamps on it are deltas from the previous one.
+    incremental: bool,
+    /// Nanoseconds per unit.
+    unit_ns: u64,
+    /// The running value, for an incremental clock.
+    now: u64,
+}
+
+/// What one writer (a packet sequence) has said so far.
+#[derive(Default)]
+struct Sequence {
+    /// It has written a packet before this one.
+    started: bool,
+    default_clock: Option<u64>,
+    default_track: Option<u64>,
+    names: HashMap<u64, String>,
+    categories: HashMap<u64, String>,
+    clocks: HashMap<u64, SeqClock>,
+}
+
+/// Reads a Perfetto trace. Fails only when `bytes` isn't one at all; a trace cut short gives what
+/// was read up to the cut.
+pub fn read(bytes: &[u8]) -> Result<Trace, String> {
+    let mut trace = Trace::default();
+    let mut sequences: HashMap<u64, Sequence> = HashMap::new();
+    let mut tracks: HashMap<u64, (Option<u32>, Option<u32>)> = HashMap::new();
+    // Track events wait for the whole trace: a track's descriptor may follow its first events.
+    let mut pending: Vec<(u64, TrackEvent)> = Vec::new();
+    let mut packets = 0usize;
+    let mut top = fields(bytes);
+    for (number, value) in top.by_ref() {
+        let (1, Some(packet)) = (number, value.bytes()) else { continue };
+        packets += 1;
+        read_packet(packet, &mut trace, &mut sequences, &mut tracks, &mut pending);
+    }
+    if packets == 0 {
+        return Err(if bytes.is_empty() { "the trace is empty".into() } else { "not a Perfetto trace (no packets)".into() });
+    }
+    for (track, mut event) in pending {
+        event.track = track;
+        if let Some((pid, tid)) = tracks.get(&track) {
+            (event.pid, event.tid) = (*pid, *tid);
+        }
+        trace.track_events.push(event);
+    }
+    trace.prints.sort_by_key(|p| p.ts);
+    trace.track_events.sort_by_key(|e| e.ts);
+    Ok(trace)
+}
+
+fn read_packet(
+    packet: &[u8],
+    trace: &mut Trace,
+    sequences: &mut HashMap<u64, Sequence>,
+    tracks: &mut HashMap<u64, (Option<u32>, Option<u32>)>,
+    pending: &mut Vec<(u64, TrackEvent)>,
+) {
+    // A packet's fields come in any order: the scalars first, then what they qualify.
+    let (mut timestamp, mut clock, mut sequence_id, mut flags, mut dropped) = (None, None, 0u64, 0u64, false);
+    for (number, value) in fields(packet) {
+        match (number, value.int()) {
+            (PACKET_TIMESTAMP, Some(v)) => timestamp = Some(v),
+            (PACKET_TIMESTAMP_CLOCK_ID, Some(v)) => clock = Some(v),
+            (PACKET_SEQUENCE_ID, Some(v)) => sequence_id = v,
+            (PACKET_SEQUENCE_FLAGS, Some(v)) => flags = v,
+            (PACKET_PREVIOUS_PACKET_DROPPED, Some(v)) => dropped = v != 0,
+            _ => {}
+        }
+    }
+    let sequence = sequences.entry(sequence_id).or_default();
+    // A writer's first packet always says the one before it was dropped: it can't know of any.
+    trace.lost |= dropped && sequence.started;
+    sequence.started = true;
+    if flags & FLAG_STATE_CLEARED != 0 {
+        sequence.names.clear();
+        sequence.categories.clear();
+        for c in sequence.clocks.values_mut() {
+            c.now = c.at;
+        }
+    }
+    // Defaults, interned strings and clocks apply to the events of their own packet too.
+    for (number, value) in fields(packet) {
+        let Some(body) = value.bytes() else { continue };
+        match number {
+            PACKET_DEFAULTS => read_defaults(body, sequence),
+            PACKET_INTERNED_DATA => read_interned(body, sequence),
+            PACKET_CLOCK_SNAPSHOT => read_clock_snapshot(body, sequence, &mut trace.start),
+            PACKET_TRACK_DESCRIPTOR => read_track_descriptor(body, tracks),
+            PACKET_COMPRESSED => trace.compressed = true,
+            _ => {}
+        }
+    }
+    for (number, value) in fields(packet) {
+        let Some(body) = value.bytes() else { continue };
+        match number {
+            PACKET_FTRACE_EVENTS => read_ftrace_bundle(body, trace),
+            PACKET_TRACK_EVENT => {
+                let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
+                pending.push(read_track_event(body, ts, sequence));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `timestamp` on `clock` as boot-clock nanoseconds. `None` for a sequence clock no snapshot has
+/// fixed yet (its events can't be placed).
+fn resolve(timestamp: u64, clock: Option<u64>, sequence: &mut Sequence) -> Option<u64> {
+    match clock {
+        Some(id) if id >= FIRST_SEQUENCE_CLOCK => {
+            let c = sequence.clocks.get_mut(&id)?;
+            let value = if c.incremental {
+                c.now = c.now.wrapping_add(timestamp);
+                c.now
+            } else {
+                timestamp
+            };
+            Some(c.boot.wrapping_add(value.wrapping_sub(c.at).wrapping_mul(c.unit_ns)))
+        }
+        // The boot clock, or no clock named: the trace clock, which is the boot clock on Android.
+        _ => Some(timestamp),
+    }
+}
+
+/// `TracePacketDefaults { timestamp_clock_id = 58; track_event_defaults = 11 { track_uuid = 11 } }`.
+fn read_defaults(body: &[u8], sequence: &mut Sequence) {
+    for (number, value) in fields(body) {
+        match (number, value) {
+            (58, Value::Int(v)) => sequence.default_clock = Some(v),
+            (11, Value::Bytes(defaults)) => {
+                for (n, v) in fields(defaults) {
+                    if let (11, Some(track)) = (n, v.int()) {
+                        sequence.default_track = Some(track);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `InternedData { event_categories = 1; event_names = 2 }`, each `{ iid = 1; name = 2 }`.
+fn read_interned(body: &[u8], sequence: &mut Sequence) {
+    for (number, value) in fields(body) {
+        let (1 | 2, Some(entry)) = (number, value.bytes()) else { continue };
+        let (mut iid, mut name) = (None, None);
+        for (n, v) in fields(entry) {
+            match n {
+                1 => iid = v.int(),
+                2 => name = v.text(),
+                _ => {}
+            }
+        }
+        if let (Some(iid), Some(name)) = (iid, name) {
+            if number == 1 { &mut sequence.categories } else { &mut sequence.names }.insert(iid, name);
+        }
+    }
+}
+
+/// `ClockSnapshot { clocks = 1 { clock_id = 1; timestamp = 2; is_incremental = 3;
+/// unit_multiplier_ns = 4 } }`: the same instant on each clock.
+fn read_clock_snapshot(body: &[u8], sequence: &mut Sequence, start: &mut Option<u64>) {
+    let mut clocks = Vec::new();
+    for (number, value) in fields(body) {
+        let (1, Some(entry)) = (number, value.bytes()) else { continue };
+        let (mut id, mut timestamp, mut incremental, mut unit_ns) = (0, 0, false, 1);
+        for (n, v) in fields(entry) {
+            match (n, v.int()) {
+                (1, Some(v)) => id = v,
+                (2, Some(v)) => timestamp = v,
+                (3, Some(v)) => incremental = v != 0,
+                (4, Some(v)) if v != 0 => unit_ns = v,
+                _ => {}
+            }
+        }
+        clocks.push((id, timestamp, incremental, unit_ns));
+    }
+    let Some(&(_, boot, ..)) = clocks.iter().find(|c| c.0 == CLOCK_BOOTTIME) else { return };
+    for &(id, at, incremental, unit_ns) in clocks.iter().filter(|c| c.0 >= FIRST_SEQUENCE_CLOCK) {
+        sequence.clocks.insert(id, SeqClock { at, boot, incremental, unit_ns, now: at });
+    }
+    // The service's own snapshots have the builtin clocks alone.
+    if clocks.iter().all(|c| c.0 < FIRST_SEQUENCE_CLOCK) {
+        *start = Some(start.map_or(boot, |first| first.min(boot)));
+    }
+}
+
+/// `TrackDescriptor { uuid = 1; process = 3 { pid = 1 }; thread = 4 { pid = 1; tid = 2 } }`.
+fn read_track_descriptor(body: &[u8], tracks: &mut HashMap<u64, (Option<u32>, Option<u32>)>) {
+    let (mut uuid, mut ids) = (0, None);
+    for (number, value) in fields(body) {
+        match (number, value) {
+            (1, Value::Int(v)) => uuid = v,
+            (3 | 4, Value::Bytes(owner)) => {
+                let (mut pid, mut tid) = (None, None);
+                for (n, v) in fields(owner) {
+                    match (n, v.int().and_then(|v| u32::try_from(v).ok())) {
+                        (1, Some(v)) => pid = Some(v),
+                        (2, Some(v)) if number == 4 => tid = Some(v),
+                        _ => {}
+                    }
+                }
+                ids = Some((pid, tid));
+            }
+            _ => {}
+        }
+    }
+    if let Some(ids) = ids {
+        tracks.insert(uuid, ids);
+    }
+}
+
+/// `TrackEvent { category_iids = 3; type = 9; name_iid = 10; track_uuid = 11; categories = 22;
+/// name = 23; callstack = 55 { frames = 1 { function_name = 1; source_file = 2; line_number = 3 } } }`.
+/// Returns the event and its track.
+fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence) -> (u64, TrackEvent) {
+    let mut event = TrackEvent {
+        ts,
+        track: 0,
+        pid: None,
+        tid: None,
+        phase: Phase::Instant,
+        name: String::new(),
+        categories: Vec::new(),
+        stack: Vec::new(),
+    };
+    let mut track = sequence.default_track.unwrap_or(0);
+    for (number, value) in fields(body) {
+        match (number, value) {
+            (3, Value::Int(iid)) => event.categories.extend(sequence.categories.get(&iid).cloned()),
+            (9, Value::Int(kind)) => {
+                event.phase = match kind {
+                    1 => Phase::Begin,
+                    2 => Phase::End,
+                    _ => Phase::Instant,
+                }
+            }
+            (10, Value::Int(iid)) => event.name = sequence.names.get(&iid).cloned().unwrap_or_default(),
+            (11, Value::Int(uuid)) => track = uuid,
+            (22, Value::Bytes(_)) => event.categories.extend(value.text()),
+            (23, Value::Bytes(_)) => event.name = value.text().unwrap_or_default(),
+            (55, Value::Bytes(stack)) => {
+                for (n, v) in fields(stack) {
+                    let (1, Some(frame)) = (n, v.bytes()) else { continue };
+                    let mut out = StackFrame { function: String::new(), file: None, line: None };
+                    for (fnum, fval) in fields(frame) {
+                        match fnum {
+                            1 => out.function = fval.text().unwrap_or_default(),
+                            2 => out.file = fval.text(),
+                            3 => out.line = fval.int().and_then(|v| u32::try_from(v).ok()),
+                            _ => {}
+                        }
+                    }
+                    event.stack.push(out);
+                }
+            }
+            _ => {}
+        }
+    }
+    (track, event)
+}
+
+/// `FtraceEventBundle { event = 2 { timestamp = 1; pid = 2; print = 3 { buf = 2 } }; lost_events = 3 }`.
+fn read_ftrace_bundle(body: &[u8], trace: &mut Trace) {
+    for (number, value) in fields(body) {
+        match (number, value) {
+            (2, Value::Bytes(event)) => {
+                let (mut ts, mut tid, mut text) = (0, 0, None);
+                for (n, v) in fields(event) {
+                    match (n, v) {
+                        (1, Value::Int(v)) => ts = v,
+                        (2, Value::Int(v)) => tid = u32::try_from(v).unwrap_or(0),
+                        (3, Value::Bytes(print)) => {
+                            for (pn, pv) in fields(print) {
+                                if pn == 2 {
+                                    text = pv.text();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(mut text) = text {
+                    text.truncate(text.trim_end_matches('\n').len());
+                    trace.prints.push(Print { ts, tid, text });
+                }
+            }
+            (3, Value::Int(lost)) if lost != 0 => trace.lost = true,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! A protobuf writer for tests: builds the packets a reader test needs, field by field.
+
+    pub fn varint(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push((v as u8 & 0x7f) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+
+    pub fn int(out: &mut Vec<u8>, field: u32, v: u64) {
+        varint(out, u64::from(field) << 3);
+        varint(out, v);
+    }
+
+    pub fn bytes(out: &mut Vec<u8>, field: u32, body: &[u8]) {
+        varint(out, u64::from(field) << 3 | 2);
+        varint(out, body.len() as u64);
+        out.extend_from_slice(body);
+    }
+
+    /// A message from `(field, int)` and `(field, bytes)` parts.
+    pub fn message(ints: &[(u32, u64)], subs: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(f, v) in ints {
+            int(&mut out, f, v);
+        }
+        for &(f, b) in subs {
+            bytes(&mut out, f, b);
+        }
+        out
+    }
+
+    /// A trace of `packets`.
+    pub fn trace(packets: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for p in packets {
+            bytes(&mut out, 1, p);
+        }
+        out
+    }
+
+    /// A packet with one ftrace bundle of print events `(ts, tid, line)`.
+    pub fn prints(events: &[(u64, u32, &str)]) -> Vec<u8> {
+        let mut bundle = Vec::new();
+        for &(ts, tid, line) in events {
+            let print = message(&[], &[(2, format!("{line}\n").as_bytes())]);
+            bytes(&mut bundle, 2, &message(&[(1, ts), (2, u64::from(tid))], &[(3, &print)]));
+        }
+        message(&[], &[(1, &bundle)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{bytes, int, message, prints, trace};
+    use super::*;
+
+    #[test]
+    fn print_events_come_out_in_time_order_without_their_newline() {
+        let t =
+            read(&trace(&[prints(&[(30, 7, "E|7"), (10, 7, "B|7|Compose:recompose")]), prints(&[(20, 8, "C|7|heap|12")])])).expect("trace");
+        let lines: Vec<(u64, u32, &str)> = t.prints.iter().map(|p| (p.ts, p.tid, p.text.as_str())).collect();
+        assert_eq!(lines, [(10, 7, "B|7|Compose:recompose"), (20, 8, "C|7|heap|12"), (30, 7, "E|7")]);
+        assert!(!t.lost && !t.compressed && t.start.is_none() && t.track_events.is_empty());
+    }
+
+    #[test]
+    fn unknown_fields_of_every_wire_type_are_skipped() {
+        let mut packet = prints(&[(5, 1, "B|1|x")]);
+        bytes(&mut packet, 901, b"whatever");
+        super::testing::varint(&mut packet, 902 << 3 | 1);
+        packet.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        super::testing::varint(&mut packet, 903 << 3 | 5);
+        packet.extend_from_slice(&[1, 2, 3, 4]);
+        int(&mut packet, 900, 77);
+        let t = read(&trace(&[packet])).expect("trace");
+        assert_eq!(t.prints.len(), 1);
+    }
+
+    #[test]
+    fn lost_events_compression_and_dropped_packets_are_reported() {
+        let mut bundle = Vec::new();
+        int(&mut bundle, 3, 1);
+        assert!(read(&trace(&[message(&[], &[(1, &bundle)])])).expect("trace").lost);
+        // A writer's first packet says the one before it was dropped whatever happened; a later one means it.
+        let packet = |sequence: u64, dropped: u64| message(&[(10, sequence), (42, dropped)], &[]);
+        assert!(!read(&trace(&[packet(5, 1)])).expect("trace").lost);
+        assert!(read(&trace(&[packet(5, 1), packet(5, 1)])).expect("trace").lost);
+        assert!(!read(&trace(&[packet(5, 1), packet(6, 1), packet(5, 0)])).expect("trace").lost);
+        assert!(read(&trace(&[message(&[], &[(50, b"zz")])])).expect("trace").compressed);
+    }
+
+    #[test]
+    fn what_is_not_a_trace_is_refused_and_a_cut_trace_gives_what_it_had() {
+        assert_eq!(read(b"").expect_err("empty"), "the trace is empty");
+        assert!(read(b"hello, world").expect_err("text").contains("not a Perfetto trace"));
+        let mut cut = trace(&[prints(&[(1, 1, "B|1|a")]), prints(&[(2, 1, "E|1")])]);
+        cut.truncate(cut.len() - 3);
+        assert_eq!(read(&cut).expect("cut").prints.len(), 1);
+    }
+
+    /// A clock snapshot packet: `(clock id, timestamp, incremental, unit ns)`.
+    fn snapshot(sequence: u64, clocks: &[(u64, u64, bool, u64)]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for &(id, ts, incremental, unit) in clocks {
+            bytes(&mut body, 1, &message(&[(1, id), (2, ts), (3, u64::from(incremental)), (4, unit)], &[]));
+        }
+        message(&[(10, sequence)], &[(6, &body)])
+    }
+
+    fn event(sequence: u64, ts: u64, ints: &[(u32, u64)], subs: &[(u32, &[u8])]) -> Vec<u8> {
+        message(&[(8, ts), (10, sequence)], &[(11, &message(ints, subs))])
+    }
+
+    #[test]
+    fn the_services_first_snapshot_is_the_captures_start() {
+        let t = read(&trace(&[snapshot(1, &[(6, 505, false, 1), (1, 9, false, 1)]), snapshot(1, &[(6, 500, false, 1)])])).expect("trace");
+        assert_eq!(t.start, Some(500));
+    }
+
+    #[test]
+    fn track_events_take_their_thread_from_the_tracks_descriptor_wherever_it_is() {
+        let thread = message(&[(1, 40), (2, 41)], &[]);
+        let descriptor = message(&[(10, 3)], &[(60, &message(&[(1, 77)], &[(4, &thread)]))]);
+        let t = read(&trace(&[
+            event(3, 100, &[(9, 1), (11, 77)], &[(22, b"androidx.compose"), (23, b"app.Screen (Main.kt:5)")]),
+            event(3, 180, &[(9, 2), (11, 77)], &[]),
+            descriptor,
+        ]))
+        .expect("trace");
+        assert_eq!(t.track_events.len(), 2);
+        let begin = &t.track_events[0];
+        assert_eq!((begin.ts, begin.track, begin.pid, begin.tid, begin.phase), (100, 77, Some(40), Some(41), Phase::Begin));
+        assert_eq!((begin.name.as_str(), begin.categories.as_slice()), ("app.Screen (Main.kt:5)", &["androidx.compose".to_owned()][..]));
+        assert_eq!((t.track_events[1].phase, t.track_events[1].name.as_str()), (Phase::End, ""));
+    }
+
+    #[test]
+    fn interned_names_default_tracks_and_incremental_clocks_resolve_per_sequence() {
+        let name = message(&[(1, 5)], &[(2, b"app.Row (List.kt:9)")]);
+        let category = message(&[(1, 2)], &[(2, b"rendering")]);
+        let interned = message(&[], &[(2, &name), (1, &category)]);
+        let defaults = message(&[(58, 64)], &[(11, &message(&[(11, 9)], &[]))]);
+        let process = message(&[(1, 12)], &[]);
+        let packets = [
+            // Clock 64 counts microseconds from 1000 at boot time 5_000_000, as deltas.
+            snapshot(4, &[(6, 5_000_000, false, 1), (64, 1000, true, 1000)]),
+            message(&[(10, 4), (13, 1)], &[(59, &defaults), (60, &message(&[(1, 9)], &[(3, &process)]))]),
+            message(&[(8, 10), (10, 4)], &[(12, &interned), (11, &message(&[(9, 1), (10, 5), (3, 2)], &[]))]),
+            event(4, 5, &[(9, 2)], &[]),
+            // Another sequence knows nothing of sequence 4's names or clock.
+            event(6, 7_000_000, &[(9, 3), (10, 5)], &[]),
+        ];
+        let t = read(&trace(&packets)).expect("trace");
+        let got: Vec<(u64, Phase, &str, Option<u32>)> = t.track_events.iter().map(|e| (e.ts, e.phase, e.name.as_str(), e.pid)).collect();
+        assert_eq!(
+            got,
+            [
+                (5_010_000, Phase::Begin, "app.Row (List.kt:9)", Some(12)),
+                (5_015_000, Phase::End, "", Some(12)),
+                (7_000_000, Phase::Instant, "", None)
+            ]
+        );
+        assert_eq!(t.track_events[0].categories, ["rendering"]);
+        // The sequence's snapshot isn't the service's: it says nothing of when the capture began.
+        assert_eq!(t.start, None);
+    }
+
+    #[test]
+    fn an_event_on_a_sequence_clock_nothing_fixed_is_left_out() {
+        let t = read(&trace(&[message(&[(8, 10), (10, 4), (58, 64)], &[(11, &message(&[(9, 1)], &[(23, b"x")]))])])).expect("trace");
+        assert!(t.track_events.is_empty());
+    }
+
+    #[test]
+    fn a_call_stack_keeps_its_frames_in_order() {
+        let frame = |function: &str, file: Option<&str>, line: u64| {
+            let mut out = message(&[], &[(1, function.as_bytes())]);
+            if let Some(file) = file {
+                bytes(&mut out, 2, file.as_bytes());
+            }
+            int(&mut out, 3, line);
+            out
+        };
+        let stack = message(
+            &[],
+            &[(1, &frame("androidx.compose.runtime.Recomposer.x", Some("Recomposer.kt"), 1472)), (1, &frame("app.MainKt.Screen", None, 0))],
+        );
+        let t =
+            read(&trace(&[event(1, 9, &[(9, 3)], &[(23, b"State write of MutableIntState(value=2)@7"), (55, &stack)])])).expect("trace");
+        let frames: Vec<(&str, Option<&str>, Option<u32>)> =
+            t.track_events[0].stack.iter().map(|f| (f.function.as_str(), f.file.as_deref(), f.line)).collect();
+        assert_eq!(
+            frames,
+            [("androidx.compose.runtime.Recomposer.x", Some("Recomposer.kt"), Some(1472)), ("app.MainKt.Screen", None, Some(0))]
+        );
+    }
+}

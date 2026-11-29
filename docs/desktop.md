@@ -337,8 +337,8 @@ sidebar's 280-point minimum the request detail's tabs wrap onto a second line, a
 host breaks inside the word, so nothing runs past the window's edge.
 
 **Width and persistence:** the sidebar's width is the inspector's: 440 points by default, the
-Network table's Time to Path columns (the table scrolls sideways when narrower), 280 at least and
-1100 at most, so it can widen to the whole table. The window opens 1340 points wide (100 more than
+Network table's columns on two lines a row (narrower than 380 points, that table scrolls
+sideways), 280 at least and 1100 at most, wide enough for the whole table on one line. The window opens 1340 points wide (100 more than
 before the panes), and a fitted window budgets the panes as they are: a landscape tablet, whose
 fit is capped at 1440 points for a laptop's display, gives its screen what the panes leave, which
 at the 440 default is 728 points (about 12% less than the 828 before #662). Narrowing the sidebar
@@ -415,9 +415,12 @@ window on screen; otherwise it asks for nothing.
 Its rows and columns follow AutoMobile's desktop network table:
 
 - **Columns:** Time, Method, Status, Host, Path, Size (sent and received), Duration, App, Category
-  and Error. The table scrolls sideways, its header stays on top, and the status is coloured by
-  outcome: green for 2xx or a request that went through, yellow for 3xx, red for 4xx, 5xx, 0, a
-  refusal or a failure.
+  and Error, on one line where the pane is wide enough for all of them (1074 points). In a
+  narrower pane (the sidebar's 440-point default) each row takes two lines: Status, Method, Host
+  and Path, then Time, Size, Duration and App; Category is the tabs' and Error the row's tooltip
+  (#803). The table scrolls sideways when even that doesn't fit, its header stays on top, and
+  the status is coloured by outcome: green for 2xx or a request that went through, yellow for
+  3xx, red for 4xx, 5xx, 0, a refusal or a failure.
 - **Around it:** a search over host, app, method, status and error; category tabs with counts
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
   at; "No network activity captured on this device" with nothing yet; and the listing's error with
@@ -472,12 +475,14 @@ The sidebar's Tools pane (#662) is the **Tools pane** (`desktop/src/tools.rs`, `
 only the tools differ. From the top: **Run a tool…** (the [command palette](#command-palette)) and
 **Customize**, the **Pinned** strip when anything is pinned, then the tools in sections.
 
-- **Sections.** iOS's are Render overlays, Accessibility, Hardware, Audio, Biometrics, Status bar
-  and Location, and its controls are in them as they were (switches, buttons, the text size
-  steps). Android's are its tools grouped by name: State, Network, Files, Apps and processes,
-  Audio, Notifications, Camera, Pairing, Car, Screen, streaming and logs, Input, and More for any
-  name no group claims. Android's tools come from the API's method table, so a new method shows up
-  by itself, as a chip with its name.
+- **Sections.** Both platforms list the API's method table the same way (#720): every method the
+  platform serves is a chip with its name, grouped by name in State, Network, Files, Apps and
+  processes, Audio, Notifications, Camera, Pairing, Car, Screen, streaming and logs, Input, and
+  More for any name no group claims, so a new method shows up by itself on each platform that has
+  it. A group with no method on the platform isn't shown. iOS's controls come first, in Render
+  overlays, Accessibility, Hardware, Audio, Biometrics, Status bar and Location (switches,
+  buttons, the text size steps); a method one of them already is (`memory_warning`, or
+  `biometric`, whose variants are the Biometrics buttons) isn't listed again as a chip.
 - **Collapse, move, hide.** A header's press collapses or expands its section. Drag a header to
   move it (the sections fold to their headers while it moves), or press ⌥↑ and ⌥↓ on a focused
   header. **Customize** (the sliders button) lists every section of the device with a switch to
@@ -488,8 +493,9 @@ only the tools differ. From the top: **Run a tool…** (the [command palette](#c
   pin on one platform is the same tool on the other where it exists. A tool that only says how to
   reach it (`simee <method> …`) can't be pinned.
 - **Saved.** The section order, collapsed and hidden sections and the pins are in the settings
-  file (`tool_layout`), shared by iOS and Android. A section the platform lacks keeps its place for
-  the platform that has it.
+  file (`tool_layout`), shared by iOS and Android: a section both platforms have (Audio, and the
+  method groups) collapsed or hidden on one is so on the other. A section the platform lacks keeps
+  its place for the platform that has it.
 - **What a tool does.** One that has data selects its pane in the sidebar (#662): `processes` and
   `kill` Processes, `connections`, `traffic`, `network_state` and `network_shape` Network, the
   file methods Storage, `console` Logs, and the `prefs_*` methods Preferences; one that needs no
@@ -498,15 +504,18 @@ only the tools differ. From the top: **Run a tool…** (the [command palette](#c
   `clear_status_bar`, `network_clear`, and the contrast, hardware keyboard and mute switches); the
   rest need a target or values and say how to reach them (`simee <method> …`). Each chip's tooltip
   has the method's description and what a press does.
-- **Destructive tools ask first.** `reset_keychain` (and any tool marked `destructive`, such as
-  `erase`, `uninstall`, `rm`, `clear_container` and `kill` when they run) shows a sheet with Cancel
-  focused, from its button, the palette or a pin; Escape cancels.
+- **Destructive tools ask first.** A tool that runs and destroys something (`reset_keychain`, and
+  `erase`, `uninstall` or `terminate` once a press runs them) shows a "can't be undone" sheet with
+  Cancel focused, from its button, the palette or a pin; Escape cancels. iOS's **Shape every
+  process (reboots)** asks the same way and says the device reboots. A tool that only selects a
+  pane (`kill`, `rm`, `clear_container`) or says how to reach it asks nothing: the destroying
+  happens in that pane.
 - **Can't use it.** A tool the device can't use is dimmed with the reason: `audio_mute` below API
   35, `push` on a Play Store image (no root), `fold` off a foldable, `rotary` off a watch, `xr` and
   `touchpad` off an XR device, `vehicle` off Automotive, and `car_start`/`car_stop` off a phone.
 
-iOS's panel lists its controls; the other methods iOS serves are reachable from the palette only,
-which says the `simee` command for those that need values. The headless scenes `android` and
+The palette has every tool the pane lists, and says the `simee` command for those that need
+values. The headless scenes `android` and
 `android-light` show Android's list, `demo` iOS's, and `tools-customize` (a collapsed section, a
 hidden one, a pin, and Customize open) and `tools-pinned` (Android with pins, two sections
 collapsed and one moved) the organization.
@@ -660,7 +669,8 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 | Variable | Effect |
 | --- | --- |
 | `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
-| `SIMEE_ANDROID_SERIALS=a,b` | Lists only the running emulators with those adb serials (`emulator-5700,emulator-5702`). A shut-down AVD has no serial, so it isn't listed; set it empty to list no Android device. |
+| `SIMEE_ANDROID_SERIALS=a,b` | Lists only the AVDs running on those adb serials (`emulator-5700,emulator-5702`), and keeps listing each one after the first scan that sees it on one: through a shutdown, a restart on another port (Restart, `SIMEE_EMU_PORTS`) and the next boot (#659). An AVD it hasn't seen running on a listed serial since the window started isn't listed; set it empty to list no Android device. |
+| `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
 | `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |

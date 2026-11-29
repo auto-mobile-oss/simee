@@ -29,7 +29,8 @@
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d); a release
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
+//! overlays-android); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -62,6 +63,7 @@ mod keys;
 mod list;
 mod mark;
 mod new_device;
+mod overlays;
 mod palette;
 mod panes;
 mod popout;
@@ -138,6 +140,8 @@ pub enum Action {
     /// Selects a pane, or goes back from it while it shows ([`sidebar::toggle`]): the toolbar's
     /// Logs button.
     TogglePane(sidebar::PaneId),
+    /// The dev overlays: grid, safe area, ruler, magnifier ([`overlays`], #190).
+    Overlay(overlays::Command),
 }
 
 /// Device input, in device pixels.
@@ -215,6 +219,8 @@ pub struct State {
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
     pub hud_scene: Option<sim_core::frames::Rollup>,
+    /// The dev overlays over the screen ([`overlays`], #190).
+    pub overlays: overlays::Overlays,
     /// Lists devices off the UI thread.
     scanner: Option<scan::Scanner>,
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
@@ -573,6 +579,7 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         hud_scene: None,
+        overlays: overlays::Overlays::default(),
         scanner: None,
         android: None,
         android_for: None,
@@ -612,6 +619,10 @@ impl debug::Queue for State {
 
     fn pin(&mut self, tool: &tools::Tool) {
         registry::toggle_favorite(self, tool);
+    }
+
+    fn ask(&mut self, tool: &tools::Tool) {
+        palette::confirm(self, tool);
     }
 }
 
@@ -1160,6 +1171,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             sidebar::toggle(s, pane, panes::Cause::Button);
             continue;
         }
+        if let Action::Overlay(c) = action {
+            overlays::apply(s, c);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -1266,11 +1281,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
     list::note_focus(s);
+    // A dev overlays' snapshot nothing can read any more goes (#190).
+    overlays::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;
@@ -1371,7 +1388,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // widen or narrow the fit.
         if first {
             if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-                let to = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+                // Held to the display like a refit (#809): a landscape phone's fit is wider than
+                // most displays.
+                let fit = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+                let to = fit_on_display(fit, placement.as_ref());
                 s.fitted_to = Some(to);
                 tx.resize_window(to);
             } else {
@@ -1614,7 +1634,8 @@ const CHROME_W: f32 = panes::SIDEBAR_DEFAULT + 32.0 + panes::INSPECTOR_DEFAULT;
 /// tablet's, which stays at [`MAX_WINDOW_W`] and gives the screen what the panes leave: with the
 /// right sidebar's 440-point default (#662, 100 more than the old panel) its screen is 728 points
 /// wide, about 12% smaller than before; narrowed back to 340 it is 828 again, and with the
-/// sidebar hidden (⌘⌥I) it is 1168.
+/// sidebar hidden (⌘⌥I) it is 1168. Panes wider than the defaults never shrink it below those
+/// 728 points (#718): the window widens past the cap instead.
 fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], delta: f32, paired: bool) -> (f32, f32) {
     let chrome = CHROME_W + delta;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
@@ -1624,8 +1645,12 @@ fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool
     // So does a pair (#506): the head unit beside the phone is several screens wide, and the
     // fit would ask for a window about 4000 points across.
     let screen_w = if form_factor == Some(FormFactor::Tablet) || paired {
-        let room = MAX_WINDOW_W - chrome;
-        full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
+        let held = |room: f32| full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]));
+        // Never smaller than at the default panes (#718): a right sidebar widened past about 750
+        // points would leave a sliver of screen, the window far under its minimum height (142
+        // points at 1100); the window grows wider instead, and [`fit_on_display`] still holds it
+        // to the display.
+        held(MAX_WINDOW_W - chrome).max(held(MAX_WINDOW_W - CHROME_W))
     } else {
         full_w
     };
@@ -1780,6 +1805,9 @@ static SCENES: &[Scene] = &[
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),
     ("hud-3d", hud::scene_3d),
+    // The dev overlays (#190).
+    ("overlays", overlays::scene),
+    ("overlays-android", overlays::scene_android),
     ("screenshot", |s| {
         demo(s);
         shot_preview::demo_shots(s, 2);
@@ -3547,6 +3575,17 @@ mod tests {
         assert!((screen(-100.0) - 828.0).abs() < 0.5, "{}", screen(-100.0));
         let hidden = screen(-crate::panes::INSPECTOR_DEFAULT);
         assert!((hidden - (MAX_WINDOW_W - CHROME_W + crate::panes::INSPECTOR_DEFAULT)).abs() < 0.5, "hidden: {hidden}");
+        // #718: the right sidebar at its widest (1100) would leave a sliver of screen, the window
+        // far under its minimum height; the screen keeps its default size and the window grows
+        // wider instead, by as much as the panes did.
+        let widest = crate::panes::Side::Inspector.range().max - crate::panes::INSPECTOR_DEFAULT;
+        for bezel in [false, true] {
+            let default = fit_window_for((2560, 1600), tablet, bezel, [0.0; 2], 0.0, false);
+            let (w, h) = fit_window_for((2560, 1600), tablet, bezel, [0.0; 2], widest, false);
+            assert_eq!(h, default.1, "bezel {bezel}: as tall as at the defaults");
+            assert!(h >= crate::panes::MIN_WINDOW.1 - 10.0, "bezel {bezel}: {h}");
+            assert!((w - (default.0 + widest)).abs() < 0.5, "bezel {bezel}: wider instead: {w}");
+        }
         let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], false);
         assert_eq!(fit_window_for((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], -100.0, false), (phone.0 - 100.0, phone.1));
     }
@@ -3802,6 +3841,31 @@ mod tests {
         let to = rt.state.fitted_to.expect("refit");
         assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
         panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// #809: a phone shown in landscape is fitted within a small display on its first fit, not
+    /// only on a refit, on iOS and Android.
+    #[test]
+    fn a_landscape_phone_s_first_fit_is_held_to_its_display() {
+        fn landscape_iphone(s: &mut State) {
+            demo(s);
+            s.offline_size = (874, 402);
+        }
+        // A display 1440 by 900 points at 2x.
+        let small = (2880, 1800);
+        for (name, scene) in [("iOS", landscape_iphone as fn(&mut State)), ("Android", turned_scene)] {
+            FIT_OFFLINE.with(|c| c.set(true));
+            let mut rt = polled_runtime(scene);
+            let size = rt.state.screen_size();
+            assert!(size.0 > size.1, "{name}: landscape {size:?}");
+            let unbounded = fit_window(size, Some(FormFactor::Phone), false, scene::fit_bleed(&rt.state), false);
+            assert!(unbounded.0 > 1440.0, "{name}: the unbounded fit passes the display: {unbounded:?}");
+            panes::set_test_placement(Some((800.0, 600.0)), small);
+            rt.frame(1.0 / 60.0);
+            let to = rt.state.fitted_to.expect("the first fit sized the window");
+            panes::set_test_placement(None, DISPLAY);
+            assert!(to.0 <= 1440.0 - 120.0 + 0.01 && to.1 <= 900.0 - 120.0 + 0.01, "{name}: {to:?}");
+        }
     }
 
     #[test]
