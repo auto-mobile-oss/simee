@@ -231,6 +231,9 @@ pub struct State {
     outbox: work::Outbox,
     waker: Option<Waker>,
     sized_for: Option<(u32, u32)>,
+    /// The screen's turn the view was last built with: a live iOS device turned half way round
+    /// (landscape-right to landscape-left) keeps its size, and its frames don't rebuild the view.
+    drawn_turn: Rotation,
     /// The bleed the last fit budgeted ([`scene::bleed`]: zero with 3D off or no body), and the
     /// content size it asked the window for (points; none when the window kept its saved frame).
     /// A change of bleed refits the window only while it is still at that size: a window the user
@@ -305,9 +308,12 @@ impl State {
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
     }
 
-    /// How far to turn the screen's pixels (as a turned Android device's panel lies) clockwise
-    /// to show them upright.
+    /// How far to turn the screen's pixels (as a turned device's panel lies) clockwise to show
+    /// them upright: an iOS device's orientation, an Android guest's display rotation.
     pub fn screen_rotation(&self) -> Rotation {
+        if let Some(live) = &self.live {
+            return live.shared.rotation();
+        }
         self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)
     }
 
@@ -582,6 +588,7 @@ fn init() -> State {
         outbox: work::Outbox::default(),
         waker: None,
         sized_for: None,
+        drawn_turn: Rotation::Deg0,
         fitted_bleed: [0.0; 2],
         fitted_to: None,
         visible: true,
@@ -1389,6 +1396,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    // A turn the size doesn't show (#800: an iPhone turned from landscape-right to landscape-left
+    // outside the window) redraws the screen turned.
+    let turn = s.screen_rotation();
+    if s.drawn_turn != turn {
+        s.drawn_turn = turn;
+        changed = true;
+    }
     // The mark turns while a job runs or a device starts or stops: a frame every
     // `mark::FRAME`, and none once everything rests.
     if s.jobs.any() || s.window_busy.is_some() || s.devices.iter().any(|d| mark::moves(d.state)) {
@@ -1699,7 +1713,8 @@ fn apply(s: &State, input: Input) {
         // follows them there, so a tap after a bezel swipe can't overtake it. CarPlay's display
         // has no edge gestures: its touches go straight to it.
         if s.bezel.busy() && !s.carplay_shown() {
-            s.bezel.send(&live.udid, (x, y), phase, None);
+            // The API takes the panel's pixels: undo the turn the window shows.
+            s.bezel.send(&live.udid, live.shared.to_panel(x, y), phase, None);
         } else {
             live.touch(x, y, phase);
         }
@@ -1715,7 +1730,7 @@ fn edge_touch(s: &State, x: f32, y: f32, phase: Phase, edge: sim_core::gesture::
     if let Some(live) = s.live.as_ref().filter(|_| s.carplay_shown()) {
         live.touch(x, y, phase);
     } else if let Some(live) = &s.live {
-        s.bezel.send(&live.udid, (x, y), phase, Some(edge));
+        s.bezel.send(&live.udid, live.shared.to_panel(x, y), phase, Some(live.shared.to_panel_edge(edge)));
     } else if let Some(sc) = &s.screen {
         sc.touch(x, y, phase);
     }
@@ -2893,6 +2908,20 @@ mod tests {
         // Unturned, nothing is drawn turned.
         let rt = runtime(android_scene);
         assert!(rt.find("device-pixels").is_none());
+    }
+
+    /// A half turn keeps the screen's size (landscape-right to landscape-left): the poll still
+    /// redraws, so the screen shows the new turn without waiting for anything else to change.
+    #[test]
+    fn a_turn_that_keeps_the_size_redraws() {
+        let mut rt = polled_runtime(turned_scene);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.drawn_turn, Rotation::Deg90);
+        let size = rt.state.screen_size();
+        assert!(!rt.update_if(|s, tx| poll(s, 1.0, tx)), "nothing changed");
+        rt.state.offline_turn = Rotation::Deg270;
+        assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the poll redraws");
+        assert_eq!((rt.state.drawn_turn, rt.state.screen_size()), (Rotation::Deg270, size));
     }
 
     /// A drag that starts just below an iPad's screen is a touch from its bottom edge, from the

@@ -5,6 +5,10 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use sim_core::gesture::ScreenEdge;
+use sim_core::hid::Orientation;
+use sim_core::rotation::Rotation;
+
 #[cfg(target_os = "macos")]
 pub use crate::ios::{Context, Live, boot, list, open_context};
 #[cfg(not(target_os = "macos"))]
@@ -14,8 +18,13 @@ pub use unavailable::{Context, Live, boot, list, open_context};
 #[derive(Default)]
 pub struct Shared {
     pub stop: AtomicBool,
-    /// Device framebuffer size in pixels, packed `w << 16 | h`; 0 until the first frame.
+    /// Device framebuffer size in pixels, packed `w << 16 | h`; 0 until the first frame. The
+    /// framebuffer is the panel's: it keeps its size as the device turns ([`Shared::turn`]).
     pub size: AtomicU32,
+    /// How far the panel's picture turns clockwise to show upright, in quarter turns: the
+    /// device's orientation, whoever set it (this window, the CLI, the API, MCP, Simulator.app),
+    /// as the capture thread last read it (#800). 0 while CarPlay's display shows.
+    pub turn: AtomicU32,
     pub frames: AtomicU32,
     /// When the capture thread saw each new frame (#665's iOS monitor, read by the framerate HUD,
     /// [`crate::hud`]): woken by the framebuffer's frame callback, it stamps the frames it shows.
@@ -56,10 +65,55 @@ impl Shared {
         self.carplay.swap(false, Ordering::Relaxed)
     }
 
+    /// The screen's size as it's shown: the panel's, turned as the device is.
     pub fn size(&self) -> Option<(u32, u32)> {
+        self.panel_size().map(|size| self.rotation().turned(size))
+    }
+
+    /// The framebuffer's own size, which touches are normalized on.
+    pub fn panel_size(&self) -> Option<(u32, u32)> {
         match self.size.load(Ordering::Relaxed) {
             0 => None,
             v => Some((v >> 16, v & 0xffff)),
+        }
+    }
+
+    pub fn rotation(&self) -> Rotation {
+        Rotation::from_quarters(self.turn.load(Ordering::Relaxed))
+    }
+
+    /// Records the device's turn; whether it changed (the window then redraws and refits).
+    pub fn set_rotation(&self, turn: Rotation) -> bool {
+        self.turn.swap(turn.quarters(), Ordering::Relaxed) != turn.quarters()
+    }
+
+    /// Follows the device's orientation as the capture thread read it: `None` (unreadable, or the
+    /// device lying face up or down) keeps the turn, and CarPlay's display, which never turns,
+    /// shows upright. Whether the turn changed.
+    pub fn follow(&self, orientation: Option<Orientation>, carplay: bool) -> bool {
+        match (carplay, orientation) {
+            (true, _) => self.set_rotation(Rotation::Deg0),
+            (false, Some(o)) => self.set_rotation(o.rotation()),
+            (false, None) => false,
+        }
+    }
+
+    /// The panel's edge along the shown screen's `edge` (a drag in from the bezel).
+    pub fn to_panel_edge(&self, edge: ScreenEdge) -> ScreenEdge {
+        self.rotation().screen_edge_to_panel(edge)
+    }
+
+    /// A point in the shown screen's pixels as the panel pixel under it, where the digitizer
+    /// (fixed to the panel) takes it.
+    pub fn to_panel(&self, x: f32, y: f32) -> (f32, f32) {
+        let turn = self.rotation();
+        match self.panel_size() {
+            Some(panel) if turn != Rotation::Deg0 => {
+                let (px, py) = turn.screen_to_panel((f64::from(x), f64::from(y)), panel);
+                // The pixel's centre: a drag keeps its sub-pixel steps to a pixel at most.
+                (px as f32 + 0.5, py as f32 + 0.5)
+            }
+            _ => (x, y),
         }
     }
 }
@@ -163,6 +217,33 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Shared;
+
+    /// #800: the window follows the device's orientation, whoever turned it: the shown size
+    /// turns, touches land on the panel pixel shown under them, and an unreadable read (or a
+    /// device lying flat) keeps the turn. CarPlay's display shows upright.
+    #[test]
+    fn the_screen_follows_the_devices_orientation() {
+        use sim_core::gesture::ScreenEdge;
+        use sim_core::hid::Orientation;
+        use sim_core::rotation::Rotation;
+
+        let shared = Shared::default();
+        assert_eq!(shared.size(), None);
+        shared.size.store((1206 << 16) | 2622, Ordering::Relaxed);
+        assert!(!shared.follow(Some(Orientation::Portrait), false), "portrait is where it starts");
+        assert_eq!((shared.size(), shared.to_panel(10.0, 20.0)), (Some((1206, 2622)), (10.0, 20.0)));
+        assert!(shared.follow(Some(Orientation::LandscapeRight), false), "turned from outside the window");
+        assert_eq!((shared.rotation(), shared.size(), shared.panel_size()), (Rotation::Deg90, Some((2622, 1206)), Some((1206, 2622))));
+        // The top-left of the screen shown is the panel's bottom-left; the top edge its left.
+        assert_eq!(shared.to_panel(0.0, 0.0), (0.5, 2621.5));
+        assert_eq!(shared.to_panel_edge(ScreenEdge::Top), ScreenEdge::Left);
+        assert!(!shared.follow(None, false), "face up keeps the turn");
+        assert_eq!(shared.rotation(), Rotation::Deg90);
+        assert!(shared.follow(Some(Orientation::LandscapeRight), true), "CarPlay's display shows upright");
+        assert_eq!(shared.size(), Some((1206, 2622)));
+        assert!(shared.follow(Some(Orientation::LandscapeLeft), false));
+        assert_eq!((shared.size(), shared.to_panel(0.0, 0.0)), (Some((2622, 1206)), (1205.5, 0.5)));
+    }
 
     /// A pop-out has no CarPlay control, so the device leaves CarPlay as it moves out.
     #[test]

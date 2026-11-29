@@ -206,6 +206,9 @@ impl Popped {
     }
 
     fn rotation(&self) -> Rotation {
+        if let Some(live) = &self.live {
+            return live.shared.rotation();
+        }
         self.screen.as_ref().map_or(self.turn, android::Screen::rotation)
     }
 
@@ -245,6 +248,8 @@ pub struct Window {
     /// The screen size the window was last fitted to; a window opened at its saved frame starts
     /// with its size, so its first fit keeps it.
     sized_for: Option<(u32, u32)>,
+    /// The screen's turn the view was last built with ([`crate::State`]'s `drawn_turn`).
+    drawn_turn: Rotation,
     keep_size: bool,
     /// Whether the last fit made room for the sidebar.
     fitted_panel: bool,
@@ -446,6 +451,7 @@ fn move_out(s: &mut State) -> bool {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
+        drawn_turn: Rotation::Deg0,
         synced: Some(panel),
         panel,
         frame_rate,
@@ -1077,7 +1083,7 @@ fn screen(d: &Popped) -> El {
     let device = el().key("popout-screen").aspect_fit(ratio).radius(corners);
     let turn = d.rotation();
     let device = match (&d.live, &d.screen) {
-        (Some(_), _) => device.native_surface(&d.native, SurfaceFit::Fill),
+        (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners),
         (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, &d.pixels, turn, ratio, corners),
@@ -1200,6 +1206,13 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         }
         w.sized_for = Some(size);
         w.fitted_panel = open;
+        changed = true;
+    }
+    // A turn the size doesn't show redraws the screen turned (#800).
+    if let Some(turn) = w.device.as_ref().map(Popped::rotation)
+        && w.drawn_turn != turn
+    {
+        w.drawn_turn = turn;
         changed = true;
     }
     changed

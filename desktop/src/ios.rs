@@ -35,7 +35,6 @@ pub struct Live {
     /// Set while the window is hidden: the capture thread drops its frame watch and parks.
     hidden: Arc<AtomicBool>,
     pub dark: bool,
-    orientation: Orientation,
     /// Where the touch in progress goes, so a switch of screen mid-drag lifts the old one.
     route: std::sync::Mutex<TouchRoute>,
 }
@@ -59,13 +58,12 @@ impl Live {
             kicked,
             hidden,
             dark: false,
-            orientation: Orientation::Portrait,
             route: std::sync::Mutex::default(),
         })
     }
 
     fn screen(&self) -> Option<Size> {
-        self.shared.size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
+        self.shared.panel_size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
     }
 
     /// The window went off screen or came back (#205). Hidden, the capture thread drops its frame
@@ -83,10 +81,12 @@ impl Live {
         }
     }
 
-    /// Sends a touch at a point given in device pixels, on the screen shown (an iPhone Duo's inner
-    /// screen while it is unfolded, the CarPlay display while it shows, through its HID service).
+    /// Sends a touch at a point given in pixels of the screen as it's shown (turned as the device
+    /// is: [`Shared::to_panel`]), on the screen shown (an iPhone Duo's inner screen while it is
+    /// unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
+        let (x, y) = self.shared.to_panel(x, y);
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
         let target = Target::of(carplay, self.shared.screen_id.load(Ordering::Relaxed));
@@ -122,11 +122,19 @@ impl Live {
         self.kick();
     }
 
-    /// Rotates the device 90° clockwise from the orientation this window last set.
+    /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
+    /// turns the screen at once (the capture thread's next read agrees).
     pub fn rotate(&mut self) {
-        let next = self.orientation.clockwise();
+        let now = self.device.orientation().ok().flatten();
+        let now = now.unwrap_or_else(|| Orientation::ALL[self.shared.rotation().quarters() as usize]);
+        let next = now.clockwise();
         match self.device.set_orientation(next) {
-            Ok(()) => self.orientation = next,
+            Ok(()) => {
+                let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
+                if self.shared.follow(Some(next), carplay) {
+                    self.shared.wake();
+                }
+            }
             Err(e) => eprintln!("rotate: {e}"),
         }
         self.kick();
@@ -302,6 +310,13 @@ fn spawn_capture(
                             }
                             (None, None) => &main,
                         };
+                        // The device's orientation, whoever turned it (#800): one call to the
+                        // service per look, and the window redraws only when it changed.
+                        let on_carplay = carplay.is_some();
+                        let orientation = if on_carplay { None } else { device.orientation().ok().flatten() };
+                        if shared.follow(orientation, on_carplay) {
+                            shared.wake();
+                        }
                         if let Some(surface) = display.surface_handle()
                             && current.as_ref().is_none_or(|(s, _)| s.as_raw() != surface.as_raw())
                         {
