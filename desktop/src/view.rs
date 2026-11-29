@@ -860,6 +860,19 @@ mod tests {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
     }
 
+    /// #725: at the window's minimum (420 pt) both panes are collapsed and the note saying why
+    /// wraps onto as many lines as it needs, whole and inside the window.
+    #[test]
+    fn the_narrow_note_wraps_at_the_minimum_width() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.set_viewport((420.0, 700.0), 2.0);
+        settle(&mut rt);
+        let note = info(&rt, "narrow-note").expect("the note");
+        assert_eq!(note.text.as_deref(), crate::panes::narrow_note(&rt.state));
+        assert!(!note.text_cut, "whole: {:?}", note.rect);
+        assert!(note.rect[0] >= 0.0 && note.rect[0] + note.rect[2] <= 420.5, "inside the window: {:?}", note.rect);
+    }
+
     fn press(rt: &mut Runtime<State>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
         rt.pointer_down(x, y);
