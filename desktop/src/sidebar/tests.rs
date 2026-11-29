@@ -141,8 +141,8 @@ fn a_tab_selects_its_pane_and_the_indicator_slides_there() {
 fn every_pane_builds_on_both_platforms() {
     let expect = |pane: PaneId, android: bool| -> &'static [&'static str] {
         match (pane, android) {
-            (PaneId::Tools, false) => &["ios-tools", "overlay-blended-layers"],
-            (PaneId::Tools, true) => &["android-tools-pane", "android-tools", "log-0"],
+            (PaneId::Tools, false) => &["ios-tools", "tools-pane", "overlay-blended-layers"],
+            (PaneId::Tools, true) => &["android-tools-pane", "tools-pane", "log-0"],
             (PaneId::Logs, false) => &["log-0", "logs-2m"],
             (PaneId::Logs, true) => &["pane-log-0"],
             (PaneId::Network, _) => &["panel-network", "net-lte", "net-traffic", "requests-table", "request-detail"],

@@ -46,7 +46,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(crate::device_menu::menu(s, t))
         .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
-    root.children(crate::new_device::sheet(s, t))
+    let root = root.children(crate::new_device::sheet(s, t));
+    // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
+    // question, over everything.
+    root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
 }
 
 /// A toolbar button: an icon (labelled for accessibility), with visible text only for the primary
@@ -748,26 +751,24 @@ const EMPTY_LOG: &str = "No log yet. Devices booted here stream logcat (info and
 /// Log lines Android's Tools pane keeps under its tools: the whole log is the Logs pane.
 pub const LOG_TAIL: usize = 4;
 
-/// The Tools pane on Android (`android-tools-pane`, #562): `head`, the device's summary, the last
-/// lines of its guest log (whose whole is the Logs pane), and the tools simee has for it from the
-/// API's method table ([`crate::tools`]), each selecting its pane or running where it can.
+/// The Tools pane on Android (`android-tools-pane`, #562, #279): `head`, the device's summary, the
+/// last lines of its guest log (whose whole is the Logs pane), and the tools simee has for it
+/// ([`crate::tools::pane`]: sections from the API's method table, each selecting its pane or
+/// running where it can).
 pub fn android_tools(s: &State, head: El, t: Theme) -> El {
     let logs = crate::sidebar::PaneId::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
         toggle_button("log-open", logs.icon(), &logs.help(), false, None, t)
             .on_press(move |s: &mut State| crate::sidebar::select(s, logs, crate::panes::Cause::Button)),
     );
-    let mut c = col()
+    col()
         .key("android-tools-pane")
         .w_full()
         .gap(10.0)
         .child(head)
         .child(crate::debug::facts(s, "android", t))
-        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t)));
-    if let Some(d) = s.selected_info() {
-        c = c.child(crate::tools::list(d, t));
-    }
-    c
+        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t)))
+        .child(crate::tools::pane(s, t))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1053,13 +1054,14 @@ mod tests {
     #[test]
     fn the_android_panel_lists_the_devices_tools() {
         let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
-        let d = rt.state.selected_info().cloned().expect("the Pixel");
-        let sections = crate::tools::sections(&crate::tools::Facts::of(&d));
-        for (group, tools) in &sections {
-            let label = format!("tools-{group:?}").to_lowercase();
+        let ctx = crate::registry::Context::of_state(&rt.state).expect("the Pixel");
+        let sections =
+            crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), crate::sidebar::PaneId::Tools);
+        for slot in &sections {
+            let label = format!("tools-{}", slot.spec.id);
             assert!(info(&rt, &label).is_some(), "{label}");
-            for tool in tools {
-                assert!(info(&rt, &crate::tools::key(tool.method)).is_some(), "{}", tool.method);
+            for tool in &slot.tools {
+                assert!(info(&rt, &tool.key).is_some(), "{}", tool.id);
             }
         }
         // Inside the panel, never past its edge.

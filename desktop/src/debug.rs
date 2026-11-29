@@ -13,13 +13,15 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, El, Icon, col, el, icon, row, text};
 use serde_json::{Value, json};
 use sim_api::{Session, call_method};
-use sim_core::debug::{CA_OPTIONS, CONTENT_SIZES};
+use sim_core::debug::CONTENT_SIZES;
+use sim_core::platform::Platform;
 use sim_debug::net::{Connection, Traffic};
 use sim_debug::process::Process;
 use sim_debug::storage::App;
 
 use crate::icons;
 use crate::sidebar::PaneId;
+use crate::tools::Does;
 use crate::{Action, State};
 
 /// What a finished job updates.
@@ -692,7 +694,7 @@ pub fn icon_button<S: 'static>(
     b
 }
 
-fn switch(on: bool, t: Theme) -> El {
+pub(crate) fn switch(on: bool, t: Theme) -> El {
     let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
     let mut track = row().w(30.0).h(18.0).padding(2.0).radius(9.0).fill(if on { tok::accent(0, true) } else { t.control_off });
     if on {
@@ -701,27 +703,12 @@ fn switch(on: bool, t: Theme) -> El {
     track.child(knob)
 }
 
-fn toggle_row(key: impl Into<String>, glyph: &'static Icon, label: &str, on: bool, t: Theme, a: DebugAction) -> El {
-    row()
-        .key(key.into())
-        .role("switch")
-        .label(label.to_string())
-        .w_full()
-        .h(30.0)
-        .gap(8.0)
-        .center_y()
-        .on_press(act::<State>(a))
-        .child(icon(glyph, 15.0).color(t.text_secondary))
-        .child(text(label.to_string()).font(type_::BODY).color(t.text).grow(1.0).truncate())
-        .child(switch(on, t))
-}
-
 fn section(title: &str, t: Theme) -> El {
     text(title.to_string()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
 }
 
 /// Buttons in rows of three, so a group never overflows the panel.
-fn wrap_row(children: Vec<El>) -> El {
+pub(crate) fn wrap_row(children: Vec<El>) -> El {
     let mut rows = col().w_full().gap(6.0);
     let mut it = children.into_iter().peekable();
     while it.peek().is_some() {
@@ -750,140 +737,11 @@ pub fn facts(s: &State, prefix: &str, t: Theme) -> El {
     facts
 }
 
-/// The Tools pane on iOS (`ios-tools`): `head`, the device's summary, then its controls:
-/// overlays, accessibility, hardware, audio, biometrics, the status bar and location.
+/// The Tools pane on iOS (`ios-tools`): `head`, the device's summary, then its controls
+/// ([`crate::tools::pane`]): overlays, accessibility, hardware, audio, biometrics, the status bar
+/// and location, in sections.
 pub fn ios_tools(s: &State, head: El, t: Theme) -> El {
-    let d = &s.debug;
-    let mut c = col().key("ios-tools").w_full().gap(6.0).child(head).child(facts(s, "ios", t)).child(section("RENDER OVERLAYS", t));
-    for (id, key, label) in CA_OPTIONS {
-        let on = d.overlays.iter().any(|&(i, on)| i == *id && on);
-        c = c.child(toggle_row(format!("overlay-{key}"), &icons::LAYERS, label, on, t, DebugAction::ToggleOverlay(*id)));
-    }
-    let size_label = CONTENT_SIZES.get(d.text_size as usize).copied().unwrap_or("large").replace('-', " ");
-    c = c
-        .child(section("ACCESSIBILITY", t))
-        .child(toggle_row("toggle-contrast", &icons::CONTRAST, "Increase contrast", d.contrast, t, DebugAction::ToggleContrast))
-        .child(
-            row()
-                .w_full()
-                .h(30.0)
-                .gap(8.0)
-                .center_y()
-                .child(icon(&icons::TEXT_SIZE, 15.0).color(t.text_secondary))
-                .child(text(format!("Text size: {size_label}")).key("text-size-label").font(type_::BODY).color(t.text).grow(1.0).truncate())
-                .child(icon_button("text-smaller", &icons::MINUS, "Smaller text", false, t, act::<State>(DebugAction::TextSize(-1))))
-                .child(icon_button("text-larger", &icons::PLUS, "Larger text", false, t, act::<State>(DebugAction::TextSize(1)))),
-        )
-        .child(section("HARDWARE", t))
-        .child(toggle_row(
-            "toggle-keyboard",
-            &icons::KEYBOARD,
-            "Hardware keyboard",
-            d.hardware_keyboard,
-            t,
-            DebugAction::ToggleHardwareKeyboard,
-        ))
-        .child(toggle_row("toggle-island", &icons::ISLAND, "Hide Dynamic Island", d.island_hidden, t, DebugAction::ToggleIsland))
-        .child(wrap_row(vec![
-            icon_button(
-                "memory-warning",
-                &icons::ALERT,
-                "Memory warning",
-                true,
-                t,
-                act::<State>(api("memory warning", "memory_warning", json!({}))),
-            ),
-            icon_button(
-                "reset-keychain",
-                &icons::KEY,
-                "Reset keychain",
-                true,
-                t,
-                act::<State>(api("reset keychain", "reset_keychain", json!({}))),
-            ),
-        ]))
-        .child(section("AUDIO", t))
-        .child(toggle_row("toggle-mute", &icons::SPEAKER_OFF, "Mute this device on the host", d.muted, t, DebugAction::ToggleMute))
-        .child(toggle_row(
-            "toggle-record",
-            &icons::RECORD,
-            "Record device audio (WAV on Desktop)",
-            d.recording.is_some(),
-            t,
-            DebugAction::ToggleRecording,
-        ))
-        .child(section("BIOMETRICS", t))
-        .child(wrap_row(vec![
-            icon_button(
-                "bio-enroll",
-                &icons::FACE,
-                "Enroll",
-                true,
-                t,
-                act::<State>(api("enroll", "biometric", json!({"action": "enroll"}))),
-            ),
-            icon_button(
-                "bio-unenroll",
-                &icons::CLOSE,
-                "Unenroll",
-                true,
-                t,
-                act::<State>(api("unenroll", "biometric", json!({"action": "unenroll"}))),
-            ),
-            icon_button(
-                "bio-face-match",
-                &icons::FACE,
-                "Face match",
-                true,
-                t,
-                act::<State>(api("face match", "biometric", json!({"action": "match", "face": true}))),
-            ),
-            icon_button(
-                "bio-face-nomatch",
-                &icons::FACE,
-                "Face no match",
-                true,
-                t,
-                act::<State>(api("face no match", "biometric", json!({"action": "nomatch", "face": true}))),
-            ),
-            icon_button(
-                "bio-touch-match",
-                &icons::FINGERPRINT,
-                "Touch match",
-                true,
-                t,
-                act::<State>(api("touch match", "biometric", json!({"action": "match", "face": false}))),
-            ),
-        ]))
-        .child(section("STATUS BAR", t))
-        .child(wrap_row(vec![
-            icon_button("status-demo", &icons::SIGNAL, "Demo (9:41)", true, t, act::<State>(demo_status_bar())),
-            icon_button(
-                "status-clear",
-                &icons::CLOSE,
-                "Clear",
-                true,
-                t,
-                act::<State>(api("clear status bar", "clear_status_bar", json!({}))),
-            ),
-        ]))
-        .child(section("LOCATION", t))
-        .child(wrap_row(
-            [("Cupertino", 37.3349, -122.009), ("London", 51.5074, -0.1278), ("Tokyo", 35.6762, 139.6503)]
-                .into_iter()
-                .map(|(name, lat, lon)| {
-                    icon_button(
-                        format!("location-{}", name.to_lowercase()),
-                        &icons::PIN,
-                        name,
-                        true,
-                        t,
-                        act::<State>(api("location", "location", json!({"latitude": lat, "longitude": lon}))),
-                    )
-                })
-                .collect(),
-        ));
-    c
+    col().key("ios-tools").w_full().gap(8.0).child(head).child(facts(s, "ios", t)).child(crate::tools::pane(s, t))
 }
 
 fn mono_row(key: String, cells: Vec<(String, f32)>, t: Theme, trailing: Option<El>) -> El {
@@ -944,53 +802,27 @@ fn net_summary(v: &Value) -> String {
 /// processes or apps. Each request and socket is a row of the requests table under it.
 fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
     let boot = d.net_state["boot_injected"] == true;
-    let android = d.android;
-    let shape = |preset: &'static str| {
-        // Android shapes through the emulator's console: no proxy to choose.
-        let params = if android { json!({"preset": preset}) } else { json!({"preset": preset, "proxy": !boot}) };
-        act::<S>(DebugAction::Api { label: "network", method: "network_shape", params, then: Some(Tag::NetState) })
-    };
+    let platform = if d.android { Platform::Android } else { Platform::Ios };
+    // The presets are tools ([`crate::tools::shaping`]): the palette runs the same ones.
     // Compact chips, so the requests table under them keeps its room in a short window.
-    let chip = |key: &str, label: &str, help: &str, on: Box<dyn Fn(&mut S)>| {
-        row()
-            .key(key.to_owned())
-            .role("button")
-            .label(label.to_owned())
-            .help(help.to_owned())
-            .h(24.0)
-            .px(8.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(t.control_off)
-            .hover(t.hover)
-            .on_press(on)
-            .child(text(label.to_owned()).font(type_::LABEL).color(t.text))
-    };
-    let presets = [
-        ("net-none", "None", "none"),
-        ("net-offline", "Offline", "offline"),
-        ("net-lossy", "Lossy", "lossy"),
-        ("net-3g", "3G", "3g"),
-        ("net-edge", "Edge", "edge"),
-        ("net-lte", "LTE", "lte"),
-    ];
     let mut buttons = row().key("net-presets").w_full().gap(4.0).flex_wrap();
-    for (key, label, preset) in presets {
-        buttons = buttons.child(chip(key, label, &format!("Shape the network: {label}"), Box::new(shape(preset))));
-    }
-    if !boot && !android {
-        let boot = act::<S>(DebugAction::Api {
-            label: "reboot shaped",
-            method: "network_shape",
-            params: json!({"inject": "boot", "proxy": false}),
-            then: Some(Tag::NetState),
-        });
-        buttons = buttons.child(chip(
-            "net-boot",
-            "Shape every process (reboots)",
-            "Inject the shaper into every process: the device reboots",
-            Box::new(boot),
-        ));
+    for tool in crate::tools::shaping(Some(platform), boot) {
+        let Does::Act(Action::Debug(action)) = tool.does.clone() else { continue };
+        buttons = buttons.child(
+            row()
+                .key(tool.key.clone())
+                .role("button")
+                .label(tool.label.clone())
+                .help(tool.about.clone())
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .on_press(act::<S>(action))
+                .child(text(tool.label.clone()).font(type_::LABEL).color(t.text)),
+        );
     }
     let c = col()
         .key("panel-network")

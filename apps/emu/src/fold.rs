@@ -320,7 +320,7 @@ pub fn for_avd(
     let adb = avd
         .sdk_root
         .as_ref()
-        .map(|r| r.join("platform-tools/adb"))
+        .map(|r| sim_core::exe::in_dir(&r.join("platform-tools"), "adb", sim_core::exe::Os::HOST))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| std::path::PathBuf::from("adb"));
     let serial = format!("emulator-{console_port}");

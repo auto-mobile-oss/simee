@@ -1,0 +1,685 @@
+//! The command palette (#279): ⌘⇧P (or the Tools pane's search button) opens a field over the
+//! window that finds a tool, a pane, a Tools pane section or a device by name, and runs it with
+//! Return. It is the same on iOS and Android: the tools are the device's
+//! ([`crate::registry::Registry`]), the panes are the registered ones, and the devices are the
+//! list's.
+//!
+//! The query matches fuzzily ([`sim_core::fuzzy`], as the device list's search does) on the name,
+//! what it does, its id and where it lives (its section or pane), so "bio enroll" finds
+//! Biometrics → Enroll and "net 3g" the 3G preset. With nothing typed it lists the pinned tools,
+//! then the panes, the sections and the tools. ↑ and ↓ move, Return runs, ⌥Return pins or unpins
+//! a tool, Escape closes. A tool that destroys something asks first, from here as from its pin or
+//! its place in the pane ([`confirm`]): Cancel is focused, Escape cancels.
+//!
+//! ⌘K stays the device list's search (#565); ⌘⇧P is this.
+
+use rune::tok::{self, Theme, radius, type_};
+use rune::{Color, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
+use sim_core::fuzzy::{self, Field};
+use sim_core::platform::Platform;
+
+use crate::panes::Cause;
+use crate::registry::{self, Context, Registry, SectionId};
+use crate::sidebar::PaneId;
+use crate::tools::{self, Tool};
+use crate::{State, icons};
+
+/// Its chord, as the Tools pane's button shows it.
+pub const SHORTCUT: &str = "⌘⇧P";
+
+/// The field's key.
+pub const INPUT_KEY: &str = "palette-input";
+
+/// Rows listed at most: the best matches, so a long method table stays quick to draw.
+pub const MAX_ROWS: usize = 60;
+
+/// A row's height, and the list's at most.
+const ROW_H: f32 = 36.0;
+const ROWS_H: f32 = 400.0;
+
+/// The palette, and the confirmation of a destructive tool.
+#[derive(Debug, Default)]
+pub struct Palette {
+    pub open: bool,
+    pub query: TextEdit,
+    /// The highlighted row, an index into [`items`].
+    pub highlight: usize,
+    /// A destructive tool waiting for its answer.
+    pub pending: Option<Tool>,
+}
+
+/// What a row does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    Tool(Box<Tool>),
+    /// A Tools pane section: shows the pane at it.
+    Section(SectionId),
+    Pane(PaneId),
+    /// A device by UDID or AVD name: selects it, and boots it when it's shut down.
+    Device(String),
+}
+
+/// One row.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub target: Pick,
+    pub key: String,
+    pub label: String,
+    pub detail: String,
+    /// Where it lives, or its kind, at the row's end.
+    pub hint: String,
+    pub icon: &'static Icon,
+    pub pinned: bool,
+}
+
+/// Every row the palette could list now, in the order an empty query shows them.
+pub fn candidates(s: &State) -> Vec<Item> {
+    let ctx = Context::of_state(s);
+    let reg = Registry::standard();
+    let prefs = &s.prefs.current.tool_layout;
+    let mut pinned = Vec::new();
+    let mut panes = Vec::new();
+    let mut sections = Vec::new();
+    let mut tool_rows = Vec::new();
+    if let Some(ctx) = &ctx {
+        for &pane in &reg.panes {
+            panes.push(Item {
+                target: Pick::Pane(pane),
+                key: format!("palette-pane:{}", pane.id()),
+                label: pane.name().to_owned(),
+                detail: registry::about(pane).to_owned(),
+                hint: format!("Pane · {}", pane.shortcuts()),
+                icon: pane.icon(),
+                pinned: false,
+            });
+        }
+        for slot in reg.layout(ctx, prefs, PaneId::Tools) {
+            sections.push(Item {
+                target: Pick::Section(slot.spec.id),
+                key: format!("palette-section:{}", slot.spec.id),
+                label: format!("{} section", slot.spec.label),
+                detail: if slot.hidden { "Hidden: shows it in the Tools pane".into() } else { "Show it in the Tools pane".into() },
+                hint: "Section".into(),
+                icon: slot.spec.icon,
+                pinned: false,
+            });
+        }
+        for tool in reg.tools(ctx) {
+            let place = reg.sections.iter().find(|sec| sec.id == tool.section).map_or("Tool", |sec| sec.label);
+            let item = Item {
+                key: format!("palette-tool:{}", tool.id),
+                label: tool.label.clone(),
+                detail: tool.why_not.clone().unwrap_or_else(|| tool.about.clone()),
+                hint: place.to_owned(),
+                icon: tool.icon,
+                pinned: prefs.is_favorite(&tool.id),
+                target: Pick::Tool(Box::new(tool)),
+            };
+            if item.pinned { pinned.push(item) } else { tool_rows.push(item) }
+        }
+    }
+    let devices = s.devices.iter().map(|d| Item {
+        target: Pick::Device(d.udid.clone()),
+        key: format!("palette-device:{}", d.udid),
+        label: d.name.clone(),
+        detail: format!("{} · {:?}", crate::view::runtime_label(&d.runtime_id), d.state),
+        hint: "Device".into(),
+        icon: if d.platform == Platform::Ios { &icons::ISLAND } else { &icons::CAR },
+        pinned: false,
+    });
+    let mut out = pinned;
+    out.extend(panes);
+    out.extend(sections);
+    out.extend(tool_rows);
+    out.extend(devices);
+    out
+}
+
+/// What the row matches a query on.
+fn score(item: &Item, terms: &[String]) -> Option<u32> {
+    let id = match &item.target {
+        Pick::Tool(t) => t.id.as_str(),
+        Pick::Section(id) => id,
+        Pick::Pane(pane) => pane.id(),
+        Pick::Device(udid) => udid,
+    };
+    let kind = match item.target {
+        Pick::Tool(_) => "tool",
+        Pick::Section(_) => "section",
+        Pick::Pane(_) => "pane",
+        Pick::Device(_) => "device",
+    };
+    let fields = [Field::words(&item.label), Field::words(&item.detail), Field::id(id), Field::words(&item.hint), Field::words(kind)];
+    fuzzy::score(terms, &fields)
+}
+
+/// The rows for the query, best first: all of [`candidates`] when it is empty. The label counts
+/// for most, so a name beats a description that mentions it.
+pub fn items(s: &State) -> Vec<Item> {
+    let all = candidates(s);
+    let terms = fuzzy::terms(&s.palette.query.text);
+    if terms.is_empty() {
+        return all.into_iter().take(MAX_ROWS).collect();
+    }
+    let by_label = |item: &Item| score_label(item, &terms);
+    let mut scored: Vec<(usize, u32, u32, Item)> =
+        all.into_iter().enumerate().filter_map(|(i, item)| score(&item, &terms).map(|sc| (i, by_label(&item), sc, item))).collect();
+    scored.sort_by_key(|(i, label, sc, item)| (std::cmp::Reverse(*label), std::cmp::Reverse(*sc), !item.pinned, *i));
+    scored.into_iter().map(|(.., item)| item).take(MAX_ROWS).collect()
+}
+
+fn score_label(item: &Item, terms: &[String]) -> u32 {
+    fuzzy::score(terms, &[Field::words(&item.label)]).unwrap_or(0)
+}
+
+// ----- opening, closing and running -------------------------------------------------------------
+
+/// Opens the palette on an empty query, or closes it.
+pub fn open(s: &mut State) {
+    if s.palette.open {
+        close(s);
+        return;
+    }
+    s.palette.open = true;
+    s.palette.query = TextEdit::default();
+    s.palette.highlight = 0;
+}
+
+pub fn close(s: &mut State) {
+    s.palette.open = false;
+}
+
+/// ⌘⇧P, from anywhere in the window.
+pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    if k.key != Key::Command('p') || !k.mods.shift || k.mods.alt {
+        return false;
+    }
+    open(s);
+    tx.request_poll();
+    true
+}
+
+/// The field's keys, before its editor.
+fn input_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    match k.key {
+        Key::Escape => close(s),
+        Key::Down | Key::Up => {
+            let last = items(s).len().saturating_sub(1);
+            let to =
+                if k.key == Key::Down { s.palette.highlight.saturating_add(1).min(last) } else { s.palette.highlight.saturating_sub(1) };
+            s.palette.highlight = to;
+            if let Some(item) = items(s).get(to) {
+                tx.scroll_into_view(item.key.clone());
+            }
+        }
+        Key::Enter => {
+            if let Some(item) = items(s).into_iter().nth(s.palette.highlight) {
+                run(s, &item, k.mods.alt);
+            }
+        }
+        _ => return false,
+    }
+    tx.request_poll();
+    true
+}
+
+/// Runs a row. `alt` (⌥Return) pins or unpins a tool and leaves the palette open; on anything
+/// else it only changes how a device is picked (selected, never booted).
+pub fn run(s: &mut State, item: &Item, alt: bool) {
+    if alt && let Pick::Tool(tool) = &item.target {
+        registry::toggle_favorite(s, tool);
+        return;
+    }
+    close(s);
+    match &item.target {
+        Pick::Tool(tool) => tools::invoke(s, tool),
+        Pick::Section(id) => {
+            registry::reveal(s, id);
+            crate::sidebar::select(s, PaneId::Tools, Cause::Key);
+        }
+        Pick::Pane(pane) => crate::sidebar::select(s, *pane, Cause::Key),
+        Pick::Device(udid) => crate::list::activate(s, udid, alt),
+    }
+}
+
+// ----- the confirmation -------------------------------------------------------------------------
+
+/// Asks before `tool` runs: it destroys something.
+pub fn confirm(s: &mut State, tool: &Tool) {
+    s.palette.pending = Some(tool.clone());
+}
+
+fn answer(s: &mut State, yes: bool) {
+    if let Some(tool) = s.palette.pending.take()
+        && yes
+    {
+        tools::perform(s, &tool);
+    }
+}
+
+// ----- view -------------------------------------------------------------------------------------
+
+fn error_color(dark: bool) -> Color {
+    tok::accent(2, dark)
+}
+
+fn row_el(item: &Item, index: usize, on: bool, dark: bool, t: Theme) -> El {
+    let accent = tok::accent(0, dark);
+    let mut r = row()
+        .key(item.key.clone())
+        .role("option")
+        .label(item.label.clone())
+        .checked(on)
+        .w_full()
+        .h(ROW_H)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(radius::SM)
+        .hover(t.hover)
+        .child(icon(item.icon, 15.0).color(t.text_secondary));
+    if on {
+        r = r.fill(accent.alpha(0.28));
+    }
+    let name = if matches!(&item.target, Pick::Tool(tool) if matches!(tool.look, tools::Look::Chip)) {
+        text(item.label.clone()).font(type_::MONO_CAPTION).color(t.text)
+    } else {
+        text(item.label.clone()).font(type_::BODY).color(t.text)
+    };
+    r = r
+        .child(name.truncate().shrink())
+        .child(text(item.detail.clone()).font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).truncate());
+    if item.pinned {
+        r = r.child(icon(&icons::STAR, 12.0).color(accent));
+    }
+    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press(move |s: &mut State| {
+        if let Some(item) = items(s).into_iter().nth(index) {
+            run(s, &item, false);
+        }
+    })
+}
+
+fn palette(s: &State, t: Theme) -> El {
+    let rows = items(s);
+    let at = s.palette.highlight.min(rows.len().saturating_sub(1));
+    let input = rune::text_input(&s.palette.query, type_::BODY)
+        .key(INPUT_KEY)
+        .label("Run a tool, open a pane or pick a device")
+        .single_line()
+        .placeholder("Run a tool, open a pane or pick a device…", t.text_secondary)
+        .color(t.text)
+        .autofocus()
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .align_y(rune::Align::Center)
+        .on_edit(|s: &mut State| &mut s.palette.query)
+        .on_input_change(|s: &mut State, _: &mut Tx| s.palette.highlight = 0)
+        .on_input_key(input_key);
+    let mut list = col().key("palette-list").role("listbox").w_full().gap(1.0);
+    for (i, item) in rows.iter().enumerate() {
+        list = list.child(row_el(item, i, i == at, s.dark, t));
+    }
+    if rows.is_empty() {
+        list = list.child(text("Nothing matches").key("palette-empty").font(type_::BODY).color(t.text_secondary).px(10.0).py(8.0));
+    }
+    // The list's height is its rows' (the scroll takes no height from its content), up to a screenful.
+    let list_h = (rows.len().max(1) as f32 * (ROW_H + 1.0)).min(ROWS_H);
+    let card = col()
+        .key("palette")
+        .role("dialog")
+        .label("Command palette")
+        .w(560.0)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(radius::MD)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
+        .child(input)
+        .child(list.scroll(ScrollSpec { stick_bottom: false }).w_full().h(list_h))
+        .child(
+            text("↑ ↓ move · Return runs · ⌥Return pins a tool · Esc closes")
+                .key("palette-footer")
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary)
+                .px(4.0),
+        );
+    col()
+        .key("palette-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.35))
+        .items_center()
+        .modal(true, |s: &mut State| close(s))
+        .child(el().h(crate::panes::TITLE_H + 24.0))
+        .child(card)
+}
+
+/// What a destructive tool asks, over the window: Cancel focused, Escape cancels.
+fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
+    let button = |key: &str, label: &str, fill: Color, color: Color| {
+        row()
+            .key(key.to_owned())
+            .role("button")
+            .label(label.to_owned())
+            .h(28.0)
+            .px(12.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(fill)
+            .child(text(label.to_owned()).font(type_::LABEL).color(color))
+    };
+    let title = format!("Run “{}”?", tool.label);
+    let buttons = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut State| answer(s, false)))
+        .child(button("tool-confirm-yes", "Run", error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)));
+    let card = col()
+        .key("tool-confirm-sheet")
+        .role("alertdialog")
+        .label(title.clone())
+        .w(380.0)
+        .padding(16.0)
+        .gap(10.0)
+        .radius(radius::MD)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
+        .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
+        .child(text(format!("{}. This can't be undone.", tool.about)).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(buttons);
+    col()
+        .key("tool-confirm-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.45))
+        .items_center()
+        .modal(false, |s: &mut State| answer(s, false))
+        .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
+        .child(el().h(8.0))
+        .child(card)
+}
+
+/// The palette and the confirmation, over the window.
+pub fn overlay(s: &State, t: Theme) -> Vec<El> {
+    let mut out = Vec::new();
+    if s.palette.open {
+        out.push(palette(s, t));
+    }
+    if let Some(tool) = &s.palette.pending {
+        out.push(sheet(s, tool, t));
+    }
+    out
+}
+
+// ----- scenes -----------------------------------------------------------------------------------
+
+fn opened(s: &mut State, query: &str) {
+    s.palette.open = true;
+    s.palette.query = TextEdit::new(query);
+}
+
+/// `palette`: the iOS device's palette on "net": the Network pane and its presets.
+pub fn scene(s: &mut State) {
+    crate::demo(s);
+    opened(s, "net");
+}
+
+/// `palette-light`: the same in the light theme.
+pub fn light_scene(s: &mut State) {
+    scene(s);
+    s.dark = false;
+}
+
+/// `palette-android`: the Android phone's, with a tool pinned and nothing typed: the pinned tool,
+/// the panes, the sections.
+pub fn android_scene(s: &mut State) {
+    crate::android_scene(s);
+    s.prefs.current.tool_layout.toggle_favorite("screenshot");
+    opened(s, "");
+}
+
+/// `tool-confirm`: iOS's Reset keychain asking first.
+pub fn confirm_scene(s: &mut State) {
+    crate::demo(s);
+    if let Some(ctx) = Context::of_state(s)
+        && let Some(tool) = Registry::standard().tools(&ctx).into_iter().find(|t| t.id == "reset_keychain")
+    {
+        confirm(s, &tool);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Key;
+    use serde_json::json;
+
+    use super::*;
+    use crate::Action;
+    use crate::debug::api;
+    use crate::registry::Prefs;
+    use crate::registry::testing::{chord, info, key, press, settle, typed, window};
+
+    fn open_with(rt: &mut rune::Runtime<State>) {
+        chord(rt, Key::Command('p'), true, false);
+        assert!(rt.state.palette.open, "⌘⇧P opens it");
+    }
+
+    fn first(rt: &rune::Runtime<State>) -> String {
+        items(&rt.state).first().map(|i| i.key.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_chord_opens_and_closes_it_and_leaves_the_device_search_its_own() {
+        let mut rt = window(crate::demo);
+        open_with(&mut rt);
+        assert!(info(&rt, "palette").is_some() && info(&rt, INPUT_KEY).is_some());
+        key(&mut rt, Key::Escape);
+        assert!(!rt.state.palette.open && info(&rt, "palette").is_none());
+        // The Tools pane's button too, and the chord again closes it.
+        press(&mut rt, "palette-open");
+        assert!(rt.state.palette.open);
+        chord(&mut rt, Key::Command('p'), true, false);
+        assert!(!rt.state.palette.open, "the chord toggles");
+        // ⌘K is still the device list's search (#565), and plain ⌘P isn't ours.
+        chord(&mut rt, Key::Command('k'), false, false);
+        assert!(rt.state.search.focused && !rt.state.palette.open);
+        chord(&mut rt, Key::Command('p'), false, false);
+        assert!(!rt.state.palette.open);
+    }
+
+    /// The palette finds a tool by name on iOS and runs it; Return acts on the best match.
+    #[test]
+    fn it_finds_and_runs_an_ios_tool() {
+        let mut rt = window(crate::demo);
+        open_with(&mut rt);
+        typed(&mut rt, "bio enroll");
+        assert_eq!(first(&rt), "palette-tool:biometric:enroll");
+        rt.poll = None;
+        key(&mut rt, Key::Enter);
+        assert!(!rt.state.palette.open, "running closes it");
+        assert_eq!(rt.state.actions, [Action::Debug(api("enroll", "biometric", json!({"action": "enroll"})))]);
+    }
+
+    /// And on Android, by the method's name.
+    #[test]
+    fn it_finds_and_runs_an_android_tool() {
+        let mut rt = window(crate::android_scene);
+        open_with(&mut rt);
+        typed(&mut rt, "screens");
+        assert_eq!(first(&rt), "palette-tool:screenshot");
+        assert!(info(&rt, "palette-tool:screenshot").is_some(), "drawn");
+        rt.poll = None;
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.actions, [Action::Screenshot]);
+        // ↓ moves the highlight and Return runs that row; a click runs its row too.
+        rt.state.actions.clear();
+        rt.poll = Some(crate::poll);
+        open_with(&mut rt);
+        typed(&mut rt, "rotate");
+        rt.poll = None;
+        press(&mut rt, "palette-tool:rotate");
+        assert_eq!(rt.state.actions, [Action::Rotate]);
+    }
+
+    /// Both platforms list every pane, the palette's own kind of row, and the same kinds of rows.
+    #[test]
+    fn it_lists_the_panes_sections_and_devices_on_both_platforms() {
+        for scene in [crate::demo as fn(&mut State), crate::android_scene] {
+            let mut rt = window(scene);
+            open_with(&mut rt);
+            for pane in PaneId::ALL {
+                assert!(info(&rt, &format!("palette-pane:{}", pane.id())).is_some(), "{}", pane.id());
+            }
+            assert!(info(&rt, "palette-section:audio").is_some());
+            assert!(info(&rt, "palette-list").is_some_and(|l| l.rect[3] > 100.0), "the list has room");
+            assert!(items(&rt.state).len() <= MAX_ROWS);
+            assert!(candidates(&rt.state).iter().any(|i| matches!(i.target, Pick::Device(_))), "devices");
+        }
+    }
+
+    #[test]
+    fn a_pane_opens_the_panel_there() {
+        let mut rt = window(crate::demo);
+        rt.state.prefs.current.inspector.visible = false;
+        open_with(&mut rt);
+        typed(&mut rt, "processes");
+        assert_eq!(first(&rt), "palette-pane:processes", "the pane before a tool of the same name");
+        rt.poll = None;
+        key(&mut rt, Key::Enter);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Processes);
+        assert!(rt.state.prefs.current.inspector.visible, "a hidden panel comes back");
+        // The log is a pane of the same sidebar (#662).
+        open_with(&mut rt);
+        typed(&mut rt, "logs");
+        key(&mut rt, Key::Enter);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
+    }
+
+    #[test]
+    fn a_section_shows_itself_hidden_and_collapsed() {
+        let mut rt = window(crate::demo);
+        rt.update(|s, _| {
+            registry::toggle_hidden(s, "audio");
+            registry::toggle_collapsed(s, "audio");
+        });
+        settle(&mut rt);
+        assert!(info(&rt, "tools-header-audio").is_none());
+        open_with(&mut rt);
+        typed(&mut rt, "audio section");
+        assert_eq!(first(&rt), "palette-section:audio");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tools-header-audio").is_some(), "shown");
+        assert!(info(&rt, "toggle-mute").is_some(), "and open");
+        assert_eq!(rt.state.prefs.current.tool_layout, Prefs::default());
+    }
+
+    /// A section far down the pane is scrolled into view when the palette shows it.
+    #[test]
+    fn a_section_far_down_is_scrolled_to() {
+        let mut rt = window(crate::android_scene);
+        let far = info(&rt, "tools-header-car").map(|h| h.rect[1]);
+        assert!(far.is_none_or(|y| y > 870.0), "below the fold at first: {far:?}");
+        open_with(&mut rt);
+        typed(&mut rt, "car section");
+        assert_eq!(first(&rt), "palette-section:car");
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        let y = info(&rt, "tools-header-car").map(|h| h.rect[1]).expect("its header");
+        assert!((0.0..870.0).contains(&y), "in view: {y}");
+    }
+
+    #[test]
+    fn a_device_is_selected_by_name() {
+        let mut rt = window(crate::demo);
+        open_with(&mut rt);
+        typed(&mut rt, "pixel");
+        assert_eq!(first(&rt), "palette-device:pixel_9");
+        rt.poll = None;
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.actions.first(), Some(&Action::Select("pixel_9".into())));
+    }
+
+    /// ⌥Return pins and unpins without leaving; pins list first.
+    #[test]
+    fn alt_return_pins_and_pinned_tools_come_first() {
+        let mut rt = window(crate::android_scene);
+        open_with(&mut rt);
+        typed(&mut rt, "shake");
+        chord(&mut rt, Key::Enter, false, true);
+        assert!(rt.state.palette.open, "it stays open");
+        assert_eq!(rt.state.prefs.current.tool_layout.favorites, ["shake"]);
+        // Cleared, the pinned tool leads the list.
+        rt.state.palette.query = TextEdit::default();
+        settle(&mut rt);
+        assert_eq!(first(&rt), "palette-tool:shake");
+        chord(&mut rt, Key::Enter, false, true);
+        assert!(rt.state.prefs.current.tool_layout.favorites.is_empty(), "again unpins");
+    }
+
+    /// A tool the device can't use says why; one that needs a target says how to reach it.
+    #[test]
+    fn a_tool_that_cant_run_says_so() {
+        let mut rt = window(crate::android_scene);
+        open_with(&mut rt);
+        typed(&mut rt, "fold");
+        assert_eq!(first(&rt), "palette-tool:fold");
+        rt.poll = None;
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.actions.is_empty());
+        assert!(rt.state.status.as_deref().is_some_and(|s| s.contains("foldables")), "{:?}", rt.state.status);
+        open_with(&mut rt);
+        typed(&mut rt, "tap");
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.actions.is_empty());
+        assert!(rt.state.status.as_deref().is_some_and(|s| s.contains("simee tap")), "{:?}", rt.state.status);
+    }
+
+    /// Destructive tools ask first: from their button, from the palette, from a pin. Cancel is the
+    /// default, Escape cancels, and only Run runs it.
+    #[test]
+    fn a_destructive_tool_confirms_wherever_it_runs_from() {
+        let reset = Action::Debug(api("reset keychain", "reset_keychain", json!({})));
+        let mut rt = window(crate::demo);
+        rt.poll = None;
+        // Its button in the pane.
+        press(&mut rt, "reset-keychain");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
+        press(&mut rt, "tool-confirm-cancel");
+        assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel runs nothing");
+        press(&mut rt, "reset-keychain");
+        key(&mut rt, Key::Escape);
+        assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Escape cancels");
+        press(&mut rt, "reset-keychain");
+        press(&mut rt, "tool-confirm-yes");
+        assert_eq!(rt.state.actions, std::slice::from_ref(&reset));
+        rt.state.actions.clear();
+        // The palette.
+        open_with(&mut rt);
+        typed(&mut rt, "reset keychain");
+        assert_eq!(first(&rt), "palette-tool:reset_keychain");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
+        press(&mut rt, "tool-confirm-yes");
+        assert_eq!(rt.state.actions, std::slice::from_ref(&reset));
+        rt.state.actions.clear();
+        // A pin.
+        let tool = Registry::standard()
+            .tools(&Context::of_state(&rt.state).expect("device"))
+            .into_iter()
+            .find(|t| t.id == "reset_keychain")
+            .expect("tool");
+        rt.update(move |s, _| registry::toggle_favorite(s, &tool));
+        settle(&mut rt);
+        press(&mut rt, "pin-reset-keychain");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
+        press(&mut rt, "tool-confirm-cancel");
+        assert!(rt.state.actions.is_empty());
+        // Android's destructive methods say how to reach them and run nothing.
+        let mut rt = window(crate::android_scene);
+        rt.poll = None;
+        press(&mut rt, "tool-erase");
+        assert!(rt.state.actions.is_empty() && rt.state.palette.pending.is_none(), "a chip that only says how: nothing to confirm");
+    }
+}

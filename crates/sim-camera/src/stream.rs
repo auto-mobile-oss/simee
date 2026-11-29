@@ -165,7 +165,7 @@ impl Stream {
             let mut offered: Vec<String> = offers.iter().map(|o| convert::fourcc_text(o.fourcc)).collect();
             offered.dedup();
             return Err(Error::Unsupported(format!(
-                "{name} offers none of the formats simee converts (YUYV, MJPEG); it offers {}",
+                "{name} offers none of the formats simee converts (YUYV, NV12, YU12, MJPEG); it offers {}",
                 if offered.is_empty() { "none".to_string() } else { offered.join(", ") }
             )));
         };
@@ -177,10 +177,22 @@ impl Stream {
         let pixel = Pixel::from_fourcc(format.fourcc).ok_or_else(|| {
             Error::Unsupported(format!("{name} switched to {} instead of the format asked for", convert::fourcc_text(format.fourcc)))
         })?;
-        if pixel == Pixel::Yuyv && (format.width == 0 || format.height == 0 || (format.stride as usize) < format.width as usize * 2) {
+        let (label, row_bytes) = match pixel {
+            Pixel::Yuyv => ("YUYV", format.width as usize * 2),
+            Pixel::Nv12 => ("NV12", format.width as usize),
+            Pixel::Yu12 => ("YU12", format.width as usize),
+            Pixel::Mjpeg => ("", 0),
+        };
+        if pixel != Pixel::Mjpeg && (format.width == 0 || format.height == 0 || (format.stride as usize) < row_bytes) {
             return Err(Error::Capture(format!(
-                "{name} reported a {}x{} YUYV format with {}-byte rows",
+                "{name} reported a {}x{} {label} format with {}-byte rows",
                 format.width, format.height, format.stride
+            )));
+        }
+        if pixel == Pixel::Yu12 && format.stride % 2 != 0 {
+            return Err(Error::Unsupported(format!(
+                "{name} reported {}-byte rows for YU12, whose chroma rows are half of that",
+                format.stride
             )));
         }
         if pixel == Pixel::Yuyv && format.width % 2 != 0 {
@@ -329,7 +341,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::convert::tests::{fixture_jpeg, without_huffman_tables};
-    use crate::convert::{MJPG, YUYV};
+    use crate::convert::{MJPG, NV12, YU12, YUYV};
     use crate::select::tests::mode;
 
     pub(crate) enum Step {
@@ -389,7 +401,11 @@ pub(crate) mod tests {
 
         fn set_format(&mut self, fourcc: u32, width: u32, height: u32) -> io::Result<Negotiated> {
             self.call("S_FMT", format!("{} {width}x{height}", convert::fourcc_text(fourcc)))?;
-            let stride = if fourcc == YUYV { width * 2 } else { 0 };
+            let stride = match fourcc {
+                YUYV => width * 2,
+                NV12 | YU12 => width,
+                _ => 0,
+            };
             Ok(self.negotiate.unwrap_or(Negotiated { fourcc, width, height, stride }))
         }
 
@@ -569,6 +585,59 @@ pub(crate) mod tests {
         assert_eq!((frame.width, frame.height, frame.pixel(319, 239)), (320, 240, [255, 255, 255, 255]));
     }
 
+    /// `width`x`height` NV12 (rows `stride` apart) or I420 of one luma and neutral chroma.
+    fn planar(width: u32, height: u32, stride: u32, luma: u8) -> Vec<u8> {
+        let (stride, h) = (stride as usize, height as usize);
+        let mut out = vec![0xee; stride * h * 3 / 2];
+        for row in 0..h {
+            out[row * stride..][..width as usize].fill(luma);
+        }
+        out[stride * h..].fill(128);
+        out
+    }
+
+    #[test]
+    fn nv12_and_yu12_webcams_stream_with_their_stride() {
+        for (fourcc, stride) in [(NV12, 640), (NV12, 704), (YU12, 640), (YU12, 704)] {
+            let (mut fake, script) = Fake::new(vec![offer(fourcc, 640, 480, &[30])]);
+            fake.negotiate = Some(Negotiated { fourcc, width: 640, height: 480, stride });
+            let mut stream = Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}"));
+            push(&script, Step::Frame(planar(640, 480, stride, 235)));
+            let frame = stream.frame(spec(640, 480, 30), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!((frame.width, frame.height), (640, 480));
+            for (x, y) in [(0, 0), (639, 479), (320, 240)] {
+                assert_eq!(frame.pixel(x, y), [255, 255, 255, 255], "{} stride {stride} at {x},{y}", convert::fourcc_text(fourcc));
+            }
+            assert!(calls(&script).contains(&format!("S_FMT {} 640x480", convert::fourcc_text(fourcc))), "{:?}", calls(&script));
+        }
+    }
+
+    #[test]
+    fn a_planar_format_with_rows_shorter_than_the_picture_is_refused() {
+        let (mut fake, _) = Fake::new(vec![offer(NV12, 640, 480, &[30])]);
+        fake.negotiate = Some(Negotiated { fourcc: NV12, width: 640, height: 480, stride: 320 });
+        let err = Stream::open(fake, "Cam", FrameSpec::default()).err();
+        assert!(matches!(&err, Some(Error::Capture(m)) if m.contains("NV12") && m.contains("320-byte rows")), "{err:?}");
+    }
+
+    #[test]
+    fn a_yu12_format_with_an_odd_stride_is_refused_at_open() {
+        let (mut fake, _) = Fake::new(vec![offer(YU12, 640, 480, &[30])]);
+        fake.negotiate = Some(Negotiated { fourcc: YU12, width: 640, height: 480, stride: 641 });
+        let err = Stream::open(fake, "Cam", FrameSpec::default()).err();
+        assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains("641-byte rows")), "{err:?}");
+    }
+
+    #[test]
+    fn packed_yuyv_is_preferred_over_planar_at_the_same_size_and_rate() {
+        let (fake, script) = Fake::new(vec![offer(NV12, 640, 480, &[30]), offer(YU12, 640, 480, &[30]), offer(YUYV, 640, 480, &[30])]);
+        drop(Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(calls(&script)[1], "S_FMT YUYV 640x480");
+        let (fake, script) = Fake::new(vec![offer(MJPG, 640, 480, &[30]), offer(YU12, 640, 480, &[30]), offer(NV12, 640, 480, &[30])]);
+        drop(Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(calls(&script)[1], "S_FMT NV12 640x480", "uncompressed before MJPEG");
+    }
+
     #[test]
     fn yuyv_is_requested_at_an_even_width_and_an_odd_negotiated_width_is_refused() {
         let (fake, script) = Fake::new(vec![offer(YUYV, 641, 480, &[30])]);
@@ -626,15 +695,15 @@ pub(crate) mod tests {
     #[test]
     fn unconvertible_cameras_and_short_buffer_grants_are_refused() {
         let (fake, _) =
-            Fake::new(vec![offer(u32::from_le_bytes(*b"H264"), 1920, 1080, &[30]), offer(u32::from_le_bytes(*b"NV12"), 640, 480, &[30])]);
+            Fake::new(vec![offer(u32::from_le_bytes(*b"H264"), 1920, 1080, &[30]), offer(u32::from_le_bytes(*b"NV16"), 640, 480, &[30])]);
         let err = Stream::open(fake, "Cam", FrameSpec::default()).err();
-        assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains("H264, NV12")), "{err:?}");
+        assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains("H264, NV16")), "{err:?}");
         let (mut fake, _) = Fake::new(vec![offer(YUYV, 640, 480, &[30])]);
         fake.granted = 1;
         let err = Stream::open(fake, "Cam", FrameSpec::default()).err();
         assert!(matches!(&err, Some(Error::Capture(m)) if m.contains("1 capture buffer")), "{err:?}");
         let (mut fake, _) = Fake::new(vec![offer(YUYV, 640, 480, &[30])]);
-        fake.negotiate = Some(Negotiated { fourcc: u32::from_le_bytes(*b"NV12"), width: 640, height: 480, stride: 640 });
+        fake.negotiate = Some(Negotiated { fourcc: u32::from_le_bytes(*b"NV16"), width: 640, height: 480, stride: 640 });
         assert!(matches!(Stream::open(fake, "Cam", FrameSpec::default()), Err(Error::Unsupported(_))));
     }
 
