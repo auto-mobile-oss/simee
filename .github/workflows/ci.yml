@@ -6,9 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A pull request's newer push cancels its older run. A run on main finishes, so every merge
+# that gets a run is checked: a group holds one running and one pending run, and a newer push
+# replaces the pending one, so main never queues more than one run behind the one running.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -163,11 +166,15 @@ jobs:
           tool: cargo-llvm-cov,cargo-nextest
       # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
       - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
-      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/tls,simee/inspect --cargo-profile ci --hide-progress-bar
+      # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
+      # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
+      # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
+      # (.config/nextest.toml's `compute` group).
+      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/tls,simee/inspect --cargo-profile ci --hide-progress-bar --test-threads 8
       # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
       # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
       # to get green.
-      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar
+      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm

@@ -248,10 +248,9 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
 }
 
 /// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
-#[cfg(feature = "inspect")]
 fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
     let data = d.data_path();
-    let mut cmd = std::process::Command::new("xcrun");
+    let mut cmd = sim_core::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);
@@ -284,18 +283,38 @@ fn keychain_distrust(d: &Device, sha256: &str) -> Result<bool, String> {
     let sql = format!(
         "DELETE FROM tsettings WHERE hex(sha256) = '{hex}'; SELECT changes(); SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';"
     );
-    let out = std::process::Command::new("/usr/bin/sqlite3").arg(&db).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
+    let out = trust_store_sql(&db, false).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = text.lines().map(str::trim);
     let (changed, left) = (lines.next().unwrap_or("0"), lines.next().unwrap_or("1"));
     if !out.status.success() || left != "0" {
-        return Err(format!("removing the simee CA from {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "removing the root with SHA-256 {sha256} from {}: {}",
+            db.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     // trustd caches the store: a restart reads it again.
     if changed != "0" && d.state() == DeviceState::Booted {
         let _ = d.exec("launchctl", &["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.trustd".to_owned()], &[]);
     }
     Ok(changed != "0")
+}
+
+/// How long a statement on the trust store waits for trustd's lock: a booted device's trustd holds
+/// the database open and writes to it, and without a wait a read or delete then fails with
+/// `database is locked`.
+const TRUST_STORE_BUSY_MS: u32 = 5000;
+
+/// `sqlite3` on the trust store `db` (read-only or not), waiting out trustd's lock; the SQL is the
+/// caller's next argument.
+fn trust_store_sql(db: &Path, readonly: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new("/usr/bin/sqlite3");
+    if readonly {
+        cmd.arg("-readonly");
+    }
+    cmd.arg("-cmd").arg(format!(".timeout {TRUST_STORE_BUSY_MS}")).arg(db);
+    cmd
 }
 
 /// Whether the device's trust store has the root with SHA-256 `sha256` now.
@@ -305,12 +324,102 @@ fn keychain_trusts(d: &Device, sha256: &str) -> bool {
         return false;
     }
     let sql = format!("SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';");
-    std::process::Command::new("/usr/bin/sqlite3")
-        .arg("-readonly")
-        .arg(&db)
+    trust_store_sql(&db, true)
         .arg(sql)
         .output()
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().is_ok_and(|n| n > 0))
+}
+
+/// The roots added to the device's trust store (`simctl keychain add-root-cert`, a profile, simee's
+/// inspection CA): each row's certificate (its `data` blob, DER).
+fn added_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+    let db = trust_store(d);
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    let out = trust_store_sql(&db, true).arg("SELECT hex(data) FROM tsettings;").output().map_err(|e| format!("sqlite3: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("reading {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| sim_core::cert::unhex(l.trim()))
+        .filter_map(|der| sim_core::cert::Cert::from_der(&der).ok())
+        .collect())
+}
+
+/// The runtime's own roots: the certificates in its `Certificates.bundle/certsTable.data`, which
+/// trustd serves as the system trust store. The file's framing isn't documented, so the
+/// certificates are found by scanning it (`sim_core::cert::scan`).
+fn system_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+    let root = d.runtime_root().map_err(err)?;
+    let path = Path::new(&root).join("System/Library/Security/Certificates.bundle/certsTable.data");
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(sim_core::cert::scan(&bytes))
+}
+
+/// `certs` on iOS: the roots in the device's trust store (removable), then its runtime's. A
+/// trust-store row's trust settings (`tset`) aren't read: each is listed as there, not as trusted.
+fn certs_list(d: &Device) -> Result<Value, String> {
+    use sim_core::cert::Store;
+    let simee = crate::certs::simee_shas(&d.info().udid);
+    let now = crate::certs::now();
+    let mut certs: Vec<Value> = added_roots(d)?.iter().map(|c| crate::certs::entry(c, Store::User, true, &simee, now)).collect();
+    let mut notes = Vec::new();
+    match system_roots(d) {
+        Ok(roots) if !roots.is_empty() => certs.extend(roots.iter().map(|c| crate::certs::entry(c, Store::System, false, &simee, now))),
+        Ok(_) => notes.push("no system roots were found in the runtime's certsTable.data".to_owned()),
+        Err(e) => notes.push(format!("the runtime's system roots weren't read: {e}")),
+    }
+    notes.push(
+        "iOS: a root added to the device's trust store carries trust settings simee doesn't read, so the listing says each is \
+         there (and inspection_ca.present), not that TLS trusts it (inspection_ca.trusted is null)"
+            .to_owned(),
+    );
+    Ok(crate::certs::listing("ios", certs, &simee, notes, false))
+}
+
+/// `cert_install` on iOS: the CA as a root in the device's trust store, through `simctl`.
+fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
+    use sim_core::cert::Store;
+    let cert = crate::certs::given(p)?;
+    if crate::certs::scope(p, Store::User)? == Store::System {
+        return Err(
+            "an iOS runtime's system roots come with it: an added root goes in the device's trust store (scope user, iOS's default)".into(),
+        );
+    }
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: simctl adds a root to a booted device's trust store".into());
+    }
+    let already = keychain_trusts(d, &cert.sha256);
+    if !already {
+        let file = std::env::temp_dir().join(format!("simee-cert-{}-{}.pem", std::process::id(), &cert.sha256[..16]));
+        std::fs::write(&file, cert.pem()).map_err(|e| format!("{}: {e}", file.display()))?;
+        let added = keychain_trust(d, &file);
+        let _ = std::fs::remove_file(&file);
+        added?;
+    }
+    Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
+        "store": "user", "note": "a root in the device's trust store: apps trust it for TLS from their next connection"}))
+}
+
+/// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
+fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
+    let sha = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+    let Some(cert) = added_roots(d)?.into_iter().find(|c| c.sha256 == sha) else {
+        if system_roots(d).is_ok_and(|roots| roots.iter().any(|c| c.sha256 == sha)) {
+            return Err("that is one of the runtime's own roots: simee removes only roots added to the device".into());
+        }
+        return Err(format!("no CA with SHA-256 {sha} on this device: `certs` lists them"));
+    };
+    if !keychain_distrust(d, &sha)? {
+        return Err(format!("the trust store has `{}` but no row matched its SHA-256", cert.label()));
+    }
+    let mut out = json!({"removed": [{"store": "user"}], "sha256": sha, "label": cert.label(), "subject": cert.subject});
+    if let Some(note) = crate::certs::inspection_note(&d.info().udid, &sha) {
+        out["note"] = json!(note);
+    }
+    Ok(out)
 }
 
 /// `network_state`'s inspection fields on iOS: what [`crate::inspect::state_json`] says, and for
@@ -1567,10 +1676,18 @@ pub struct Profile {
 /// What each profile turns off, why, what it was measured to save and what breaks without it, and
 /// what is kept on purpose, is data: `sim_core::launchd_profiles` (docs/ios.md, "Launchd job
 /// profiles").
-pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }];
+///
+/// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
+/// and Live Activities; docs/research/automobile-ios-defaults.md): `create {profile}` writes it
+/// before the first boot, as AutoMobile does, and `boot {profile}` or `profile {name}` as above.
+pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
 
 /// The `slim` profile's labels, from its table.
 const SLIM: [&str; sim_core::launchd_profiles::SLIM.len()] = sim_core::launchd_profiles::labels(sim_core::launchd_profiles::SLIM);
+
+/// The `automobile` profile's labels, from its table.
+const AUTOMOBILE: [&str; sim_core::launchd_profiles::AUTOMOBILE.len()] =
+    sim_core::launchd_profiles::labels(sim_core::launchd_profiles::AUTOMOBILE);
 
 fn profile(name: &str) -> Result<&'static Profile, String> {
     PROFILES.iter().find(|p| p.name == name).ok_or_else(|| {
@@ -1905,6 +2022,22 @@ fn apply_jobs(
     Ok(profile_outcome(labels, &loaded, &already, &refused, &disabled, undo))
 }
 
+/// `create {profile}`: `profile`'s disables written into the new device's launchd overrides file
+/// before it ever boots, as AutoMobile writes its own when it creates a simulator. Every later
+/// boot (simee's, `simctl boot`, AutoMobile's) starts without the jobs on runtimes whose launchd
+/// reads `/private/var/tmp` (iOS 18.6 and newer); iOS 18.0's reads the file CoreSimulator writes
+/// at boot, so there `boot {profile}` does it. A failed write leaves the device made and says why.
+fn created_profile(udid: &str, profile: &Profile) -> Value {
+    created_profile_at(&sim_core::launchd::disabled_plist_path(udid), profile)
+}
+
+fn created_profile_at(path: &Path, profile: &Profile) -> Value {
+    match preset_disables(path, profile.disabled) {
+        Ok(n) => json!({"name": profile.name, "preset": n, "path": path.display().to_string()}),
+        Err(e) => json!({"name": profile.name, "preset_error": e}),
+    }
+}
+
 /// Writes `profile`'s disables into the shut-down device `udid`'s launchd overrides file (see
 /// [`sim_core::launchd`]) before it boots, so that boot never loads the profile's jobs: a clone's
 /// first boot then skips starting ~60 daemons and the disable and bootout spawns that would stop
@@ -2234,8 +2367,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(form_factor) = opt_form_factor(p)? {
                 check_form_factor(s.ctx()?, device_type, form_factor)?;
             }
+            // Checked before the device is made: an unknown name creates nothing.
+            let profile = str_param(p, "profile").map(profile).transpose()?;
             let d = s.ctx()?.create(need_str(p, "name")?, device_type, need_str(p, "runtime")?).map_err(err)?;
-            serde_json::to_value(d.info()).map_err(err)
+            let mut v = serde_json::to_value(d.info()).map_err(err)?;
+            if let Some(profile) = profile {
+                v["profile"] = created_profile(&d.info().udid, profile);
+            }
+            Ok(v)
         }
         "delete" => {
             let d = s.device(p)?;
@@ -2660,6 +2799,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             if need_bool(p, "on")? { inspect_on(&d, p) } else { inspect_off(&d) }
         }
+        "certs" => certs_list(&s.device(p)?),
+        "cert_install" => cert_install(&s.device(p)?, p),
+        "cert_remove" => cert_remove(&s.device(p)?, p),
         "network_clear" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
@@ -3028,6 +3170,20 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// The trust store is read and written waiting out trustd's lock (a booted device holds it), and
+    /// reads open it read-only.
+    #[test]
+    fn trust_store_statements_wait_for_trustds_lock() {
+        let args = |readonly| {
+            super::trust_store_sql(std::path::Path::new("/d/TrustStore.sqlite3"), readonly)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args(true), ["-readonly", "-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+        assert_eq!(args(false), ["-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+    }
 
     #[test]
     fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {
@@ -4125,7 +4281,7 @@ mod tests {
         ] {
             assert!(!slim.disabled.contains(&kept), "{kept} is needed");
         }
-        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim)");
+        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim, automobile)");
     }
 
     /// The in-device jobs simee's own methods reach (launchd labels of the iOS 27.2 runtime's
@@ -4386,6 +4542,29 @@ mod tests {
     }
 
     #[test]
+    fn create_with_the_automobile_profile_writes_automobiles_three_disables_before_any_boot() {
+        let automobile = profile("automobile").expect("automobile");
+        assert_eq!(automobile.disabled, ["com.apple.PosterBoard", "com.apple.chronod", "com.apple.liveactivitiesd"]);
+        // slim is unchanged by it: Live Activities stay on there.
+        assert!(!profile("slim").expect("slim").disabled.contains(&"com.apple.liveactivitiesd"));
+        let dir = std::env::temp_dir().join(format!("simee-created-{}", std::process::id()));
+        let path = dir.join("com.apple.CoreSimulator.SimDevice.Y").join("disabled.plist");
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = created_profile_at(&path, automobile);
+        assert_eq!(made, json!({"name": "automobile", "preset": 3, "path": path.display().to_string()}));
+        let back = sim_core::launchd::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert!(sim_core::launchd::all_disabled(&back, automobile.disabled));
+        // Again (a re-provision): nothing new.
+        assert_eq!(created_profile_at(&path, automobile)["preset"], 0);
+        // A file simee can't read: the device stays made, and the answer says why.
+        std::fs::write(&path, "bplist00").expect("write");
+        let failed = created_profile_at(&path, automobile);
+        assert_eq!(failed["name"], "automobile");
+        assert!(failed["preset_error"].as_str().is_some_and(|e| e.contains("isn't a property list")), "{failed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_temp_file_for_the_disables_is_never_a_planted_symlink() {
         let dir = std::env::temp_dir().join(format!("simee-write-new-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4554,7 +4733,14 @@ mod tests {
         assert_eq!(jobs.len(), 74);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
-        assert_eq!(boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"), "unknown profile `lean` (slim)");
+        assert_eq!(
+            boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"),
+            "unknown profile `lean` (slim, automobile)"
+        );
+        // #871: AutoMobile's defaults are their own profile, booted the same way.
+        let automobile = boot_plan(&json!({"profile": "automobile"}), 1, false, none).expect("boot").profile.expect("a profile");
+        assert_eq!(automobile.name, "automobile");
+        assert!(boot_jobs_from(&missing, automobile.disabled).iter().all(|(_, off)| *off));
     }
 
     #[test]

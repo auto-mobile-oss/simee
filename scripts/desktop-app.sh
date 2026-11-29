@@ -16,24 +16,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$release/simee-desktop" "$app/Contents/MacOS/simee-desktop"
 cp "$root/assets/brand/macos/simee.icns" "$app/Contents/Resources/simee.icns"
-cat >"$app/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>simee</string>
-  <key>CFBundleDisplayName</key><string>simee</string>
-  <key>CFBundleIdentifier</key><string>dev.simee.desktop</string>
-  <key>CFBundleExecutable</key><string>simee-desktop</string>
-  <key>CFBundleIconFile</key><string>simee</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
+# The template carries the privacy usage strings macOS requires before it will show a prompt (a
+# process asking for the camera without NSCameraUsageDescription is killed by TCC).
+sed "s/@VERSION@/$version/g" "$root/assets/macos/Info.plist.in" >"$app/Contents/Info.plist"
 echo "$app"
 if [[ ${1:-} == --open ]]; then
   open "$app"

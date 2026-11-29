@@ -27,7 +27,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let root = crate::panes::layout(s, t, sidebar(s, t, clock, leading), stage(s, &tools, t, clock, leading), panel);
+    let root = crate::panes::layout(
+        s,
+        t,
+        leading,
+        cx.is_reduced_motion(),
+        sidebar(s, t, clock, leading),
+        stage(s, &tools, t, clock, leading),
+        panel,
+    );
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -282,7 +290,7 @@ fn lead_width(s: &State) -> f32 {
 /// and the toggles stay in sight however long it grows.
 fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
     // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
-    let bar = crate::panes::sidebar_bar(s, t, leading).child(crate::debug::icon_button(
+    let bar = crate::panes::sidebar_bar(leading).child(crate::debug::icon_button(
         "refresh-button",
         &icons::REFRESH,
         "Refresh",
@@ -397,7 +405,7 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         s,
         t,
     )
-    .on_press(|s: &mut State| crate::resources::toggle(s, crate::panes::Cause::Button));
+    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)));
     let (dot, word, help) = match &s.socket {
         Some(sock) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
         None => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
@@ -566,7 +574,11 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .min_h(0.0)
             .child(body)
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
-            .children(crate::hud::main_overlay(s)),
+            .children(crate::hud::main_overlay(s))
+            // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
+            .children(crate::scene::hinge_controls(s))
+            // The dev overlays' readout (#190), over the opposite corner.
+            .children(crate::overlays::readout(s)),
     );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
@@ -575,7 +587,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
-    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, t, leading, controls)).child(below)
+    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, controls)).child(below)
 }
 
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
@@ -629,6 +641,12 @@ fn screen(s: &State) -> El {
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
     let turn = s.screen_rotation();
     let device = match (&s.live, &s.screen) {
+        // An iPhone Duo's inner screen is stored on its side: turned upright as it draws (#880).
+        (Some(_), _) if turn != Rotation::Deg0 => {
+            turned_with(device, turn, ratio, corners, "device-pixels", rune::ImageFilter::Linear, |e| {
+                e.native_surface(&s.native, SurfaceFit::Fill)
+            })
+        }
         (Some(_), _) => device.native_surface(&s.native, SurfaceFit::Fill),
         (None, Some(sc)) if turn != Rotation::Deg0 => turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
@@ -638,6 +656,10 @@ fn screen(s: &State) -> El {
     let device = device
         .focusable(true)
         .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+            // The ruler and the magnifier take the drag instead of the device (#190).
+            if crate::overlays::on_drag(s, d) {
+                return;
+            }
             let (w, h) = s.screen_size();
             let to_device = |x: f32, y: f32| (x / d.w.max(1.0) * w as f32, y / d.h.max(1.0) * h as f32);
             let (x, y) = to_device(d.x, d.y);
@@ -654,6 +676,11 @@ fn screen(s: &State) -> El {
             s.bezel.screen = r;
         })
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
+            crate::overlays::on_pointer(s, &p);
+            // In ruler or magnifier mode the pen doesn't hover over the device (#190).
+            if crate::overlays::takes_pointer(s) {
+                return;
+            }
             if s.stylus && !p.pressing {
                 let (w, h) = s.screen_size();
                 let (vw, vh) = s.screen_view;
@@ -661,11 +688,16 @@ fn screen(s: &State) -> El {
             }
         })
         .on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| {
-            if s.stylus && !inside {
+            if !inside {
+                crate::overlays::on_leave(s);
+            }
+            if s.stylus && !inside && !crate::overlays::takes_pointer(s) {
                 s.inputs.push(Input::Leave);
             }
         })
         .on_key(device_key);
+    // The dev overlays (#190): inert layers over the screen, nothing when they're off.
+    let device = crate::overlays::layer(device, s);
     // An image or a movie dropped on the screen links the back camera (`camera_tool`).
     let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
@@ -673,10 +705,15 @@ fn screen(s: &State) -> El {
     let inset = if bezel { crate::bezel::BAND } else { 0.0 };
     // A drag from just outside the screen comes in from its edge (`crate::bezel`).
     let stage = match bezel {
-        true => stage
-            .key("device-bezel")
-            .on_layout(|s: &mut State, r: [f32; 4]| s.bezel.stage = r)
-            .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| crate::bezel::on_drag(s, d)),
+        true => stage.key("device-bezel").on_layout(|s: &mut State, r: [f32; 4]| s.bezel.stage = r).on_drag(
+            |s: &mut State, d: &mut Drag, _: &mut Tx| {
+                // In ruler or magnifier mode a press in the band measures nothing and swipes
+                // nothing in from the edge (#190).
+                if !crate::overlays::takes_pointer(s) {
+                    crate::bezel::on_drag(s, d);
+                }
+            },
+        ),
         false => stage,
     };
     if !scene {
@@ -734,13 +771,27 @@ fn right_margin(s: &State, margin: El) -> El {
 /// so it fills the box from the first frame and follows it as the window resizes. It takes no
 /// input: `device` keeps its upright box, so pointer positions in it are the upright screen's.
 pub fn turned(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, corners: f32) -> El {
+    turned_as(device, pixels, turn, ratio, corners, "device-pixels", rune::ImageFilter::Linear)
+}
+
+/// [`turned`], with the picture's `key` and how it samples the pixels (`filter`): the
+/// magnifier's loupe draws the screen again, point-sampled, under its own key.
+pub fn turned_as(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, corners: f32, key: &str, filter: rune::ImageFilter) -> El {
+    turned_with(device, turn, ratio, corners, key, filter, |e| e.pixels_fit(pixels, SurfaceFit::Fill))
+}
+
+/// [`turned_as`] with the picture's source set by `source` (pixels, or a live native surface).
+pub fn turned_with(
+    device: El,
+    turn: Rotation,
+    ratio: f32,
+    corners: f32,
+    key: &str,
+    filter: rune::ImageFilter,
+    source: impl FnOnce(El) -> El,
+) -> El {
     let (w, h) = if turn.is_sideways() { (1.0 / ratio.max(f32::EPSILON), ratio) } else { (1.0, 1.0) };
-    let picture = el()
-        .key("device-pixels")
-        .w_frac(w)
-        .h_frac(h)
-        .radius(corners)
-        .pixels_fit(pixels, SurfaceFit::Fill)
+    let picture = source(el().key(key.to_owned()).image_filter(filter).w_frac(w).h_frac(h).radius(corners))
         .rotate((turn.degrees() as f32).to_radians())
         // The device turned: the picture shows the new way at once, as stock's window does,
         // and follows the box as the window resizes rather than springing after it.
@@ -775,8 +826,9 @@ pub const LOG_TAIL: usize = 4;
 pub fn android_tools(s: &State, head: El, t: Theme) -> El {
     let logs = crate::sidebar::PaneId::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
-        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t)
-            .on_press(move |s: &mut State| crate::sidebar::select(s, logs, crate::panes::Cause::Button)),
+        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            crate::panes::sliding(s, tx, |s| crate::sidebar::select(s, logs, crate::panes::Cause::Button))
+        }),
     );
     col()
         .key("android-tools-pane")

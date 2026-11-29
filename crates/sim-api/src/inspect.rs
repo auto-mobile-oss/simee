@@ -219,9 +219,18 @@ pub(crate) struct Record {
     /// more than one when the CA was renewed (or replaced) in between.
     #[serde(default)]
     pub ca_sha256: Vec<String>,
-    /// Android: each CA's file name in the guest's stores.
+    /// Android: each system-store file inspection wrote (a CA already there, `cert_install`'s,
+    /// isn't listed: off leaves it).
     #[serde(default)]
     pub android_names: Vec<String>,
+    /// Android: each user-store file inspection wrote (#873), as `android_names`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub android_user_names: Vec<String>,
+    /// Android: the certificate was left in the guest's Download folder for a manual install
+    /// (`trust: "manual"` on an image without root), so off removes that file and says the CA
+    /// the person installed stays theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_manual: bool,
     /// The host port of the proxy it pointed the device at.
     #[serde(default)]
     pub proxy_port: Option<u16>,
@@ -231,6 +240,10 @@ pub(crate) struct Record {
     /// Android: the guest's global HTTP proxy as set (`10.0.2.2:<port>`).
     #[serde(default)]
     pub guest_proxy: Option<String>,
+    /// Why the device doesn't trust the CA yet and how to make it (the manual path), while
+    /// inspection is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_note: Option<String>,
 }
 
 impl Record {
@@ -247,6 +260,8 @@ impl Record {
             since_ms: sim_netshape::capture::now_ms(),
             ca_sha256: old.ca_sha256,
             android_names: old.android_names,
+            android_user_names: old.android_user_names,
+            android_manual: old.android_manual,
             device_proxy: old.device_proxy,
             ..Record::default()
         }
@@ -264,6 +279,28 @@ impl Record {
         if !self.android_names.iter().any(|n| n == name) {
             self.android_names.push(name.to_owned());
         }
+    }
+
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub(crate) fn add_android_user_name(&mut self, name: &str) {
+        if !self.android_user_names.iter().any(|n| n == name) {
+            self.android_user_names.push(name.to_owned());
+        }
+    }
+}
+
+/// Hands the Android file `name` in `store` over to `cert_install` (which found the CA there
+/// already): inspection's record stops listing it, so inspection off leaves it.
+pub(crate) fn disown_android(key: &str, store: sim_core::cert::Store, name: &str) {
+    let Some(mut r) = read_record(key) else { return };
+    let names = match store {
+        sim_core::cert::Store::System => &mut r.android_names,
+        sim_core::cert::Store::User => &mut r.android_user_names,
+    };
+    let before = names.len();
+    names.retain(|n| n != name);
+    if names.len() != before {
+        let _ = write_record(key, &r);
     }
 }
 
@@ -411,19 +448,6 @@ pub(crate) fn known_shas(rec: Option<&Record>) -> Vec<String> {
     v
 }
 
-/// The Android store names of the simee CAs a guest may still hold, as [`known_shas`].
-pub(crate) fn known_android_names(rec: Option<&Record>) -> Vec<String> {
-    #[cfg_attr(not(feature = "inspect"), allow(unused_mut))]
-    let mut v: Vec<String> = rec.map(|r| r.android_names.clone()).unwrap_or_default();
-    #[cfg(feature = "inspect")]
-    for name in on::existing_android_names() {
-        if !v.contains(&name) {
-            v.push(name);
-        }
-    }
-    v
-}
-
 #[cfg(all(feature = "inspect", target_os = "macos"))]
 pub(crate) use on::stage_cert;
 #[cfg(feature = "inspect")]
@@ -435,7 +459,7 @@ mod on {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use serde_json::{Value, json};
-    use sim_netshape::inspect::{CA_CERT, Ca, Inspector, pem_android_name, pem_sha256};
+    use sim_netshape::inspect::{CA_CERT, Ca, Inspector, pem_sha256};
 
     /// The CA loaded, and the directory it came from.
     static CA: Mutex<Option<(PathBuf, Arc<Ca>)>> = Mutex::new(None);
@@ -462,18 +486,6 @@ mod on {
             && !v.contains(&sha)
         {
             v.push(sha);
-        }
-        v
-    }
-
-    /// The Android store names of the same.
-    pub(crate) fn existing_android_names() -> Vec<String> {
-        let mut v: Vec<String> =
-            CA.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, c)| c.android_name()).into_iter().collect();
-        if let Some(name) = disk_pem().as_deref().and_then(pem_android_name)
-            && !v.contains(&name)
-        {
-            v.push(name);
         }
         v
     }
@@ -520,6 +532,9 @@ mod on {
 pub(crate) fn state_json(key: &str) -> Value {
     let (inspecting, pinned) = state(key);
     let mut v = json!({"inspecting": inspecting, "pinned": pinned});
+    if inspecting && let Some(note) = read_record(key).and_then(|r| r.trust_note) {
+        v["trust_note"] = note.into();
+    }
     if !inspecting && let Some(r) = read_record(key) {
         if r.pid != std::process::id() && record_alive(&r) {
             v["inspected_by"] = r.pid.into();

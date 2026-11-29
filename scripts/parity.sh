@@ -4,6 +4,8 @@
 set -euo pipefail
 udid=${1:?usage: scripts/parity.sh <udid> [simee]}
 sim=${2:-target/debug/simee}
+# shellcheck source=xcode-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/xcode-env.sh" # the Xcode simee uses, for xcrun and simctl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail=0

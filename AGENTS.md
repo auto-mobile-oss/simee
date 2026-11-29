@@ -137,7 +137,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-core` — `platform.rs` (Android vs iOS, Apple and Android sub-platforms),
   `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with
   screen, density, shape, fold and inputs, inference from Apple device types and Android AVD
-  configs), device/runtime models (labelled with platform and form factor) and selection,
+  configs), `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's
+  create-device window), device/runtime models (labelled with platform and form factor) and selection,
   privacy service names, geometry,
   gesture planning, HID usages and buttons (per form factor: the Siri Remote, crown steps, watch
   gestures, orientations and the Purple orientation message), `carplay.rs` (StarkConfig, runtime
@@ -145,9 +146,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
-  framebuffer port is an Apple device's main display), BGRA→RGBA conversion,
+  framebuffer port is an Apple device's main display), `hinge.rs` (a foldable's drawn hinge: motion
+  profiles, postures, the `fold` throttle and when to ask a device its angle; #154), BGRA→RGBA conversion,
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
+  `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
   `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
   std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
@@ -161,7 +164,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   ftrace print events and track events, read from the protobuf with no schema and no
   `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
   passes, per-frame work and per-composable counts, and the capture's config;
-  docs/research/compose-trace.md). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  docs/research/compose-trace.md), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
   `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
@@ -292,7 +295,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
   layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
   method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
-  tools, panes, sections and devices by name; destructive tools ask first), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
+  tools, panes, sections and devices by name; destructive tools ask first), `overlays.rs` (dev overlays over the screen, #190: grid, safe area, ruler, magnifier and colour picker; their tools and readout), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
   previews over `simee-camera`'s hub, thumbnail and file drops), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's

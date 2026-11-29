@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::sync::mpsc;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, Cx, El, col, el, row, text};
+use rune::{Color, Cx, El, Tx, col, el, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_core::device::DeviceInfo;
@@ -433,7 +433,7 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .role("link")
         .font(type_::LABEL)
         .color(tok::accent(0, true))
-        .on_press(show_resources);
+        .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, show_resources));
     // Boot N is the default when the host takes some; otherwise Cancel.
     let default = sheet.choices.iter().copied().find(|c| matches!(c, Choice::Boot(_))).unwrap_or(Choice::Cancel);
     let mut buttons = row().w_full().gap(8.0).center_y().child(el().grow(1.0));

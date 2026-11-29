@@ -151,7 +151,10 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Preferences, false) => &["panel-preferences", "prefs-live", "prefs-apps"],
             (PaneId::Preferences, true) => &["pane-empty-preferences", "pane-empty"],
             (PaneId::Database, _) => &["pane-empty-database", "pane-empty"],
-            (PaneId::Certificates, _) => &["pane-empty-certificates", "pane-empty"],
+            (PaneId::Certificates, false) => &["panel-certificates", "certs-inspection", "certs-install", "cert-0-remove", "certs-system"],
+            (PaneId::Certificates, true) => {
+                &["panel-certificates", "certs-scope-system", "certs-scope-user", "cert-0-remove", "certs-note-0"]
+            }
             (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
@@ -186,7 +189,7 @@ fn every_pane_builds_on_both_platforms() {
         info(&rt, "pane-empty-issue").and_then(|e| e.text)
     };
     assert_eq!(issue(PaneId::Database, false).as_deref(), Some("Coming in #185"));
-    assert_eq!(issue(PaneId::Certificates, true).as_deref(), Some("Coming in #685"));
+    assert_eq!(issue(PaneId::Certificates, true), None, "the certificates API exists (#685)");
     assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
     assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");
     assert_eq!(issue(PaneId::Preferences, true).as_deref(), Some("Coming in #179"), "no made-up Android stores");
@@ -490,4 +493,23 @@ fn the_request_detail_stays_inside_a_narrow_window() {
     assert!(table[3] >= 4.0 * 22.0 - 0.5, "the table has rows: {table:?}");
     let detail = info(&rt, "request-detail").expect("the detail").rect;
     assert!(detail[1] + detail[3] <= window_h + 0.5, "the detail is in the window: {detail:?}");
+}
+
+/// A Certificates listing that failed shows its error, not "Reading…" under it: nothing is being
+/// read until Reload (#685).
+#[test]
+fn a_failed_certificates_listing_shows_its_error_not_reading() {
+    for android in [false, true] {
+        let mut s = crate::init();
+        scene(&mut s, PaneId::Certificates, android, true);
+        s.debug.certs.clear();
+        let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        settle(&mut rt);
+        assert!(info(&rt, "certs-loading").is_some(), "a listing on its way says so");
+        rt.state.debug.certs.error = Some("adb: device offline".into());
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(info(&rt, "certs-error").is_some(), "the error shows");
+        assert!(info(&rt, "certs-loading").is_none(), "and nothing claims to be reading");
+    }
 }

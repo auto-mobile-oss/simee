@@ -306,7 +306,7 @@ fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Resul
     let src = dir.join(format!("{name}.{src_ext}"));
     std::fs::write(&src, source).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{name}.building"));
-    run(Command::new("/usr/bin/xcrun")
+    run(sim_core::xcode_host::xcrun()
         .args(["--sdk", sdk.sdk(), "clang", "-target", sdk.target(), "-O2"])
         .args(flags)
         .arg("-o")
