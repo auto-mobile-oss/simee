@@ -23,50 +23,7 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  linux-sccache:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest,sccache
-      - run: .ci-speed/linux-sccache.sh
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-sccache
-          path: .ci-speed/out
-
-  linux-replay:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [mtime, incr]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 40
-      - uses: ./.github/actions/rust-toolchain
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest
-      - run: .ci-speed/linux-replay.sh
-        env:
-          MODE: ${{ matrix.mode }}
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-replay-${{ matrix.mode }}
-          path: .ci-speed/out
-
-  macos-early:
+  macos-feat-tests:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -81,9 +38,9 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
-      - run: .ci-speed/macos-early.sh
+      - run: .ci-speed/macos-feat-tests.sh
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-early
+          name: macos-feat-tests
           path: .ci-speed/out
