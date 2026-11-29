@@ -749,8 +749,8 @@ mod tests {
 
         screen.set_visible(false);
         on_its_way.recv_timeout(Duration::from_secs(5)).expect("frame 2 on its way");
-        // Give the frame thread, blocked on the socket, time to take frame 2 while hidden.
-        std::thread::sleep(Duration::from_millis(200));
+        // The frame thread, blocked on the socket, takes frame 2 while hidden.
+        wait_until("frame 2 read while hidden", || screen.frames_read() == 2);
         screen.set_visible(true);
         wait_until("the guest's last frame after showing", || shown(&screen) == 2);
 
