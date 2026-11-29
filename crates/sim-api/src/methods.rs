@@ -751,11 +751,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "fold",
-        "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent); iOS: set?",
+        "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop); iOS: motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
         "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, \
-         the outer screen). iOS: an iPhone Duo's (closed, half-opened is the 100° book posture, opened), which SpringBoard sweeps \
-         to, moving the content to the inner screen when it opens past its swap boundary. Returns angle, posture, folded and the \
-         size the guest lays out for (iOS: of the screen in use, named in display)",
+         the outer screen). iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book \
+         turned hinge-level, tent 70° hinge-level with the cover screen in use, opened), which SpringBoard moves to, moving the \
+         content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: \
+         duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant \
+         swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade \
+         cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand \
+         recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard \
+         is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
+         when it says, named in angle_source, else the target), target, posture, folded, the size the guest lays out for (iOS: of \
+         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time)",
     ),
     (
         "xr",

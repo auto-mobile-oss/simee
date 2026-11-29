@@ -1475,9 +1475,12 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
-    let sent = device.set_orientation(next);
+    // An iPhone Duo's inner screen ignores the orientation event (#880): SpringBoard takes it
+    // with a display-tool sweep that leaves the hinge where it is.
+    let duo = device.builtin_displays().is_ok_and(|(_, inner)| inner.is_some());
+    let sent = if duo { crate::duo::rotate(device, next) } else { device.set_orientation(next).map_err(err) };
     TURNS.fetch_add(1, Ordering::AcqRel);
-    sent.map_err(err)?;
+    sent?;
     known.insert(udid, next);
     Ok(json!({"orientation": next.as_str()}))
 }
