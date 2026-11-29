@@ -298,11 +298,23 @@ pub fn secret_header(name: &str) -> bool {
         "api-key",
         "api_key",
     ];
+    // Challenges carry no secret, and an agent debugging auth needs them.
+    const NEVER: &[&str] = &["www-authenticate", "proxy-authenticate"];
     let n = name.trim().to_ascii_lowercase();
-    if n.starts_with(':') {
+    if n.starts_with(':') || NEVER.contains(&n.as_str()) {
         return false;
     }
     EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p))
+}
+
+#[cfg(test)]
+mod challenge_tests {
+    #[test]
+    fn auth_challenges_are_not_redacted() {
+        assert!(!super::secret_header("WWW-Authenticate"));
+        assert!(!super::secret_header("Proxy-Authenticate"));
+        assert!(super::secret_header("X-Authorization"));
+    }
 }
 
 /// Whether `v` is a JSON Web Token, bare or after `Bearer `: three base64url parts, the first a

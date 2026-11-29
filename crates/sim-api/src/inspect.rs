@@ -273,6 +273,7 @@ fn process_start(pid: u32) -> Option<String> {
         let out = std::process::Command::new("ps")
             .args(["-o", "lstart=", "-p", &pid.to_string()])
             .env("LC_ALL", "C")
+            .env("TZ", "UTC0")
             .stderr(std::process::Stdio::null())
             .output()
             .ok()?;
@@ -320,8 +321,10 @@ pub(crate) fn known_android_names(rec: Option<&Record>) -> Vec<String> {
     v
 }
 
+#[cfg(all(feature = "inspect", target_os = "macos"))]
+pub(crate) use on::stage_cert;
 #[cfg(feature = "inspect")]
-pub(crate) use on::{ca, ca_info, stage_cert, start};
+pub(crate) use on::{ca, ca_info, start};
 
 #[cfg(feature = "inspect")]
 mod on {
@@ -379,6 +382,7 @@ mod on {
     /// Writes the certificate `pem` (the CA this process signs with) to a file of its own for a
     /// device to be given, and reads its SHA-256 back from that file: what is installed and what
     /// is recorded (and later removed) are the same certificate.
+    #[cfg(target_os = "macos")]
     pub(crate) fn stage_cert(key: &str, pem: &str) -> Result<(PathBuf, String), String> {
         let devices = super::dir()?.join("devices");
         std::fs::create_dir_all(&devices).map_err(|e| format!("{}: {e}", devices.display()))?;
