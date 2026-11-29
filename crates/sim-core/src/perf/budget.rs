@@ -36,7 +36,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::baseline::Baseline;
-use super::stats::{Stat, Window};
+use super::stats::{Stat, Window, exact_over};
 use super::tier::Agg;
 use super::valid_metric;
 use crate::form_factor::FormFactor;
@@ -563,13 +563,42 @@ pub struct Outcome {
 /// A window of each metric a check reads: its points (oldest first) and whether they are raw.
 pub type Series = BTreeMap<String, (Vec<Agg>, bool)>;
 
-/// What a check compares with.
+/// A rule needs at least this many samples in its window, unless the check says otherwise: two a
+/// chunk of [`stats::CHUNKS`](super::stats::CHUNKS), so the window's noise can be measured.
+pub const MIN_SAMPLES: u64 = 10;
+
+/// A host whose 1-minute load is over this many runnable tasks a CPU is loaded: its devices share
+/// CPUs, and a slowdown can be the host's rather than the app's.
+pub const LOADED_HOST: f64 = 1.0;
+
+/// What a check compares with, and how strict it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Against<'a> {
     pub baseline: Option<&'a Baseline>,
     pub platform: Platform,
     /// The time the check runs at, Unix ms (a baseline past `expires` isn't trusted).
     pub now: i64,
+    /// The app the check is for: a baseline recorded for another app isn't compared with.
+    pub app: Option<&'a str>,
+    /// Fewer samples than this in a rule's window make it `not_evaluated` ([`MIN_SAMPLES`]).
+    pub min_samples: u64,
+    /// Whether a statistic read from rollups' means (a window raw retention no longer keeps) may
+    /// decide a verdict.
+    pub allow_inexact: bool,
+    /// The host's 1-minute load over its CPUs when the check runs, if known ([`LOADED_HOST`]).
+    pub host_load: Option<f64>,
+}
+
+impl<'a> Against<'a> {
+    /// A check of a `platform` device at `now` with no baseline and the defaults.
+    pub fn new(platform: Platform, now: i64) -> Against<'a> {
+        Against { baseline: None, platform, now, app: None, min_samples: MIN_SAMPLES, allow_inexact: false, host_load: None }
+    }
+}
+
+/// Whether a host load (over its CPUs) is a loaded host's.
+pub fn loaded(host_load: Option<f64>) -> bool {
+    host_load.is_some_and(|l| l > LOADED_HOST)
 }
 
 /// Evaluates `rule` over its metric's window in `series`.
@@ -596,14 +625,29 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
         verdict: Verdict::NotEvaluated,
         reason: None,
     };
-    // The baseline's statistic, when there is a trusted one with it.
+    // The baseline's statistic and its noise, when there is a trusted one that compares like with
+    // like: the same app, read the same way (raw samples or rollups' means).
     let base = match at.baseline {
         None => Err("the rule compares with a baseline: pass `baseline` (perf_baseline records one)".to_owned()),
         Some(b) if b.expired(at.now) => {
             Err(format!("baseline `{}` expired at {} (its TTL): record it again with perf_baseline", b.name, b.expires))
         }
-        Some(b) => match b.metrics.get(&rule.metric).and_then(|m| m.stat(rule.stat).map(|v| (v, m.spread(rule.stat)))) {
-            Some(found) => Ok(found),
+        Some(b) if b.app.is_some() && at.app.is_some() && b.app.as_deref() != at.app => Err(format!(
+            "baseline `{}` was recorded for app {}, and this check is for {}: compare an app with its own baseline",
+            b.name,
+            b.app.as_deref().unwrap_or_default(),
+            at.app.unwrap_or_default()
+        )),
+        Some(b) => match b.metrics.get(&rule.metric).and_then(|m| m.stat(rule.stat).map(|v| (v, m.spread(rule.stat), m))) {
+            Some((_, _, m)) if exact_over(m.exact, rule.stat) != w.exact(rule.stat) => Err(format!(
+                "baseline `{}`'s `{} {}` was read {} and this window's {}: they don't compare",
+                b.name,
+                rule.metric,
+                rule.stat,
+                if m.exact { "from raw samples" } else { "from rollups' means" },
+                if w.exact(rule.stat) { "from raw samples" } else { "from rollups' means" }
+            )),
+            Some((v, spread, _)) => Ok((v, spread)),
             None => Err(format!("baseline `{}` has no `{} {}`", b.name, rule.metric, rule.stat)),
         },
     };
@@ -620,10 +664,37 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
         });
         return o;
     };
+    // A baseline rule with no baseline to compare says so first.
+    if let (Limit::Baseline(_), Err(why)) = (rule.limit, &base) {
+        o.reason = Some(why.clone());
+        return o;
+    }
+    // A few samples (a sampler that started just before `to`, an app launching) say nothing about
+    // a run, and can't measure their own noise.
+    if w.samples() < at.min_samples {
+        o.reason =
+            Some(format!("too few samples: {} of `{}` in the window, under {} (`min_samples`)", w.samples(), rule.metric, at.min_samples));
+        return o;
+    }
+    if !w.exact(rule.stat) && !at.allow_inexact {
+        o.reason = Some(format!(
+            "`{} {}` would be read from rollups' means (the window is older than raw retention keeps), which understate a tail: \
+             pass `allow_inexact` to judge it anyway",
+            rule.metric, rule.stat
+        ));
+        return o;
+    }
+    let host_note = loaded(at.host_load).then(|| {
+        format!("the host was loaded ({:.2} runnable tasks a CPU) when checked: a slowdown may be the host's", at.host_load.unwrap_or(0.0))
+    });
     let breach = match rule.limit {
         Limit::Value(limit) => {
             o.limit = Some(limit);
-            !rule.op.holds(v, limit)
+            let breach = !rule.op.holds(v, limit);
+            if breach {
+                o.reason = host_note;
+            }
+            breach
         }
         Limit::Baseline(factor) => {
             let (b, base_spread) = match base {
@@ -635,7 +706,27 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
             };
             let limit = b * factor;
             o.limit = Some(limit);
-            let noise = (base_spread.unwrap_or(0.0).powi(2) + w.spread(rule.stat).unwrap_or(0.0).powi(2)).sqrt();
+            let baseline_load = at.baseline.and_then(|b| b.host_load);
+            if loaded(at.host_load) || loaded(baseline_load) {
+                let (when, l) =
+                    if loaded(at.host_load) { ("this check ran", at.host_load) } else { ("the baseline was recorded", baseline_load) };
+                o.reason = Some(format!(
+                    "the host was loaded ({:.2} runnable tasks a CPU) when {when}: a regression can't be told from the host's slowdown",
+                    l.unwrap_or(0.0)
+                ));
+                return o;
+            }
+            // Unknown noise isn't zero noise: without it no change can be told from noise.
+            let (Some(base_spread), Some(own)) = (base_spread, w.spread(rule.stat)) else {
+                o.reason = Some(format!(
+                    "the noise of `{} {}` isn't known: it needs a level statistic and at least {} points in this window and the baseline's",
+                    rule.metric,
+                    rule.stat,
+                    2 * super::stats::CHUNKS
+                ));
+                return o;
+            };
+            let noise = (base_spread.powi(2) + own.powi(2)).sqrt();
             let score = (noise > 0.0).then(|| (v - b).abs() / noise);
             o.noise = Some(noise);
             o.score = score;

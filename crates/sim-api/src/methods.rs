@@ -370,14 +370,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // Budgets, baselines and regression checks over the store (#670, perf.rs).
     (
         "perf_check",
-        "device, budget | baseline, app?, from?, to?, last_s?, fail_on?(error|warning|never), tolerance?, form_factor?, platform?(ios|android)",
+        "device, budget | baseline, app?, from?, to?, last_s?, fail_on?(error|warning|never), tolerance?, min_samples?(10), allow_inexact?, form_factor?, platform?(ios|android)",
         "Hold a window of a device's recorded metrics to a budget (TOML or JSON, inline or a path) and/or a saved baseline: \
          each rule's value, limit, baseline delta and verdict (pass, warn, fail, not_evaluated with why), and an overall verdict; \
          a failed check is kept as a budget_breach record over the window",
     ),
     (
         "perf_baseline",
-        "device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight?",
+        "device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight?, replace?",
         "Save a window's statistics per metric, with their noise, as a named baseline perf_check compares with; replaces one of \
          the same name, or folds the window in at `weight` (0-1] while it is unexpired; trusted for `ttl_d` days",
     ),

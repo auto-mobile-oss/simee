@@ -40,6 +40,10 @@ pub struct MetricBaseline {
     pub unit: Option<String>,
     /// Samples behind it (the last run's).
     pub samples: u64,
+    /// Whether its window was raw samples (every statistic exact), not rollups' means: a check
+    /// compares a percentile only with one read the same way.
+    #[serde(default)]
+    pub exact: bool,
     /// Each statistic by name (`p50`, `per_min`...).
     pub stats: BTreeMap<String, f64>,
     /// Each level's noise by name: its standard error. A statistic without one has none measured.
@@ -63,7 +67,7 @@ impl MetricBaseline {
                 spread.insert(s.as_str().to_owned(), e);
             }
         }
-        Some(MetricBaseline { unit: unit.map(str::to_owned), samples: w.samples(), stats, spread })
+        Some(MetricBaseline { unit: unit.map(str::to_owned), samples: w.samples(), exact: w.raw(), stats, spread })
     }
 
     pub fn stat(&self, s: Stat) -> Option<f64> {
@@ -80,6 +84,8 @@ impl MetricBaseline {
     pub fn merge(&self, new: &MetricBaseline, weight: f64) -> MetricBaseline {
         let w = weight.clamp(f64::MIN_POSITIVE, 1.0);
         let mut out = new.clone();
+        // A mix of raw and rolled-up runs is exact only if both were.
+        out.exact = self.exact && new.exact;
         for (name, n) in &new.stats {
             let Some(o) = self.stats.get(name) else { continue };
             out.stats.insert(name.clone(), (1.0 - w) * o + w * n);
@@ -113,6 +119,10 @@ pub struct Baseline {
     pub runs: u32,
     /// The weight the last run was folded in at (1 when it replaced the baseline).
     pub weight: f64,
+    /// The host's 1-minute load over its CPUs when it was recorded: the highest of its runs. A
+    /// baseline recorded on a loaded host isn't compared with.
+    #[serde(default)]
+    pub host_load: Option<f64>,
     pub metrics: BTreeMap<String, MetricBaseline>,
 }
 
@@ -130,6 +140,7 @@ impl Baseline {
             expires: now.saturating_add(i64::from(ttl_d).saturating_mul(DAY_MS)),
             runs: 1,
             weight: 1.0,
+            host_load: None,
             metrics: BTreeMap::new(),
         }
     }
@@ -150,7 +161,19 @@ impl Baseline {
             };
             metrics.insert(m, merged);
         }
-        Baseline { created: self.created, runs: self.runs.saturating_add(1), weight, metrics, app: run.app.or(self.app.clone()), ..run }
+        let host_load = match (self.host_load, run.host_load) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        Baseline {
+            created: self.created,
+            runs: self.runs.saturating_add(1),
+            weight,
+            metrics,
+            host_load,
+            app: run.app.or(self.app.clone()),
+            ..run
+        }
     }
 }
 
@@ -314,6 +337,18 @@ mod tests {
         assert_eq!(b.app.as_deref(), Some("com.example"), "kept when the run names none");
         assert_eq!(b.metrics["frames.fps"].stat(Stat::Mean), Some(55.0));
         assert_eq!(b.metrics["cpu.pct"].stat(Stat::Mean), Some(10.0), "a metric the run lacks is kept");
+        assert!(b.metrics["frames.fps"].exact, "two raw runs stay exact");
+        // The host load is the highest of the runs, and a rolled-up run makes the mix inexact.
+        let mut loaded = first.clone();
+        loaded.host_load = Some(0.4);
+        let mut run = Baseline::new("main", "pixel", None, (0, 1), 2 * day, 30);
+        run.host_load = Some(1.6);
+        let mut rolled = metric(&[50.0; 20]);
+        rolled.exact = false;
+        run.metrics.insert("frames.fps".into(), rolled);
+        let b = loaded.merge(run, 0.5);
+        assert_eq!(b.host_load, Some(1.6));
+        assert!(!b.metrics["frames.fps"].exact);
     }
 
     #[test]
