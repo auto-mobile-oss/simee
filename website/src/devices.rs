@@ -3,6 +3,7 @@
 //! are drawn to each profile's aspect and shape.
 
 use rune::{El, LineCap, Shape as Drawing, canvas, col, el, row, text};
+use sim_core::device_icons::{self as icons, BOX, Icon};
 use sim_core::form_factor::{Density, FormFactor, InputMethod, Kind, Profile, Shape, matrix};
 use sim_core::platform::Platform;
 
@@ -126,56 +127,26 @@ fn inputs(list: &[InputMethod], platform: Platform) -> String {
     list.iter().map(|i| i.label(platform)).collect::<Vec<_>>().join(", ")
 }
 
-/// The outline box, in points.
-const BOX: f32 = 56.0;
-
-/// What the device looks like, in a 56-point box: a car for automotive, a Vision Pro or glasses
-/// for vision, else the screen at its natural orientation (its aspect from the profile's pixels,
+/// What the device looks like, in the shared icon's box ([`sim_core::device_icons`], which the
+/// desktop's create-device window draws too): a car for automotive, a Vision Pro or glasses for
+/// vision, else the screen at its natural orientation (its aspect from the profile's pixels,
 /// corners from its shape, a hinge line on a foldable).
 fn silhouette(key: &str, p: &Profile) -> El {
-    let drawn = match (p.kind.platform, p.kind.form_factor) {
-        (_, FormFactor::Auto) => Some(CAR),
-        (Platform::Ios, FormFactor::Vision) => Some(VISION_PRO),
-        (Platform::Android, FormFactor::Vision) => Some(GLASSES),
-        _ => None,
-    };
     let frame = col().key(format!("{key}-sil")).size(BOX, BOX).items_center().justify_center().a11y_hidden();
-    if let Some(d) = drawn {
-        let shape = Drawing::new().view_box(BOX, BOX).stroke_svg(d, 1.25, LineCap::Round, fg());
-        return frame.child(canvas(shape).key(format!("{key}-drawn")).size(BOX, BOX));
+    match icons::icon(p) {
+        Icon::Drawn(d) => {
+            let shape = Drawing::new().view_box(BOX, BOX).stroke_svg(d, icons::STROKE, LineCap::Round, fg());
+            frame.child(canvas(shape).key(format!("{key}-drawn")).size(BOX, BOX))
+        }
+        Icon::Screen { width, height, radius, hinge } => {
+            let mut screen = el().key(format!("{key}-screen")).size(width, height).radius(radius).border(icons::STROKE, fg());
+            if hinge {
+                screen = screen
+                    .items_center()
+                    .justify_center()
+                    .child(el().key(format!("{key}-hinge")).w(1.0).h(height - icons::HINGE_INSET).fill(fg2()));
+            }
+            frame.child(screen)
+        }
     }
-    frame.child(screen_outline(key, p))
-}
-
-/// A car from the side: body, windows and wheels.
-const CAR: &str = "M4 36 L4 29 Q4 27 6 26.5 L13 25 L19 18.5 Q20.5 17 23 17 L34 17 Q36 17 37.5 18.5 L43 24.5 L50 26 \
-                   Q52.5 26.8 52.5 29 L52.5 36 L46 36 A5 5 0 0 0 36 36 L20 36 A5 5 0 0 0 10 36 Z \
-                   M21 24.5 L24 19.5 L29 19.5 L29 24.5 Z M31 19.5 L35 19.5 L39.5 24.5 L31 24.5 Z \
-                   M37.5 36 A3.5 3.5 0 1 0 44.5 36 A3.5 3.5 0 1 0 37.5 36 Z \
-                   M11.5 36 A3.5 3.5 0 1 0 18.5 36 A3.5 3.5 0 1 0 11.5 36 Z";
-
-/// Apple Vision Pro from the front: the curved glass over the nose bridge, and the band's ends.
-const VISION_PRO: &str = "M8 22 Q28 14 48 22 Q51 24 50.5 30 Q50 36 44 37.5 Q38 38.5 34 35 Q31 32 28 32 Q25 32 22 35 \
-                          Q18 38.5 12 37.5 Q6 36 5.5 30 Q5 24 8 22 Z M10 24.5 Q28 18 46 24.5 \
-                          M5.5 27 L1 29 M50.5 27 L55 29";
-
-/// Glasses from the front: two lenses, the bridge and the temples.
-const GLASSES: &str = "M8 21 L21 21 Q25 21 25 25 L25 31 Q25 35 21 35 L8 35 Q4 35 4 31 L4 25 Q4 21 8 21 Z \
-                       M35 21 L48 21 Q52 21 52 25 L52 31 Q52 35 48 35 L35 35 Q31 35 31 31 L31 25 Q31 21 35 21 Z \
-                       M25 25 Q28 22 31 25 M4 24 L1 21 M52 24 L55 21";
-
-fn screen_outline(key: &str, p: &Profile) -> El {
-    let (w, h) = (p.width.max(1) as f32, p.height.max(1) as f32);
-    let scale = BOX / w.max(h);
-    let (sw, sh) = ((w * scale).max(10.0), (h * scale).max(10.0));
-    let radius = match p.shape {
-        Shape::Round => sw.min(sh) / 2.0,
-        Shape::Rounded => (sw.min(sh) * 0.16).max(3.0),
-        Shape::Rectangle => 1.5,
-    };
-    let mut screen = el().key(format!("{key}-screen")).size(sw, sh).radius(radius).border(1.25, fg());
-    if p.fold.is_some() {
-        screen = screen.items_center().justify_center().child(el().key(format!("{key}-hinge")).w(1.0).h(sh - 2.5).fill(fg2()));
-    }
-    screen
 }

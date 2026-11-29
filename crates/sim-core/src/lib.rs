@@ -10,6 +10,7 @@ pub mod console;
 pub mod contrast;
 pub mod debug;
 pub mod device;
+pub mod device_icons;
 pub mod duo;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]

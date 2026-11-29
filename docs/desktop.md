@@ -638,16 +638,29 @@ there are. The bottom toggles are what isn't about one device:
 - **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
   It is a status, not a switch: the window starts the server and can't stop it.
 
-**New device** opens a sheet (`desktop/src/new_device.rs`) for the platform, the device type
-(iOS) or hardware profile (Android), the runtime or system image, and a name, filled from the
-API's `device_types` and `runtimes`. Only the runtimes that fit the device type are offered: an
-iPhone's are iOS's, a watch's watchOS's, an Android phone's the mobile images (not Wear OS, TV or
-Automotive ones). Create calls the API's `create`: an iOS device in the default device set, or an
-AVD from the installed image (a foldable profile passes its hardware). An AVD's suggested name is
-the profile's with the API level (`pixel_fold_36`), unique in the list. The new device is listed
-under Not running; booting it goes through [admission](#admission-before-a-boot) as any boot does.
-A create the API refuses keeps the sheet open with its reason. The calls run on a thread of their
-own, so the window never waits.
+**New device** opens the create-device window (`desktop/src/new_device.rs`, #835), four steps
+with Back and Next, filled from the API's `device_types` and `runtimes`:
+
+1. **Form factor**: iOS or Android, then a tile per form factor with the device's icon, the same
+   ones the website's devices page draws (`sim_core::device_icons`). A pair the support matrix
+   refuses (`Kind::new`) is disabled with the matrix's reason as its tooltip and on the status
+   line when pressed; so is one the host lists no device type for (CarPlay says it is a display
+   an iPhone attaches).
+2. **Device type** (iOS) or **hardware profile** (Android) of that form factor.
+3. **Runtime** or **system image**: only the ones that fit the device type: an iPhone's are
+   iOS's, a watch's watchOS's, an Android phone's the mobile images (not Wear OS, TV or
+   Automotive ones). When none fits, the step says so with a hint and Next is refused.
+4. **Options**: the name, and what the device gets from its profile (screen, density, shape, the
+   fold, inputs). `create` takes no screen, density or input of its own, so those are shown,
+   not asked. An AVD's suggested name is the profile's with the API level (`pixel_fold_36`),
+   unique in the list; a typed name stays.
+
+←/→ (↑/↓ between rows) move between tiles, ↑/↓ through a list, Return is Next (Create on the last
+step) and Escape cancels. Create calls the API's `create`: an iOS device in the default device
+set, or an AVD from the installed image (a foldable profile passes its hardware). The new device
+is listed under Not running; booting it goes through [admission](#admission-before-a-boot) as any
+boot does. A create the API refuses keeps the window open with its reason. The calls run on a
+thread of their own, so the window never waits.
 
 Boots and other long jobs (shutting down, a Duo fold, CarPlay) belong to their device
 (`desktop/src/jobs.rs`, #558). The stage's "Waiting for the device to finish booting…" and the
@@ -677,8 +690,10 @@ lists no iOS device; it never falls back to the default set. The iOS part is che
 only off macOS.
 
 The headless scenes `list-booted` (a device booting from here, selected, at the top) and
-`list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` and
-`new-device-android` show the sheet with a stand-in API's lists.
+`list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` (step
+1 on iOS), `new-device-android` (step 1 on Android, the foldable chosen), `new-device-type`,
+`new-device-runtime` and `new-device-options` (an Android foldable) show the create-device window's
+steps with a stand-in API's lists.
 
 ### The device's actions menu
 

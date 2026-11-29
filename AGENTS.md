@@ -137,7 +137,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-core` — `platform.rs` (Android vs iOS, Apple and Android sub-platforms),
   `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with
   screen, density, shape, fold and inputs, inference from Apple device types and Android AVD
-  configs), device/runtime models (labelled with platform and form factor) and selection,
+  configs), `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's
+  create-device window), device/runtime models (labelled with platform and form factor) and selection,
   privacy service names, geometry,
   gesture planning, HID usages and buttons (per form factor: the Siri Remote, crown steps, watch
   gestures, orientations and the Purple orientation message), `carplay.rs` (StarkConfig, runtime
