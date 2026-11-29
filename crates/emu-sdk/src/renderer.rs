@@ -4,11 +4,15 @@
 //! `<sdk>/simee/renderer/<revision>/lib64`, never `<sdk>/emulator`: sdkmanager keeps tracking
 //! its own packages, and a later real emulator install doesn't collide with this one. A marker
 //! file records what was installed; `current` links to the newest revision so a build-time rpath
-//! (`apps/emu/build.rs`) can name a stable path.
+//! (`apps/emu/build.rs`) can name a stable path. Installing a revision keeps the others: the one
+//! `current` named before is the rollback copy ([`PREVIOUS`]) and [`crate::Sdk::prune`] removes
+//! superseded revisions past retention.
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Host, Revision};
 
@@ -35,6 +39,13 @@ pub const EXCLUDE: &[&str] = &["emulator/lib64/qt/*"];
 pub const MARKER: &str = "renderer.properties";
 /// Symlink to the newest installed revision.
 pub const CURRENT: &str = "current";
+/// In the renderer root: the revision `current` named before the last install, and when it was
+/// replaced ([`PreviousMeta`]). That revision is kept until the next install or
+/// [`crate::stage::RETENTION_DAYS`] days, whichever comes first.
+pub const PREVIOUS: &str = "previous.json";
+/// The package name renderer installs are recorded under in the history: not [`PACKAGE`], which
+/// is the SDK's own emulator package (sdkmanager's to manage, not simee's).
+pub const HISTORY_PACKAGE: &str = "simee;renderer";
 
 /// `<sdk>/simee/renderer`.
 pub fn root(sdk_root: &Path) -> PathBuf {
@@ -142,4 +153,36 @@ pub fn disk_usage(path: &Path) -> u64 {
         return meta.len();
     }
     std::fs::read_dir(path).map(|rd| rd.flatten().map(|e| disk_usage(&e.path())).sum()).unwrap_or(0)
+}
+
+/// The revision [`CURRENT`] links to, when it names one.
+pub fn current_revision(sdk_root: &Path) -> Option<Revision> {
+    std::fs::read_link(root(sdk_root).join(CURRENT)).ok()?.to_str()?.parse().ok()
+}
+
+/// The contents of [`PREVIOUS`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviousMeta {
+    pub revision: String,
+    /// Seconds since the Unix epoch.
+    pub replaced_at: u64,
+}
+
+/// The renderer's rollback copy record, if one was written.
+pub fn previous(sdk_root: &Path) -> Option<PreviousMeta> {
+    serde_json::from_slice(&std::fs::read(root(sdk_root).join(PREVIOUS)).ok()?).ok()
+}
+
+pub(crate) fn write_previous(sdk_root: &Path, meta: &PreviousMeta) -> Result<(), Error> {
+    crate::stage::write_json(&root(sdk_root).join(PREVIOUS), meta)
+}
+
+/// Installed revisions retention lets go of at `now`: every one but [`CURRENT`]'s and, until
+/// [`crate::stage::RETENTION_DAYS`] days after it was replaced, the [`PREVIOUS`] one. Nothing
+/// when `current` names no revision: then which one is in use isn't known.
+pub fn expired(sdk_root: &Path, now: std::time::SystemTime) -> Vec<Installed> {
+    let Some(current) = current_revision(sdk_root) else { return Vec::new() };
+    let kept =
+        previous(sdk_root).filter(|p| !crate::stage::past_retention(p.replaced_at, now)).and_then(|p| p.revision.parse::<Revision>().ok());
+    installed(sdk_root).into_iter().filter(|i| i.marker.revision != current && Some(i.marker.revision) != kept).collect()
 }
