@@ -22,12 +22,12 @@ pub(crate) const OK: &str = "@simee-ca:ok";
 pub(crate) const NO_ROOT: &str = "@simee-ca:noroot";
 
 /// The system store as the image has it before Android 14 (and as simee's tmpfs covers it).
-pub(crate) const SYSTEM_STORE: &str = "/system/etc/security/cacerts";
+pub const SYSTEM_STORE: &str = "/system/etc/security/cacerts";
 /// Conscrypt's own store, which Android 14 and later read.
-pub(crate) const APEX_STORE: &str = "/apex/com.android.conscrypt/cacerts";
+pub const APEX_STORE: &str = "/apex/com.android.conscrypt/cacerts";
 /// The system-store names simee added to its tmpfs, one per line. It means something only while
 /// that tmpfs is mounted: a reboot drops the tmpfs, and the next install starts the list afresh.
-pub(crate) const ADDED: &str = "/data/local/tmp/simee-ca.added";
+pub const ADDED: &str = "/data/local/tmp/simee-ca.added";
 
 /// A CA file name as Android's stores spell it: eight hex digits, `.` and a number.
 pub(crate) fn valid_name(name: &str) -> bool {

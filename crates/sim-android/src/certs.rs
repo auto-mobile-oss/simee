@@ -70,7 +70,7 @@ fn list_script() -> String {
     )
 }
 
-/// Reads [`list_script`]'s output. Lines between a file's mark and the next mark are its base64.
+/// Reads the listing script's output. Lines between a file's mark and the next mark are its base64.
 pub fn parse_listing(out: &str) -> Result<Listing, String> {
     if !out.contains(OK) {
         let detail: Vec<&str> = out.lines().filter(|l| !l.starts_with("@simee-ca:")).take(3).collect();
