@@ -12,7 +12,8 @@ cargo run -- --snap shot.png --scene demo   # headless render; scenes: demo, and
                                             # iphone-pro, pixel-pro, watch-ultra, empty, resources,
                                             # split, split-stacked, split-tablet, split-android,
                                             # network, network-android, panel-network,
-                                            # panel-storage, panel-processes
+                                            # panel-storage, panel-processes, tools-customize,
+                                            # tools-pinned, palette, palette-android, tool-confirm
                                             # (add --settle so the split is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
 ```
@@ -220,7 +221,7 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 
 iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
 frames stream from the emulator's display socket. The right-hand [panel](#the-panel) has the
-device's controls (iOS) or [tools](#android-tools) (Android), and its Network, Storage and
+device's [tools](#tools-pane), and its Network, Storage and
 Processes sections. Only the Logs and [Network requests](#network-requests) streams ever open
 beside the device, in the [stage split](#the-stage-split).
 
@@ -290,15 +291,14 @@ The right panel is the same on iOS and Android (#641). It has the device's summa
 runtime, screen), the two streams' toggles (Logs and Network requests, each pressed while it is in
 front of the split), and four sections, with a reload button beside them:
 
-- **Device:** on iOS the overlays, accessibility, hardware, audio, biometrics, status bar and
-  location controls; on Android the device's [tools](#android-tools).
+- **Device** (the Tools pane): the device's [tools](#tools-pane), the same layout on iOS and Android.
 - **Network:** shaping (None, Offline, Lossy, 3G, Edge, LTE, and on iOS "Shape every process"),
   what shapes it now, traffic totals per process or app, and the socket list.
 - **Storage:** app containers by size, with clear (and on iOS a test push and Finder).
 - **Processes:** CPU and memory, with terminate.
 
 On Android the last four lines of the log stay under every section, with a button that opens the
-whole log beside the device. The section you left is saved (`last_tab`). Network, Storage and
+whole log beside the device. The pane you left is saved (`last_tab`). Network, Storage and
 Processes work on Android through the same API methods (`connections`, `traffic`,
 `network_state`, `containers`, `processes`), without iOS's proxy, test push and Finder buttons. In
 a pop-out, an Android device's Logs tab says to pop it back in: the main window's scan reads the
@@ -348,28 +348,93 @@ Listening sockets aren't rows. The headless scenes `network` and `network-light`
 requests and sockets of every category, an HTTPS request selected) and `network-android` (an
 Android phone's sockets, a DNS lookup selected) show it.
 
-### Android tools
+### Tools pane
 
-An Android device's panel lists the tools simee has for it (`desktop/src/tools.rs`, #562), instead
-of a log that is empty until logcat streams. The list is the API's method table: every method
-that works on Android devices, less the window's own (listing, creating, booting, the host), so a
-new method shows up by itself. Each tool is in a group by its name: State, Network, Files, Apps and
-processes, Audio, Notifications, Camera, Pairing, Car, Screen, streaming and logs, Input, and More
-for any name no group claims. Each chip's tooltip has the method's description and what a press
-does:
+The panel's Device pane is the **Tools pane** (`desktop/src/tools.rs`, `desktop/src/registry.rs`,
+#562, #279). It is the same on iOS and Android: the same layout and the same ways to organize it;
+only the tools differ. From the top: **Run a tool…** (the [command palette](#command-palette)) and
+**Customize**, the **Pinned** strip when anything is pinned, then the tools in sections.
 
-- a tool with data in the panel shows its section there (#641): `processes` and `kill` show
-  Processes, `connections`, `traffic`, `network_state` and `network_shape` show Network, and the
-  file methods show Storage; `console` opens the Logs stream beside the device;
-- a tool that needs no choice runs: `screenshot`, `rotate`, `memory_warning`, `shake`, the demo
-  `status_bar` and `clear_status_bar`, `network_clear`, and the contrast, hardware keyboard and
-  mute switches;
-- the rest need a target or values and say how to reach them (`simee <method> …`).
+- **Sections.** iOS's are Render overlays, Accessibility, Hardware, Audio, Biometrics, Status bar
+  and Location, and its controls are in them as they were (switches, buttons, the text size
+  steps). Android's are its tools grouped by name: State, Network, Files, Apps and processes,
+  Audio, Notifications, Camera, Pairing, Car, Screen, streaming and logs, Input, and More for any
+  name no group claims. Android's tools come from the API's method table, so a new method shows up
+  by itself, as a chip with its name.
+- **Collapse, move, hide.** A header's press collapses or expands its section. Drag a header to
+  move it (the sections fold to their headers while it moves), or press ⌥↑ and ⌥↓ on a focused
+  header. **Customize** (the sliders button) lists every section of the device with a switch to
+  hide or show it, buttons to move it up and down, and Reset layout. A hidden section is still in
+  the palette, which shows it again.
+- **Pins.** A right-click on a tool pins it to the strip at the top, and on a pinned chip unpins
+  it. Pins are the API's method names (`screenshot`, `increase_contrast`, `location:tokyo`), so a
+  pin on one platform is the same tool on the other where it exists. A tool that only says how to
+  reach it (`simee <method> …`) can't be pinned.
+- **Saved.** The section order, collapsed and hidden sections and the pins are in the settings
+  file (`tool_layout`), shared by iOS and Android. A section the platform lacks keeps its place for
+  the platform that has it.
+- **What a tool does.** One that has data shows its pane: `processes` and `kill` Processes,
+  `connections`, `traffic`, `network_state` and `network_shape` Network, and the file methods
+  Storage; `console` opens the Logs stream beside the device; one that needs no choice runs
+  (`screenshot`, `rotate`, `memory_warning`, `shake`, the demo `status_bar` and
+  `clear_status_bar`, `network_clear`, and the contrast, hardware keyboard and mute switches); the
+  rest need a target or values and say how to reach them (`simee <method> …`). Each chip's tooltip
+  has the method's description and what a press does.
+- **Destructive tools ask first.** `reset_keychain` (and any tool marked `destructive`, such as
+  `erase`, `uninstall`, `rm`, `clear_container` and `kill` when they run) shows a sheet with Cancel
+  focused, from its button, the palette or a pin; Escape cancels.
+- **Can't use it.** A tool the device can't use is dimmed with the reason: `audio_mute` below API
+  35, `push` on a Play Store image (no root), `fold` off a foldable, `rotary` off a watch, `xr` and
+  `touchpad` off an XR device, `vehicle` off Automotive, and `car_start`/`car_stop` off a phone.
 
-A tool the device can't use is dimmed with the reason: `audio_mute` below API 35, `push` on a Play
-Store image (no root), `fold` off a foldable, `rotary` off a watch, `xr` and `touchpad` off an XR
-device, `vehicle` off Automotive, and `car_start`/`car_stop` off a phone. The headless scenes
-`android` and `android-light` show it.
+iOS's panel lists its controls; the other methods iOS serves are reachable from the palette only,
+which says the `simee` command for those that need values. The headless scenes `android` and
+`android-light` show Android's list, `demo` iOS's, and `tools-customize` (a collapsed section, a
+hidden one, a pin, and Customize open) and `tools-pinned` (Android with pins, two sections
+collapsed and one moved) the organization.
+
+### Command palette
+
+⌘⇧P, or the Tools pane's **Run a tool…** button, opens the palette over the window
+(`desktop/src/palette.rs`). It finds a tool, a pane, a Tools pane section or a device by name,
+fuzzily (as the device list's search does) on its name, what it does, its id and where it lives:
+"bio enroll" finds Biometrics → Enroll, "net 3g" the 3G preset, "pix" the Pixel. With nothing
+typed it lists the pinned tools, then the panes, the sections and the tools.
+
+- ↑ and ↓ move, **Return runs**, **⌥Return pins or unpins** a tool and stays open, Escape closes.
+- A tool runs as its button does (destructive ones ask first, one the device can't use says why on
+  the status line); a pane opens in the panel (showing it if it was hidden) or the stage split;
+  a section is shown, expanded and scrolled to; a device is selected, and booted if it is shut
+  down, as in the list.
+- It is the same on both platforms: the rows are the device's tools, the registered panes and the
+  list's devices. ⌘K stays the device list's search. The scenes `palette`, `palette-light`,
+  `palette-android` and `tool-confirm` show it.
+
+### The registries
+
+`desktop/src/registry.rs` holds the panel's data, so a new pane, section or tool is a registration
+and not a change to the panel's code:
+
+- **Panes** (`PANES`): one `PaneSpec` each: id, name, icon, the platforms that have it, its
+  shortcut, how it builds its view, and its empty state. A pane a platform can't supply yet still
+  shows, with the reason (`pane_state`): a platform it doesn't list gets "… isn't available on
+  Android yet", and `empty` says why a device lacks its data (an API level, no root). Registered:
+  Device (the Tools pane), Network, Storage, Processes, and the two streams, Logs and Network
+  requests. `Show` is how the window brings one to the front today (a panel tab, a stream in the
+  stage split).
+- **Sections** (`SECTIONS`): one `SectionSpec` each (id, name, icon, pane, platforms) for the Tools
+  pane's collapsible groups. A section both platforms have is registered once for each, so it can
+  sit where each has it.
+- **Tools** (`PROVIDERS`): functions that give the tools a device has from its `Context` (platform,
+  API level and image tag, form factor): `tools::curated` (iOS's controls and the shaping presets)
+  and `tools::from_methods` (the method table). Each `Tool` has an id, an element key, a name, what
+  it does, its pane and section, an icon, how it looks (chip, button, switch, step), what a press
+  does, why the device can't use it, and whether it is destructive.
+
+Adding a camera section (#324), for instance: a `SectionSpec` in `SECTIONS`, a provider in
+`PROVIDERS` that returns its `Tool`s naming that section (`Tool::new(id, key, label).section(…)
+.acts(…)`), and the palette, pins, Customize, persistence and the Android/iOS parity come with it.
+A test fails for a tool listed in a section that isn't registered for its platform.
 
 ## Device list
 
@@ -518,7 +583,7 @@ The window keeps its layout in a small versioned JSON file (`desktop/src/setting
 `~/Library/Application Support/simee/desktop.json` on macOS, `$XDG_CONFIG_HOME/simee/` (or
 `~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
 another file. It holds the panes' widths and visibility, the last selected device, the panel's
-section (`last_tab`), the stage split of the main window and of each pop-out, the window's size and position, the screenshot folder (`screenshot_dir`; the Desktop when unset
+section (`last_tab`), the stage split of the main window and of each pop-out, the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
 or missing), and the device list's collapsed groups, hidden devices and tools, order and
 favorites for the organization work that follows. It is read at start and written half a second
 after changes stop, and again as the window closes, through a temporary file renamed over it.

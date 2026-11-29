@@ -27,8 +27,12 @@
 //! split-tablet, split-android, network, network-light, network-android, panel-network,
 //! panel-network-light, panel-storage, panel-processes, android-panel-network, android-light,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
-//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light); a release
+//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm); a release
 //! build needs `--features tooling` for it.
+//!
+//! The panel's Device pane is the Tools pane: its sections collapse, move and hide, tools pin to its
+//! top, and ⌘⇧P opens the command palette ([`registry`], [`tools`], [`palette`], #279).
 //!
 //! The device's name on the stage opens its actions menu (rename, duplicate, boot or shut down,
 //! erase, delete, …), as a right-click on its row does ([`device_menu`], #608).
@@ -53,8 +57,10 @@ mod keys;
 mod list;
 mod mark;
 mod new_device;
+mod palette;
 mod panes;
 mod popout;
+mod registry;
 mod requests;
 mod resources;
 mod scan;
@@ -255,6 +261,10 @@ pub struct State {
     pub dark: bool,
     /// The device's actions menu, its rename field and its confirmations ([`device_menu`]).
     pub device_menu: device_menu::DeviceMenu,
+    /// The command palette (⌘⇧P) and a destructive tool's pending question ([`palette`]).
+    pub palette: palette::Palette,
+    /// The Tools pane's Customize popover and a section drag in progress ([`registry`]).
+    pub tool_ui: registry::Ui,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -574,6 +584,8 @@ fn init() -> State {
         split: split::Live::default(),
         dark: true,
         device_menu: device_menu::DeviceMenu::default(),
+        palette: palette::Palette::default(),
+        tool_ui: registry::Ui::default(),
     }
 }
 
@@ -637,6 +649,7 @@ impl State {
 fn init_with(store: settings::Store) -> State {
     let mut s = init();
     panes::restore(&mut s, store);
+    s.prefs.current.tool_layout.tidy();
     s
 }
 
@@ -1350,6 +1363,14 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
         }
     }
+    // The Tools pane's section a pin, the palette or a Customize press asked for: scrolled into
+    // view once the pane is the one shown.
+    if s.debug.tab == debug::Tab::Device
+        && let Some(id) = s.tool_ui.reveal.take()
+    {
+        tx.scroll_into_view(format!("tools-section-{id}"));
+        changed = true;
+    }
     for line in s.outbox.take() {
         s.status = Some(line);
         changed = true;
@@ -1535,7 +1556,7 @@ fn toggle_carplay(s: &mut State) {
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R the resource panel ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if panes::on_key(s, k, tx) || popout::on_key(s, k, tx) || list::on_key(s, k, tx) {
+    if panes::on_key(s, k, tx) || popout::on_key(s, k, tx) || list::on_key(s, k, tx) || palette::on_key(s, k, tx) {
         return true;
     }
     let action = if k.key == rune::Key::Command('3') && !k.mods.shift {
@@ -1817,6 +1838,12 @@ fn main() {
             ("panel-processes", panel_processes_scene),
             ("android-panel-network", android_panel_network_scene),
             ("android-light", android_light_scene),
+            ("tools-customize", tools::customize_scene),
+            ("tools-pinned", tools::pinned_scene),
+            ("palette", palette::scene),
+            ("palette-light", palette::light_scene),
+            ("palette-android", palette::android_scene),
+            ("tool-confirm", palette::confirm_scene),
             ("title-menu", device_menu::menu_scene),
             ("title-menu-light", device_menu::menu_light_scene),
             ("title-menu-open-in", device_menu::open_in_scene),
