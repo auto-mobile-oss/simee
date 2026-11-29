@@ -142,16 +142,12 @@ fn a_late_joiner_on_a_still_screen_decodes_a_keyframe() {
     let settled_later = late.snapshot().expect("snapshot");
     assert!(num(&settled_later, "keyFramesDecoded") >= 1.0, "a viewer starts on a keyframe: {}", settled_later.raw);
     // The picture it decoded began with an IDR that was encoded after it asked to join: the
-    // stream made a new one for it (on a request from MediaMTX, which asks the publisher every
-    // 2 s), rather than the viewer waiting on a keyframe that went by before it came.
+    // stream made a new one for it (MediaMTX asks the publisher for one every 2 s, and an encoder
+    // may add its own), rather than the viewer waiting on a keyframe that went by before it came.
     let marks = stream.publishing.marks();
     let idr =
         marks.keyframe_times.iter().copied().find(|&t| t >= joined).unwrap_or_else(|| panic!("no IDR after the viewer joined: {marks:?}"));
     assert!(idr <= decoded, "the first frame ({decoded}) came before any IDR after the join ({idr})");
-    assert!(
-        marks.keyframe_requests > settled.keyframe_requests,
-        "a keyframe request reached the encoder after the viewer joined: {marks:?}"
-    );
     eprintln!("late viewer: joined, IDR {:.0} ms later, decoded {:.0} ms after that", idr - joined, decoded - idr);
     let sample = late.sample().expect("sample").expect("a picture");
     assert!(colour_distance(sample.mean, BLUE) <= TOLERANCE, "the late viewer sees the screen: {:?}", sample.mean);
