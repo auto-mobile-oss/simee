@@ -28,7 +28,7 @@
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
-//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
+//! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
 //! overlays-android); a release
 //! build needs `--features tooling` for it.
@@ -929,6 +929,13 @@ fn empty(s: &mut State) {
     s.selected = None;
 }
 
+/// The headless `api-unserved` scene (#725): the demo with a `SIMEE_SOCKET` too long for a socket,
+/// so the API row is red and its tooltip, like the status line, says why.
+fn api_unserved_scene(s: &mut State) {
+    demo(s);
+    serve_api(s, std::path::PathBuf::from(format!("/tmp/{}/simee.sock", "lane".repeat(30))));
+}
+
 /// The headless `light` scene: the demo in the light theme, for the columns' tones and hairlines
 /// there (#607).
 fn light_scene(s: &mut State) {
@@ -1815,6 +1822,7 @@ static SCENES: &[Scene] = &[
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
+    ("api-unserved", api_unserved_scene),
     // The framerate HUD (#667).
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),

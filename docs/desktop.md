@@ -637,8 +637,9 @@ there are. The bottom toggles are what isn't about one device:
   place (showing the panel if it was hidden), and is pressed while it shows.
 - **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
   When it couldn't serve (a `SIMEE_SOCKET` too long for a socket's path, #725) the dot is red and
-  the tooltip says why and what to set; the status line and the log (stderr) say it too. It is a
-  status, not a switch: the window starts the server and can't stop it.
+  the tooltip says why and what to set; the status line and the log (stderr) say it too (the
+  headless scene `api-unserved` shows it). It is a status, not a switch: the window starts the
+  server and can't stop it.
 
 **New device** opens a sheet (`desktop/src/new_device.rs`) for the platform, the device type
 (iOS) or hardware profile (Android), the runtime or system image, and a name, filled from the
