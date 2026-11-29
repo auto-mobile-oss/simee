@@ -118,6 +118,10 @@ mod unavailable {
             match self.never {}
         }
 
+        pub fn set_visible(&self, _: bool) {
+            match self.never {}
+        }
+
         pub fn data_path(&self) -> String {
             match self.never {}
         }
