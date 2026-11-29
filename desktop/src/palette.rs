@@ -398,7 +398,7 @@ fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(format!("{}. This can't be undone.", tool.about)).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(text(format!("{}. {}", tool.about, tool.consequence)).font(type_::BODY).color(t.text_secondary).wrap())
         .child(buttons);
     col()
         .key("tool-confirm-scrim")
@@ -738,5 +738,45 @@ mod tests {
         rt.poll = None;
         press(&mut rt, "tool-erase");
         assert!(rt.state.actions.is_empty() && rt.state.palette.pending.is_none(), "a chip that only says how: nothing to confirm");
+    }
+
+    /// #720: `kill`, `rm` and `clear_container` only select a pane from the Tools pane and the
+    /// palette: no "can't be undone" sheet, the pane at once.
+    #[test]
+    fn a_tool_that_selects_a_pane_asks_nothing() {
+        let mut rt = window(crate::android_scene);
+        rt.poll = None;
+        for (chip, pane) in [("tool-kill", PaneId::Processes), ("tool-rm", PaneId::Storage), ("tool-clear_container", PaneId::Storage)] {
+            press(&mut rt, chip);
+            assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.palette.pending.is_none(), "{chip}: no question");
+            assert_eq!(rt.state.actions, [Action::Pane(pane)], "{chip}");
+            rt.state.actions.clear();
+        }
+        open_with(&mut rt);
+        typed(&mut rt, "kill");
+        assert_eq!(first(&rt), "palette-tool:kill");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.palette.pending.is_none(), "palette: no question");
+        assert_eq!(rt.state.actions, [Action::Pane(PaneId::Processes)], "the palette selects the pane");
+    }
+
+    /// #720: iOS's "Shape every process (reboots)" asks first from the palette and its button, and
+    /// says the device reboots.
+    #[test]
+    fn the_rebooting_shape_asks_first() {
+        let mut rt = window(crate::demo);
+        rt.poll = None;
+        open_with(&mut rt);
+        typed(&mut rt, "shape every process");
+        assert_eq!(first(&rt), "palette-tool:network_shape:boot");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
+        assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.consequence == tools::REBOOTS));
+        press(&mut rt, "tool-confirm-yes");
+        assert!(
+            matches!(&rt.state.actions[..], [Action::Debug(crate::debug::DebugAction::Api { method: "network_shape", .. })]),
+            "{:?}",
+            rt.state.actions
+        );
     }
 }
