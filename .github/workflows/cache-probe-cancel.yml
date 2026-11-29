@@ -1,0 +1,42 @@
+name: Cache probe (cancel)
+
+# Temporary: what a cancelled job saves (removed before the pull request opens). Each job builds
+# one small crate, then sleeps where the rest of a real job would compile; the run is cancelled
+# by hand during the sleep. The two differ only in `cache-on-failure`.
+
+on:
+  push:
+    branches: [goal-1795955931011-e7e29c]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  cancel:
+    strategy:
+      matrix:
+        include:
+          - name: "on"
+            cache-on-failure: true
+          - name: "off"
+            cache-on-failure: false
+    name: cancel (cache-on-failure ${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: exp-cancel-${{ matrix.name }}
+          cache-on-failure: ${{ matrix.cache-on-failure }}
+      - run: cargo test --locked --release -p simee-emu-kvm notify_cost --no-run
+      - name: The rest of the job (cancelled here)
+        run: sleep 600
