@@ -252,7 +252,7 @@ mod tests {
             std::fs::write(at, format!("port.serial={port}\navd.name={name}\nemulator=simee\n")).expect("advertisement")
         };
         let mut scope = scope::Scope::parse(None, None, Some("emulator-5700,emulator-5702")).expect("parses");
-        let mut rows = |scope: &mut scope::Scope| -> Vec<(String, DeviceState)> {
+        let rows = |scope: &mut scope::Scope| -> Vec<(String, DeviceState)> {
             scan(Err("no simulator service"), &android, scope, None).devices.into_iter().map(|d| (d.udid, d.state)).collect()
         };
         run(&owners, "owners", 5554);
