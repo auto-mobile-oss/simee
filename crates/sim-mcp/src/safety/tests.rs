@@ -324,9 +324,13 @@ fn installing_or_removing_a_ca_is_confirmed() {
     let user = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "x", "scope": "user", "confirm": true}));
     let Verdict::Confirm(c, _) = user else { panic!("an agent's own confirm: true doesn't skip the question") };
     assert!(c.message.contains("user CA store"), "{}", c.message);
-    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "ab"}));
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "f17c965e96132e56"}));
     let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
-    assert!(c.message.contains("SHA-256 `ab`"), "{}", c.message);
+    assert!(c.message.contains("whose SHA-256 starts `f17c965e96132e56`"), "{}", c.message);
+    let full = "f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0";
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": full}));
+    let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
+    assert!(c.message.contains(&format!("with SHA-256 `{full}`")) && !c.message.contains("starts"), "{}", c.message);
     assert!(matches!(safety.check(&TwoSets, "agent", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
     assert!(may_confirm("cert_install") && may_confirm("cert_remove") && !may_confirm("certs"));
     let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));

@@ -650,10 +650,11 @@ fn what_it_does(
             format!("add {ca} to {scope} on {on}: whoever holds that CA's key can read and change the device's TLS traffic")
         }
         "cert_remove" => {
-            format!(
-                "remove the CA with SHA-256 `{}` from {on}: apps stop trusting it, and inspection through it stops working",
-                text("fingerprint")
-            )
+            // `certs` prints only the start of a SHA-256, and the call takes that: say which it is.
+            let print = text("fingerprint");
+            let digits = print.chars().filter(char::is_ascii_hexdigit).count();
+            let which = if digits >= 64 { format!("with SHA-256 `{print}`") } else { format!("whose SHA-256 starts `{print}`") };
+            format!("remove the CA {which} from {on}: apps stop trusting it, and inspection through it stops working")
         }
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
