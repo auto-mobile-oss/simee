@@ -631,40 +631,63 @@ fn token_at(path: &std::path::Path) -> Option<String> {
         Ok(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
         Err(_) => {
             let token = sim_core::entropy::hex(12).ok()?[..16].to_string();
-            std::fs::write(path, &token).ok()?;
+            write_atomically(path, &token).ok()?;
             Some(token)
         }
     }
 }
 
+/// Writes `contents` to `path` through a temporary file in the same directory and a rename, so a
+/// concurrent reader sees the old file or the whole new one, never an empty one (which would turn
+/// authentication off).
+fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let written = std::fs::write(&tmp, contents).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 pub fn serve(port: u16, info: ConsoleInfo) -> Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| format!("binding console port {port}"))?;
+    serve_on(listener, info, token_path())
+}
+
+/// [`serve`] on a listener already bound, authenticating with the token file at `token_file`.
+fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<()> {
     // Before any client can connect, as stock makes it at startup: a client reads the token file
     // first, and one made by its own connection would leave it unauthenticated (every command
     // then answers `KO: unknown command`).
-    let _ = auth_token();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| format!("binding console port {port}"))?;
+    if let Some(path) = &token_file {
+        let _ = token_at(path);
+    }
     let info = Arc::new(info);
     std::thread::Builder::new().name("console".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let info = info.clone();
+            let token_file = token_file.clone();
             let _ = std::thread::Builder::new().name("console-session".into()).spawn(move || {
-                let _ = session(stream, &info);
+                let _ = session(stream, &info, token_file.as_deref());
             });
         }
     })?;
     Ok(())
 }
 
-fn session(stream: TcpStream, info: &ConsoleInfo) -> std::io::Result<()> {
+fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
     let mut out = stream.try_clone()?;
-    let token = auth_token();
+    let token = token_file.and_then(token_at);
     let mut authed = token.is_none();
     if authed {
         out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n")?;
     } else {
-        let path = token_path().map(|p| p.display().to_string()).unwrap_or_default();
+        let path = token_file.map(|p| p.display().to_string()).unwrap_or_default();
         out.write_all(
             format!(
                 "Android Console: Authentication required\r\nAndroid Console: type 'auth <auth_token>' to authenticate\r\n\
@@ -1000,11 +1023,15 @@ mod tests {
     #[test]
     fn the_golden_builds_console_stop_authenticates_and_kills() {
         use std::sync::atomic::Ordering;
-        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("free port").local_addr().expect("addr").port();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-stop-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
         let info = console(FormFactor::Phone);
         let stop = info.stop.clone();
-        serve(port, info).expect("serve");
-        let token = auth_token().expect("token");
+        serve_on(listener, info, Some(token_file.clone())).expect("serve");
+        let token = token_at(&token_file).expect("token");
         assert!(crate::golden::console_kill_with(port, Some("wrong")).is_err(), "a wrong token is refused");
         assert!(!stop.load(Ordering::SeqCst));
         crate::golden::console_kill_with(port, Some(&token)).expect("kill");
@@ -1013,6 +1040,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(stop.load(Ordering::SeqCst), "the console's kill requested a stop");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The token exists, as stock's does, before a client reads it: a missing file gets one (16 hex
@@ -1029,6 +1057,32 @@ mod tests {
         assert_eq!(token_at(&path).as_deref(), Some(made.as_str()), "kept");
         std::fs::write(&path, "").expect("empty");
         assert_eq!(token_at(&path), None, "an empty file turns authentication off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A token written while another thread reads the file is never seen empty, and no temporary
+    /// file is left behind.
+    #[test]
+    fn the_token_file_is_written_atomically() {
+        let dir = std::env::temp_dir().join(format!("emu-console-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join(".emulator_console_auth_token");
+        write_atomically(&path, "0123456789abcdef").expect("first");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (path, stop) = (path.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    assert_eq!(std::fs::read_to_string(&path).expect("read").len(), 16, "never empty or partial");
+                }
+            })
+        };
+        for i in 0..500 {
+            write_atomically(&path, &format!("{i:016x}")).expect("rewrite");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        reader.join().expect("reader");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1, "no temporary file left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
