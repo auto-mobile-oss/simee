@@ -88,7 +88,7 @@ pub mod slots {
     pub const SEGMENT: u32 = 15;
     /// virtio mac80211_hwsim, the Wi-Fi radio (#836); stock puts it on PCI (`virtio-wifi-pci`)
     /// and the guest driver binds on either transport.
-    pub const WIFI: u32 = 14;
+    pub const WIFI: u32 = 13;
     /// virtio-console with named ports (`modem`); stock puts its consoles on PCI.
     pub const VPORTS: u32 = 19;
     /// virtio-snd (images that enable `VirtioSndCard`, and Automotive); stock puts it on PCI, and the guest driver

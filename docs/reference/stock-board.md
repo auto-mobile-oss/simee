@@ -35,7 +35,7 @@ Captured from a running stock instance (`/sys/firmware/fdt`, `/proc/iomem`, `/pr
 | 31 | `a003e00` | blk: vendor.img (GPT: vendor) | vde |
 
 simee adds vsock at slot 24, for images that enable `VirtioSndCard` and for Automotive, virtio-snd at slot 18,
-and with Wi-Fi the mac80211_hwsim radio at slot 14 (stock puts all three on PCI; the guest drivers bind on either
+and with Wi-Fi the mac80211_hwsim radio at slot 13 (stock puts all three on PCI; the guest drivers bind on either
 transport).
 
 ## PCI devices (stock)
@@ -80,7 +80,7 @@ twice, so the 802.11 frames themselves weren't captured.)
 
 | | Stock | simee (#836) |
 | --- | --- | --- |
-| Device | `virtio-wifi-pci`: virtio id 29 (`0x001d`, mac80211_hwsim), driver `mac80211_hwsim` | the same device on virtio-mmio slot 14 |
+| Device | `virtio-wifi-pci`: virtio id 29 (`0x001d`, mac80211_hwsim), driver `mac80211_hwsim` | the same device on virtio-mmio slot 13 |
 | Guest side | bootconfig `androidboot.qemu.virtiowifi=1`; boot property `net.wifi_mac_prefix=<console port>`, which `init.ranchu-net.sh` passes to `mac80211_create_radios 1 <prefix>`; cmdline `mac80211_hwsim.radios=0` | the same |
 | `wlan0` | `02:16:44:00:00:00` on port 5700 (`02:<port>:00:00:00`) | the same |
 | Network | open (`[ESS]`), SSID `AndroidWifi`, BSSID `02:15:b2:00:00:01`, 2437 MHz (channel 6), legacy (no HT), DTIM 2, short slot, beacon interval 97 TU as `iw` reports it, signal -50 dBm; the AP is an embedded hostapd | the same, beacon interval 100 TU; an AP in emu (`crates/emu-vmm/src/net/wifi/`) |

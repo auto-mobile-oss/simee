@@ -66,7 +66,11 @@ pub fn request<'a>(frame: &'a [u8], lease: &Lease) -> Option<&'a [u8]> {
     }
     let ihl = usize::from(ip[0] & 0x0f) * 4;
     let frag = u16::from_be_bytes([*ip.get(6)?, *ip.get(7)?]);
-    let dst = Ipv4Addr::new(*ip.get(16)?, ip[17], ip[18], ip[19]);
+    let dst: [u8; 4] = ip.get(16..20)?.try_into().ok()?;
+    let dst = Ipv4Addr::from(dst);
+    if ihl < IP_HDR {
+        return None;
+    }
     if frag & 0x3fff != 0 || !(dst.is_broadcast() || dst == lease.server) {
         return None;
     }
@@ -252,6 +256,22 @@ pub(crate) mod tests {
         // A renewal: unicast to the server, the address in ciaddr.
         let f = client_frame(REQUEST, Ipv4Addr::new(10, 0, 2, 16), Ipv4Addr::new(10, 0, 2, 2), &[]);
         assert_eq!(read(&serve(&f).expect("renewed")).0, ACK);
+    }
+
+    #[test]
+    fn truncated_and_malformed_packets_are_ignored_without_panicking() {
+        let lease = Lease::default();
+        let f = client_frame(DISCOVER, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, &[]);
+        for n in 0..ETH_HDR + IP_HDR + UDP_HDR + 8 {
+            let _ = request(&f[..n], &lease);
+            let _ = answer(f[ETH_HDR + IP_HDR + UDP_HDR..].get(..n).unwrap_or(&[]), &lease);
+        }
+        for n in ETH_HDR + 17..ETH_HDR + 20 {
+            assert_eq!(request(&f[..n], &lease), None, "{n} bytes: the destination is cut short");
+        }
+        let mut short_ihl = f.clone();
+        short_ihl[ETH_HDR] = 0x41;
+        assert_eq!(request(&short_ihl, &lease), None);
     }
 
     #[test]

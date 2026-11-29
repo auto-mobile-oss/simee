@@ -94,6 +94,7 @@ impl VirtioDevice for Wifi {
             to_guest: Vec::new(),
             to_lan: Vec::new(),
             irq_due: false,
+            dropped: 0,
             start: Instant::now(),
             next_beacon: None,
         };
@@ -110,7 +111,11 @@ impl VirtioDevice for Wifi {
                     if woke.is_none() {
                         break;
                     }
-                    w.pass();
+                    // No frame the guest sends may end Wi-Fi for the rest of the run: the parsers
+                    // index nothing unchecked, and a panic anyway costs the pass, not the worker.
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.pass())).is_err() {
+                        eprintln!("emu: virtio-wifi: a pass panicked; continuing");
+                    }
                 }
                 (w.backend, w.ap)
             })
@@ -146,6 +151,8 @@ struct Worker {
     to_guest: Vec<Vec<u8>>,
     to_lan: Vec<Vec<u8>>,
     irq_due: bool,
+    /// Messages dropped for being larger than the guest's rx buffer.
+    dropped: u64,
     /// The AP's clock (its TSF) counts from here.
     start: Instant,
     next_beacon: Option<Instant>,
@@ -262,8 +269,15 @@ impl Worker {
             };
             let Some(chain) = chain else { break };
             let room: usize = chain.writable().map(|d| d.len as usize).sum();
-            // One that doesn't fit is dropped rather than cut short (the driver would reject it).
-            let written = if room >= msg.len() { chain.write_all(&self.mem, msg).unwrap_or(0) } else { 0 };
+            // One that doesn't fit is dropped (and counted) rather than cut short, which the driver
+            // would reject, or completed empty: the buffer stays for the next message.
+            if room < msg.len() {
+                self.rxq.unpop();
+                self.pending.pop_front();
+                self.dropped += 1;
+                continue;
+            }
+            let written = chain.write_all(&self.mem, msg).unwrap_or(0);
             if let Err(e) = self.rxq.add_used(&self.mem, chain.head, written) {
                 eprintln!("emu: virtio-wifi rx: {e}");
             }
@@ -458,6 +472,37 @@ mod tests {
         ready.ring();
         let f = g.next_frame();
         assert_eq!((f[0], &f[f.len() - 5..]), (0x08, &b"is-at"[..]));
+    }
+
+    #[test]
+    fn a_message_larger_than_the_rx_buffer_is_dropped_and_the_buffer_kept() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x20_0000).expect("ram"));
+        let (tx, mut rx) = (Driver::at(RAM_BASE + 0x1000, RING), Driver::at(RAM_BASE + 0x4000, RING));
+        rx.push(&mem, &[(RAM_BASE + 0x10_000, 16, true)]);
+        let lan = Arc::new(Mutex::new(Lan::default()));
+        let mut w = Worker {
+            mem: mem.clone(),
+            irq: Arc::new(Interrupt::new(Arc::new(TestLine::default()))),
+            txq: Queue::new(tx.cfg, true),
+            rxq: Queue::new(rx.cfg, true),
+            backend: Box::new(TestLan(lan)),
+            ap: Ap::default(),
+            pending: VecDeque::new(),
+            tx_chain: Chain::default(),
+            tx_buf: Vec::new(),
+            to_guest: Vec::new(),
+            to_lan: Vec::new(),
+            irq_due: false,
+            dropped: 0,
+            start: Instant::now(),
+            next_beacon: None,
+        };
+        w.pending.push_back(vec![7; 64]);
+        w.pending.push_back(vec![8; 10]);
+        w.fill_rx();
+        assert_eq!((w.dropped, w.pending.len()), (1, 0), "the big one dropped, the small one delivered");
+        assert_eq!(rx.used_idx(&mem), 1);
+        assert_eq!(rx.used(&mem, 0).1, 10, "only the one that fit completed the buffer");
     }
 
     #[test]

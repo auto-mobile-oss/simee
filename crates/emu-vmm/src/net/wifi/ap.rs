@@ -405,6 +405,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_frame_cut_short_anywhere_never_panics() {
+        let gw = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
+        let frames = [probe(SSID), auth(0), assoc(SSID), data_from_sta(gw, 0x0800, b"an ip packet")];
+        for f in &frames {
+            for n in 0..=f.len() {
+                let mut ap = associated();
+                let mut out = Vec::new();
+                ap.receive(&f[..n], Some(FREQ), 0, &mut out);
+                ap.to_station(&f[..n]);
+            }
+        }
+    }
+
+    #[test]
     fn shared_key_and_other_networks_are_refused() {
         let mut ap = Ap::default();
         let mut out = Vec::new();
