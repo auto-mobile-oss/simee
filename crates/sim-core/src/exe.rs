@@ -77,11 +77,17 @@ pub fn find_on(name: &str, path: &str, os: Os, pathext: Option<&str>, is_file: i
     split_path(path, os).into_iter().flat_map(|dir| names.iter().map(move |n| dir.join(n))).find(|p| is_file(p))
 }
 
-/// Program `name` on this host's `PATH`, as its shell would find it.
+/// Program `name` on this host's `PATH`, as its shell would find it. The value is split by std
+/// (`split_paths`, the host's own rules) rather than as text, so a directory whose name isn't
+/// UTF-8 is still searched.
 pub fn find(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let pathext = std::env::var("PATHEXT").ok();
-    find_on(name, &path.to_string_lossy(), Os::HOST, pathext.as_deref(), Path::is_file)
+    let names = candidates(name, Os::HOST, pathext.as_deref());
+    std::env::split_paths(&path)
+        .filter(|d| !d.as_os_str().is_empty())
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|p| p.is_file())
 }
 
 #[cfg(test)]

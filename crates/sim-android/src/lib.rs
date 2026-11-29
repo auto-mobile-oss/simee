@@ -99,6 +99,9 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     if child.try_wait().map_err(|e| e.to_string())?.is_some() {
         return Ok(());
     }
+    // The grace starts before the ask: a console that accepts and then hangs spends it, rather
+    // than adding its own timeouts in front of it.
+    let start = Instant::now();
     let asked = match stop_request(sim_core::exe::Os::HOST, console) {
         StopRequest::Interrupt => {
             let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -111,7 +114,7 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
         }
         StopRequest::None => false,
     };
-    let deadline = Instant::now() + if asked { grace } else { Duration::ZERO };
+    let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Ok(());
@@ -1069,7 +1072,12 @@ impl Device {
                 // A device that failed leaves nothing behind: the emulator this call started is
                 // stopped and reaped (no zombie in a long-lived caller), its ports released.
                 let stopped = child.as_mut().map(|c| {
-                    let console = find().filter(|r| u32::try_from(r.pid).is_ok_and(|p| p == c.id())).map(|r| r.console_port);
+                    // Only Windows asks through the console; unix signals and needs no listing.
+                    let console = cfg!(windows)
+                        .then(find)
+                        .flatten()
+                        .filter(|r| u32::try_from(r.pid).is_ok_and(|p| p == c.id()))
+                        .map(|r| r.console_port);
                     stop_child(c, STOP_GRACE, console)
                 });
                 let note = match stopped {
