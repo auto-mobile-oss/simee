@@ -81,6 +81,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // boot, boot_many, create and clone's admission, and admission_check (#275)
         "admission" => Str,
         "admission_timeout_s" | "count" => Int,
+        // farm_ceiling (#207)
+        "ceiling" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
         // park, unpark and boot_many's spares (#653)
