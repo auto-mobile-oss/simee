@@ -157,11 +157,11 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 
 ## Socket API
 
-Everything above is a method in `sim-api`'s table, served as JSON lines on a unix socket; the CLI
+Everything above is a method in `sim-api`'s table, served as JSON lines on a unix socket (a named pipe on Windows: [docs/api.md](api.md#transport)); the CLI
 and the desktop window call the same table.
 
 ```bash
-simee serve                                   # $SIMEE_SOCKET or $TMPDIR/simee.sock
+simee serve                                   # $SIMEE_SOCKET or $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
 simee call help                               # every method, with the platforms it supports
 simee call devices '{"platform":"android"}'
 simee call fold '{"device":"Fold","posture":"half-opened"}'

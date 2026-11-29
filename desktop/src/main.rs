@@ -25,8 +25,13 @@
 //! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, split, split-light, split-stacked,
 //! split-tablet, split-android, network, network-light, network-android, panel-network,
-//! panel-network-light, panel-storage, panel-processes, android-panel-network, android-light);
-//! a release build needs `--features tooling` for it.
+//! panel-network-light, panel-storage, panel-processes, android-panel-network, android-light,
+//! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
+//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light); a release
+//! build needs `--features tooling` for it.
+//!
+//! The device's name on the stage opens its actions menu (rename, duplicate, boot or shut down,
+//! erase, delete, …), as a right-click on its row does ([`device_menu`], #608).
 //!
 //! The canvas shows the device alone until a stream is opened beside it in a split of the stage
 //! ([`split`], #603, #641): only Logs and Network requests (⌘⌥L, ⌘⌥N, the View menu, the panel's
@@ -39,6 +44,7 @@ mod bezel;
 mod controls;
 mod debug;
 mod device;
+mod device_menu;
 mod icons;
 #[cfg(target_os = "macos")]
 mod ios;
@@ -206,6 +212,12 @@ pub struct State {
     outbox: work::Outbox,
     waker: Option<Waker>,
     sized_for: Option<(u32, u32)>,
+    /// The bleed the last fit budgeted ([`scene::bleed`]: zero with 3D off or no body), and the
+    /// content size it asked the window for (points; none when the window kept its saved frame).
+    /// A change of bleed refits the window only while it is still at that size: a window the user
+    /// sized is left alone.
+    fitted_bleed: [f32; 2],
+    fitted_to: Option<(f32, f32)>,
     /// Whether the window shows (not minimised, hidden, or covered where the system says so).
     visible: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
@@ -241,6 +253,8 @@ pub struct State {
     /// The window's theme: dark, always, in the live window; the `light` scenes draw the light one
     /// to check the columns' tones and hairlines there (#607).
     pub dark: bool,
+    /// The device's actions menu, its rename field and its confirmations ([`device_menu`]).
+    pub device_menu: device_menu::DeviceMenu,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -485,6 +499,15 @@ impl State {
         }
     }
 
+    /// Lets go of the device on the stage without stopping it (a restart stops and boots it
+    /// itself): an iOS device's connection closes here; an Android screen is handed back, to be
+    /// dropped off the UI thread. The next scan after the job connects it again.
+    fn release_screen(&mut self) -> Option<android::Screen> {
+        drop(self.live.take());
+        self.sized_for = None;
+        self.screen.take()
+    }
+
     /// A device's name for status lines (its UDID or AVD name when it's no longer listed).
     fn device_name(&self, udid: &str) -> String {
         self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), |d| d.name.clone())
@@ -533,6 +556,8 @@ fn init() -> State {
         outbox: work::Outbox::default(),
         waker: None,
         sized_for: None,
+        fitted_bleed: [0.0; 2],
+        fitted_to: None,
         visible: true,
         stylus: false,
         pen: None,
@@ -548,6 +573,7 @@ fn init() -> State {
         new_device: new_device::NewDevice::default(),
         split: split::Live::default(),
         dark: true,
+        device_menu: device_menu::DeviceMenu::default(),
     }
 }
 
@@ -1034,6 +1060,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.debug.start(w.clone());
         s.resources.connect(w.clone());
         s.new_device.connect(w.clone());
+        s.device_menu.connect(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -1129,6 +1156,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A landed admission check queues its boot (or shows its sheet) before the actions run.
     let mut changed = admission::poll(s);
     changed |= new_device::poll(s);
+    changed |= device_menu::poll(s, tx);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1316,9 +1344,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // Each device's job reports on its own: a failure names its device.
     for done in s.jobs.finished() {
-        if let Err(e) = done.result {
+        if let Err(e) = &done.result {
             s.status = Some(format!("{}: {e}", s.device_name(&done.udid)));
         }
+        // What a menu's pick says when it worked; a deleted device leaves the list.
+        device_menu::finished(s, &done);
         s.connect_pending = true;
         s.rescan();
         changed = true;
@@ -1327,18 +1357,45 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed |= s.apply_scan(scan);
     }
     // Fit the window to the device once its screen size is known.
-    let live_size = s.live.as_ref().and_then(|l| l.shared.size()).or_else(|| s.screen.as_ref().and_then(android::Screen::device_size));
+    let live_size = s
+        .live
+        .as_ref()
+        .and_then(|l| l.shared.size())
+        .or_else(|| s.screen.as_ref().and_then(android::Screen::device_size))
+        .or_else(|| offline_fit_size(s));
+    // The flat view keeps its size with 3D off, and 3D face on shows the screen at that size: a
+    // change of what the body adds (the 3D view on or off, a device with a body) refits the
+    // window, but only one still at the size it was last fitted to. A window the user sized or
+    // moved to another size is left alone: the 3D margin shrinks the screen there.
+    let bleed = scene::bleed(s);
+    let refit_3d = s.sized_for.is_some() && s.fitted_bleed != bleed;
     if let Some(size) = live_size
-        && s.sized_for != Some(size)
+        && (s.sized_for != Some(size) || refit_3d)
     {
+        let first = s.sized_for != Some(size);
+        let placement = panes::window_placement();
+        // A window that can't be read (headless) counts as fitted.
+        let at_fit = placement.as_ref().is_none_or(|p| s.fitted_to.is_some_and(|to| at_size(p, to)));
         s.sized_for = Some(size);
+        s.fitted_bleed = bleed;
         let form_factor = s.selected_info().and_then(|i| i.form_factor);
         let bezel = s.selected_info().and_then(controls::bezel).is_some();
         // The window opened at its saved size for this device keeps it; resized or hidden panes
         // widen or narrow the fit.
-        if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-            let (w, h) = fit_window(size, form_factor, bezel);
-            tx.resize_window((w + panes::chrome_delta(&s.prefs.current, true), h));
+        if first {
+            if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
+                let (w, h) = fit_window(size, form_factor, bezel, bleed);
+                let to = (w + panes::chrome_delta(&s.prefs.current, true), h);
+                s.fitted_to = Some(to);
+                tx.resize_window(to);
+            } else {
+                s.fitted_to = None;
+            }
+        } else if at_fit {
+            let (w, h) = fit_window(size, form_factor, bezel, bleed);
+            let to = fit_on_display((w + panes::chrome_delta(&s.prefs.current, true), h), placement.as_ref());
+            s.fitted_to = Some(to);
+            tx.resize_window(to);
         }
         changed = true;
     }
@@ -1545,19 +1602,67 @@ const FIT_CHROME_H: f32 = panes::TITLE_H + 60.0;
 /// the screen at [`android::SCREEN_POINTS`] tall (at least 420 wide, for the toolbar) and the
 /// Android panel (340); [`FIT_CHROME_H`] of toolbar and status around it. A device with a bezel
 /// ([`controls::bezel`]) has a [`bezel::BAND`] of stage around its screen on every side, which the
-/// window budgets on top, so the screen is drawn at the size it has without one. A landscape tablet's screen
-/// (2560x1600 is 1216 points wide at that height) would make the window wider than a laptop's
-/// display, so a tablet's wide screen is shown shorter instead, as far as fits [`MAX_WINDOW_W`].
-/// Other form factors (an unfolded foldable, automotive, TV) keep the full-height screen.
-fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool) -> (f32, f32) {
+/// window budgets on top, so the screen is drawn at the size it has without one. With the 3D view
+/// on, `bleed` is the body's reach past its screen ([`scene::bleed`], zero otherwise) and the
+/// margin each side is the band or that share of the screen, whichever is wider
+/// ([`scene::screen_rect`]): the window budgets that instead, so the 3D view shows the screen at
+/// the size the flat view does. A landscape tablet's screen (2560x1600 is 1216 points wide at
+/// that height) would make the window wider than a laptop's display, so a tablet's wide screen is
+/// shown shorter instead, as far as fits [`MAX_WINDOW_W`] (in 3D too: the margin comes out of
+/// the screen there, which is a little smaller than the flat view's). Other form factors (an
+/// unfolded foldable, automotive, TV) keep the full-height screen.
+fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2]) -> (f32, f32) {
     const CHROME_W: f32 = 240.0 + 32.0 + 340.0;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
     let full_w = android::SCREEN_POINTS * aspect;
-    let band = if bezel { 2.0 * bezel::BAND } else { 0.0 };
-    // A landscape tablet keeps its laptop-sized window: the band comes out of the screen there.
-    let screen_w = if form_factor == Some(FormFactor::Tablet) { full_w.min(MAX_WINDOW_W - CHROME_W - band) } else { full_w };
+    let band = if bezel { bezel::BAND } else { 0.0 };
+    // A landscape tablet keeps its laptop-sized window: the margin comes out of the screen there.
+    let screen_w = if form_factor == Some(FormFactor::Tablet) {
+        let room = MAX_WINDOW_W - CHROME_W;
+        full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
+    } else {
+        full_w
+    };
     let screen_h = screen_w / aspect;
-    (CHROME_W + (screen_w + band).max(420.0), screen_h + band + FIT_CHROME_H)
+    let (pad_x, pad_y) = (band.max(screen_w * bleed[0]), band.max(screen_h * bleed[1]));
+    (CHROME_W + (screen_w + 2.0 * pad_x).max(420.0), screen_h + 2.0 * pad_y + FIT_CHROME_H)
+}
+
+// Headless scenes have no live device to size the window by; tests that poll the fit set this to
+// size it by the scene's offline size.
+#[cfg(test)]
+thread_local! {
+    static FIT_OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn offline_fit_size(s: &State) -> Option<(u32, u32)> {
+    FIT_OFFLINE.with(std::cell::Cell::get).then(|| s.screen_size())
+}
+
+#[cfg(not(test))]
+fn offline_fit_size(_: &State) -> Option<(u32, u32)> {
+    None
+}
+
+/// Whether the window's content is `to` points (within a point) in `p`.
+fn at_size(p: &rune::WindowPlacement, to: (f32, f32)) -> bool {
+    if p.scale <= 0.0 {
+        return true;
+    }
+    let now = (f64::from(p.content_size.0) / p.scale, f64::from(p.content_size.1) / p.scale);
+    (now.0 - f64::from(to.0)).abs() <= 1.0 && (now.1 - f64::from(to.1)).abs() <= 1.0
+}
+
+/// `size` held to its display, less room for the menu bar, the title bar and the dock: a fit
+/// grown by the 3D margin can't pass the screen's edge (Rune keeps a frame on its display but
+/// not its size). Rune reports the display's full size, not its visible frame, hence the room.
+fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -> (f32, f32) {
+    const ROOM: f64 = 120.0;
+    let Some(p) = placement.filter(|p| p.scale > 0.0) else { return size };
+    let Some((_, (dw, dh))) = p.display else { return size };
+    let max = |px: u32| ((f64::from(px) / p.scale - ROOM) as f32).max(420.0);
+    (size.0.min(max(dw)), size.1.min(max(dh)))
 }
 
 /// Sends one touch or keystroke input to the device on screen.
@@ -1700,6 +1805,16 @@ fn main() {
             ("panel-processes", panel_processes_scene),
             ("android-panel-network", android_panel_network_scene),
             ("android-light", android_light_scene),
+            ("title-menu", device_menu::menu_scene),
+            ("title-menu-light", device_menu::menu_light_scene),
+            ("title-menu-open-in", device_menu::open_in_scene),
+            ("title-rename", device_menu::rename_scene),
+            ("title-rename-light", device_menu::rename_light_scene),
+            ("title-rename-error", device_menu::rename_error_scene),
+            ("row-menu", device_menu::row_menu_scene),
+            ("row-menu-light", device_menu::row_menu_light_scene),
+            ("confirm-delete", device_menu::confirm_scene),
+            ("confirm-delete-light", device_menu::confirm_light_scene),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -2067,7 +2182,12 @@ mod tests {
         assert_eq!(text_of(&rt, "device-platform:A1"), "iOS");
         assert_eq!(text_of(&rt, "device-platform:D4"), "iPadOS");
         assert_eq!(text_of(&rt, "device-platform:E5"), "watchOS");
-        assert_eq!(text_of(&rt, "device-title"), "iPhone 17 · iOS · Phone · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "iPhone 17");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("iPhone 17 · iOS · Phone · Booted"),
+            "the details are the title's tooltip"
+        );
         let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("device-row:D4")).and_then(|e| e.label);
         assert_eq!(row.as_deref(), Some("iPad Pro 11-inch (M4), iPadOS · Tablet"));
     }
@@ -2088,7 +2208,12 @@ mod tests {
     #[test]
     fn android_devices_get_android_controls_and_their_console() {
         let mut rt = runtime(android_scene);
-        assert_eq!(text_of(&rt, "device-title"), "pixel_9 · Android · Phone · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "pixel_9");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("pixel_9 · Android · Phone · Booted"),
+            "the details are the title's tooltip"
+        );
         for key in ["back-button", "home-button", "recents-button", "lock-button", "rotate-button", "android-panel", "log-0", "log-3"] {
             assert!(rt.find(key).is_some(), "{key} rendered");
         }
@@ -2115,7 +2240,12 @@ mod tests {
         assert_eq!(rt.state.actions, vec![Action::Button(Button::DpadCenter)]);
         // Apple's: the crown and side button on a watch, the Siri Remote on a TV.
         let mut rt = runtime(apple_watch_scene);
-        assert_eq!(text_of(&rt, "device-title"), "Apple Watch Series 10 (46mm) · watchOS · Watch · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "Apple Watch Series 10 (46mm)");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("Apple Watch Series 10 (46mm) · watchOS · Watch · Booted"),
+            "the details are the title's tooltip"
+        );
         assert!(rt.find("lock-button").is_none() && rt.find("rotate-button").is_none());
         press(&mut rt, "crown-up");
         press(&mut rt, "side-button");
@@ -2146,7 +2276,12 @@ mod tests {
     #[test]
     fn the_carplay_scene_shows_the_car_display_in_the_iphones_place() {
         let rt = runtime(carplay_scene);
-        assert_eq!(text_of(&rt, "device-title"), "iPhone 17 · iOS · Phone · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "iPhone 17");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("iPhone 17 · iOS · Phone · Booted"),
+            "the details are the title's tooltip"
+        );
         assert!(rt.state.carplay_shown());
         assert_eq!(rt.state.screen_size(), (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT));
         let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
@@ -2356,7 +2491,8 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected.as_deref(), Some("D4"));
         assert_eq!(boots.booted(), ["B2"], "⌥-click selected without booting");
-        assert!(shown(&rt, "device-title").is_some_and(|t| t.ends_with("· Shutdown")), "{:?}", shown(&rt, "device-title"));
+        let details = device_menu::details(&rt.state);
+        assert!(details.as_deref().is_some_and(|t| t.ends_with("· Shutdown")), "{details:?}");
         assert!(rt.find("busy").is_none(), "no booting indicator on D4");
         assert!(rt.find("boot-button").is_some(), "D4 can be booted");
         assert!(rt.find("placeholder").is_some());
@@ -2527,6 +2663,68 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("E5"));
         boots.release("E5", Ok(()));
         until(&mut rt, "E5 booted", |rt| !rt.state.jobs.any());
+    }
+
+    /// #575, #594: on a focused row Return selects and boots a shut-down device, ⌥Return selects
+    /// only and never boots, with or without the window's key handler, and after the list moved.
+    #[test]
+    fn option_return_on_a_focused_row_selects_and_never_boots() {
+        for window_keys in [false, true] {
+            let boots = FakeBoots::default();
+            let mut rt = booting_runtime(&boots, admit);
+            rt.on_key = window_keys.then_some(on_key as fn(&mut State, &KeyEvent, &mut Tx) -> bool);
+            rt.update(|_, tx| tx.focus("device-row:E5", false));
+            rt.frame(1.0 / 60.0);
+            for _ in 0..3 {
+                rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { alt: true, ..rune::Mods::default() } });
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.selected.as_deref(), Some("E5"), "⌥Return selects the focused row");
+            assert!(boots.booted().is_empty(), "⌥Return never boots: {:?}", boots.booted());
+            rt.state.devices.insert(0, android_info("lane-x-1", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown));
+            rt.frame(1.0 / 60.0);
+            rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { alt: true, ..rune::Mods::default() } });
+            rt.frame(1.0 / 60.0);
+            assert!(boots.booted().is_empty(), "nor after a rescan moved the row");
+            rt.key(KeyEvent::from(Key::Enter));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(boots.booted(), ["E5"], "plain Return still boots it");
+            boots.release("E5", Ok(()));
+            until(&mut rt, "E5 booted", |rt| !rt.state.jobs.any());
+        }
+    }
+
+    thread_local! {
+        static SEARCH_CARET: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn caret_view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        SEARCH_CARET.set(cx.caret(list::SEARCH_KEY));
+        view::view(s, cx)
+    }
+
+    /// #574: the search field has a fixed height and its text sits in the middle of it, by
+    /// `align_y`, not by padding.
+    #[test]
+    fn the_search_text_is_centred_in_its_fixed_height_field() {
+        let mut s = init();
+        demo(&mut s);
+        let mut rt = Runtime::new(s, caret_view, (1240.0, 870.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.key(cmd('k'));
+        rt.on_key = Some(on_key);
+        rt.key(cmd('k'));
+        for c in "pix".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let ([_, y, _, h], _) = rt.presented(list::SEARCH_KEY).expect("search drawn");
+        assert_eq!(h, list::SEARCH_HEIGHT, "a fixed height, not the text's plus padding");
+        let [_, cy, _, ch] = SEARCH_CARET.get().expect("the focused field has a caret");
+        assert!(ch < h - 4.0, "the field is taller than its text: caret {ch} in {h}");
+        let (field_mid, caret_mid) = (y + h / 2.0, cy + ch / 2.0);
+        assert!((field_mid - caret_mid).abs() <= 1.0, "text centred: field middle {field_mid}, caret middle {caret_mid}");
     }
 
     /// The search: ⌘K focuses it, typing filters and ranks, ↓ ↑ move through the matches,
@@ -3253,11 +3451,14 @@ mod tests {
     fn landscape_tablets_fit_a_laptop_display() {
         // Phones and portrait tablets keep the full-height screen.
         let tablet = Some(FormFactor::Tablet);
-        let phone = fit_window((720, 1280), Some(FormFactor::Phone), false);
+        let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2]);
         assert_eq!(phone.1, android::SCREEN_POINTS + FIT_CHROME_H);
-        assert!(fit_window((1600, 2560), tablet, false).1 == phone.1 && fit_window((1600, 2560), tablet, false).0 < MAX_WINDOW_W);
+        assert!(
+            fit_window((1600, 2560), tablet, false, [0.0; 2]).1 == phone.1
+                && fit_window((1600, 2560), tablet, false, [0.0; 2]).0 < MAX_WINDOW_W
+        );
         // A Pixel Tablet in landscape would be 1828 points wide at full height: it is shorter.
-        let (w, h) = fit_window((2560, 1600), tablet, false);
+        let (w, h) = fit_window((2560, 1600), tablet, false, [0.0; 2]);
         assert_eq!(w, MAX_WINDOW_W);
         let screen = (w - 612.0, h - FIT_CHROME_H);
         assert!((screen.0 / screen.1 - 1.6).abs() < 1e-3, "the screen keeps its aspect: {screen:?}");
@@ -3277,10 +3478,10 @@ mod tests {
             ((1920, 1080), FormFactor::Tv),
             ((720, 1280), FormFactor::Phone),
         ] {
-            assert_eq!(fit_window(size, Some(ff), false), full(size), "{ff:?} {size:?}");
+            assert_eq!(fit_window(size, Some(ff), false, [0.0; 2]), full(size), "{ff:?} {size:?}");
         }
-        assert_eq!(fit_window((2208, 1840), None, false), full((2208, 1840)), "an unknown form factor keeps its size");
-        assert_eq!(fit_window((2560, 1600), Some(FormFactor::Tablet), false).0, MAX_WINDOW_W);
+        assert_eq!(fit_window((2208, 1840), None, false, [0.0; 2]), full((2208, 1840)), "an unknown form factor keeps its size");
+        assert_eq!(fit_window((2560, 1600), Some(FormFactor::Tablet), false, [0.0; 2]).0, MAX_WINDOW_W);
     }
 
     /// A device with a bezel has a band of stage around its screen: the window budgets it, so
@@ -3289,14 +3490,14 @@ mod tests {
     #[test]
     fn the_fitted_window_budgets_the_bezel_band() {
         let band = 2.0 * bezel::BAND;
-        let phone = fit_window((720, 1280), Some(FormFactor::Phone), true);
+        let phone = fit_window((720, 1280), Some(FormFactor::Phone), true, [0.0; 2]);
         assert_eq!(phone, (612.0 + android::SCREEN_POINTS * 0.5625 + band, android::SCREEN_POINTS + FIT_CHROME_H + band));
-        let tablet = fit_window((2560, 1600), Some(FormFactor::Tablet), true);
+        let tablet = fit_window((2560, 1600), Some(FormFactor::Tablet), true, [0.0; 2]);
         assert_eq!(tablet.0, MAX_WINDOW_W, "a landscape tablet stays within the laptop cap");
         assert_eq!(tablet.1, (MAX_WINDOW_W - 612.0 - band) / 1.6 + FIT_CHROME_H + band);
         // No bezel, no band: a TV is the window it had.
         assert_eq!(
-            fit_window((1920, 1080), Some(FormFactor::Tv), false),
+            fit_window((1920, 1080), Some(FormFactor::Tv), false, [0.0; 2]),
             (612.0 + android::SCREEN_POINTS * 1920.0 / 1080.0, android::SCREEN_POINTS + FIT_CHROME_H)
         );
     }
@@ -3310,11 +3511,196 @@ mod tests {
         let size = s.screen_size();
         let bezel = s.selected_info().and_then(controls::bezel).is_some();
         assert!(bezel);
-        let window = fit_window(size, Some(FormFactor::Phone), bezel);
+        let window = fit_window(size, Some(FormFactor::Phone), bezel, [0.0; 2]);
         let mut rt = Runtime::new(s, view::view, window, Env::new(true, 2.0));
         rt.frame(0.0);
         let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
         assert!(h >= android::SCREEN_POINTS - 1.0, "the band took height from the screen: {w}x{h} in {window:?}");
+    }
+
+    /// The screen's rect, and the window, when `scene`'s device is fitted (for the 3D view or not)
+    /// and shown with the 3D view on or off, the stage split open or not. The headless layout has
+    /// its own chrome around the stage, so the viewport is the fitted window moved by the
+    /// difference: the stage is as big as the fit budgets.
+    fn fitted_screen(scene: fn(&mut State), fit_3d: bool, show_3d: bool, split: bool) -> ([f32; 4], (f32, f32)) {
+        let layout = |s: State, size: (f32, f32)| {
+            let mut rt = Runtime::new(s, view::view, size, Env::new(true, 2.0));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt
+        };
+        let mut s = init();
+        scene(&mut s);
+        s.view3d = scene::Toggle { supported: true, ..Default::default() };
+        // The headless chrome: what the window has beyond the stage.
+        let probe = (1500.0, 1000.0);
+        let stage = layout(s, probe).presented("device-bezel").expect("the stage").0;
+        let chrome = (probe.0 - stage[2], probe.1 - stage[3]);
+        let mut s = init();
+        scene(&mut s);
+        s.view3d = scene::Toggle { on: fit_3d, supported: true, ..Default::default() };
+        let bezel = s.selected_info().and_then(controls::bezel).is_some();
+        let form_factor = s.selected_info().and_then(|i| i.form_factor);
+        let (w, h) = fit_window(s.screen_size(), form_factor, bezel, scene::bleed(&s));
+        s.view3d.on = show_3d;
+        let size = (w - 612.0 + chrome.0, h - FIT_CHROME_H + chrome.1);
+        if split {
+            s.prefs.current.split.toggle(split::View::Logs);
+        }
+        let rt = layout(s, size);
+        (rt.presented("device-screen").expect("the screen").0, (w, h))
+    }
+
+    /// #634: a fitted window shows the screen at the size it has flat, in 3D face on too: the
+    /// window budgets the body's bezel past the screen, so a landscape phone (Pixel 9: bleed about
+    /// 5%, a margin over the 24 pt band) and a foldable keep their screen when 3D comes on. A
+    /// portrait phone's bezel is inside the band, so its window is the same size either way.
+    #[test]
+    fn a_fitted_window_shows_the_same_screen_flat_and_in_3d() {
+        let scenes = [("landscape phone", turned_scene as fn(&mut State)), ("foldable", foldable_scene), ("portrait phone", android_scene)];
+        for (name, scene) in scenes {
+            let (flat, flat_window) = fitted_screen(scene, false, false, false);
+            let (face_on, window) = fitted_screen(scene, true, true, false);
+            let what = format!("{name}: flat {flat:?} in {flat_window:?}, 3D {face_on:?} in {window:?}");
+            assert!(flat[3] >= android::SCREEN_POINTS - 1.0, "{what}");
+            for i in 2..4 {
+                assert!((flat[i] - face_on[i]).abs() < 0.01, "{what}");
+            }
+            if name == "portrait phone" {
+                assert_eq!(flat_window, window, "{what}");
+            } else {
+                assert!(window.1 > flat_window.1, "the window budgets the bezel: {what}");
+            }
+        }
+    }
+
+    /// A landscape tablet keeps its laptop-sized window in 3D: its screen is a little narrower
+    /// there, the margin comes out of it (the window can't grow past a laptop's display).
+    #[test]
+    fn a_landscape_tablet_stays_within_the_laptop_cap_in_3d() {
+        let (flat, flat_window) = fitted_screen(tablet_scene, false, false, false);
+        let (face_on, window) = fitted_screen(tablet_scene, true, true, false);
+        assert_eq!((flat_window.0, window.0), (MAX_WINDOW_W, MAX_WINDOW_W));
+        assert!(face_on[2] < flat[2] && face_on[2] > flat[2] * 0.95, "flat {flat:?}, 3D {face_on:?}");
+        // The budget, not the cap alone: the 3D screen is the room over the body's reach, and it
+        // keeps its aspect. A fit blind to the bleed would leave the stage's margin to eat more.
+        let mut s = init();
+        tablet_scene(&mut s);
+        s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
+        let bleed = scene::bleed(&s);
+        assert!(bleed[0] > 0.0, "a tablet has a body: {bleed:?}");
+        let budget = (MAX_WINDOW_W - 612.0) / (1.0 + 2.0 * bleed[0]);
+        assert!((face_on[2] - budget).abs() < 1.0, "3D screen {face_on:?} is the room over the bleed {budget}");
+        assert!((face_on[2] / face_on[3] - 1.6).abs() < 1e-2, "{face_on:?}");
+    }
+
+    /// With the stage split open the fit is what it was (the window is sized for the device
+    /// alone), and the device's half is sized as its stage always was: the flat screen fills the
+    /// half less the band, 3D face on less the body's margin, no more than its bleed (about 5%)
+    /// smaller than the flat one in the same window.
+    #[test]
+    fn a_split_stage_sizes_the_devices_half_the_same_flat_and_in_3d() {
+        let (flat, window) = fitted_screen(turned_scene, true, false, true);
+        let (face_on, same) = fitted_screen(turned_scene, true, true, true);
+        assert_eq!(window, same);
+        let (alone, alone_window) = fitted_screen(turned_scene, true, true, false);
+        assert_eq!(window, alone_window, "the split doesn't change the fit");
+        assert!(face_on[2] < alone[2] && flat[2] < alone[2], "the half is smaller than the stage: {alone:?} {flat:?} {face_on:?}");
+        assert!(face_on[2] <= flat[2] && face_on[2] > flat[2] * 0.93, "flat {flat:?}, 3D {face_on:?}");
+    }
+
+    /// The window a polled runtime asked for, after its first fit (the placement is read as that
+    /// size, so the window counts as fitted until a test says otherwise).
+    fn fitted_runtime(scene: fn(&mut State)) -> (Runtime<State>, (f32, f32)) {
+        FIT_OFFLINE.with(|c| c.set(true));
+        let mut rt = polled_runtime(scene);
+        rt.state.view3d = scene::Toggle { supported: true, ..Default::default() };
+        rt.frame(1.0 / 60.0);
+        let to = rt.state.fitted_to.expect("the first fit sized the window");
+        (rt, to)
+    }
+
+    const DISPLAY: (u32, u32) = (6016, 3384);
+
+    fn toggle_3d(rt: &mut Runtime<State>) {
+        rt.state.view3d.on = !rt.state.view3d.on;
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// #634: a window still at its fitted size is refit when 3D comes on (the body's bezel needs
+    /// more room) and when it goes off.
+    #[test]
+    fn a_fitted_window_refits_when_3d_toggles() {
+        let (mut rt, flat) = fitted_runtime(turned_scene);
+        panes::set_test_placement(Some(flat), DISPLAY);
+        toggle_3d(&mut rt);
+        let grown = rt.state.fitted_to.expect("refit");
+        assert!(grown.1 > flat.1, "3D budgets the bezel: {flat:?} -> {grown:?}");
+        panes::set_test_placement(Some(grown), DISPLAY);
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, Some(flat), "back to the flat fit");
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// A window the user sized is left alone, either way: the 3D margin shrinks the screen.
+    #[test]
+    fn a_window_the_user_sized_is_not_refit_when_3d_toggles() {
+        let (mut rt, flat) = fitted_runtime(turned_scene);
+        panes::set_test_placement(Some((flat.0 + 80.0, flat.1 - 40.0)), DISPLAY);
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, Some(flat), "not resized on");
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, Some(flat), "not resized off");
+        // Even if the user later drags it back to the fitted size, it was never refit: it is
+        // fitted again from there.
+        panes::set_test_placement(Some(flat), DISPLAY);
+        toggle_3d(&mut rt);
+        assert!(rt.state.fitted_to.is_some_and(|to| to.1 > flat.1), "fitted again once at its fit");
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// A device with no body has nothing for 3D to budget: toggling it never resizes.
+    #[test]
+    fn a_device_with_no_body_is_not_refit_when_3d_toggles() {
+        fn bodyless(s: &mut State) {
+            select_running(s, "no_such_device", (360, 800), Shape::Rounded);
+        }
+        let (mut rt, flat) = fitted_runtime(bodyless);
+        panes::set_test_placement(Some(flat), DISPLAY);
+        toggle_3d(&mut rt);
+        assert_eq!(scene::bleed(&rt.state), [0.0; 2], "no body, no bleed");
+        assert_eq!(rt.state.fitted_to, Some(flat));
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// The saved frame the window reopened at survives the first 3D toggle.
+    #[test]
+    fn the_saved_frame_is_kept_through_a_3d_toggle() {
+        FIT_OFFLINE.with(|c| c.set(true));
+        let mut rt = polled_runtime(turned_scene);
+        rt.state.view3d = scene::Toggle { supported: true, ..Default::default() };
+        rt.state.panes.keep_window = rt.state.selected.clone();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.fitted_to, None, "the saved frame is kept");
+        panes::set_test_placement(Some((1000.0, 700.0)), DISPLAY);
+        toggle_3d(&mut rt);
+        toggle_3d(&mut rt);
+        assert_eq!(rt.state.fitted_to, None, "and never replaced by a fit");
+        panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// A refit window stays within its display (less the menu bar and dock) where it can.
+    #[test]
+    fn a_grown_window_is_held_to_its_display() {
+        let (mut rt, flat) = fitted_runtime(turned_scene);
+        // A display 900 points tall: the 3D fit can't pass it.
+        let small = (2880, 1800);
+        panes::set_test_placement(Some(flat), small);
+        toggle_3d(&mut rt);
+        let to = rt.state.fitted_to.expect("refit");
+        assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
+        panes::set_test_placement(None, DISPLAY);
     }
 
     #[test]

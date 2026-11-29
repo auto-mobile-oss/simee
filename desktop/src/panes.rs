@@ -777,6 +777,38 @@ pub fn remember_window(w: &rune::WindowHandle) {
     WINDOW.with(|cell| *cell.borrow_mut() = Some(w.clone()));
 }
 
+/// Where the main window is now: none before it exists or headless. Tests set it with
+/// `set_test_placement`.
+pub fn window_placement() -> Option<rune::WindowPlacement> {
+    #[cfg(test)]
+    if let Some(p) = TEST_PLACEMENT.with(|cell| *cell.borrow()) {
+        return Some(p);
+    }
+    WINDOW.with(|cell| cell.borrow().as_ref().and_then(rune::WindowHandle::placement))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PLACEMENT: RefCell<Option<rune::WindowPlacement>> = const { RefCell::new(None) };
+}
+
+/// A window of `points` (content) at 2x on a display of `display` physical pixels, for tests.
+#[cfg(test)]
+pub fn set_test_placement(points: Option<(f32, f32)>, display: (u32, u32)) {
+    let p = points.map(|(w, h)| rune::WindowPlacement {
+        position: (0, 0),
+        content_position: (0, 0),
+        content_size: ((w * 2.0).round() as u32, (h * 2.0).round() as u32),
+        scale: 2.0,
+        maximized: false,
+        minimized: false,
+        full_screen: false,
+        restore: None,
+        display: Some(((0, 0), display)),
+    });
+    TEST_PLACEMENT.with(|cell| *cell.borrow_mut() = p);
+}
+
 /// The frame to save from where the window is: none while minimized or full screen, which
 /// aren't frames to reopen at.
 pub fn frame_of(p: &rune::WindowPlacement) -> Option<WindowFrame> {

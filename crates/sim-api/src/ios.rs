@@ -1383,6 +1383,11 @@ fn with_being_updated<T>(f: impl FnOnce(&mut BeingUpdated) -> T) -> T {
     f(guard.get_or_insert_with(Default::default))
 }
 
+/// Why `delete` refuses a device: it must be shut down first, as Android's `delete` demands.
+fn delete_refusal(name: &str, state: DeviceState) -> Option<String> {
+    (state != DeviceState::Shutdown).then(|| format!("{name} is running; shut it down first"))
+}
+
 /// The plan for `p`, booting `concurrent` devices at once (1 for `boot`); `settle_default` when
 /// `settle` isn't given. `shapers` resolves the network shapers the devices need (built on first
 /// use), called at most once, here on the caller's thread.
@@ -1926,6 +1931,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "delete" => {
             let d = s.device(p)?;
+            if let Some(why) = delete_refusal(&d.info().name, d.state()) {
+                return Err(why);
+            }
             let udid = d.info().udid;
             s.ctx()?.delete(&d).map_err(err)?;
             crate::camera::ios_stopped(&udid);
@@ -2694,6 +2702,14 @@ mod tests {
         assert!(typed("abcdefghijklmnopqrst") <= Duration::from_millis(200), "{:?}", typed("abcdefghijklmnopqrst"));
         // Before: 30 ms a key, 20 more with shift; the same plan at 15 ms a report would be 600 ms.
         assert!(typed("Hello, World! Ok 42?") <= Duration::from_millis(200), "{:?}", typed("Hello, World! Ok 42?"));
+    }
+
+    #[test]
+    fn delete_refuses_a_device_that_is_not_shut_down() {
+        for state in [DeviceState::Booted, DeviceState::Booting, DeviceState::ShuttingDown, DeviceState::Creating, DeviceState::Unknown] {
+            assert_eq!(super::delete_refusal("iPhone 17", state).as_deref(), Some("iPhone 17 is running; shut it down first"), "{state:?}");
+        }
+        assert_eq!(super::delete_refusal("iPhone 17", DeviceState::Shutdown), None);
     }
 
     #[test]
