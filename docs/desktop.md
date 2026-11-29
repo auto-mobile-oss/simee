@@ -390,6 +390,22 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
   explicit prompt); denied or restricted, an "Open Camera settings" button and the fix. No webcam
   is opened or drawn until it allows.
 
+### Logs
+
+The Logs pane shows the device's log in whichever window has the device: the main window's sidebar,
+or the device's own pop-out. On iOS it is the unified log, loaded by its Last 30s and Last 2m
+buttons. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
+current (`desktop/src/debug.rs`, #656): the window asks the API's `logs` method with `stream` on its
+own API lane, for its own device, and again every 2 seconds while the pane shows, so a pop-out reads
+the log of the device it shows while the main window reads another's, and two Android devices in
+two windows each stream their own at once. The API keeps one `adb logcat` per device, reached for
+any running device, not only one booted from here. A device adb can't read, or one whose stream
+hasn't printed anything, answers from the files emu writes on every read (the last boot's too), so
+a poll never gets an empty log; a stream that prints nothing for 10 seconds is stopped. Nothing is
+asked for while no pane shows the log, and the API stops a device's `adb logcat` once nobody has
+read it for 30 seconds. The main window also reads while the Android Tools pane shows its last four
+lines of the log.
+
 ### Network requests
 
 The Network pane's requests stream (`desktop/src/requests.rs`, #641) lists one row per request
@@ -849,8 +865,8 @@ results and errors show on its own status line. It has a [right sidebar](#the-ri
 its own (its toolbar's sidebar toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥1 to ⌘⌥9), closed until you open it and
 440 points wider while open, with the same tab bar: Logs, Network, Storage and Processes load for
 its device on API lanes of its own, and the other panes say they're the main window's. It is saved
-by device. An Android device's Logs pane there says to pop it back in: the main window's scan
-reads the guest's log. It is flat: the 3D device view stays in the main
+by device. Its Logs pane on an Android device reads the guest's log on its own lane too
+([Logs](#logs)). It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside
 the traffic lights, with no bar or line of its own, and its empty parts move the window.
 

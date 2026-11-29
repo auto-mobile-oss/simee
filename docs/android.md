@@ -64,7 +64,7 @@ ignored for now.
 | Path | What |
 | --- | --- |
 | `crates/emu-hvf` | Safe wrappers over Hypervisor.framework: VM, vCPUs, GIC, guest RAM with zero-copy file I/O. One of the few crates allowed `unsafe` (see AGENTS.md). |
-| `crates/emu-vmm` | The machine: memory map (`layout.rs`), device tree (`board.rs`), vCPU loop and PSCI (`vcpu.rs`), MMIO bus, PL011/PL031, virtio-mmio transport, blk, rng, vsock, snd, host pipe services (adb bridge, `qemud:boot-properties`, `qemud:car`, ...) |
+| `crates/emu-vmm` | The machine: memory map (`layout.rs`), device tree (`board.rs`), the hypervisor seam and its backends' vCPU loops (`hv/`; HVF's PSCI is in `hv/hvf.rs`), what the loops share (`vcpu.rs`), MMIO bus, PL011/PL031, virtio-mmio transport, blk, rng, vsock, snd, host pipe services (adb bridge, `qemud:boot-properties`, `qemud:car`, ...) |
 | `crates/emu-avd` | AVD discovery and config (`~/.android/avd`, `config.ini`, system image), form factor (`Avd::profile`), running-instance advertisements, bootconfig encoding |
 | `crates/emu-sdk` | Java-free SDK provisioning: repository manifests, verified downloads, unpacking, the on-demand renderer (`emu -provision`, `-provision-renderer`) |
 | `crates/emu-ext4` | Native ext4 formatter for first-boot userdata: writes only metadata, so a fresh 10 GiB image takes under 1 MB on disk |
@@ -1061,7 +1061,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
   than stall the console worker; FILE rolls over at 4 MiB). sim-android starts emu with
-  `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which the desktop's Android panel shows.
+  `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
+  read the device.
 - **Giving guest memory back to the host.** `GuestRam::discard` uses `hv_vm_unmap`, then
   `mmap(MAP_FIXED)`, then `hv_vm_map` on whole 16 KiB pages. It is the only method measured that
   both lowers `phys_footprint` and reads back as zeroes. Measured with a VM in a test (64 MiB,

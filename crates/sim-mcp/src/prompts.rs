@@ -196,9 +196,9 @@ fn find_slowness(a: &Args) -> String {
          1. `host`: the host's verdict (admit, hold or backoff) and its reasons: memory pressure, thermal state, load, swap.\n\
          2. `devices_usage`: this device's CPU and memory beside the other running devices and simee's own processes.\n\
          3. `processes` {{device: \"{d}\"}}: rank them by CPU and by memory.\n\
-         4. For the app's process, if it is the heavy one (iOS): `mem_vmmap` {{device: \"{d}\", pid}} for its footprint by \
-         region, `mem_heap` {{device: \"{d}\", pid}} for its objects by class, and `mem_leaks` {{device: \"{d}\", pid}} if its \
-         memory keeps growing.\n\
+         4. For the app's process, if it is the heavy one: `mem_vmmap` {{device: \"{d}\", pid}} for its footprint by \
+         region (on Android only a google_apis image allows it), `mem_heap` {{device: \"{d}\", pid}} for its objects by class, \
+         and `mem_leaks` {{device: \"{d}\", pid}} if its memory keeps growing.\n\
          Done when: you name the cause with its numbers (the host's verdict and reason; the device's share against the others; or \
          a process's pid, name, CPU % and memory) and what to try next."
     )

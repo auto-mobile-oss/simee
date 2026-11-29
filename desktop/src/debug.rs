@@ -24,6 +24,9 @@ use crate::sidebar::PaneId;
 use crate::tools::Does;
 use crate::{Action, State};
 
+/// The lines of an Android device's guest log a window asks for: what it keeps on screen.
+const TAIL_LINES: usize = 200;
+
 /// What a finished job updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
@@ -35,6 +38,9 @@ pub enum Tag {
     Traffic,
     Containers,
     Logs,
+    /// An Android device's guest log, read again every few seconds while a pane shows it: not
+    /// counted as busy, and its failures aren't reported (the next read tries again).
+    Tail,
     NetState,
     Flows,
     /// One proxied request's bodies (`network_flows {seq}`), for the row selected.
@@ -116,9 +122,15 @@ pub struct Debug {
     pub camera: crate::camera_tool::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
+    /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
+    tail_pending: usize,
+    /// Whether the guest log was being read at the last [`Debug::due`]: it reads at once when a
+    /// pane showing it comes up, not at the next interval.
+    log_on: bool,
     /// The device the listings are for, and whether it's an Android device: Android has no
-    /// overlays and no `logs` (its log is the guest's console and logcat), and its shaping and
-    /// storage rows have no proxy, push or Finder.
+    /// overlays, its `logs` are the guest's console and logcat (a stream, read every
+    /// [`crate::requests::INTERVAL`] seconds while a pane shows it), and its shaping and storage
+    /// rows have no proxy, push or Finder.
     pub for_udid: Option<String>,
     pub android: bool,
     pub overlays: Vec<(u32, bool)>,
@@ -200,6 +212,7 @@ impl Tag {
             | Tag::Traffic
             | Tag::Containers
             | Tag::Logs
+            | Tag::Tail
             | Tag::NetState
             | Tag::Flows
             | Tag::Apps
@@ -209,7 +222,7 @@ impl Tag {
     }
 }
 
-type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
+pub(crate) type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
 
 fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> Option<Jobs> {
     let (tx, rx) = mpsc::channel::<(Tag, u64, &'static str, Value)>();
@@ -234,7 +247,7 @@ impl Debug {
         self.start_with(waker, call_method);
     }
 
-    fn start_with(&mut self, waker: rune::Waker, call: Call) {
+    pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
         self.requests.connect_images(waker.clone());
         let results: Results = Arc::default();
         let quick = spawn_lane("simee-debug", call, results.clone(), waker.clone());
@@ -263,7 +276,11 @@ impl Debug {
         };
         self.seq += 1;
         if jobs.send((tag, self.seq, method, params)).is_ok() {
-            self.busy += 1;
+            if tag == Tag::Tail {
+                self.tail_pending += 1;
+            } else {
+                self.busy += 1;
+            }
             if tag == Tag::Connections {
                 self.sockets_pending += 1;
             }
@@ -309,6 +326,7 @@ impl Debug {
             self.traffic.clear();
             self.containers.clear();
             self.logs.clear();
+            self.log_on = false;
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
@@ -325,8 +343,7 @@ impl Debug {
         match pane {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
             PaneId::Tools => self.submit(udid, Tag::Audio, "audio_state", json!({})),
-            // Android's is the guest's console and logcat, which the scan reads.
-            PaneId::Logs if self.android => {}
+            PaneId::Logs if self.android => self.read_log(udid),
             PaneId::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
             PaneId::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
@@ -387,6 +404,13 @@ impl Debug {
         self.camera.set_visible(visible && udid.is_some() && self.pane == Some(PaneId::Camera));
     }
 
+    /// Reads the Android device's guest log: the console's critical lines and logcat, streamed by
+    /// the device's own `adb logcat` on this window's API lane (the stream stops by itself once
+    /// nobody has read it for 30 seconds).
+    fn read_log(&mut self, udid: &str) {
+        self.submit(udid, Tag::Tail, "logs", json!({"stream": true, "last": "1d", "lines": TAIL_LINES}));
+    }
+
     /// The Network pane's request rows: the sockets (with their bytes, the Size column) and the
     /// device's proxy log.
     fn list_requests(&mut self, udid: &str) {
@@ -433,13 +457,28 @@ impl Debug {
         self.pane = pane;
     }
 
-    /// While a live pane is on screen (Network, or Preferences with an app chosen): whether its
-    /// next listing is due at `now` (and, if so, asks for it); returns the seconds until the next
-    /// one, for the window's wake. A listing still running holds the next one back. `None`:
-    /// nothing streams, and no wake is asked for.
+    /// While a live pane is on screen (Network, an Android device's Logs or its Tools pane, whose
+    /// last lines are the guest log's, or Preferences with an app chosen): whether its next listing
+    /// is due at `now` (and, if so, asks for it); returns the seconds until the next one, for the
+    /// window's wake. A listing still running holds the next one back. `None`: nothing streams, and
+    /// no wake is asked for.
     pub fn due(&mut self, udid: &str, now: f64) -> Option<f64> {
         self.worker.as_ref()?;
+        let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
+        if !log {
+            self.log_on = false;
+        }
         match self.pane {
+            Some(PaneId::Logs | PaneId::Tools) if log => {
+                if now >= self.next_stream || !self.log_on {
+                    if self.tail_pending == 0 {
+                        self.read_log(udid);
+                    }
+                    self.next_stream = now + crate::requests::INTERVAL;
+                }
+                self.log_on = true;
+                Some((self.next_stream - now).max(0.0))
+            }
             Some(PaneId::Network) => {
                 // A selected request's bodies, as soon as it is selected.
                 if let Some(seq) = self.requests.take_body_request() {
@@ -600,7 +639,11 @@ impl Debug {
         let mut status = None;
         let changed = !done.is_empty();
         for (tag, seq, device, app, result) in done {
-            self.busy = self.busy.saturating_sub(1);
+            if tag == Tag::Tail {
+                self.tail_pending = self.tail_pending.saturating_sub(1);
+            } else {
+                self.busy = self.busy.saturating_sub(1);
+            }
             if tag == Tag::Connections {
                 self.sockets_pending = self.sockets_pending.saturating_sub(1);
             }
@@ -636,6 +679,8 @@ impl Debug {
                     self.flows.clear();
                     continue;
                 }
+                // The next read tries again.
+                Err(_) if tag == Tag::Tail => continue,
                 Err(e) if matches!(tag, Tag::Bodies(_)) => {
                     if let Tag::Bodies(seq) = tag {
                         self.requests.attach_bodies(seq, Err(e));
@@ -700,7 +745,7 @@ impl Debug {
                 }
                 Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),
-                Tag::Logs => {
+                Tag::Logs | Tag::Tail => {
                     let lines: Vec<String> = parse(value);
                     self.logs = lines.into_iter().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
                 }
@@ -1476,7 +1521,7 @@ mod tests {
 
     fn wait_idle(d: &mut Debug) {
         let start = std::time::Instant::now();
-        while d.busy > 0 {
+        while d.busy > 0 || d.tail_pending > 0 {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1550,11 +1595,140 @@ mod tests {
             wait_idle(&mut d);
             assert_eq!(take(), want, "{pane:?}");
         }
-        // Android's log is the scan's: its Logs pane asks the API for nothing.
+        // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
         d.aim("B", true);
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
-        assert!(take().is_empty());
+        assert_eq!(take(), ["logs"]);
+    }
+
+    /// Every `logs` call a test's [`logcat_call`] answered: the device it was for and its params.
+    static LOG_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    static LOG_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+    /// A stand-in for the API's `logs`: one line naming the device it was asked for. The device
+    /// `slow-log` answers once `LOG_GATE` opens.
+    fn logcat_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        if method != "logs" {
+            return Ok(json!([]));
+        }
+        LOG_CALLS.lock().map_err(|e| e.to_string())?.push((device.clone(), params.clone()));
+        if device == "slow-log"
+            && let Some(gate) = LOG_GATE.lock().map_err(|e| e.to_string())?.take()
+        {
+            gate.recv().ok();
+        }
+        Ok(json!([format!("{device} line")]))
+    }
+
+    fn log_calls(device: &str) -> usize {
+        LOG_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).count()
+    }
+
+    /// Drains `d` until `done`, failing after 5 s.
+    fn drain_until(d: &mut Debug, what: &str, done: impl Fn(&Debug) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(d) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "{what}");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A window's data on `device`, showing `pane`, its `logs` answered by [`logcat_call`].
+    fn logging(device: &str, android: bool, pane: Option<PaneId>) -> Debug {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), logcat_call);
+        d.aim(device, android);
+        d.pane = pane;
+        d
+    }
+
+    /// #656: two windows, each with its own Debug and API lanes, read the guest log of the device
+    /// each shows, at once; neither sees the other's lines, and a read is no busy mark.
+    #[test]
+    fn two_android_windows_each_read_their_own_devices_log() {
+        let (mut a, mut b) = (logging("log-a", true, Some(PaneId::Logs)), logging("log-b", true, Some(PaneId::Logs)));
+        assert_eq!(a.due("log-a", 0.0), Some(crate::requests::INTERVAL));
+        assert_eq!(b.due("log-b", 0.0), Some(crate::requests::INTERVAL));
+        assert_eq!(a.busy + b.busy, 0, "a log read isn't a busy mark");
+        drain_until(&mut a, "a's log", |d| !d.logs.is_empty());
+        drain_until(&mut b, "b's log", |d| !d.logs.is_empty());
+        assert_eq!(a.logs, ["log-a line"]);
+        assert_eq!(b.logs, ["log-b line"]);
+        let calls = LOG_CALLS.lock().expect("calls");
+        let asked = calls.iter().find(|(d, _)| d == "log-a").expect("a asked");
+        assert_eq!(asked.1, json!({"stream": true, "last": "1d", "lines": TAIL_LINES, "device": "log-a"}));
+        assert_eq!(calls.iter().filter(|(d, _)| d == "log-a" || d == "log-b").count(), 2, "one read each");
+    }
+
+    /// The log is read again every interval while a pane shows it (Logs, or Android's Tools pane
+    /// with its last lines), and not at all once nothing does or on iOS (whose log loads by its
+    /// buttons).
+    #[test]
+    fn the_log_is_read_while_a_pane_shows_it_and_not_otherwise() {
+        let mut d = logging("log-c", true, Some(PaneId::Logs));
+        assert!(d.due("log-c", 10.0).is_some());
+        drain_until(&mut d, "the first read", |d| log_calls("log-c") == 1 && d.tail_pending == 0);
+        assert_eq!(d.due("log-c", 11.0), Some(1.0), "not due yet");
+        assert_eq!(log_calls("log-c"), 1);
+        assert!(d.due("log-c", 12.1).is_some());
+        drain_until(&mut d, "the second read", |d| log_calls("log-c") == 2 && d.tail_pending == 0);
+
+        // Nothing shows it: nothing is asked for, however long the window runs.
+        for pane in [None, Some(PaneId::Storage)] {
+            d.pane = pane;
+            for t in [20.0, 50.0, 500.0] {
+                assert_eq!(d.due("log-c", t), None, "{pane:?} {t}");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(log_calls("log-c"), 2, "no read for a log nobody shows");
+
+        // The Tools pane's last lines show it with no Logs pane open, and read at once.
+        d.pane = Some(PaneId::Tools);
+        assert!(d.due("log-c", 600.0).is_some());
+        drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.tail_pending == 0);
+
+        // Neighbour: an iOS device's log is not polled (its Logs pane loads by its buttons), and
+        // nor is its Tools pane.
+        for pane in [PaneId::Logs, PaneId::Tools] {
+            let mut ios = logging("log-ios", false, Some(pane));
+            assert_eq!(ios.due("log-ios", 0.0), None, "{pane:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(log_calls("log-ios"), 0);
+    }
+
+    /// A read still running holds the next one back: a slow adb isn't asked again every interval.
+    #[test]
+    fn a_slow_log_read_holds_the_next_one_back() {
+        let (release, gate) = mpsc::channel::<()>();
+        *LOG_GATE.lock().expect("gate") = Some(gate);
+        let mut d = logging("slow-log", true, Some(PaneId::Logs));
+        d.due("slow-log", 0.0);
+        let start = std::time::Instant::now();
+        while log_calls("slow-log") == 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the read started");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        d.due("slow-log", 2.5);
+        d.due("slow-log", 5.0);
+        assert_eq!(log_calls("slow-log"), 1, "one read in flight");
+        release.send(()).expect("release");
+        drain_until(&mut d, "the read", |d| !d.logs.is_empty());
+        d.due("slow-log", 7.5);
+        drain_until(&mut d, "the next read", |d| log_calls("slow-log") == 2 && d.tail_pending == 0);
+    }
+
+    /// Another device's log never shows under this one's name: the lines clear with the aim.
+    #[test]
+    fn aiming_at_another_device_drops_the_log_of_the_last() {
+        let mut d = logging("log-d", true, Some(PaneId::Logs));
+        d.logs = vec!["log-d line".into()];
+        d.aim("log-e", true);
+        assert!(d.logs.is_empty());
     }
 
     static LEAKS_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);

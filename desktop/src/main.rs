@@ -169,8 +169,6 @@ pub struct State {
     pub screen: Option<android::Screen>,
     /// Android screens switched away from, oldest first: streams paused, last frames kept.
     paused: Vec<Paused>,
-    /// The selected Android device's guest console, newest last.
-    pub console_log: Vec<String>,
     /// The selected device's screen outline (round Wear OS watches).
     pub shape: Shape,
     /// A pressed hardware button and when to release it.
@@ -377,10 +375,6 @@ impl State {
                 }
                 None => None,
             };
-            if self.android.is_some() && scan.console_log != self.console_log {
-                self.console_log = scan.console_log;
-                changed = true;
-            }
         }
         if self.screen.as_ref().is_some_and(|sc| !sc.alive()) {
             self.screen = None;
@@ -413,8 +407,6 @@ impl State {
     fn resume_screen(&mut self, udid: &str) -> bool {
         let Some(i) = self.paused.iter().position(|p| p.screen.udid == udid) else { return false };
         let mut p = self.paused.remove(i);
-        // The previous device's log, until the rescan that follows brings this one's.
-        self.console_log.clear();
         let backend = self.android_backend.clone().unwrap_or_default();
         let console = work::Worker::start("simee-android-console", android::lookup(backend, udid.to_owned()), self.outbox.clone());
         p.screen.resume(console, self.visible);
@@ -554,7 +546,6 @@ fn init() -> State {
         live: None,
         screen: None,
         paused: Vec::new(),
-        console_log: Vec::new(),
         shape: Shape::Rounded,
         held: None,
         jobs: jobs::Jobs::default(),
@@ -763,12 +754,6 @@ fn demo(s: &mut State) {
         bundle_bytes: 0,
     }];
     s.debug.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
-    s.console_log = vec![
-        "[    0.000000] Booting Linux on physical CPU 0x0000000000".into(),
-        "[    0.871529] init: init first stage started!".into(),
-        "[    8.431130] init: Encryption policy of /data/incremental set".into(),
-        "[   22.104210] init: starting service 'adbd'...".into(),
-    ];
 }
 
 /// The demo data with one device selected and running.
@@ -779,6 +764,13 @@ fn select_running(s: &mut State, udid: &str, (w, h): (u32, u32), shape: Shape) {
     }
     s.selected = Some(udid.into());
     s.shape = shape;
+    // An Android device's guest log, not the iPhone's.
+    s.debug.logs = vec![
+        "[    0.000000] Booting Linux on physical CPU 0x0000000000".into(),
+        "[    0.871529] init: init first stage started!".into(),
+        "[    8.431130] init: Encryption policy of /data/incremental set".into(),
+        "[   22.104210] init: starting service 'adbd'...".into(),
+    ];
     gradient(s, w, h);
 }
 
@@ -1194,8 +1186,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Select(udid) => {
                 if s.selected.as_ref() != Some(&udid) {
-                    // The scan of the new selection brings its log.
-                    s.console_log.clear();
+                    // The log of the device switched away from, until the next read brings this one's.
+                    s.debug.logs.clear();
                     stylus_off(s);
                 }
                 s.selected = Some(udid);
@@ -3399,10 +3391,10 @@ mod tests {
             let shown = rt.state.screen.as_ref().map(|sc| sc.pixels.signature()).expect("a screen");
             // Away to a device that isn't running, and back.
             for udid in ["pixel_fold", "pixel_9"] {
-                rt.state.console_log = vec![format!("{udid}'s predecessor's log")];
+                rt.state.debug.logs = vec![format!("{udid}'s predecessor's log")];
                 rt.update(|s, _| s.actions.push(Action::Select(udid.into())));
                 rt.frame(1.0 / 60.0);
-                assert!(rt.state.console_log.is_empty(), "{udid}: {:?}", rt.state.console_log);
+                assert!(rt.state.debug.logs.is_empty(), "{udid}: {:?}", rt.state.debug.logs);
                 if udid == "pixel_fold" {
                     assert!(rt.find("placeholder").is_some() && rt.state.screen.is_none(), "the fold isn't running");
                 }

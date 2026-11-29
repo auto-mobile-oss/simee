@@ -683,7 +683,7 @@ fn logs_body(s: &State, t: Theme) -> El {
     }
     if android(s) {
         return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
-            &s.console_log,
+            &s.debug.logs,
             "pane-log",
             None,
             t,

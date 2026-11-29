@@ -156,7 +156,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
   I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
-  inspector agent's report: parsing, readable composable names, merging processes). No FFI.
+  inspector agent's report: parsing, readable composable names, merging processes). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
@@ -200,7 +201,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-android` — the Android backend's client: AVDs as labelled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge),
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `mem.rs` (one app's smaps,
+  meminfo, unreachable scan and `am dumpheap` over adb),
   `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md).
@@ -212,10 +214,12 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its
   decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only;
   `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
-- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `vcpu.rs` (exits, PSCI,
-  wakers), `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio transport, queue, blk,
-  rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's
-  protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
+- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `hv/` (the hypervisor
+  seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and
+  wakers), `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch,
+  syndrome decoding), `wake.rs`, `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio
+  transport, queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics
+  on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
   services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`), `modem/`,
   `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `vhost_user.rs` (serves a device to QEMU
   over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`), `vfio_user.rs`
@@ -223,7 +227,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   carrier), `acpi.rs` (the SSDT that describes the pipe to x86 guests), `soft.rs` (software mode:
   QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision);
   `examples/soft_devices.rs`
-  serves the whole software-mode device set. Everything but `machine.rs`, `vcpu.rs` and
+  serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and
   `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
 - `crates/emu-container` — the container backend's host side, safe Rust (Android's userspace in a
   container on the host's kernel, #210): `probe.rs` (binderfs, memfd, cgroups v2, user namespaces,
@@ -246,7 +250,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), the iOS backend's methods (`ios.rs`; on
-  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`), server
+  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`), server
   and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no

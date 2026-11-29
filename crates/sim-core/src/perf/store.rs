@@ -25,7 +25,7 @@
 //! `WouldBlock` and asks the owner instead. Readers take no lock: a frame being written is not yet
 //! whole, and [`codec::scan`] stops before it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -74,10 +74,36 @@ fn live_head(dir: &Path, metric: &str, from: i64, to: i64) -> Vec<(i64, f64)> {
     heads.get(metric).map(|h| h.iter().filter(|(t, _)| (from..=to).contains(t)).copied().collect()).unwrap_or_default()
 }
 
-/// What each segment file holds of each metric (count, first and last time), by path, kept while
-/// the file's length is unchanged: a closed raw hour never changes, and a rollup file only grows.
-type SpanCache = HashMap<PathBuf, (u64, Vec<(String, u64, i64, i64)>)>;
+/// What each segment file holds of each metric (count, first and last time), by device directory
+/// and then path, kept while the file's length is unchanged: a closed raw hour never changes, and a
+/// rollup file only grows. Per device so that forgetting a pruned file costs what that device has
+/// (#727), never what the store has.
+type Summary = Vec<(String, u64, i64, i64)>;
+type SpanCache = HashMap<PathBuf, HashMap<PathBuf, (u64, Summary)>>;
 static SPANS: Mutex<Option<SpanCache>> = Mutex::new(None);
+
+/// Drops what the cache holds of `device_dir`'s files that aren't in `listed` (pruned since they
+/// were summarized), and returns how many of the device's entries it looked at. It looks at that
+/// device's entries and no other's, and asks the disk nothing: `listed` is the directory listing the
+/// caller already made.
+fn forget_unlisted(device_dir: &Path, listed: &HashSet<PathBuf>) -> usize {
+    let mut cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(files) = cache.get_or_insert_default().get_mut(device_dir) else { return 0 };
+    let seen = files.len();
+    files.retain(|p, _| listed.contains(p));
+    if files.is_empty() {
+        cache.get_or_insert_default().remove(device_dir);
+    }
+    seen
+}
+
+/// Drops `path`'s cached summary (the file was deleted).
+fn forget(device_dir: &Path, path: &Path) {
+    let mut cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(files) = cache.get_or_insert_default().get_mut(device_dir) {
+        files.remove(path);
+    }
+}
 
 /// The variable that names the user's home: `HOME` on unix, `USERPROFILE` on Windows.
 const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -186,13 +212,14 @@ fn read_blocks(path: &Path, metric: Option<&str>) -> io::Result<Vec<Block>> {
 
 /// Each metric in a segment file: (metric, points, first time, last time), from the cache while the
 /// file's length is what it was. A file gone since the listing has none.
-fn segment_summary(path: &Path) -> io::Result<Vec<(String, u64, i64, i64)>> {
+fn segment_summary(device_dir: &Path, path: &Path) -> io::Result<Summary> {
     let len = match fs::metadata(path) {
         Ok(m) => m.len(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    if let Some((l, summary)) = SPANS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(path)
+    if let Some((l, summary)) =
+        SPANS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(device_dir).and_then(|files| files.get(path))
         && *l == len
     {
         return Ok(summary.clone());
@@ -209,7 +236,7 @@ fn segment_summary(path: &Path) -> io::Result<Vec<(String, u64, i64, i64)>> {
         e.1 = e.1.min(first);
         e.2 = payload;
     }
-    let summary: Vec<(String, u64, i64, i64)> = by_metric
+    let summary: Summary = by_metric
         .into_iter()
         .map(|(m, (n, first, last))| {
             let to = codec::decode(last).ok().and_then(|b| b.times.last().copied()).unwrap_or(first);
@@ -217,12 +244,7 @@ fn segment_summary(path: &Path) -> io::Result<Vec<(String, u64, i64, i64)>> {
         })
         .collect();
     let mut cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = cache.get_or_insert_default();
-    // A host's store has a few thousand segment files at most; forget files pruned since.
-    if cache.len() > 4096 {
-        cache.retain(|p, _| p.exists());
-    }
-    cache.insert(path.to_owned(), (bytes.len() as u64, summary.clone()));
+    cache.get_or_insert_default().entry(device_dir.to_owned()).or_default().insert(path.to_owned(), (bytes.len() as u64, summary.clone()));
     Ok(summary)
 }
 
@@ -391,9 +413,11 @@ impl Store {
             // The first hour not yet rolled up: the oldest `.open` raw segment, else the head's.
             let open = segments(&self.device_dir(device).join(Tier::Raw.dir()))?.into_iter().filter(|s| s.1).map(|s| s.0).min();
             let cut = open.or_else(|| head.first().map(|(at, _)| Tier::Raw.segment_of(*at))).unwrap_or(i64::MAX);
+            // Newest block first: a point written twice (an hour closed again) is its later copy.
             let mut aggs: Vec<Agg> = self
                 .blocks(device, t, Some(metric), from, to)?
                 .iter()
+                .rev()
                 .flat_map(|b| b.samples().map(|(at, c)| Agg::from_columns(at, c)))
                 .filter(|a| in_window(a.t) && a.t < cut)
                 .collect();
@@ -413,11 +437,15 @@ impl Store {
     /// and kept in memory while the file's length is unchanged.
     pub fn metrics(&self, device: &str) -> io::Result<BTreeMap<String, Vec<Span>>> {
         check_device(device)?;
+        let dir = self.device_dir(device);
         let mut out: BTreeMap<String, Vec<Span>> = BTreeMap::new();
+        let mut listed = HashSet::new();
         for t in Tier::ALL {
             let mut spans: BTreeMap<String, Span> = BTreeMap::new();
-            for (_, _, path) in segments(&self.device_dir(device).join(t.dir()))? {
-                for (metric, n, first, last) in segment_summary(&path)? {
+            for (_, _, path) in segments(&dir.join(t.dir()))? {
+                let summary = segment_summary(&dir, &path)?;
+                listed.insert(path);
+                for (metric, n, first, last) in summary {
                     let s = spans.entry(metric).or_insert(Span { tier: t, from: first, to: last, points: 0 });
                     s.from = s.from.min(first);
                     s.to = s.to.max(last);
@@ -428,6 +456,7 @@ impl Store {
                 out.entry(m).or_default().push(s);
             }
         }
+        forget_unlisted(&dir, &listed);
         Ok(out)
     }
 
@@ -460,6 +489,7 @@ impl Store {
                 if !open && start + t.segment_ms() <= now - r.keep_ms(t) {
                     let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     if fs::remove_file(&path).is_ok() {
+                        forget(&self.device_dir(device), &path);
                         n += 1;
                         bytes += len;
                     }
@@ -476,10 +506,12 @@ impl Store {
         self.records().prune(now - r.keep_ms(Tier::Long), r.records_bytes())
     }
 
-    /// Adds a record ([`Records::commit`]), then prunes the records to the retention by the
-    /// store's clock (a failed prune is logged, never the commit's error).
+    /// Adds a record ([`Records::commit_within`]), then prunes the records to the retention by the
+    /// store's clock (a failed prune is logged, never the commit's error). A record bigger than
+    /// `records_gb` is refused up front, before anything is recorded: the prune would delete it as
+    /// soon as it was added. Its artifact stays in [`Records::dir`] for the caller to keep or delete.
     pub fn commit_record(&self, m: super::record::Manifest) -> io::Result<super::record::Manifest> {
-        let m = self.records().commit(m)?;
+        let m = self.records().commit_within(m, self.retention().records_bytes())?;
         if let Err(e) = self.prune_records(self.now()) {
             eprintln!("simee: perf: pruning the records after adding {}: {e}", m.id);
         }
@@ -499,6 +531,8 @@ pub struct Writer {
     /// The oldest sample in `pending` (i64::MAX when none): which push has blocks due.
     oldest: i64,
     head: Arc<Heads>,
+    /// The newest sample time accepted (i64::MIN when none): what a clock stepped back is told by.
+    latest: i64,
 }
 
 impl Writer {
@@ -521,16 +555,27 @@ impl Writer {
             live.retain(|(d, w)| d != &dir && w.strong_count() > 0);
             live.push((dir.clone(), Arc::downgrade(&head)));
         }
-        let mut w =
-            Writer { store, dir, device: device.to_owned(), _lock: lock, open: None, pending: BTreeMap::new(), oldest: i64::MAX, head };
+        let mut w = Writer {
+            store,
+            dir,
+            device: device.to_owned(),
+            _lock: lock,
+            open: None,
+            pending: BTreeMap::new(),
+            oldest: i64::MAX,
+            head,
+            latest: i64::MIN,
+        };
+        // An hour that starts after the clock (no sample of it passes `push`'s check) was written
+        // while the clock was ahead of where it is now: closed, so this writer starts on the hour it is.
+        let horizon = w.store.now() + FUTURE_SLACK_MS;
         let mut open = Vec::new();
         for (start, is_open, path) in segments(&w.dir.join(Tier::Raw.dir()))? {
             if !is_open {
                 continue;
             }
-            // Closed but for removing its `.open`: a crash at the close's last step.
-            if w.raw_path(start, false).exists() {
-                fs::remove_file(&path)?;
+            if start > horizon {
+                w.close(start)?;
             } else {
                 open.push((start, path));
             }
@@ -569,8 +614,12 @@ impl Writer {
     /// of a later hour closes the hour before, after which nothing can be added to it. So a
     /// sampler pushes every metric of one reading before the next reading's (a late `cpu.pct` at
     /// hh:59:59.9 after `frames.fps` at hh+1:00:00.1 is refused), and a host clock stepped back
-    /// has its samples refused until it passes the last one again. A sample more than
-    /// [`FUTURE_SLACK_MS`] past the store's clock is refused.
+    /// has its samples refused until it passes the last one again, unless it was stepped back by
+    /// more than [`FUTURE_SLACK_MS`]: a writer whose newest sample is that far ahead of the clock
+    /// was moved there by a clock that was wrong, so the next sample the clock allows closes that
+    /// hour (its samples stay, at the times they were taken) and starts over from the clock. A
+    /// sample more than [`FUTURE_SLACK_MS`] past the store's clock is refused. A push that fails
+    /// records nothing: the same sample can be pushed again.
     pub fn push(&mut self, metric: &str, t: i64, v: f64) -> io::Result<()> {
         if !valid_metric(metric) {
             return Err(invalid(format!("`{metric}` isn't a metric name (lowercase letters, digits, `.` and `_`)")));
@@ -579,8 +628,8 @@ impl Writer {
         if t > now + FUTURE_SLACK_MS {
             return Err(invalid(format!("{metric} at {t} is {} s past the host's clock ({now}): times are Unix ms", (t - now) / 1000)));
         }
-        let mut heads = self.head.lock().unwrap_or_else(|e| e.into_inner());
-        let last = heads.get(metric).and_then(|h| h.back()).map(|(at, _)| *at);
+        self.start_over_if_clock_stepped_back(now)?;
+        let last = self.head.lock().unwrap_or_else(|e| e.into_inner()).get(metric).and_then(|h| h.back()).map(|(at, _)| *at);
         if last.is_some_and(|l| t <= l) {
             return Err(invalid(format!("{metric} at {t} isn't after its last sample")));
         }
@@ -588,24 +637,29 @@ impl Writer {
         match self.open.as_ref().map(|(s, _)| *s) {
             Some(s) if seg < s => return Err(invalid(format!("{metric} at {t} is before the hour being written"))),
             Some(s) if seg > s => {
-                drop(heads);
                 self.flush()?;
                 self.open = None;
                 self.close(s)?;
                 self.prune();
-                heads = self.head.lock().unwrap_or_else(|e| e.into_inner());
             }
             _ => {}
         }
-        let head = heads.entry(metric.to_owned()).or_default();
-        head.push_back((t, v));
-        while head.front().is_some_and(|(at, _)| *at <= t - HEAD_MS) {
-            head.pop_front();
-        }
-        drop(heads);
+        // The hour's file opens before the sample is taken in anywhere: a failed open leaves the
+        // store as it was, so the sample isn't shown by queries without ever being written, and
+        // pushing it again isn't refused as out of order.
         if self.open.is_none() {
             self.open = Some((seg, open_for_append(&self.raw_path(seg, true))?));
         }
+        {
+            let mut heads = self.head.lock().unwrap_or_else(|e| e.into_inner());
+            let head = heads.entry(metric.to_owned()).or_default();
+            head.push_back((t, v));
+            while head.front().is_some_and(|(at, _)| *at <= t - HEAD_MS) {
+                head.pop_front();
+            }
+        }
+        let latest_before = self.latest;
+        self.latest = latest_before.max(t);
         let pending = self.pending.entry(metric.to_owned()).or_default();
         pending.push((t, v));
         self.oldest = self.oldest.min(t);
@@ -621,16 +675,58 @@ impl Writer {
             .collect();
         for m in due {
             let samples = self.pending.remove(&m).unwrap_or_default();
-            self.write_raw(&m, &samples)?;
+            if let Err(e) = self.write_raw(&m, &samples) {
+                // Still waiting for the next flush, as they were; this sample is the push's to refuse.
+                self.pending.insert(m, samples);
+                self.take_back(metric, t);
+                self.latest = latest_before;
+                return Err(e);
+            }
         }
         self.oldest = self.pending.values().filter_map(|p| p.first().map(|(at, _)| *at)).min().unwrap_or(i64::MAX);
         Ok(())
     }
 
+    /// Undoes the push of `metric` at `t`: out of the head and the waiting samples.
+    fn take_back(&mut self, metric: &str, t: i64) {
+        if let Some(head) = self.head.lock().unwrap_or_else(|e| e.into_inner()).get_mut(metric)
+            && head.back().is_some_and(|(at, _)| *at == t)
+        {
+            head.pop_back();
+        }
+        if let Some(pending) = self.pending.get_mut(metric)
+            && pending.last().is_some_and(|(at, _)| *at == t)
+        {
+            pending.pop();
+        }
+        self.oldest = self.pending.values().filter_map(|p| p.first().map(|(at, _)| *at)).min().unwrap_or(i64::MAX);
+    }
+
+    /// When the newest sample is more than [`FUTURE_SLACK_MS`] past `now`, the clock that placed it
+    /// there has been corrected: closes that hour and forgets the head, so the writer follows the
+    /// clock again instead of refusing everything until the clock catches up with a wrong time.
+    fn start_over_if_clock_stepped_back(&mut self, now: i64) -> io::Result<()> {
+        if self.latest <= now + FUTURE_SLACK_MS {
+            return Ok(());
+        }
+        self.flush()?;
+        if let Some((start, _)) = self.open.take() {
+            self.close(start)?;
+        }
+        self.head.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.latest = i64::MIN;
+        Ok(())
+    }
+
+    /// Writes `samples` as blocks at the end of the open hour; a write that fails part way is cut
+    /// off again, so the next block follows the last whole one.
     fn write_raw(&mut self, metric: &str, samples: &[(i64, f64)]) -> io::Result<()> {
         let Some((_, f)) = self.open.as_mut() else { return Ok(()) };
         let points: Vec<(i64, Vec<f64>)> = samples.iter().map(|(t, v)| (*t, vec![*v])).collect();
-        f.write_all(&frames(metric, 1, &points))
+        let at = f.stream_position()?;
+        f.write_all(&frames(metric, 1, &points)).inspect_err(|_| {
+            let _ = f.set_len(at).and_then(|()| f.seek(SeekFrom::Start(at)).map(drop));
+        })
     }
 
     /// Writes every metric's waiting samples as (short) blocks.
@@ -655,7 +751,13 @@ impl Writer {
     fn close(&mut self, start: i64) -> io::Result<()> {
         let path = self.raw_path(start, true);
         let mut by_metric: BTreeMap<String, Vec<(i64, f64)>> = BTreeMap::new();
-        for b in read_blocks(&path, None)? {
+        // The hour's `.seg` when it was closed before: a crash at the last step left its `.open`,
+        // or a clock stepped back into the hour and a writer opened it again.
+        let before = match read_blocks(&self.raw_path(start, false), None) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            r => r?,
+        };
+        for b in before.into_iter().chain(read_blocks(&path, None)?) {
             by_metric.entry(b.metric.clone()).or_default().extend(b.samples().map(|(t, v)| (t, v[0])));
         }
         for samples in by_metric.values_mut() {
@@ -980,6 +1082,218 @@ mod tests {
         // The writer gone, its head is too.
         assert_eq!(s.query("pixel", "cpu.pct", window, T0, &[]).expect("closed").points.len(), 26);
         let _ = fs::remove_dir_all(s.root());
+    }
+
+    /// A store on a clock the test moves.
+    fn temp_on(name: &str, now: i64) -> (Store, Arc<std::sync::atomic::AtomicI64>) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let clock = Arc::new(AtomicI64::new(now));
+        let c = clock.clone();
+        let s = temp_at(name, 0);
+        (Store::with_clock(s.root().to_owned(), Arc::new(move || c.load(Ordering::SeqCst))), clock)
+    }
+
+    fn cpu(s: &Store, from: i64, to: i64) -> Vec<i64> {
+        let w = Window { from, to, step_ms: 1000 };
+        s.query("pixel", "cpu.pct", w, to, &[]).expect("query").points.iter().map(|p| p.t).collect()
+    }
+
+    #[test]
+    fn a_sample_is_not_taken_in_before_its_hour_file_opens() {
+        let s = temp("open-first");
+        let mut w = s.writer("pixel").expect("writer");
+        // The hour's file can't be opened: its name is a directory.
+        let blocked = s.device_dir("pixel").join("raw").join(format!("{T0}.open"));
+        fs::create_dir_all(&blocked).expect("blocker");
+        assert!(w.push("cpu.pct", T0 + 1000, 1.0).is_err());
+        assert!(w.head("cpu.pct", 0).is_empty(), "not in the head, which queries in this process merge");
+        // Once the file can open, the same sample is accepted, not refused as out of order.
+        fs::remove_dir(&blocked).expect("unblock");
+        w.push("cpu.pct", T0 + 1000, 1.0).expect("retry");
+        w.push("cpu.pct", T0 + 2000, 1.0).expect("next");
+        assert_eq!(cpu(&s, T0, T0 + 60_000), [T0 + 1000, T0 + 2000]);
+        drop(w);
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn a_clock_stepped_back_does_not_wedge_the_writer() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let h = 3_600_000;
+        let (s, clock) = temp_on("stepped-back", T0 + 30_000);
+        let mut w = s.writer("pixel").expect("writer");
+        for i in 1..=20 {
+            w.push("cpu.pct", T0 + i * 1000, 1.0).expect("push");
+        }
+        // The clock jumps 5 hours ahead (a VM resumed with a bad time): the writer follows it.
+        clock.store(T0 + 5 * h, SeqCst);
+        w.push("cpu.pct", T0 + 5 * h + 1000, 2.0).expect("on the jumped clock");
+        // A step of under the slack is still refused, as documented: the clock has to catch up.
+        clock.store(T0 + 5 * h - 30_000, SeqCst);
+        assert!(w.push("cpu.pct", T0 + 5 * h - 30_000, 3.0).is_err(), "within the slack");
+        // The clock is corrected, hours back: the next sample is taken, not refused for hours.
+        clock.store(T0 + 40_000, SeqCst);
+        w.push("cpu.pct", T0 + 40_000, 4.0).expect("after the correction");
+        w.push("cpu.pct", T0 + 41_000, 4.0).expect("and the next");
+        assert_eq!(w.head("cpu.pct", 0), [(T0 + 40_000, 4.0), (T0 + 41_000, 4.0)], "the head follows the clock again");
+        // Nothing taken is lost: the first hour's samples, the jumped hour's, and the new ones.
+        let all = cpu(&s, T0, T0 + 6 * h);
+        let expect: Vec<i64> = (1..=20).map(|i| T0 + i * 1000).chain([T0 + 40_000, T0 + 41_000, T0 + 5 * h + 1000]).collect();
+        assert_eq!(all, {
+            let mut e = expect.clone();
+            e.sort();
+            e
+        });
+        drop(w);
+        // The hour written twice closes into one file with all of its samples, and a 1 min chart
+        // has the later rollup of it.
+        let mut w = s.writer("pixel").expect("reopen");
+        clock.store(T0 + 2 * h, SeqCst);
+        w.push("cpu.pct", T0 + h + 1000, 5.0).expect("next hour");
+        let long = s.query("pixel", "cpu.pct", Window { from: T0, to: T0 + h, step_ms: 60_000 }, T0 + 2 * h, &[]).expect("long");
+        assert_eq!(long.points.iter().map(|p| p.count).collect::<Vec<_>>(), [20 + 2]);
+        drop(w);
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn an_hour_from_a_wrong_clock_is_closed_when_a_writer_opens() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let h = 3_600_000;
+        let (s, clock) = temp_on("future-hour", T0 + 5 * h);
+        let mut w = s.writer("pixel").expect("writer");
+        w.push("cpu.pct", T0 + 5 * h, 1.0).expect("on the wrong clock");
+        drop(w);
+        let raw = |s: &Store| -> Vec<(i64, bool)> {
+            segments(&s.device_dir("pixel").join("raw")).expect("raw").into_iter().map(|(t, o, _)| (t, o)).collect()
+        };
+        assert_eq!(raw(&s), [(T0 + 5 * h, true)]);
+        // The clock is right again, hours earlier: the new writer isn't stuck in the hour ahead.
+        clock.store(T0 + 60_000, SeqCst);
+        let mut w = s.writer("pixel").expect("new writer");
+        assert_eq!(raw(&s), [(T0 + 5 * h, false)], "closed, with its sample");
+        w.push("cpu.pct", T0 + 1000, 2.0).expect("the right hour");
+        assert_eq!(cpu(&s, T0, T0 + 6 * h), [T0 + 1000, T0 + 5 * h]);
+        drop(w);
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    /// A record of `size` bytes added through the store.
+    fn add_record(s: &Store, t0: i64, size: usize) -> io::Result<super::super::record::Manifest> {
+        use super::super::record::{Manifest, Records};
+        let id = Records::new_id("hprof", t0);
+        let dir = s.records().create_dir("pixel", &id)?;
+        fs::write(dir.join("heap.hprof"), vec![0u8; size])?;
+        s.commit_record(Manifest {
+            id,
+            kind: "hprof".into(),
+            device: "pixel".into(),
+            platform: crate::platform::Platform::Android,
+            app: None,
+            t0,
+            t1: t0 + 1,
+            tool: "simee".into(),
+            tool_version: None,
+            format: "hprof".into(),
+            bytes: 0,
+            path: "heap.hprof".into(),
+            open_with: None,
+            summary: serde_json::json!({}),
+        })
+    }
+
+    #[test]
+    fn a_record_over_the_budget_is_refused_not_added_and_deleted() {
+        let s = temp("oversized");
+        s.set_retention(&Retention { records_gb: 0.00005, ..Retention::default() }).expect("50 kB");
+        // 100 kB against 50 kB: refused up front, naming the setting, and the index has nothing.
+        let err = add_record(&s, T0, 100_000).expect_err("over the budget");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("records_gb"), "{err}");
+        assert!(s.records().all().expect("all").is_empty());
+        // One that fits is added, and a second that fits only by deleting the first still is.
+        let a = add_record(&s, T0, 30_000).expect("fits");
+        let b = add_record(&s, T0 + 10, 30_000).expect("fits, the oldest goes");
+        assert_eq!(s.records().all().expect("all"), [b]);
+        assert!(!s.records().dir("pixel", &a.id).expect("dir").exists());
+        // No budget at all refuses every record: that is what `records_gb: 0` says.
+        s.set_retention(&Retention { records_gb: 0.0, ..Retention::default() }).expect("0");
+        assert!(add_record(&s, T0 + 20, 1).is_err());
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn forgetting_pruned_files_costs_the_devices_own_files() {
+        // 300 other devices with 50 cached files each (none on disk).
+        let s = temp("cache-cost");
+        let others: Vec<PathBuf> = (0..300).map(|d| s.device_dir(&format!("other-{d}"))).collect();
+        {
+            let mut cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = cache.get_or_insert_default();
+            for dir in &others {
+                for i in 0..50 {
+                    cache.entry(dir.clone()).or_default().insert(dir.join(format!("{i}.seg")), (1, Vec::new()));
+                }
+            }
+        }
+        farm_device(&s, "mine", 5);
+        s.metrics("mine").expect("metrics");
+        let mine = s.device_dir("mine");
+        let listed: HashSet<PathBuf> = segments(&mine.join(Tier::Long.dir())).expect("segments").into_iter().map(|s| s.2).collect();
+        // It looks at its own five and no other device's, whatever else the cache holds.
+        assert_eq!(forget_unlisted(&mine, &listed), 5);
+        assert_eq!(forget_unlisted(&mine, &HashSet::new()), 5, "and drops what's no longer listed");
+        assert_eq!(forget_unlisted(&mine, &HashSet::new()), 0);
+        let cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(others.iter().all(|d| cache.as_ref().and_then(|c| c.get(d)).is_some_and(|f| f.len() == 50)), "others' untouched");
+        drop(cache);
+        // A pruned file leaves the cache with it.
+        farm_device(&s, "mine", 5);
+        s.metrics("mine").expect("again");
+        let (n, _) = s.prune_series("mine", T0 + 400 * 86_400_000).expect("prune");
+        assert_eq!(n, 5);
+        assert_eq!(forget_unlisted(&mine, &HashSet::new()), 0, "prune_series forgot them");
+        let mut cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+        for d in &others {
+            cache.get_or_insert_default().remove(d);
+        }
+        drop(cache);
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    /// A device with `files` closed 1 min segments of one sample each, written straight to disk.
+    fn farm_device(s: &Store, device: &str, files: i64) {
+        let dir = s.device_dir(device).join(Tier::Long.dir());
+        fs::create_dir_all(&dir).expect("dir");
+        for i in 0..files {
+            let t = T0 + i * Tier::Long.segment_ms();
+            let payload = codec::encode("cpu.pct", Tier::Long.columns(), &[t], &[1.0; 5][..Tier::Long.columns()]).expect("encode");
+            fs::write(dir.join(format!("{t}.seg")), codec::frame(&payload)).expect("segment");
+        }
+    }
+
+    /// What `perf_metrics` costs a device as the store holds more devices (#727): the time of one
+    /// call for each of 10 and 100 devices, cold (every segment read and cached) and warm (cached),
+    /// from `cargo nextest run -p simee-core --run-ignored only farm_scale`.
+    #[test]
+    #[ignore = "a benchmark: prints what perf_metrics costs at 10 and 100 devices"]
+    fn farm_scale_metrics_cost() {
+        for devices in [10, 100] {
+            let s = temp(&format!("farm-{devices}"));
+            for d in 0..devices {
+                farm_device(&s, &format!("device-{d}"), 100);
+            }
+            let time = |s: &Store| {
+                let start = std::time::Instant::now();
+                for d in 0..devices {
+                    s.metrics(&format!("device-{d}")).expect("metrics");
+                }
+                start.elapsed() / devices as u32
+            };
+            let (cold, warm) = (time(&s), time(&s));
+            println!("farm: {devices} devices x 100 segments: {cold:?} cold, {warm:?} warm per perf_metrics call");
+            let _ = fs::remove_dir_all(s.root());
+        }
     }
 
     #[test]

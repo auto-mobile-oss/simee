@@ -165,7 +165,14 @@ impl Records {
 
     /// Adds `m` (its artifact already in [`Records::dir`]): sizes the directory, writes
     /// `manifest.json` and appends the manifest to the index.
-    pub fn commit(&self, mut m: Manifest) -> io::Result<Manifest> {
+    pub fn commit(&self, m: Manifest) -> io::Result<Manifest> {
+        self.commit_within(m, u64::MAX)
+    }
+
+    /// [`Records::commit`], refused (`InvalidInput`, before the manifest or the index is written)
+    /// when the record's directory, its manifest included, is over `budget` bytes: a record the
+    /// retention would delete the moment it was added.
+    pub fn commit_within(&self, mut m: Manifest, budget: u64) -> io::Result<Manifest> {
         if !KINDS.contains(&m.kind.as_str()) {
             return Err(invalid(format!("`{}` isn't a record kind ({})", m.kind, KINDS.join(", "))));
         }
@@ -184,6 +191,13 @@ impl Records {
         m.bytes = dir_bytes(&dir);
         let body = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
         m.bytes += body.len() as u64;
+        if m.bytes > budget {
+            return Err(invalid(format!(
+                "record {} is {} bytes, over the {budget} bytes the records may take (`records_gb` in perf_retention): \
+                 it would be deleted as soon as it was added",
+                m.id, m.bytes
+            )));
+        }
         replace_file(&manifest, &serde_json::to_vec_pretty(&m).map_err(io::Error::other)?)?;
         let line = serde_json::to_string(&m).map_err(io::Error::other)?;
         let _lock = self.lock()?;

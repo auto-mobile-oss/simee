@@ -212,7 +212,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
 | `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
 | `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
-| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and prunes what is now too old, returning `pruned` |
+| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and deletes what is now too old or over `records_gb` (`records_gb: 0` deletes every record, and no record can be added), returning `pruned` |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS) | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
@@ -245,15 +245,16 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `notify` | Android, iOS | device, name; iOS: state?, set?; Android: bundle_id?, extras? | Post a Darwin notification (optionally setting its state). Android: a broadcast, `am broadcast -a <name>` as the shell user, to bundle_id's receivers or every registered one (since Android 8 a manifest receiver hears an implicit broadcast only with bundle_id; only an exported receiver hears the shell user, so one with android:exported="false" or registered RECEIVER_NOT_EXPORTED gets nothing while the call still succeeds), with extras by JSON type (string, null, boolean, integer: int or long, other numbers: float); a protected system broadcast is refused, and a broadcast has no state |
 | `biometric` | Android, iOS | device, action(match\|nomatch\|enroll\|unenroll), face?; iOS: set?; Android: finger_id? | Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll, unenroll and face are iOS's (Android enrolls fingers in Settings, each touch a match) |
 | `exec` | Android, iOS | device, program, args?, env?; Android: timeout_s?, max_bytes? | Run a program inside the device; returns stdout/stderr. Android: over adb as the shell user, the argv passed through unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too |
-| `logs` | iOS | device, last?, predicate? | Unified log lines (default last 1m) |
+| `logs` | Android, iOS | device, last?, stream?; iOS: predicate?, set?; Android: lines? | Log lines (default last 1m). iOS: the unified log. Android: the console's critical lines, then logcat (info and up), at most `lines` (1000) |
 | `processes` | Android, iOS | device | Device processes with CPU and memory. Android: the guest's `ps -A` (cpu is CPU time over the process's life), each app process with its package |
 | `kill` | Android, iOS | device, pid \| bundle_id, signal?; Android: force? | Signal a device process (default 15, SIGTERM). iOS takes pid only. Android: bundle_id stops the app instead (`am force-stop`); a process the shell user may not signal is signalled as root (`su 0`, on google_apis images); init, zygote, zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, installd, ueventd, keystore2 and statsd are refused unless force |
 | `connections` | Android, iOS | device, bytes?; iOS: set? | Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it |
 | `traffic` | Android, iOS | device; iOS: set? | Bytes in/out per device process (Android: per app uid since boot, from the kernel's eBPF mAppUidStatsMap as dumpsys prints it, or /proc/net/xt_qtaguid/stats on Android 9 and older; each row has the uid, and pid is the app's own process, null when it isn't running or the uid is shared) |
-| `mem_leaks` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | Leaked memory of a running app (the host's `leaks`): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed. See [Memory tools](#memory-tools-mem_) |
-| `mem_heap` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | A running app's heap by class (the host's `heap`): zones, node and byte totals, and every class with its count, bytes and average size, most instances first. raw adds the report as printed |
-| `mem_vmmap` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | A running app's memory regions (the host's `vmmap --summary`): each region type's virtual, resident, dirty, swapped, volatile and empty bytes and count, the malloc zones with allocations and fragmentation, and the totals. raw adds the report as printed |
+| `mem_leaks` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set? | Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed. See [Memory tools](#memory-tools-mem_) |
+| `mem_heap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500) | A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered as `record`, with its id and path); record reads a kept one; raw adds what `am dumpheap` printed |
+| `mem_vmmap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set? | A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed |
 | `mem_history` | iOS | device, bundle_id \| pid, address, raw?, timeout_s?(120) | The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds the report as printed |
+| `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120) | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed |
 | `containers` | Android, iOS | device, sizes?; iOS: set?; Android: root? | App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts adbd and drops the device's adb forwards and open shells |
 | `ls` | Android, iOS | device, path?; iOS: set?; Android: root? | List a directory under the device data dir (Android: in an app's container) |
 | `read` | Android, iOS | device, path; iOS: set?; Android: root? | Read a file (base64; Android: at most 128 MiB) |
@@ -345,7 +346,17 @@ says what an agent needs to choose and call it. The rest is here.
 - `boot` and `admission`: `ignore` (the default) only reports the verdict as `admission` (also `admission_check`; nothing for
   a device already booted); `refuse` fails fast unless it is admit; `wait` waits until it is (at most `admission_timeout_s`,
   600) and returns `pacing`.
-- `logs` with `stream`: the first call starts one in-device `log stream` for the device's boot and later calls answer the window
+- `logs` on Android is the guest's console and logcat, for any running device by name, in the same shape (a list of lines, oldest
+  first: the console's critical lines, at most a quarter of `lines`, then logcat's). With `stream` the first call starts one `adb
+  logcat -v threadtime *:I` for the device in this process (`-T 500`: the device's last 500 lines first) and later calls answer the
+  newest `lines` of the window `last` from what it has read (a ring of 4 MiB, each line timed when it arrives), so every window or
+  client polling its own device reads its own stream over its own connection, and two devices stream independently. A stream nobody
+  has read for 30 s stops (its `adb logcat` is killed), and the next call starts another; one for an earlier boot of the device ends
+  when it boots again. Without `stream`, and with it when adb can't read the device (it isn't running, the host has no adb, adb
+  refuses it, or the stream hasn't printed yet), the answer is what emu wrote to the AVD's `simee/` directory (`console.log` and `logcat.txt`, the last boot's too;
+  `last` has no times to cut at there). A stream that has printed nothing (adb waiting for a device it doesn't know) is answered
+  that way on every call, however often a window polls, and stops after 10 s (its `adb logcat` is killed): no new one starts for 30 s. `predicate` is refused: an Android log has none.
+- `logs` on iOS with `stream`: the first call starts one in-device `log stream` for the device's boot and later calls answer the window
   from it without spawning; it stops after 5 idle minutes or a reboot. `log show` answers a window reaching back before the stream
   started, a predicate, and a `last` other than <n>s|m|h|d. The stream omits launchd_sim's lines, signpost state dumps and `Last log repeated` lines (iOS 27.2: 12% of a
   settled device's lines, 1% of a just-booted one's), and its timestamps are often 1 ms later than `log show`'s.
@@ -394,7 +405,8 @@ never held that proxy. The record goes once all of it is undone; what failed sta
 `network_state` reports a record whose process has exited as `stale` (with `trusted`: whether the
 device's store still has one of its CAs) and one held by another live simee process as
 `inspected_by: <pid>`. A pid alone isn't trusted: the record also holds the process's start time,
-so a reused pid reads as stale. Off clears an Android guest proxy only when it still reads as the
+so a reused pid reads as stale. The start times may differ by up to 10 seconds (a clock step
+moves what `ps` derives them from) and still be one process. Off clears an Android guest proxy only when it still reads as the
 one the record (or this process) set, so a person's own proxy at `10.0.2.2:8888` stays, and
 `network_clear` with no record leaves it. The desktop offers **Clean up** for a stale record.
 
@@ -460,12 +472,17 @@ none of them. `since: <seq>` lists only newer flows.
 with `[redacted]` (the name stays): `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
 `Authentication-Info`, `X-Amz-Security-Token`, `DPoP`, and any header whose name has `auth`
 (`X-Authorization`, `X-Auth`), `token`, `secret`, `password`, `session`, `credential`,
-`signature`, `jwt`, `appcheck` (`X-Firebase-AppCheck`) or an API key (`apikey`, `api-key`) in it,
-and any header whose value is a JWT (three base64url parts). The values of secret query
-parameters (`key`, `api_key`, `access_token`, `token`, `code`, `signature`, `sig`, `secret`,
-`password`, `auth`, and names holding `token`, `credential` or `signature`, which covers presigned
-S3 and GCS URLs: `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`), in `url`, `path`, a
-fragment and the `Location`, `Referer` and `Content-Location` headers, read `[redacted]` too.
+`signature`, `jwt`, `appcheck` (`X-Firebase-AppCheck`) or an API key (`apikey`, `api-key`) in it
+(`X-Goog-AuthUser`, an account index, is shown), and any header whose value is a JWT (three
+base64url parts). The values of secret query parameters, in `url`, `path`, a fragment and the
+`Location`, `Referer` and `Content-Location` headers, read `[redacted]` too: `key`, `api_key`,
+`access_token`, `token`, `signature`, `sig`, `secret`, `password`, `auth`, `sid`, `session_id`,
+`ticket`, names holding `token`, `credential`, `session`, `ticket` or `signature` (which covers
+presigned S3 and GCS URLs: `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`), names ending
+in `_key` (except sort, page, cache and similar lookups: `sort_key`, `next_page_key`) and `code`
+(shown only when it reads as a country, locale or status such as `US`, `404` or `en-US` and the
+query has no OAuth parameter such as `state` or `scope`); `author`, `authority` and `authuser`
+aren't `auth`. A query value that is a JWT is redacted whatever its name.
 Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
 `bodies: true` (a listing; refused without `reveal`), the bodies (`request_body`, `response_body`:
 `content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
@@ -474,9 +491,12 @@ In MCP a `reveal` call isn't a read: a read-only client is refused it and any ot
 ([mcp-safety.md](mcp-safety.md)). The desktop passes it: the person at it sees their own app's.
 
 **Bounds.** Each body keeps at most `body_limit` bytes (default 1 MiB, 1 KiB to 16 MiB). One 64
-MiB budget covers every body the proxy holds, the log's and those still arriving (an HTTP/2
-connection's open streams included): a body that finds it spent takes room from the log's oldest
-bodies, and when none are left it stops keeping bytes (`truncated`) but still counts its `size`.
+MiB budget covers every body and every decoded header list the proxy holds (a list counts as
+HTTP/2 counts it: name and value lengths plus 32 per field), the log's and those still arriving
+(an HTTP/2 connection's open streams included): a body that finds it spent takes room from the
+log's oldest bodies, then from its oldest flows' header lists, and when none are left it stops
+keeping bytes (`truncated`) but still counts its `size`; a header list keeps the fields that fit
+and the flow's `inspect_note` says it was cut.
 The log keeps 500 flows. A connection watches at most 256 open HTTP/2 streams (more aren't
 logged) and 64 pipelined HTTP/1.1 requests, and buffers no frame over 1 MiB (past either the
 watching stops and the relay goes on). Bodies may hold secrets: they stay in the proxy's memory,
@@ -641,7 +661,8 @@ method names the app by `bundle_id` (the running process started under the launc
 the tool with a deadline (`timeout_s`, default 120; past it the tool simee started is killed and
 the call fails), and answers its report parsed, with `pid`, `warnings` (anything the tool printed
 to stderr while answering) and, with `raw: true`, the report as printed. Android devices answer
-that these aren't available there.
+`mem_leaks`, `mem_heap` and `mem_vmmap` too, over adb ([below](#android-memory-tools)); `mem_history` is iOS's
+alone.
 
 - **Stacks.** `launch {bundle_id, malloc_stack_logging: true}` starts the app with
   `MallocStackLogging=1`, which is "lite" mode: stacks of live allocations only, kept in memory.
@@ -670,6 +691,77 @@ that these aren't available there.
   reports name a corpse of the app as their target (`Target Type: corpse`), and the app kept
   running across every call; their time grows with its heap (the same `leaks` command line on
   the device's SpringBoard, run directly: 4.9 s wall, one run).
+
+### Android memory tools
+
+`crates/sim-android/src/mem.rs` runs the commands over adb and `sim_core::androidmem` and
+`sim_core::hprof` parse what they print (the research, sources and what each needs:
+[research/android-memory-tools.md](research/android-memory-tools.md)). `bundle_id` is the package
+(its main process, the one named for it) and `pid` one of `processes`' rows. Every answer has `pid`,
+`process` and `package`, and with `raw: true` the report as printed (`mem_heap`'s is what `am dumpheap` printed: an hprof is binary).
+
+- **`mem_vmmap`**: `/proc/<pid>/smaps` and `smaps_rollup`, read as root (`su 0`; directly when adbd
+  is root). `regions` are the mappings summed by kind (`native heap`, `art heap`, `jit cache`,
+  `stack`, `.so mmap`, `.dex mmap`, `.apk mmap`, `.oat mmap`, `.art mmap`, `ashmem/memfd`,
+  `device`, `other file mmap`, `anonymous`, …) with iOS's `virtual_bytes`, `resident_bytes`,
+  `dirty_bytes` (private plus shared dirty), `swapped_bytes` and `region_count`, and Android's
+  `pss_bytes`, `private_dirty_bytes` and `private_clean_bytes`; `total` sums them; `rollup` is
+  `smaps_rollup`'s `Pss_Anon`, `Pss_File`, `Pss_Shmem` and `SwapPss`. iOS's volatile, empty and
+  malloc-zone columns are absent. Without root the call fails saying the image's
+  `ro.debuggable` and that a google_apis (userdebug) image allows it, `google_apis_playstore`
+  (user) doesn't; `mem_meminfo` needs none.
+- **`mem_meminfo`** (Android only): `dumpsys meminfo [-d] <pid>`: `categories` (`Native Heap`,
+  `Dalvik Heap`, `.so mmap` … each with `pss_bytes`, `private_dirty_bytes`, `private_clean_bytes`
+  and, as the release prints them, `swapped_dirty_bytes`, `rss_bytes` and the heap size, alloc and
+  free), `total`, `total_pss_bytes`, with `details` (the default) `dalvik_details`, and `objects`
+  (`views`, `view_root_impl`, `app_contexts`, `activities`, `local_binders` …: the cheap check for a
+  leaked Activity). Columns are read from the report's own header, since releases differ.
+- **`mem_leaks`**: `dumpsys meminfo --unreachable <pid>` (libmemunreachable: a mark-and-sweep of
+  native memory, which pauses the app while its threads stop). It answers iOS's shape: `leak_count`
+  and `leaked_bytes` from the summary (all leaks), `leaks` as groups (`count`, `bytes`,
+  `instances` of `{address, size}`; no `type`, `zone` or `stack`: native blocks have no type and the
+  report has no stacks), `stacks: false` and a `note`. Android's report names at most the 100
+  largest leaks, so `truncated` is true and `listed_count` below `leak_count` when more exist. An
+  app that is neither debuggable nor profileable from the shell is refused by the kernel's ptrace
+  and the call fails saying which manifest flags allow it; the activity manager waits 30 s for the
+  scan (`Got IoException!` after it), so a `timeout_s` is accepted and ignored, with a warning saying so. Stacks need malloc_debug
+  backtraces on before the app starts, which `launch` can't set yet (#697).
+- **`mem_heap`**: a heap dump (`am dumpheap [-g]`, `gc_first` by default), pulled to the host, read in
+  one pass without an object graph: `classes` (`class`, `count`, `bytes`, `avg_bytes`; most
+  instances first, `limit` of them, 500 by default, with `class_count` the number in the dump),
+  `nodes` and `bytes` over all of them, `zones` the number of heaps and `heaps` each one's (`app`,
+  `zygote`, `image`). An instance counts as its class's instance size, an array as its elements'
+  bytes; ART's stand-in for a class's static overhead (a byte array with the class's id, low bit set)
+  is added to that class's bytes, not counted as a `byte[]`. ART freezes every thread of the app while
+  it writes the dump, so a big heap pauses it for as long as that takes. `am dumpheap` returns
+  before the file is written on Android 9 and older, so the device file is polled until its size
+  holds still and it ends with the `HEAP DUMP END` record (tag 0x2C), and a file without it is
+  refused, as is one that is truncated when pulled. The activity manager refuses an app that isn't
+  debuggable on a user build (a profileable one too) with `Process not debuggable`, which the
+  error turns into what to do; a userdebug image dumps any app. No retained sizes or leak paths:
+  those need the object graph (#700), and the hprof is kept for tools that do.
+- **Records.** The dump is kept as a record of the perf store (#664, `sim_core::perf`):
+  `<perf root>/records/<AVD name>/<id>/` with the hprof and a `manifest.json`, committed to the
+  store's index (`kind: "hprof"`, `device`, `platform: "android"`, `app` the package, `t0` and `t1` in
+  milliseconds, `tool: "am dumpheap"`, `format: "hprof"`, `bytes`, `path` the file's name,
+  `open_with: "android-studio"`, and a `summary` of `pid`, `process`, `gc_first`, `hprof_version` and
+  `id_size`). The perf root is `$SIMEE_PERF_DIR`, else `~/.simee/perf`. `mem_heap` answers `record`:
+  the manifest with `path` the hprof's full path on this host and `file` its name; `mem_heap
+  {record: <id>}` reads a kept one with no device call. There is no method here to list or delete
+  them: `perf_records {kind: "hprof", device}` lists them, `perf_record_open` opens one in Android
+  Studio and `perf_record_delete` removes one. The store's retention (`perf_retention`'s
+  `records_gb`, all records together) prunes them after each dump and its permissions apply
+  (0700 directories, 0600 manifest); the hprof is made 0600 here, as it holds the app's memory,
+  tokens included. Before the pull, a dump is refused if it is bigger than `records_gb` (the store would
+  delete a record that big as it added it; raise it with `perf_retention`), or unless the host keeps
+  1 GiB free where the store lives, with the sizes and `SIMEE_PERF_DIR` in the error. The hprof opens in Android Studio
+  after `hprof-conv`.
+- **`mem_history`** has no Android counterpart: it asks who allocated one address, and
+  malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
+  stacks (`record_allocs`). The call fails with that reason (#699).
+- **Not measured.** These were written against the sources and the parsers' real or documented
+  samples, tested on a fake adb, without an Android device or emulator: the timings, output sizes
+  and the exact refusals of each image type are the research's open device checks (#698).
 
 ## App preferences (`prefs_*`)
 
@@ -843,7 +935,11 @@ One process writes a device's series (it holds `series/<device>/writer.lock`); o
 blocks on disk, which trail the writer by at most 10 s plus a sample interval, and the owning
 process sees the writer's samples not yet on disk too. The writer prunes its device's series and
 the records to the retention, by the host's clock, when it opens and each time an hour closes,
-and refuses a sample more than 60 s past that clock. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+and refuses a sample more than 60 s past that clock. A host clock stepped back by more than that
+doesn't wedge the writer: the hour it had moved to is closed (its samples stay at their times) and
+it follows the clock again; a step back of under 60 s is refused until the clock passes the last
+sample. A record bigger than `records_gb` is refused when it is added, not added and then deleted
+(its artifact stays in its directory for the caller to keep or delete). A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
 up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
 dumps and traces). What a crash can lose is in the research page. The samplers that write
 the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
