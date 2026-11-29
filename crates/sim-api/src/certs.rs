@@ -26,11 +26,7 @@ const USER_NOTE: &str = "apps targeting API 24 and later trust user CAs only whe
 /// be a CA.
 pub(crate) fn given(p: &Value) -> Result<Cert, String> {
     let text = crate::params::need_str(p, "pem")?;
-    let cert = Cert::parse(text.as_bytes()).or_else(|e| {
-        use base64::Engine as _;
-        let der = base64::engine::general_purpose::STANDARD.decode(text.split_whitespace().collect::<String>()).map_err(|_| e.clone())?;
-        Cert::from_der(&der).map_err(|_| e)
-    })?;
+    let cert = Cert::parse_text(text)?;
     if !cert.is_ca {
         return Err(format!(
             "`{}` isn't a CA certificate (its basic constraints say it can't sign others): a device never uses it as a root",

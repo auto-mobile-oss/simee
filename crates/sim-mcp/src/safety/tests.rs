@@ -283,6 +283,35 @@ fn inspection_on_the_manual_path_says_the_person_installs_the_ca() {
     assert!(ask(json!({"device": "phone", "on": true})).contains("trust this host's simee root CA"));
 }
 
+/// A root CA's prompt names it (#885): the subject and SHA-256 parsed from the PEM, and the store.
+#[test]
+fn installing_a_ca_names_its_subject_and_fingerprint() {
+    const PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
+    let safety = Arc::new(Safety::default());
+    let ask = |args: Value| match safety.check(&TwoSets, "agent", "cert_install", &args) {
+        Verdict::Confirm(c, _) => c.message,
+        _ => panic!("cert_install must be confirmed"),
+    };
+    let m = ask(json!({"device": "phone", "pem": PEM, "scope": "user"}));
+    let cert = sim_core::cert::Cert::parse(PEM.as_bytes()).expect("fixture parses");
+    assert!(m.contains(&cert.subject) && m.contains(&cert.sha256) && m.contains("user CA store"), "{m}");
+    assert!(m.contains("Example Root CA") && m.contains("f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0"), "{m}");
+    let junk = ask(json!({"device": "phone", "pem": "nope"}));
+    assert!(junk.contains("can't read"), "{junk}");
+}
+
 /// A root CA changes what the device trusts as much as inspection does (#685): installing and
 /// removing one are confirmed for every client, whatever its arguments say, and a read-only
 /// client is refused both; listing is a read.

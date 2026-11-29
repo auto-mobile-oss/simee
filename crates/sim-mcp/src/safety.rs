@@ -641,7 +641,13 @@ fn what_it_does(
                 Some("user") => "its user CA store (apps that opt in trust it)",
                 _ => "its trusted roots (on Android, the system store every app trusts, until reboot)",
             };
-            format!("add a root CA to {scope} on {on}: whoever holds that CA's key can read and change the device's TLS traffic")
+            // Name the CA from the PEM, so a person approves a certificate, not "a root CA".
+            let ca = match args.get("pem").and_then(Value::as_str).map(sim_core::cert::Cert::parse_text) {
+                Some(Ok(c)) => format!("the root CA `{}` (subject `{}`, SHA-256 `{}`)", c.label(), c.subject, c.sha256),
+                Some(Err(e)) => format!("a root CA simee can't read ({e})"),
+                None => "a root CA".to_owned(),
+            };
+            format!("add {ca} to {scope} on {on}: whoever holds that CA's key can read and change the device's TLS traffic")
         }
         "cert_remove" => {
             format!(
