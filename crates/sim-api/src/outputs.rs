@@ -385,6 +385,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string}]"#,
     ),
     (
+        "network_har",
+        "{path: string, bytes: number, entries: number, tunnels_skipped: number, flows_dropped: number, bodies_dropped: number,
+            headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
+    ),
+    (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,

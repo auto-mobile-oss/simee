@@ -613,11 +613,14 @@ impl FakeAdb {
         std::fs::read_to_string(self.log.with_file_name("ca.added")).is_ok_and(|t| !t.trim().is_empty())
     }
 
-    /// What a guest reboot does to the CA stores: simee's tmpfs (and its list) goes, the user
-    /// store stays.
+    /// What a guest reboot does to the CA stores: simee's tmpfs goes and the boot id changes;
+    /// the user store and simee's added list (in `/data`) stay.
     pub fn drop_ca_tmpfs(&self) {
         let _ = std::fs::remove_dir_all(self.log.with_file_name("ca.ovl"));
-        let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
+        let n: u32 =
+            std::fs::read_to_string(self.log.with_file_name("boot_id.n")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(1) + 1;
+        std::fs::write(self.log.with_file_name("boot_id.n"), n.to_string()).expect("boot count");
+        std::fs::write(self.log.with_file_name("boot_id"), format!("5a1c0f3e-0000-4000-8000-{n:012}\n")).expect("boot id");
     }
 
     /// What a build from before the added list left: the tmpfs holds the CAs, nothing lists them.
@@ -1111,6 +1114,7 @@ shell)
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    "cat /proc/sys/kernel/random/boot_id") cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001;;
     "echo @simee-ca:install "*|"echo @simee-ca:remove "*)
       cmd="$2"; mark=${cmd%%;*}; mark=${mark#echo @simee-ca:}
       echo "@simee-ca:$mark"
@@ -1118,13 +1122,21 @@ shell)
       if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
         case "$op $scope" in
           "install system")
+            bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+            [ "$(cat "$d/ca.added.boot" 2>/dev/null)" = "$bid" ] || rm -f "$d/ca.added"
             if [ ! -d "$d/ca.ovl" ]; then mkdir -p "$d/ca.ovl"; cp "$d/ca.img/"* "$d/ca.ovl/" 2>/dev/null; rm -f "$d/ca.added"; fi
             printf '%s\n' "$cmd" | ca_pem > "$d/ca.ovl/$name"
-            grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added";;
+            grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added"
+            echo "$bid" > "$d/ca.added.boot";;
           "remove system")
-            [ -d "$d/ca.ovl" ] && rm -f "$d/ca.ovl/$name"
-            if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi
-            [ -s "$d/ca.added" ] || rm -rf "$d/ca.ovl" "$d/ca.added";;
+            bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+            if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
+              rm -f "$d/ca.added" "$d/ca.added.boot"
+            else
+              [ -d "$d/ca.ovl" ] && rm -f "$d/ca.ovl/$name"
+              if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi
+              [ -s "$d/ca.added" ] || rm -rf "$d/ca.ovl" "$d/ca.added" "$d/ca.added.boot"
+            fi;;
           "install user") mkdir -p "$d/ca.user"; printf '%s\n' "$cmd" | ca_pem > "$d/ca.user/$name";;
           "remove user") rm -f "$d/ca.user/$name";;
         esac
@@ -1132,6 +1144,11 @@ shell)
       fi;;
     "echo @simee-ca:list;"*)
       echo @simee-ca:list
+      bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+      echo "@simee-ca:boot $bid"
+      if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
+        echo @simee-ca:stale; rm -f "$d/ca.added" "$d/ca.added.boot"
+      fi
       if [ -d "$d/ca.ovl" ]; then s="$d/ca.ovl"; echo "@simee-ca:store 1 /system/etc/security/cacerts"
       else s="$d/ca.img"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts"; fi
       for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 < "$f"; done

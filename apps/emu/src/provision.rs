@@ -128,6 +128,16 @@ pub fn provision_renderer(env: &Env, opts: &Opts) -> Result<()> {
     renderer(&sdk, opts, true)
 }
 
+/// The installed renderer at `revision`, only when `current` points at it: a kept copy that isn't
+/// current isn't the one emu loads, so it doesn't count as "have".
+fn installed_and_current(
+    installed: &[renderer::Installed],
+    current: Option<emu_sdk::Revision>,
+    revision: emu_sdk::Revision,
+) -> Option<&renderer::Installed> {
+    installed.iter().find(|i| i.marker.revision == revision && current == Some(revision))
+}
+
 /// Installs the gfxstream renderer out of the `emulator` package (see [`install_renderer`]),
 /// then, unless it's a dry run, initializes it once so the first boot finds Metal's shader
 /// cache warm ([`warm_renderer`]).
@@ -174,7 +184,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         return Ok(());
     }
     let d = sdk.manifest(&emu_sdk::repository_url())?.resolve(renderer::PACKAGE, renderer::host())?;
-    let have = installed.iter().find(|i| i.marker.revision == d.revision);
+    let have = installed_and_current(&installed, renderer::current_revision(root), d.revision);
     if opts.dry_run {
         let state = match (have, &existing) {
             (Some(_), _) => " (installed)".to_string(),
@@ -264,6 +274,20 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_kept_renderer_that_is_not_current_is_not_had() {
+        let rev = |s: &str| s.parse::<emu_sdk::Revision>().expect("revision");
+        let marker = |s: &str| renderer::Marker { revision: rev(s), sha1: String::new(), url: String::new() };
+        let installed = vec![
+            renderer::Installed { dir: PathBuf::from("/r/37.3.11"), marker: marker("37.3.11") },
+            renderer::Installed { dir: PathBuf::from("/r/37.3.10"), marker: marker("37.3.10") },
+        ];
+        let want = rev("37.3.10");
+        assert!(installed_and_current(&installed, Some(rev("37.3.11")), want).is_none());
+        assert!(installed_and_current(&installed, None, want).is_none());
+        assert!(installed_and_current(&installed, Some(want), want).is_some());
+    }
 
     fn opts(line: &str) -> Opts {
         crate::args::parse(line.split(' ').map(String::from)).expect("parse")
