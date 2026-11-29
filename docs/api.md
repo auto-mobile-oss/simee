@@ -1027,7 +1027,13 @@ rules = [
   CPUs above 1.0) when the baseline was recorded or when the check runs: a host-wide slowdown
   lowers every chunk of a window alike, so its noise wouldn't tell it from a regression. The
   report gives `host_load` and `host_loaded`; an absolute rule is still judged on a loaded host,
-  and its breach's `reason` says the host was loaded.
+  and its breach's `reason` says the host was loaded. The load is sampled when the call runs (the
+  1-minute average), not over the window: it describes a `last_s` check run right after the
+  window, and says little about a window from hours ago. `perf_baseline` keeps the highest load
+  of the runs folded in, and its `notes` warn when a loaded run made the baseline loaded (record
+  it again on a quiet host with `replace: true`). A check that names no `app` notes the
+  baseline's app it couldn't compare, and a baseline recorded before baselines kept `exact`
+  (the first `perf_baseline`) is compared as if read the same way, with a note.
 - **Too few samples**: a rule whose window holds fewer than `min_samples` samples (10 by default:
   a sampler that started just before `to`, an app still launching) is `not_evaluated`.
 - **Verdicts**: each rule is `pass`, `warn` (a `warning` rule breached), `fail` (an `error` rule

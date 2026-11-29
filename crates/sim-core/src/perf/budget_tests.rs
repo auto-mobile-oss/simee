@@ -441,3 +441,24 @@ fn a_loaded_host_is_said_and_regressions_are_not_judged() {
     assert_eq!(evaluate(&fps, &fixture(true), at).verdict, Verdict::Fail);
     assert!(!loaded(Some(1.0)) && loaded(Some(1.01)) && !loaded(None));
 }
+
+#[test]
+fn a_baseline_of_unknown_exactness_is_still_judged() {
+    // Recorded before baselines kept `exact` (it loads as `None`): the auto-made rules still run.
+    let off = fixture(false);
+    let mut old = baseline_of(&off, i64::MAX);
+    for m in old.metrics.values_mut() {
+        m.exact = None;
+    }
+    let at = Against { baseline: Some(&old), ..Against::new(Platform::Android, 1) };
+    let rules = regression_rules(&old, DEFAULT_TOLERANCE);
+    assert_eq!(check(&rules, &off, at, FailOn::Error).verdict, Verdict::Pass);
+    let on = check(&rules, &fixture(true), at, FailOn::Error);
+    assert_eq!((on.verdict, on.counts["not_evaluated"]), (Verdict::Fail, 0), "{:#?}", on.results);
+    // A loaded baseline's reason says how to start it over.
+    let mut busy = baseline_of(&off, i64::MAX);
+    busy.host_load = Some(1.5);
+    let at = Against { baseline: Some(&busy), ..Against::new(Platform::Android, 1) };
+    let o = evaluate(&rules[0], &fixture(true), at);
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("`replace: true`")), "{o:?}");
+}

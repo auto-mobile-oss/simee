@@ -222,8 +222,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "perf_baseline",
         r#"{name: string, device: string, app?: string, from: number, to: number, created: number, updated: number,
             expires: number, expired: boolean, runs: number, weight: number, host_load: number|null,
-            metrics: {*: {unit?: string, samples: number, exact: boolean, stats: {*: number}, spread: {*: number}}}, merged?: boolean,
-            replaced?: boolean}"#,
+            metrics: {*: {unit?: string, samples: number, exact?: boolean, stats: {*: number}, spread: {*: number}}}, merged?: boolean,
+            replaced?: boolean, notes?: [string]}"#,
     ),
     (
         "perf_baselines",
