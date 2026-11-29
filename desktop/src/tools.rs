@@ -1160,11 +1160,14 @@ mod tests {
         assert!(!tool(&c, "network_shape:lte").asks_first());
         // #720: a destructive method that only selects a pane or says how to reach it doesn't ask:
         // there is nothing to confirm.
+        // Android has all five; iOS has those its method table lists.
         for p in [Platform::Ios, Platform::Android] {
             for m in ["erase", "uninstall", "rm", "clear_container", "kill"] {
-                if let Some(t) = reg.tools(&ctx(p)).into_iter().find(|t| t.id == m) {
-                    assert!(!t.asks_first() && !t.destructive, "{p:?} {m}");
-                }
+                let found = reg.tools(&ctx(p)).into_iter().find(|t| t.id == m);
+                let Some(t) = (if p == Platform::Android { Some(found.unwrap_or_else(|| panic!("Android {m}"))) } else { found }) else {
+                    continue;
+                };
+                assert!(!t.asks_first() && !t.destructive, "{p:?} {m}");
             }
         }
         assert!(!tool(&ctx(Platform::Android), "screenshot").destructive);

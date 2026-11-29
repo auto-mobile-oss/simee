@@ -808,6 +808,9 @@ pub trait Queue: 'static {
 
     /// Pins or unpins `tool` (a right-click on it). Only the main window has pins.
     fn pin(&mut self, _tool: &crate::tools::Tool) {}
+
+    /// Asks before `tool` runs ([`crate::tools::Tool::asks_first`]): the window's confirmation.
+    fn ask(&mut self, tool: &crate::tools::Tool);
 }
 
 /// A press that queues `a` for `poll`, which Rune runs again after the press's handlers.
@@ -1030,6 +1033,7 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
     for tool in crate::tools::shaping(Some(platform), boot) {
         let Does::Act(Action::Debug(action)) = tool.does.clone() else { continue };
         let pin = tool.clone();
+        let asked = tool.asks_first().then(|| tool.clone());
         buttons = buttons.child(
             row()
                 .key(tool.key.clone())
@@ -1042,7 +1046,10 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
                 .radius(radius::SM)
                 .fill(t.control_off)
                 .hover(t.hover)
-                .on_press(act::<S>(action))
+                .on_press(move |s: &mut S| match &asked {
+                    Some(tool) => s.ask(tool),
+                    None => s.queue(Action::Debug(action.clone())),
+                })
                 .on_secondary_press(move |s: &mut S, _, tx: &mut rune::Tx| {
                     s.pin(&pin);
                     tx.request_poll();

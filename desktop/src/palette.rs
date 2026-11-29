@@ -267,6 +267,18 @@ fn answer(s: &mut State, yes: bool) {
     }
 }
 
+/// A window that shows the confirmation ([`sheet`]): the main window and each pop-out.
+pub trait Asks: 'static {
+    /// Cancel (`false`) or Run (`true`) on the pending question.
+    fn answer(&mut self, yes: bool);
+}
+
+impl Asks for State {
+    fn answer(&mut self, yes: bool) {
+        answer(self, yes);
+    }
+}
+
 // ----- view -------------------------------------------------------------------------------------
 
 fn error_color(dark: bool) -> Color {
@@ -365,8 +377,8 @@ fn palette(s: &State, t: Theme) -> El {
         .child(card)
 }
 
-/// What a destructive tool asks, over the window: Cancel focused, Escape cancels.
-fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
+/// What a tool that asks first asks, over the window: Cancel focused, Escape cancels.
+pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
     let button = |key: &str, label: &str, fill: Color, color: Color| {
         row()
             .key(key.to_owned())
@@ -384,8 +396,8 @@ fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
         .w_full()
         .gap(8.0)
         .child(el().grow(1.0))
-        .child(button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut State| answer(s, false)))
-        .child(button("tool-confirm-yes", "Run", error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)));
+        .child(button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut S| s.answer(false)))
+        .child(button("tool-confirm-yes", "Run", error_color(dark), Color::WHITE).on_press(|s: &mut S| s.answer(true)));
     let card = col()
         .key("tool-confirm-sheet")
         .role("alertdialog")
@@ -405,7 +417,7 @@ fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(Color::BLACK.alpha(0.45))
         .items_center()
-        .modal(false, |s: &mut State| answer(s, false))
+        .modal(false, |s: &mut S| s.answer(false))
         .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
         .child(el().h(8.0))
         .child(card)
@@ -418,7 +430,7 @@ pub fn overlay(s: &State, t: Theme) -> Vec<El> {
         out.push(palette(s, t));
     }
     if let Some(tool) = &s.palette.pending {
-        out.push(sheet(s, tool, t));
+        out.push(sheet::<State>(tool, s.dark, t));
     }
     out
 }
@@ -764,6 +776,7 @@ mod tests {
     /// says the device reboots.
     #[test]
     fn the_rebooting_shape_asks_first() {
+        let boots = |actions: &[Action]| matches!(actions, [Action::Debug(crate::debug::DebugAction::Api { method: "network_shape", .. })]);
         let mut rt = window(crate::demo);
         rt.poll = None;
         open_with(&mut rt);
@@ -773,10 +786,31 @@ mod tests {
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
         assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.consequence == tools::REBOOTS));
         press(&mut rt, "tool-confirm-yes");
-        assert!(
-            matches!(&rt.state.actions[..], [Action::Debug(crate::debug::DebugAction::Api { method: "network_shape", .. })]),
-            "{:?}",
-            rt.state.actions
-        );
+        assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
+        rt.state.actions.clear();
+        // Its button in the Network pane.
+        rt.update(|s, _| crate::sidebar::select(s, PaneId::Network, crate::panes::Cause::Key));
+        settle(&mut rt);
+        press(&mut rt, "net-boot");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "the pane's button asks, runs nothing");
+        press(&mut rt, "tool-confirm-cancel");
+        assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel runs nothing");
+        press(&mut rt, "net-boot");
+        press(&mut rt, "tool-confirm-yes");
+        assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
+        rt.state.actions.clear();
+        // A pin.
+        let tool = Registry::standard()
+            .tools(&Context::of_state(&rt.state).expect("device"))
+            .into_iter()
+            .find(|t| t.id == "network_shape:boot")
+            .expect("tool");
+        rt.update(move |s, _| registry::toggle_favorite(s, &tool));
+        rt.update(|s, _| crate::sidebar::select(s, PaneId::Tools, crate::panes::Cause::Key));
+        settle(&mut rt);
+        press(&mut rt, "pin-net-boot");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "a pin asks, runs nothing");
+        press(&mut rt, "tool-confirm-yes");
+        assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
     }
 }

@@ -612,6 +612,10 @@ impl debug::Queue for State {
     fn pin(&mut self, tool: &tools::Tool) {
         registry::toggle_favorite(self, tool);
     }
+
+    fn ask(&mut self, tool: &tools::Tool) {
+        palette::confirm(self, tool);
+    }
 }
 
 impl requests::Streams for State {
