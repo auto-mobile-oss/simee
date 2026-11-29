@@ -154,7 +154,20 @@ impl Form {
         if self.loaded && !self.types.iter().any(|t| t.form_factor == Some(form_factor)) {
             return Err(no_types(kind));
         }
+        if self.loaded && !self.has_runtime_for(kind) {
+            return Err(NEEDS_DUO_RUNTIME.into());
+        }
         Ok(kind)
+    }
+
+    /// Whether some installed runtime runs a device type of `kind`: always true but for the iPhone
+    /// Duo, which only iOS 27.1 and later runtimes have.
+    fn has_runtime_for(&self, kind: Kind) -> bool {
+        if kind.platform != Platform::Ios || kind.form_factor != FormFactor::Foldable {
+            return true;
+        }
+        let of = || self.types.iter().filter(|t| t.form_factor == Some(FormFactor::Foldable));
+        of().any(|t| self.runtimes.iter().any(|r| runtime_fits_profile(self.platform, FormFactor::Foldable, &t.identifier, &r.identifier)))
     }
 
     /// The chosen kind, if its tile is enabled.
@@ -251,6 +264,9 @@ impl Form {
         if self.platform == Platform::Android { "system image" } else { "runtime" }
     }
 }
+
+/// Why the iOS Foldable tile is disabled when the host has the iPhone Duo but no runtime for it.
+const NEEDS_DUO_RUNTIME: &str = "Needs an iOS 27.1+ runtime with the iPhone Duo.";
 
 /// A reason as a sentence: capitalised, with a full stop.
 fn sentence(s: &str) -> String {
@@ -779,9 +795,9 @@ pub fn device_icon(key: &str, kind: Kind, size: f32, color: Color, hinge: Color)
         }
         device_icons::Icon::Screen { width, height, radius, hinge: folds } => {
             let (w, h) = (width * scale, height * scale);
-            let mut screen = el().size(w, h).radius(radius * scale).border(device_icons::STROKE, color);
+            let mut screen = el().size(w, h).radius(radius * scale).border(device_icons::STROKE * scale, color);
             if folds {
-                screen = screen.items_center().justify_center().child(el().w(1.0).h(h - device_icons::HINGE_INSET).fill(hinge));
+                screen = screen.items_center().justify_center().child(el().w(1.0).h(h - device_icons::HINGE_INSET * scale).fill(hinge));
             }
             frame.child(screen)
         }
@@ -833,6 +849,7 @@ fn tile(form: &Form, ff: FormFactor, enabled: bool, t: Theme) -> El {
     let (fg, sub) = if ready { (t.text, t.text_secondary) } else { (t.text_secondary, t.text_secondary) };
     let below = match &kind {
         Ok(k) => k.sub_platform.label().to_owned(),
+        Err(why) if why == NEEDS_DUO_RUNTIME => "Needs iOS 27.1+".to_owned(),
         Err(_) => "Unavailable".to_owned(),
     };
     let help = match &kind {
@@ -1153,12 +1170,14 @@ pub fn fake_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             kind("com.apple.CoreSimulator.SimDeviceType.iPhone-17", "iPhone 17", "phone", "ios", (1206.0, 2622.0, 3.0)),
             kind("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4", "iPad Pro 11-inch (M4)", "tablet", "ios", none),
             kind("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max", "iPhone 17 Pro Max", "phone", "ios", (1320.0, 2868.0, 3.0)),
+            kind("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo", "iPhone Duo", "foldable", "ios", (1398.0, 2034.0, 3.0)),
             kind("com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K", "Apple TV 4K (3rd generation)", "tv", "ios", none),
             kind("com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro", "Apple Vision Pro", "vision", "ios", none),
         ])),
         ("runtimes", "ios") => Ok(json!([
             runtime("com.apple.CoreSimulator.SimRuntime.iOS-26-5", "iOS 26.5", "26.5", "ios"),
             runtime("com.apple.CoreSimulator.SimRuntime.iOS-27-0", "iOS 27.0", "27.0", "ios"),
+            runtime("com.apple.CoreSimulator.SimRuntime.iOS-27-2", "iOS 27.2", "27.2", "ios"),
             runtime("com.apple.CoreSimulator.SimRuntime.watchOS-26-0", "watchOS 26.0", "26.0", "ios"),
             runtime("com.apple.CoreSimulator.SimRuntime.tvOS-26-0", "tvOS 26.0", "26.0", "ios"),
         ])),
@@ -1191,8 +1210,8 @@ fn scene_on(s: &mut State, platform: Platform) {
     set_platform(s, platform);
 }
 
-/// The headless `new-device` scene: step 1 on iOS, the iPhone chosen; the host has no foldable
-/// or CarPlay device type, so those tiles say why.
+/// The headless `new-device` scene: step 1 on iOS, the iPhone chosen; the iPhone Duo enables the
+/// Foldable tile, and the host has no CarPlay device type, so that tile says why.
 pub fn scene(s: &mut State) {
     scene_on(s, Platform::Ios);
 }
@@ -1298,6 +1317,47 @@ mod tests {
         assert_eq!(form(rt).platform, platform);
     }
 
+    /// A catalog of the stand-in's, minus what `drop` matches in a type or runtime identifier.
+    fn without(method: &str, p: &Value, drop: &str) -> Result<Value, String> {
+        let mut v = fake_call(&mut Session::default(), method, p)?;
+        v.as_array_mut().expect("a list").retain(|e| !e["identifier"].as_str().unwrap_or_default().contains(drop));
+        Ok(v)
+    }
+    fn no_duo(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        without(method, p, "iPhone-Duo")
+    }
+    fn no_27_1(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        without(method, p, "iOS-27-2")
+    }
+
+    /// The owner's rule: the iPhone Duo enables iOS Foldable when its type exists and an iOS 27.1+
+    /// runtime is installed; step 3 lists only the runtimes that have it.
+    #[test]
+    fn ios_foldable_follows_the_iphone_duo_and_its_runtimes() {
+        let mut rt = runtime(recording);
+        open_on(&mut rt, Platform::Ios);
+        assert!(form(&rt).tile(FormFactor::Foldable).is_ok());
+        press(&mut rt, "new-device-ff-foldable");
+        assert_eq!(form(&rt).form_factor, FormFactor::Foldable);
+        press(&mut rt, "new-device-next");
+        press(&mut rt, "new-device-next");
+        let ids: Vec<String> = form(&rt).fitting().iter().map(|r| r.identifier.clone()).collect();
+        assert_eq!(ids, ["com.apple.CoreSimulator.SimRuntime.iOS-27-2"], "iOS 26.5 and 27.0 lack the Duo");
+
+        let mut rt = runtime(no_duo);
+        open_on(&mut rt, Platform::Ios);
+        let why = form(&rt).tile(FormFactor::Foldable).expect_err("no Duo type");
+        assert!(why.contains("No iOS · Foldable device types"), "{why}");
+
+        let mut rt = runtime(no_27_1);
+        open_on(&mut rt, Platform::Ios);
+        let why = form(&rt).tile(FormFactor::Foldable).expect_err("no 27.1+ runtime");
+        assert_eq!(why, "Needs an iOS 27.1+ runtime with the iPhone Duo.");
+        press(&mut rt, "new-device-ff-foldable");
+        assert_eq!(form(&rt).form_factor, FormFactor::Phone);
+        assert_eq!(form(&rt).error.as_deref(), Some(why.as_str()));
+    }
+
     /// #835: step 1 has a tile per form factor with the shared icons; the host's catalog decides
     /// which are enabled, and a disabled one says why on its tooltip and when pressed.
     #[test]
@@ -1310,13 +1370,13 @@ mod tests {
             assert!(rt.find(&format!("new-device-ff-{}", ff.as_str())).is_some(), "{ff:?}'s tile");
             assert!(rt.find(&format!("new-device-ff-{}-icon", ff.as_str())).is_some(), "{ff:?}'s icon");
         }
-        // The stand-in lists no iPhone Duo and CarPlay is no device type.
-        let duo = form(&rt).tile(FormFactor::Foldable).expect_err("no foldable type");
-        assert!(duo.contains("No iOS · Foldable device types"), "{duo}");
-        assert!(form(&rt).tile(FormFactor::Auto).expect_err("no CarPlay type").contains("attach CarPlay"));
-        press(&mut rt, "new-device-ff-foldable");
+        // The stand-in lists the iPhone Duo and an iOS 27.2 runtime; CarPlay is no device type.
+        assert!(form(&rt).tile(FormFactor::Foldable).is_ok(), "the Duo enables Foldable");
+        let carplay = form(&rt).tile(FormFactor::Auto).expect_err("no CarPlay type");
+        assert!(carplay.contains("attach CarPlay"));
+        press(&mut rt, "new-device-ff-auto");
         assert_eq!(form(&rt).form_factor, FormFactor::Phone, "a disabled tile isn't chosen");
-        assert_eq!(form(&rt).error.as_deref(), Some(duo.as_str()));
+        assert_eq!(form(&rt).error.as_deref(), Some(carplay.as_str()));
         press(&mut rt, "new-device-ff-watch");
         assert_eq!(form(&rt).form_factor, FormFactor::Watch);
         assert!(form(&rt).error.is_none());
@@ -1370,8 +1430,8 @@ mod tests {
         assert_eq!(rt.state.new_device.name.text, "iPhone 17 Pro Max");
         press(&mut rt, "new-device-next");
         assert_eq!(form(&rt).step, Step::Runtime);
-        assert_eq!(form(&rt).fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["iOS 26.5", "iOS 27.0"]);
-        assert_eq!(form(&rt).runtime.as_deref(), Some("com.apple.CoreSimulator.SimRuntime.iOS-27-0"), "the newest that fits");
+        assert_eq!(form(&rt).fitting().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["iOS 26.5", "iOS 27.0", "iOS 27.2"]);
+        assert_eq!(form(&rt).runtime.as_deref(), Some("com.apple.CoreSimulator.SimRuntime.iOS-27-2"), "the newest that fits");
         press(&mut rt, "new-device-runtime-item-0");
         press(&mut rt, "new-device-back");
         assert_eq!(form(&rt).step, Step::Type);
