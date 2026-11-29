@@ -3,6 +3,7 @@
 
 pub mod body;
 pub mod carplay;
+pub mod compose_trace;
 pub mod console;
 pub mod contrast;
 pub mod debug;
@@ -33,6 +34,7 @@ pub mod net;
 pub mod network;
 pub mod pacing;
 pub mod park;
+pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;

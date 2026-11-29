@@ -1,0 +1,264 @@
+//! A window of a running Compose app's own trace sections, captured with the device's `perfetto`
+//! and summarized by `sim_core::compose_trace`: recomposition passes, per-frame work and, when the
+//! app bundles `runtime-tracing`, per-composable counts. Nothing is installed in the app or on the
+//! device (docs/research/compose-trace.md).
+//!
+//! The capture is one `adb exec-out` whose stdout is the trace: no file is left on the device.
+//! Per-composable names come one of two ways, tried in this order:
+//! - Compose 1.13's runtime-tracing writes a trace of its own (androidx.tracing 2): three
+//!   broadcasts start it, flush it to a directory the shell can read, and stop it.
+//! - Compose up to 1.12's runtime-tracing loads the Perfetto SDK on a broadcast and its events land
+//!   in the capture itself. An app that bundles the library without its native half needs
+//!   `libtracing_perfetto.so` pushed first ([`Request::tracing_lib`]).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use sim_core::compose_trace::{self as sections, SdkHandshake, Summary};
+use sim_core::perfetto;
+
+use crate::apps::{Adb, capture, failure, package_name, shell_quote};
+
+/// The most a capture may be: 1 MB/s of buffer at most 128 MB (`sections::config`), twice over.
+const MAX_TRACE: usize = 256 << 20;
+/// What the capture may run past its window: `perfetto` starting, flushing and adb's transfer.
+const SLACK: Duration = Duration::from_secs(30);
+
+/// What to measure.
+#[derive(Clone, Debug)]
+pub struct Request<'a> {
+    pub package: &'a str,
+    /// The window.
+    pub duration: Duration,
+    /// The most nodes to keep.
+    pub top: usize,
+    /// `libtracing_perfetto.so`, or a directory with one per ABI (`arm64-v8a/libtracing_perfetto.so`,
+    /// as in `androidx.tracing:tracing-perfetto-binary`'s `jni/`): pushed when the app bundles
+    /// runtime-tracing (Compose up to 1.12) without it.
+    pub tracing_lib: Option<&'a Path>,
+}
+
+/// A measured window.
+#[derive(Clone, Debug)]
+pub struct Captured {
+    /// The app's process.
+    pub pid: u32,
+    pub summary: Summary,
+    /// The capture, as `perfetto` wrote it: opens in ui.perfetto.dev.
+    pub trace: Vec<u8>,
+    /// The trace the app wrote itself, when it has one.
+    pub in_process: Option<Vec<u8>>,
+}
+
+/// Where per-composable names come from on this app.
+#[derive(Debug, PartialEq, Eq)]
+enum Names {
+    /// The app's own trace (androidx.tracing 2).
+    InProcess,
+    /// Track events in the capture (the Perfetto SDK).
+    Sdk,
+    /// Nowhere, and why.
+    None(String),
+}
+
+impl Adb {
+    /// Measures `request.package`'s Compose updates over `request.duration`. The app must be
+    /// running; the caller drives it meanwhile.
+    pub fn compose_trace(&self, request: &Request) -> Result<Captured, String> {
+        let package = package_name(request.package)?;
+        let pid = self.pid(package)?.ok_or_else(|| format!("{package} isn't running: launch it, then measure"))?;
+        let duration_ms = u64::try_from(request.duration.as_millis()).map_err(|_| "the window is too long")?.max(1);
+        let names = self.start_names(package, request.tracing_lib);
+        let trace = self.perfetto(&sections::config(package, duration_ms, names == Names::Sdk), request.duration);
+        // Whatever the capture did, the app's own tracer is stopped and its copy removed.
+        let in_process = (names == Names::InProcess).then(|| self.finish_in_process(package));
+        let trace = trace?;
+        let system = perfetto::read(&trace).map_err(|e| format!("perfetto's output: {e}"))?;
+        let (in_process, in_process_error) = match in_process {
+            Some(Ok(bytes)) => (Some(bytes), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
+        };
+        let app_trace = in_process.as_deref().map(perfetto::read).transpose().map_err(|e| format!("the app's own trace: {e}"))?;
+        let mut summary = sections::summarize(&system, app_trace.as_ref(), pid, duration_ms, request.top);
+        if summary.compose_sections == 0 {
+            if summary.frames > 0 {
+                return Err(self.no_sections(package, summary.frames));
+            }
+            summary.limits.push("the app drew no frame in the window, so nothing says whether its trace sections are recorded".into());
+        }
+        match names {
+            Names::None(why) => summary.limits.push(why),
+            Names::InProcess if in_process_error.is_some() => {
+                summary.limits.push(format!("no per-composable names: {}", in_process_error.unwrap_or_default()));
+            }
+            _ => {}
+        }
+        Ok(Captured { pid, summary, trace, in_process })
+    }
+
+    /// Why an app that drew `frames` frames wrote no Compose section. From Android 12 the system
+    /// records every app's sections unless its manifest opts out (measured on an API 36 `user`
+    /// image: a minified release build's are there). Before that a `user` image records only a
+    /// debuggable app's, or one profileable by the shell (AOSP's `ActivityThread`; not measured:
+    /// the SDK has no `user` image that old).
+    fn no_sections(&self, package: &str, frames: u32) -> String {
+        let prop = |name: &str| self.shell(&format!("getprop {name}"), self.deadlines.query).map(|v| v.trim().to_owned()).unwrap_or_default();
+        let old_user_build = prop("ro.debuggable") != "1" && prop("ro.build.version.sdk").parse::<u32>().is_ok_and(|sdk| sdk < 31);
+        let debuggable = || self.shell(&format!("dumpsys package {package}"), self.deadlines.query).is_ok_and(|dump| is_debuggable(&dump));
+        if old_user_build && !debuggable() {
+            format!(
+                "{package} drew {frames} frames and wrote no Compose trace section. It is a release build on a user image older \
+                 than Android 12, where the system drops an app's sections unless its manifest has \
+                 <profileable android:shell=\"true\"/>: use a profileable or debuggable build, or a userdebug image (one \
+                 without Play). Or it doesn't draw with Compose"
+            )
+        } else {
+            format!(
+                "{package} drew {frames} frames and wrote no Compose trace section: it doesn't draw with Compose (or its manifest \
+                 turns profiling off with <profileable android:enabled=\"false\"/>)"
+            )
+        }
+    }
+
+    /// `am broadcast` of `action` to `package`'s `receiver`, with `extras` (already quoted).
+    fn tracer_broadcast(&self, action: &str, package: &str, receiver: &str, extras: &str) -> Result<String, String> {
+        self.shell(&format!("am broadcast -a {action}{extras} -n {package}/{receiver}"), self.deadlines.start)
+    }
+
+    /// Turns on whichever per-composable tracer the app has.
+    fn start_names(&self, package: &str, tracing_lib: Option<&Path>) -> Names {
+        // A copy an earlier run left would be read as this run's.
+        let _ = self.shell(&format!("rm -rf {}", in_process_dir(package)), self.deadlines.query);
+        match self.tracer_broadcast(sections::WIRE_START, package, sections::WIRE_RECEIVER, "").map(|out| sections::parse_broadcast(&out)) {
+            Ok(Some(b)) if b.result == 1 => {
+                // State reads and writes, for `causes`; an app on an older 1.13 preview has no such receiver.
+                let _ = self.tracer_broadcast(sections::CAUSES_START, package, sections::CAUSES_RECEIVER, "");
+                return Names::InProcess;
+            }
+            Ok(Some(b)) if b.result != 0 => {
+                return Names::None(format!(
+                    "no per-composable names: the app's tracer answered {} to the start request (it starts with the app: \
+                     relaunch it and measure again)",
+                    b.result
+                ));
+            }
+            _ => {}
+        }
+        let handshake = |extras: &str| match self.tracer_broadcast(sections::SDK_ENABLE, package, sections::SDK_RECEIVER, extras) {
+            Ok(out) => sections::sdk_handshake(&out),
+            Err(e) => SdkHandshake::Failed(e),
+        };
+        match handshake("") {
+            SdkHandshake::Enabled => Names::Sdk,
+            SdkHandshake::NotBundled => Names::None(
+                "no per-composable names: the app doesn't bundle androidx.compose.runtime:runtime-tracing (updates counts \
+                 recomposed compositions)"
+                    .into(),
+            ),
+            SdkHandshake::BinaryMissing { version } => match self.push_tracing_lib(package, tracing_lib) {
+                Ok(path) => match handshake(&format!(" --es path {}", shell_quote(&path))) {
+                    SdkHandshake::Enabled => Names::Sdk,
+                    other => Names::None(format!("no per-composable names: the pushed libtracing_perfetto.so wasn't accepted ({other:?}); the app needs version {version}")),
+                },
+                Err(why) => Names::None(format!(
+                    "no per-composable names: the app bundles runtime-tracing without its native library, and {why}. Give \
+                     libtracing_perfetto.so {version} (androidx.tracing:tracing-perfetto-binary's jni/<abi>/) in SIMEE_TRACING_PERFETTO"
+                )),
+            },
+            SdkHandshake::Failed(why) => Names::None(format!("no per-composable names: the app's tracing handshake failed ({why})")),
+        }
+    }
+
+    /// Pushes the tracing library for the device's ABI where the app may read it; its device path.
+    fn push_tracing_lib(&self, package: &str, tracing_lib: Option<&Path>) -> Result<String, String> {
+        let given = tracing_lib.ok_or("none was given")?;
+        let file: PathBuf = if given.is_dir() {
+            let abi = self.shell("getprop ro.product.cpu.abi", self.deadlines.query).map_err(|e| format!("the device's ABI couldn't be read ({e})"))?;
+            given.join(abi.trim()).join("libtracing_perfetto.so")
+        } else {
+            given.to_path_buf()
+        };
+        if !file.is_file() {
+            return Err(format!("{} isn't a file", file.display()));
+        }
+        // The app's media directory: the shell may write it and the app may read it, on every build.
+        let dir = format!("/sdcard/Android/media/{package}");
+        let target = format!("{dir}/libtracing_perfetto.so");
+        self.shell(&format!("mkdir -p {dir}"), self.deadlines.query).map_err(|e| format!("its directory couldn't be made ({e})"))?;
+        match self.run(&["push", &file.to_string_lossy(), &target], self.deadlines.install) {
+            Ok((true, _)) => Ok(target),
+            Ok((false, text)) => Err(failure("pushing it", &text)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Runs `perfetto` with `config` for `window`; its trace.
+    fn perfetto(&self, config: &str, window: Duration) -> Result<Vec<u8>, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // perfetto's messages go to a file of this call's own: its stdout is the trace.
+        let log = format!("/data/local/tmp/simee-compose-trace-{}-{}.log", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let script = format!("echo {} | perfetto -c - --txt -o - 2>{log}", shell_quote(&config.replace('\n', " ")));
+        let what = format!("adb -s {} exec-out perfetto", self.serial);
+        let limit = window.checked_add(SLACK).ok_or("the window is too long")?;
+        let ran = capture(Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &script]), None, limit, [MAX_TRACE, 1 << 16], &what);
+        let said = self.shell(&format!("cat {log}; rm -f {log}"), self.deadlines.query).unwrap_or_default();
+        let ran = ran?;
+        if ran.timed_out {
+            return Err(format!("`{what}` ran {limit:?} without finishing; stopped it"));
+        }
+        if ran.truncated {
+            return Err(format!("the trace passed {} MB; measure a shorter window", MAX_TRACE >> 20));
+        }
+        if ran.stdout.is_empty() {
+            let why = [said.as_str(), &String::from_utf8_lossy(&ran.stderr)].iter().flat_map(|t| t.lines()).rfind(|l| !l.trim().is_empty()).map(str::trim).unwrap_or("no output").to_owned();
+            return Err(format!("perfetto wrote no trace: {why}"));
+        }
+        Ok(ran.stdout)
+    }
+
+    /// Flushes the app's own trace, reads the copy, stops the tracer and removes the copy.
+    fn finish_in_process(&self, package: &str) -> Result<Vec<u8>, String> {
+        let flushed = self.tracer_broadcast(sections::WIRE_FLUSH, package, sections::WIRE_RECEIVER, "");
+        let dir = in_process_dir(package);
+        let what = format!("adb -s {} exec-out cat {dir}/*.perfetto-trace", self.serial);
+        // The files are traces of the same protobuf message: one after another they are one trace.
+        let read = flushed.and_then(|out| match sections::parse_broadcast(&out) {
+            Some(b) if b.result == 2 => capture(
+                Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &format!("cat {dir}/*.perfetto-trace 2>/dev/null")]),
+                None,
+                self.deadlines.install,
+                [MAX_TRACE, 1 << 16],
+                &what,
+            ),
+            Some(b) => Err(format!("the app's tracer answered {} to the flush request", b.result)),
+            None => Err(failure("the flush broadcast", &out)),
+        });
+        let _ = self.tracer_broadcast(sections::WIRE_STOP, package, sections::WIRE_RECEIVER, "");
+        let _ = self.tracer_broadcast(sections::CAUSES_STOP, package, sections::CAUSES_RECEIVER, "");
+        let _ = self.shell(&format!("rm -rf {dir}"), self.deadlines.query);
+        let read = read?;
+        if read.timed_out || read.truncated {
+            return Err("the app's own trace was too large to read".into());
+        }
+        if read.stdout.is_empty() {
+            return Err("the app's tracer flushed no trace".into());
+        }
+        Ok(read.stdout)
+    }
+}
+
+/// Where androidx.tracing 2 copies an app's traces on a flush.
+fn in_process_dir(package: &str) -> String {
+    format!("/sdcard/Android/media/{package}/perfetto_traces")
+}
+
+/// Whether `dumpsys package <name>` describes a debuggable app (`flags=[ DEBUGGABLE ... ]`).
+fn is_debuggable(dump: &str) -> bool {
+    dump.lines().filter_map(|l| l.trim().strip_prefix("flags=[")).any(|flags| flags.split([' ', ']']).any(|f| f == "DEBUGGABLE"))
+}
+
+#[cfg(all(test, unix))]
+mod tests;
