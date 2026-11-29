@@ -156,7 +156,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
   I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
-  inspector agent's report: parsing, readable composable names, merging processes). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
+  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
   `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main

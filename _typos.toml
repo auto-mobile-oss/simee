@@ -23,6 +23,8 @@ extend-ignore-re = [
   "output buffer not gpu writeable",
   # Base64 lines of a PEM certificate (sim-netshape's inspect tests): not words.
   "(?m)^[A-Za-z0-9+/]{64}$",
+  # R8-minified JVM class descriptors in the Compose inspector's tests (`Lso0;`): not words.
+  "\\bL[a-z]{1,3}[0-9]{0,2};",
 ]
 
 [default.extend-words]

@@ -1,7 +1,9 @@
 //! `ui_updates` on Android: which composables of a running app were re-run over a window, how
 //! often, and how often they skipped (docs/research/ui-updates.md has the shape every platform
 //! answers in). Source `inspector`: simee's own agent attached to the app's ART runtime
-//! (`sim_android::compose_inspector`, docs/research/compose-inspector.md).
+//! (`sim_android::compose_inspector`, docs/research/compose-inspector.md). An app R8 minified is
+//! read through its `mapping.txt` (`mapping`): the agent hooks the runtime under the app's names
+//! and every node is retraced to its source name, file and line (`sim_core::r8`).
 //!
 //! The result is built as JSON in the shared shape; the shared `sim_core::ui_updates` types, the
 //! method's row in `METHODS` and the record in the performance store come with the foundation
@@ -12,7 +14,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sim_android::compose_inspector::Capture;
 use sim_android::{Android, Device};
-use sim_core::compose_inspector::Node;
+use sim_core::compose_inspector::{self, Node};
+use sim_core::r8::Mapping;
 
 use crate::params::{need_str, str_param};
 
@@ -55,16 +58,32 @@ fn top(p: &Value) -> Result<usize, String> {
     }
 }
 
-/// `ui_updates {device, app, source?, duration_s?, top?}` for a running Android device.
+/// `mapping`: the app's R8 `mapping.txt` on the host, read and parsed; `None` when not given.
+fn mapping(p: &Value) -> Result<Option<Mapping>, String> {
+    let Some(path) = str_param(p, "mapping") else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("mapping {path}: {e}"))?;
+    Mapping::parse(&text).map(Some).map_err(|e| format!("mapping {path}: {e}"))
+}
+
+/// `ui_updates {device, app, source?, duration_s?, top?, mapping?}` for a running Android device.
 pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let app = need_str(p, "app")?;
     let (window, top) = (window(p)?, top(p)?);
     match str_param(p, "source").unwrap_or("inspector") {
         "inspector" => {
+            // A minified app: the agent hooks the runtime under the app's names, and the counts
+            // are named through the same file.
+            let mapping = mapping(p)?;
+            let runtime = mapping.as_ref().map(compose_inspector::runtime_names).transpose()?;
             let adb = d.adb(android)?;
             let sdk = android.env.sdk_root.clone();
-            let capture = adb.compose_inspect(app, window, &mut |abi| sim_android::compose_inspector::agent(sdk.as_deref(), abi))?;
-            Ok(inspector_result(app, &capture, top))
+            let mut capture = adb.compose_inspect_with(app, window, runtime.as_ref(), &mut |abi| {
+                sim_android::compose_inspector::agent(sdk.as_deref(), abi)
+            })?;
+            if let Some(mapping) = &mapping {
+                capture.report = compose_inspector::retrace(&capture.report, mapping);
+            }
+            Ok(inspector_result(app, &capture, top, mapping.is_some()))
         }
         "instruments" => {
             Err("source `instruments` is xctrace's SwiftUI template, for iOS devices; an Android app's sources are: inspector".into())
@@ -73,8 +92,8 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     }
 }
 
-/// One inspector window in the shared shape.
-fn inspector_result(app: &str, capture: &Capture, top: usize) -> Value {
+/// One inspector window in the shared shape. `mapped`: its names came through a mapping file.
+fn inspector_result(app: &str, capture: &Capture, top: usize, mapped: bool) -> Value {
     let report = &capture.report;
     let mut nodes: Vec<&Node> = report.nodes.iter().collect();
     // Most recompositions first; among equals the one that skipped more, then by name and place.
@@ -103,8 +122,12 @@ fn inspector_result(app: &str, capture: &Capture, top: usize) -> Value {
     if report.dropped > 0 {
         limits.push(format!("{} events were not counted: the app has more composables than the agent's table holds", report.dropped));
     }
-    if !nodes.is_empty() && nodes.iter().all(|n| n.source_file().is_none()) {
-        limits.push("no source files or lines: the app's build (R8) replaced them with a map id".into());
+    let unnamed = nodes.iter().filter(|n| n.source_file().is_none()).count();
+    if mapped && unnamed > 0 {
+        limits.push(format!("{unnamed} nodes keep the app's minified names: the mapping file doesn't know them (is it this build's?)"));
+    } else if !nodes.is_empty() && unnamed == nodes.len() {
+        limits
+            .push("no source files or lines: the app's build (R8) replaced them with a map id; pass its mapping file as `mapping`".into());
     }
     limits.extend(capture.notes.iter().cloned());
     json!({
@@ -236,6 +259,55 @@ mod tests {
         assert!(quiet["duration_ms"].as_u64().expect("duration_ms") < 1500);
     }
 
+    /// A minified app read through its mapping file: the agent gets the runtime's minified names,
+    /// and the counts come back under the source names, with files and lines.
+    #[test]
+    fn a_minified_app_is_read_through_its_mapping_file() {
+        let (mut s, root, _emulator) = session("r8", &["pushed"]);
+        let tools = root.join("sdk/platform-tools");
+        let minified = "simee-compose-inspector 1\nstatus ok\nruntime Luo;\nenv best_effort\nlambdas merged\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 1 Lt00; n (Luo;I)V r8-map-id-c97dc44\nend\n";
+        std::fs::write(tools.join("stop.txt"), minified).expect("stop");
+        let mapping = root.join("mapping.txt");
+        std::fs::write(&mapping, include_str!("../../sim-core/testdata/compose-sample-release-mapping.txt")).expect("mapping");
+        let r =
+            run(&mut s, json!({"app": "com.example.app", "duration_s": 0.01, "mapping": mapping.to_string_lossy()})).expect("ui_updates");
+        assert_eq!(
+            r["nodes"],
+            json!([{"name": "Screen", "file": "MainActivity.kt", "line": 68, "updates": 6, "skips": 4, "total_ms": null, "causes": []}])
+        );
+        let limits: Vec<&str> = r["limits"].as_array().expect("limits").iter().filter_map(Value::as_str).collect();
+        assert!(!limits.iter().any(|l| l.contains("minified names") || l.contains("map id")), "{limits:?}");
+        let log = std::fs::read_to_string(tools.join("adb.log")).expect("log");
+        let start = log.lines().find(|l| l.contains("=start,")).expect("start");
+        assert!(start.contains("$p.txt',Luo;,U,P'"), "{start}");
+
+        // A mapping that doesn't know a node says so.
+        std::fs::write(tools.join("stop.txt"), minified.replace("Lt00; n", "Lt00; zz")).expect("stop");
+        let r =
+            run(&mut s, json!({"app": "com.example.app", "duration_s": 0.01, "mapping": mapping.to_string_lossy()})).expect("ui_updates");
+        assert_eq!(r["nodes"][0]["name"], json!("t00.zz"));
+        let limits: Vec<&str> = r["limits"].as_array().expect("limits").iter().filter_map(Value::as_str).collect();
+        assert!(
+            limits.contains(&"1 nodes keep the app's minified names: the mapping file doesn't know them (is it this build's?)"),
+            "{limits:?}"
+        );
+
+        // A file that is missing, isn't a mapping or names no composer is refused before the device is asked.
+        let calls = || std::fs::read_to_string(tools.join("adb.log")).expect("log").lines().count();
+        let before = calls();
+        let missing = root.join("none.txt");
+        let err = run(&mut s, json!({"app": "com.example.app", "mapping": missing.to_string_lossy()})).expect_err("missing");
+        assert!(err.starts_with(&format!("mapping {}: ", missing.display())), "{err}");
+        std::fs::write(&missing, "hello\n").expect("junk");
+        let err = run(&mut s, json!({"app": "com.example.app", "mapping": missing.to_string_lossy()})).expect_err("junk");
+        assert_eq!(err, format!("mapping {}: mapping line 1: `hello`: not a class line", missing.display()));
+        std::fs::write(&missing, "a.B -> c:\n").expect("no composer");
+        let err = run(&mut s, json!({"app": "com.example.app", "mapping": missing.to_string_lossy()})).expect_err("no composer");
+        assert!(err.starts_with("the mapping file has no Compose composer"), "{err}");
+        assert_eq!(calls(), before, "no adb call for a bad mapping");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn what_the_device_refuses_is_the_callers_error() {
         let (mut s, root, _emulator) = session("closed", &["closed", "norunas"]);
@@ -263,7 +335,7 @@ mod tests {
     fn nodes_are_sorted_by_recompositions_and_trimmed_to_top() {
         let report = compose_inspector::parse(DEBUG_1_13).expect("report");
         let all = report.nodes.len();
-        let r = inspector_result("dev.simee.composesample.debug", &capture(report), 5);
+        let r = inspector_result("dev.simee.composesample.debug", &capture(report), 5, false);
         let nodes = r["nodes"].as_array().expect("nodes");
         assert_eq!(nodes.len(), 5);
         assert_eq!(r["truncated"], json!(all - 5));
@@ -278,7 +350,7 @@ mod tests {
         );
         // Totals cover the nodes `top` left out too.
         let whole =
-            inspector_result("dev.simee.composesample.debug", &capture(compose_inspector::parse(DEBUG_1_13).expect("report")), 1000);
+            inspector_result("dev.simee.composesample.debug", &capture(compose_inspector::parse(DEBUG_1_13).expect("report")), 1000, false);
         assert_eq!(whole["truncated"], json!(0));
         assert_eq!(r["updates"], whole["updates"]);
         assert_eq!(r["skips"], whole["skips"]);
@@ -294,7 +366,7 @@ mod tests {
         let mut c = capture(compose_inspector::parse(RELEASE_R8).expect("report"));
         c.notes.push("com.example.app:remote doesn't take an agent and was not counted".into());
         c.report.dropped = 3;
-        let r = inspector_result("dev.simee.composesample.release", &c, 50);
+        let r = inspector_result("dev.simee.composesample.release", &c, 50, false);
         assert_eq!(r["exact"], json!(false));
         let limits: Vec<&str> = r["limits"].as_array().expect("limits").iter().filter_map(Value::as_str).collect();
         assert_eq!(&limits[..INSPECTOR_LIMITS.len()], INSPECTOR_LIMITS);
@@ -303,7 +375,7 @@ mod tests {
             [
                 "composable lambdas are one node, ComposableLambdaImpl.invoke: the agent could not tell them apart in this app",
                 "3 events were not counted: the app has more composables than the agent's table holds",
-                "no source files or lines: the app's build (R8) replaced them with a map id",
+                "no source files or lines: the app's build (R8) replaced them with a map id; pass its mapping file as `mapping`",
                 "com.example.app:remote doesn't take an agent and was not counted",
             ]
         );
@@ -311,7 +383,7 @@ mod tests {
 
         let mut c = capture(compose_inspector::parse(DEBUG_1_13).expect("report"));
         c.report.lambda_unresolved = 2;
-        let r = inspector_result("a.b", &c, 50);
+        let r = inspector_result("a.b", &c, 50, false);
         assert_eq!(
             r["limits"].as_array().expect("limits").last(),
             Some(&json!("2 lambda starts are under ComposableLambdaImpl.invoke: their lambda could not be read"))
