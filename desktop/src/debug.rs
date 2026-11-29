@@ -654,21 +654,25 @@ impl Debug {
             // app or device changed) is never applied: its cursor would seed another feed. Only
             // the watch out now ([`crate::data::Prefs::watch`], its generation) applies, so one
             // from before a hide and show, or before the app went A, B and back to A, is dropped
-            // too. Its feed, if it started one, is released.
-            if tag == Tag::PrefsWatch
-                && (self.pane != Some(PaneId::Preferences)
-                    || self.prefs.app != app
-                    || self.for_udid.as_deref() != Some(device.as_str())
-                    || self.prefs.watch != Some(seq))
-            {
-                if let (Ok(v), Some(app)) = (&result, &app)
-                    && let Some(cursor) = v["cursor"].as_str()
-                    && v["ended"] != true
-                    && self.prefs.cursor.as_deref() != Some(cursor)
-                {
-                    self.stop_feed(&device, app, cursor);
+            // too. Its feed is released only if the pane no longer follows that device and app:
+            // the server keeps one feed per device and app and hands it to the next cursorless
+            // watch, so a late answer for what the pane shows now names the feed the current
+            // watch shares, and stopping it would restart that one (an orphan ends after 5 idle
+            // minutes on its own). A stop sent while the pane is away runs before any later watch
+            // on the same lane, so the next feed starts afresh.
+            if tag == Tag::PrefsWatch {
+                let following =
+                    self.pane == Some(PaneId::Preferences) && self.prefs.app == app && self.for_udid.as_deref() == Some(device.as_str());
+                if !following || self.prefs.watch != Some(seq) {
+                    if !following
+                        && let (Ok(v), Some(app)) = (&result, &app)
+                        && let Some(cursor) = v["cursor"].as_str()
+                        && v["ended"] != true
+                    {
+                        self.stop_feed(&device, app, cursor);
+                    }
+                    continue;
                 }
-                continue;
             }
             // A listing asked for another device (the selection moved while it ran) would show
             // its rows, and put their pids and paths behind this device's buttons.
@@ -1869,18 +1873,41 @@ mod tests {
     /// #718: a watch still out for the same app on the same device when its feed is let go (the
     /// pane hid and showed again, or the app went A, B and back to A) is never applied when it
     /// lands after the new feed's first watch went out: only the watch out now (its generation)
-    /// applies, and the old one's feed is released.
+    /// applies. The fake keeps one feed per device and app, as the API does (a cursorless watch
+    /// gets the running one), so the late answer names the feed the current watch shares: it is
+    /// never stopped, and the feed carries on without a reset.
     #[test]
     fn a_late_watch_for_the_same_app_is_dropped() {
+        /// The running feeds, (device, app, id), and the last id given.
+        type Feeds = (Vec<(String, String, u64)>, u64);
+        static FEEDS: Mutex<Feeds> = Mutex::new((Vec::new(), 0));
         static WATCHES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if method != "prefs_watch" {
                 return Ok(json!([]));
             }
             WATCHES.lock().map_err(|e| e.to_string())?.push(p.clone());
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(json!({"cursor": format!("{n}:0"), "events": []}))
+            let (device, app) =
+                (p["device"].as_str().unwrap_or_default().to_owned(), p["bundle_id"].as_str().unwrap_or_default().to_owned());
+            let mut f = FEEDS.lock().map_err(|e| e.to_string())?;
+            let id_of = |c: &str| c.split(':').next().and_then(|n| n.parse::<u64>().ok());
+            let running = f.0.iter().find(|(d, a, _)| *d == device && *a == app).map(|(.., id)| *id);
+            if p["stop"] == true {
+                if running.is_some() && running == p["cursor"].as_str().and_then(id_of) {
+                    f.0.retain(|(d, a, _)| !(*d == device && *a == app));
+                }
+                return Ok(json!({"cursor": p["cursor"], "events": [], "ended": true}));
+            }
+            let (id, reset) = match running {
+                Some(id) => (id, p["cursor"].as_str().and_then(id_of).is_some_and(|c| c != id)),
+                None => {
+                    f.1 += 1;
+                    let id = f.1;
+                    f.0.push((device, app, id));
+                    (id, p.get("cursor").is_some())
+                }
+            };
+            Ok(json!({"cursor": format!("{id}:0"), "events": [], "reset": reset}))
         }
         let drain = || WATCHES.lock().expect("calls").drain(..).collect::<Vec<_>>();
         let mut d = Debug::default();
@@ -1900,29 +1927,32 @@ mod tests {
         for (i, away) in [hide_and_show, other_app_and_back].into_iter().enumerate() {
             let now = 100.0 * i as f64;
             wait_idle(&mut d);
+            // Start from no running feed on the fake's side: the first watch starts one.
+            d.prefs.cursor = None;
+            FEEDS.lock().expect("feeds").0.clear();
             drain();
-            // The old feed's watch goes out, the pane lets the feed go and takes it up again, and
+            // The first watch goes out, the pane lets the feed go and takes it up again, and
             // the new feed's first watch goes out before the old one's answer is read.
             assert!(d.due("A", now).is_some());
             away(&mut d);
             assert!(d.due("A", now + 1.0).is_some(), "the new feed's watch goes out at once");
             wait_idle(&mut d);
             let calls = drain();
-            let firsts: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
-            assert_eq!(firsts.len(), 2, "{calls:?}");
-            assert!(firsts[1].get("cursor").is_none(), "the new feed starts afresh: {calls:?}");
-            // The answers name cursors in the order the calls ran.
-            let n = |p: &Value| calls.iter().position(|c| std::ptr::eq(c, p)).expect("a call");
-            let (old, new) = (n(firsts[0]), n(firsts[1]));
-            let cursor_of = |k: usize| {
-                let base = N.load(std::sync::atomic::Ordering::Relaxed) as usize - calls.len();
-                format!("{}:0", base + k)
-            };
-            assert_eq!(d.prefs.cursor, Some(cursor_of(new)), "case {i}: the new feed's cursor, not the late one's");
-            let stops: Vec<&str> = calls.iter().filter(|p| p["stop"] == true).filter_map(|p| p["cursor"].as_str()).collect();
-            // (Going away also released the feed that ran before: case 1 starts with case 0's.)
-            assert_eq!(stops.last().copied(), Some(cursor_of(old).as_str()), "case {i}: the late answer's feed is released: {stops:?}");
-            assert_eq!(d.prefs.watch, None, "nothing out");
+            let watches: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
+            assert_eq!(watches.len(), 2, "case {i}: {calls:?}");
+            assert!(watches[1].get("cursor").is_none(), "case {i}: the new feed starts afresh: {calls:?}");
+            let cursor = d.prefs.cursor.clone().expect("the current watch applied");
+            let stops: Vec<&Value> = calls.iter().filter(|p| p["stop"] == true).collect();
+            assert!(stops.iter().all(|p| p["cursor"] != json!(cursor)), "case {i}: the shared feed is never stopped: {stops:?}");
+            assert_eq!(d.prefs.watch, None, "case {i}: nothing out");
+            // The next watch carries on with the same feed: no reset.
+            d.due("A", now + 50.0);
+            wait_idle(&mut d);
+            assert_eq!(d.prefs.cursor.as_deref(), Some(cursor.as_str()), "case {i}: the feed carried on");
+            assert_eq!(d.prefs.changes, 0);
+            let next = drain();
+            assert!(next.iter().any(|p| p["cursor"] == json!(cursor) && p["stop"] != true), "case {i}: {next:?}");
+            assert!(!next.iter().any(|p| p["stop"] == true), "case {i}: {next:?}");
         }
     }
 
