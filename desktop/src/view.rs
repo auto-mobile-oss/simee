@@ -4,14 +4,20 @@
 //! Storage, Processes, Preferences, Database, Certificates, Memory).
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, Cx, Drag, El, Icon, KeyEvent, Phase, PointerEvent, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, Cx, Drag, El, HelpLook, Icon, KeyEvent, Phase, PointerEvent, SurfaceFit, Tx, col, el, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
 
 use crate::{Action, Input, State, icons};
 
+/// Seconds the pointer rests on an element before its tooltip shows.
+pub const TOOLTIP_DELAY: f64 = 0.32;
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Tooltips are drawn by Rune in the window (captures include them), after the ~320 ms a
+    // pointer rests on an element (rune#1037), not by the host's own.
+    cx.help_look(HelpLook::system(s.dark).delay(TOOLTIP_DELAY));
     let t = tok::theme(s.dark);
     // The mark's clock: none under the system's reduced motion, so every mark rests.
     let clock = (!cx.system_reduced_motion()).then_some(s.mark_t);
