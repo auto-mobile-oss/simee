@@ -71,14 +71,47 @@ impl Default for Android {
 /// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
-/// Stops a child this crate started: SIGINT (emu shuts down in order, like `kill -INT <pid>`),
-/// up to `grace` for it to exit, then SIGKILL; reaped either way.
-fn stop_child(child: &mut std::process::Child, grace: Duration) -> Result<(), String> {
+/// How [`stop_child`] asks a child to stop before the backstop kills it.
+#[derive(Debug, PartialEq, Eq)]
+enum StopRequest {
+    /// SIGINT, as `kill -INT <pid>`: emu shuts down in order (unix).
+    Interrupt,
+    /// The console's `kill` command on this port: emu shuts down in order (Windows, where there
+    /// is no SIGINT to send another process; emu advertises its console port once it is up).
+    Console(u16),
+    /// Nothing to ask with (Windows, before the child advertised a console): only the backstop.
+    None,
+}
+
+/// What asks a child to stop on `os`, given the console port it advertised, if any.
+fn stop_request(os: sim_core::exe::Os, console: Option<u16>) -> StopRequest {
+    match (os, console) {
+        (sim_core::exe::Os::Unix, _) => StopRequest::Interrupt,
+        (sim_core::exe::Os::Windows, Some(port)) => StopRequest::Console(port),
+        (sim_core::exe::Os::Windows, None) => StopRequest::None,
+    }
+}
+
+/// Stops a child this crate started: asks it to quit ([`stop_request`]: SIGINT on unix, the
+/// console's `kill` on Windows when `console` names its port), waits up to `grace` for it to
+/// exit, then kills it (SIGKILL, `TerminateProcess` on Windows); reaped either way.
+fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<(), String> {
     if child.try_wait().map_err(|e| e.to_string())?.is_some() {
         return Ok(());
     }
-    let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let deadline = Instant::now() + grace;
+    let asked = match stop_request(sim_core::exe::Os::HOST, console) {
+        StopRequest::Interrupt => {
+            let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            true
+        }
+        // `kill` closes the session after its reply, so the reply may be cut short.
+        StopRequest::Console(port) => {
+            let _ = console::send(port, &["kill".into()]);
+            true
+        }
+        StopRequest::None => false,
+    };
+    let deadline = Instant::now() + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Ok(());
@@ -590,8 +623,9 @@ impl Android {
 
     /// `adb`, from the SDK's platform-tools or the PATH.
     pub fn adb(&self) -> Option<PathBuf> {
-        let sdk = self.env.sdk_root.as_ref().map(|r| r.join("platform-tools/adb")).filter(|p| p.is_file());
-        sdk.or_else(|| Command::new("adb").arg("version").output().ok().filter(|o| o.status.success()).map(|_| PathBuf::from("adb")))
+        self.env
+            .sdk_adb()
+            .or_else(|| Command::new("adb").arg("version").output().ok().filter(|o| o.status.success()).map(|_| PathBuf::from("adb")))
     }
 }
 
@@ -1034,7 +1068,10 @@ impl Device {
             if Instant::now() >= deadline {
                 // A device that failed leaves nothing behind: the emulator this call started is
                 // stopped and reaped (no zombie in a long-lived caller), its ports released.
-                let stopped = child.as_mut().map(|c| stop_child(c, STOP_GRACE));
+                let stopped = child.as_mut().map(|c| {
+                    let console = find().filter(|r| u32::try_from(r.pid).is_ok_and(|p| p == c.id())).map(|r| r.console_port);
+                    stop_child(c, STOP_GRACE, console)
+                });
                 let note = match stopped {
                     Some(Ok(())) => "; stopped it",
                     Some(Err(_)) => "; it could not be stopped",
@@ -1049,7 +1086,9 @@ impl Device {
     /// Asks the emulator to quit (console `kill`) and waits for it to go.
     pub fn shutdown(&self) -> Result<(), String> {
         let r = self.running()?;
-        if r.simee {
+        // Windows has no SIGINT to send another process: the stock emulator gets the console's
+        // `kill` too (the session authenticates with the user's console token).
+        if r.simee || cfg!(windows) {
             // `kill` closes the session after its reply, so the reply may be cut short.
             let _ = console::send(r.console_port, &["kill".into()]);
         } else {
@@ -2439,7 +2478,7 @@ esac
         let mut child = sh("trap '' INT; while :; do sleep 0.05; done").spawn().expect("spawn");
         sleep(Duration::from_millis(200)); // the trap is set
         let t = Instant::now();
-        stop_child(&mut child, Duration::from_millis(300)).expect("stopped");
+        stop_child(&mut child, Duration::from_millis(300), None).expect("stopped");
         assert!(t.elapsed() >= Duration::from_millis(300), "waited the grace first");
         assert!(child.try_wait().expect("wait").is_some(), "reaped");
     }
@@ -3142,5 +3181,20 @@ esac
         let frame = Frame { width: 1, height: 2, rgba: vec![1, 2, 3, 255, 4, 5, 6, 255] };
         assert_eq!(decode_png(&sim_core::frame::encode_png(&frame).expect("png")), Ok(frame));
         assert!(decode_png(b"nope").is_err());
+    }
+}
+
+/// Runs on every host: the Windows rules are data.
+#[cfg(test)]
+mod stop_tests {
+    use super::{StopRequest, stop_request};
+    use sim_core::exe::Os;
+
+    #[test]
+    fn windows_stops_a_child_through_its_console_and_unix_with_sigint() {
+        assert_eq!(stop_request(Os::Unix, None), StopRequest::Interrupt);
+        assert_eq!(stop_request(Os::Unix, Some(5554)), StopRequest::Interrupt, "SIGINT needs no console");
+        assert_eq!(stop_request(Os::Windows, Some(5554)), StopRequest::Console(5554));
+        assert_eq!(stop_request(Os::Windows, None), StopRequest::None, "nothing to ask: the backstop only");
     }
 }

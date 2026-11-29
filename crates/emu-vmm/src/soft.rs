@@ -46,12 +46,14 @@ pub fn parse_version(out: &str) -> Option<(u32, u32)> {
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
-/// The QEMU to run: `EMU_QEMU`, else `qemu-system-x86_64` on `path` (a `PATH` value).
+/// The QEMU to run: `EMU_QEMU`, else `qemu-system-x86_64` on `path` (a `PATH` value), found as
+/// this host's shell finds it (`;` and `.exe` on Windows: [`sim_core::exe`]).
 pub fn find_qemu(env_qemu: Option<&str>, path: &str) -> Option<PathBuf> {
     if let Some(q) = env_qemu.filter(|q| !q.is_empty()) {
         return Some(PathBuf::from(q));
     }
-    path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("qemu-system-x86_64")).find(|p| p.is_file())
+    let pathext = std::env::var("PATHEXT").ok();
+    sim_core::exe::find_on("qemu-system-x86_64", path, sim_core::exe::Os::HOST, pathext.as_deref(), Path::is_file)
 }
 
 /// Checks that `qemu` runs and is new enough; its version line otherwise says what's wrong.
