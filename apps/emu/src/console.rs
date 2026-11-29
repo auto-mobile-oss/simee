@@ -853,7 +853,11 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             (Some(d), ["stats", rest @ ..]) if rest.len() <= 1 => {
                 match rest.first().map_or(Ok(sim_core::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
                     Ok(w) if w > 0.0 && w.is_finite() => format!("{}\r\nOK", d.frame_rollup(w).to_line()),
-                    _ => format!("KO: usage: frames stats [window_s], window_s > 0, windows over {} s are clamped to {} s (the ring holds that much)", sim_core::frames::MAX_WINDOW_S, sim_core::frames::MAX_WINDOW_S),
+                    _ => format!(
+                        "KO: usage: frames stats [window_s], window_s > 0, windows over {} s are clamped to {} s (the ring holds that much)",
+                        sim_core::frames::MAX_WINDOW_S,
+                        sim_core::frames::MAX_WINDOW_S
+                    ),
                 }
             }
             _ => "KO: usage: frames | frames stats [window_s]".to_string(),

@@ -61,9 +61,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
-        | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections" | "traffic" | "containers"
-        | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env"
-        | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
+        | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"
+        | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
+        | "link_status" => Read,
         // A device parked (or unparked) again changes nothing more (#653).
         "park" | "unpark" => Set,
         // Saved with the device and applied live: linking the same source again changes nothing.

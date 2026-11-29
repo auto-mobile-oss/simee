@@ -10,8 +10,9 @@
 //! and idle time, sorting on the stack.
 //!
 //! **Long frames.** An interval is a long frame when it is over [`LONG_FACTOR`] vsync intervals
-//! while the screen keeps changing: at most [`STALL_MAX_MS`], and next to an interval of at most
-//! [`BURST_GAP_MS`] (the frame before it or after it was part of an animation). A gap with no
+//! while the screen keeps changing: at most [`STALL_MAX_MS`], and between two intervals of at most
+//! [`BURST_GAP_MS`] (an animation ran before it and after it: a hitch inside it, not the wait
+//! before its first frame or after its last). A gap with no
 //! animation on either side is a still screen, not jank: a caret blinking every 500 ms is idle,
 //! and so is the wait before the first frame after a tap. The [`Jank`] levels that colour it are
 //! shared by the framerate HUD (#667) and the budgets (#670).
@@ -38,8 +39,8 @@ pub const DEFAULT_WINDOW_S: f64 = 5.0;
 pub const MAX_WINDOW_S: f64 = 10.0;
 /// An interval over this many vsync intervals is a long frame (within an animation).
 pub const LONG_FACTOR: f64 = 1.5;
-/// An interval at most this long belongs to an animation: the frames on either side of a long
-/// frame next to one were moving. Under iOS 26.5's 10 Hz still-screen callback (100 ms), so a
+/// An interval at most this long belongs to an animation: the frames on both sides of a long
+/// frame inside one were moving. Under iOS 26.5's 10 Hz still-screen callback (100 ms), so a
 /// still screen's ticks are neither animation nor long frames; an animation runs at 20 fps or more.
 pub const BURST_GAP_MS: f64 = 50.0;
 /// The longest interval that still counts as a (very) long frame; longer is a still screen.
@@ -217,13 +218,14 @@ impl FrameMonitor {
         }
         let ivs = &ivs[..count];
         // Idle: no interval in the last second was within an animation.
-        let moving = (0..last_second as usize).any(|i| i + 1 < self.len && self.newest(i).saturating_sub(self.newest(i + 1)) as f64 / NS_PER_MS <= BURST_GAP_MS);
+        let moving = (0..last_second as usize)
+            .any(|i| i + 1 < self.len && self.newest(i).saturating_sub(self.newest(i + 1)) as f64 / NS_PER_MS <= BURST_GAP_MS);
         let long_ms = LONG_FACTOR * 1000.0 / self.vsync_hz;
         let mut active = [0f64; RING];
         let (mut na, mut long, mut busy_ms) = (0usize, 0u32, 0f64);
         for (k, &iv) in ivs.iter().enumerate() {
             let near = |j: Option<usize>| j.and_then(|j| ivs.get(j)).is_some_and(|&x| x <= BURST_GAP_MS);
-            let animating = iv <= BURST_GAP_MS || (iv <= STALL_MAX_MS && (near(k.checked_sub(1)) || near(Some(k + 1))));
+            let animating = iv <= BURST_GAP_MS || (iv <= STALL_MAX_MS && (near(k.checked_sub(1)) && near(Some(k + 1))));
             if !animating {
                 continue;
             }
