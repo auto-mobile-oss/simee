@@ -769,7 +769,7 @@ impl BootPlan {
             ramdisk: avd.ramdisk(),
             cmdline,
             bootconfig: BootConfig::new(),
-            boot_props: boot_props(avd),
+            boot_props: boot_props(avd, &opts.props),
             disks: vec![
                 disk(slots::SYSTEM, avd.system_image(), DiskMode::Ephemeral, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
@@ -1238,13 +1238,20 @@ fn virtual_queue(egl: &str, image: AngleImage) -> bool {
     egl == "angle" && image.virtual_queue
 }
 
-/// What the stock host hands `qemu-props` at boot.
-fn boot_props(avd: &Avd) -> Vec<(String, String)> {
+/// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
+/// replaces an earlier entry of the same name in place, so the guest sees each name once.
+fn boot_props(avd: &Avd, extra: &[(String, String)]) -> Vec<(String, String)> {
     let mut props = avd.qemu_props();
     if let Ok(tz) = std::fs::read_link("/etc/localtime")
         && let Some(name) = tz.to_str().and_then(|s| s.split("zoneinfo/").nth(1))
     {
         props.push(("qemu.timezone".to_string(), name.to_string()));
+    }
+    for (k, v) in extra {
+        match props.iter_mut().find(|(name, _)| name == k) {
+            Some(entry) => entry.1 = v.clone(),
+            None => props.push((k.clone(), v.clone())),
+        }
     }
     props
 }
@@ -1586,6 +1593,26 @@ mod tests {
         assert!(!t.pipe_gles);
         assert!(t.devices().iter().any(|d| d.starts_with("virtio-gpu")), "{:?}", t.devices());
         assert_eq!(transport(&t).as_deref(), Some("virtio-gpu-asg"));
+    }
+
+    #[test]
+    fn prop_flags_reach_qemu_props_after_the_avds_own() {
+        let s = sdk("props");
+        let avd = s.env.load("phone").expect("load");
+        let default = BootPlan::new(&avd, &Opts::default(), None).boot_props;
+        assert!(!default.iter().any(|(k, _)| k.starts_with("ro.surface_flinger.")), "off unless asked: {default:?}");
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let opts = Opts {
+            props: vec![pair("ro.surface_flinger.set_idle_timer_ms", "500"), pair("qemu.hw.mainkeys", "1"), pair("debug.sf.a", "b")],
+            ..Opts::default()
+        };
+        let props = BootPlan::new(&avd, &opts, None).boot_props;
+        // The AVD's entries keep their places; a -prop of the same name replaces the value there.
+        assert_eq!(props.len(), default.len() + 2, "{props:?}");
+        let at = |k: &str| props.iter().position(|(n, _)| n == k);
+        assert_eq!(at("qemu.hw.mainkeys"), default.iter().position(|(n, _)| n == "qemu.hw.mainkeys"));
+        assert!(props.contains(&pair("qemu.hw.mainkeys", "1")) && !props.contains(&pair("qemu.hw.mainkeys", "0")));
+        assert_eq!(&props[default.len()..], [pair("ro.surface_flinger.set_idle_timer_ms", "500"), pair("debug.sf.a", "b")]);
     }
 
     #[test]
