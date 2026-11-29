@@ -880,11 +880,13 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
         .anchored(CUSTOMIZE_KEY, Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut State| s.tool_ui.customizing = false)
         .child(text("Sections").font(type_::SECTION).color(t.text_secondary));
+    // The sections scroll, so the pins and the reset button stay in the window however many there are.
+    let mut sections = col().w_full().gap(6.0);
     for slot in reg.layout(&ctx, prefs, PaneId::Tools) {
         let id = slot.spec.id;
         let color = if slot.hidden { t.text_secondary.alpha(0.6) } else { t.text };
         let eye = if slot.hidden { &icons::EYE_OFF } else { &icons::EYE };
-        card = card.child(
+        sections = sections.child(
             row()
                 .key(format!("customize-row-{id}"))
                 .w_full()
@@ -914,6 +916,7 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
                 )),
         );
     }
+    card = card.child(sections.scroll(rune::ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).max_h(440.0));
     card = card.child(text("Pinned tools").font(type_::SECTION).color(t.text_secondary).pt(4.0));
     let pinned = reg.favorites(&ctx, prefs);
     if pinned.is_empty() {
@@ -1105,7 +1108,7 @@ mod tests {
             assert!(keys.contains(&k), "{k}");
         }
         let ios = ids(Platform::Ios);
-        assert_eq!(ios[..7], ["overlays", "accessibility", "hardware", "audio", "biometrics", "status-bar", "location"]);
+        assert_eq!(ios[..8], ["overlays", "accessibility", "hardware", "audio", "biometrics", "status-bar", "location", "dev-overlays"]);
         assert!(ios.contains(&"state") && ios.contains(&"files") && ios.contains(&"notifications"), "{ios:?}");
         let all = Registry::standard().tools(&c);
         let push = all.iter().find(|t| t.id == "push").expect("push");
@@ -1382,7 +1385,7 @@ mod tests {
         let slots = registry::layout(&next);
         let order: Vec<(&str, bool, bool)> = slots.iter().map(|s| (s.spec.id, s.collapsed, s.hidden)).collect();
         assert_eq!(
-            order[..7],
+            order[..8],
             [
                 ("overlays", false, false),
                 ("accessibility", false, false),
@@ -1391,6 +1394,7 @@ mod tests {
                 ("audio", true, false),
                 ("status-bar", false, false),
                 ("location", false, true),
+                ("dev-overlays", false, false),
             ]
         );
         assert_eq!(next.prefs.current.tool_layout.favorites, ["memory_warning"]);

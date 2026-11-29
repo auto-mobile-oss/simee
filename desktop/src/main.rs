@@ -29,7 +29,8 @@
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d); a release
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
+//! overlays-android); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -62,6 +63,7 @@ mod keys;
 mod list;
 mod mark;
 mod new_device;
+mod overlays;
 mod palette;
 mod panes;
 mod popout;
@@ -138,6 +140,8 @@ pub enum Action {
     /// Selects a pane, or goes back from it while it shows ([`sidebar::toggle`]): the toolbar's
     /// Logs button.
     TogglePane(sidebar::PaneId),
+    /// The dev overlays: grid, safe area, ruler, magnifier ([`overlays`], #190).
+    Overlay(overlays::Command),
 }
 
 /// Device input, in device pixels.
@@ -215,6 +219,8 @@ pub struct State {
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
     pub hud_scene: Option<sim_core::frames::Rollup>,
+    /// The dev overlays over the screen ([`overlays`], #190).
+    pub overlays: overlays::Overlays,
     /// Lists devices off the UI thread.
     scanner: Option<scan::Scanner>,
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
@@ -573,6 +579,7 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         hud_scene: None,
+        overlays: overlays::Overlays::default(),
         scanner: None,
         android: None,
         android_for: None,
@@ -1164,6 +1171,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             sidebar::toggle(s, pane, panes::Cause::Button);
             continue;
         }
+        if let Action::Overlay(c) = action {
+            overlays::apply(s, c);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -1270,11 +1281,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
     list::note_focus(s);
+    // A dev overlays' snapshot nothing can read any more goes (#190).
+    overlays::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;
@@ -1792,6 +1805,9 @@ static SCENES: &[Scene] = &[
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),
     ("hud-3d", hud::scene_3d),
+    // The dev overlays (#190).
+    ("overlays", overlays::scene),
+    ("overlays-android", overlays::scene_android),
     ("screenshot", |s| {
         demo(s);
         shot_preview::demo_shots(s, 2);
