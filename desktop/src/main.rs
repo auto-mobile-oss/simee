@@ -1002,7 +1002,7 @@ fn setup(s: &mut State, waker: Waker) {
         return;
     }
     // The window outlives each call, so the Camera pane's links serve a booted simulator's feed
-    // here when no simee server answers, whether or not the API socket below came up (#690).
+    // here, whether or not the API socket below comes up (#690).
     sim_api::hold_camera_feeds();
     s.android_backend = Some(sim_android::Android::from_env());
     s.booter = Some(live_booter(s.android_backend.clone()));

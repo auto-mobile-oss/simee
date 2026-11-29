@@ -320,9 +320,12 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   its own process (`simee camera link` with no server running, or an MCP server) hands the call to
   a running server of the same build, or fails naming `simee serve` and saves nothing. Linking a
   shut-down simulator only saves the link, so it needs no server. The desktop outlives its calls
-  (`sim_api::hold_camera_feeds`), so its Camera pane serves the feed in the window's own process
-  when no server answers, whether or not its API socket is up, and keeps serving a feed it
-  started (its relinks and unlinks stay in the window) until the window quits (#690).
+  (`sim_api::hold_camera_feeds`), so its Camera pane always serves the feed in the window's own
+  process, whether or not its API socket came up, and never hands it to `simee serve` (another
+  executable, which the server handshake refuses). Its feeds end when the window quits, like a
+  server's when it exits (see below), so a device it linked gets no frames until it is linked
+  again (#690). One device's feed has one process: a link while another process (the desktop,
+  or a `simee serve`) serves it fails saying so; unlink it there, or quit that process.
 - **Injection** is device-wide: `launchctl setenv DYLD_INSERT_LIBRARIES <shim> SIMEE_CAMERA_SOCKET
   <socket>` in the device's launchd, joined with `:` to a library already inserted (the network
   shaper's), and taken out again on unlink. Apps started afterwards get the camera; apps that were
