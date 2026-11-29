@@ -91,6 +91,9 @@ pub mod slots {
     /// virtio-snd (images that enable `VirtioSndCard`, and Automotive); stock puts it on PCI, and the guest driver
     /// doesn't care which transport.
     pub const SOUND: u32 = 18;
+    /// virtio-balloon (free page reporting), only with `-balloon`. Not on the stock board, which
+    /// has no balloon; the slot is empty there, and the device tree describes every slot anyway.
+    pub const BALLOON: u32 = 14;
     /// vda: system.img (GPT: vbmeta, super). `androidboot.boot_devices` points here.
     pub const SYSTEM: u32 = 27;
     /// vdb: cache.img.
@@ -134,8 +137,8 @@ mod tests {
     fn every_slot_is_taken_once() {
         use slots::*;
         let mut all = [
-            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, VSOCK, RNG, NET, SEGMENT, VPORTS, SOUND, SYSTEM, CACHE, USERDATA, METADATA,
-            VENDOR,
+            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, VSOCK, RNG, NET, SEGMENT, VPORTS, SOUND, BALLOON, SYSTEM, CACHE, USERDATA,
+            METADATA, VENDOR,
         ];
         all.sort_unstable();
         assert!(all.windows(2).all(|w| w[0] != w[1]) && all.iter().all(|s| *s < 32), "{all:?}");

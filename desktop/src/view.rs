@@ -567,6 +567,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .child(body)
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
             .children(crate::hud::main_overlay(s))
+            // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
+            .children(crate::scene::hinge_controls(s))
             // The dev overlays' readout (#190), over the opposite corner.
             .children(crate::overlays::readout(s)),
     );
@@ -631,7 +633,9 @@ fn screen(s: &State) -> El {
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
     let turn = s.screen_rotation();
     let device = match (&s.live, &s.screen) {
-        (Some(_), _) => live_surface(device, &s.native, turn, ratio, corners),
+        // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
+        // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).
+        (Some(_), _) => live_surface(device, &s.native, turn, ratio, corners, "device-pixels"),
         (None, Some(sc)) if turn != Rotation::Deg0 => turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => turned(device, &s.pixels, turn, ratio, corners),
@@ -761,31 +765,32 @@ pub fn turned(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, cor
 /// [`turned`], with the picture's `key` and how it samples the pixels (`filter`): the
 /// magnifier's loupe draws the screen again, point-sampled, under its own key.
 pub fn turned_as(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, corners: f32, key: &str, filter: rune::ImageFilter) -> El {
-    turned_with(device, |e| e.key(key.to_owned()).image_filter(filter).pixels_fit(pixels, SurfaceFit::Fill), turn, ratio, corners)
+    turned_with(device, turn, ratio, corners, key, filter, |e| e.pixels_fit(pixels, SurfaceFit::Fill))
 }
 
 /// A live iOS device's framebuffer, presented zero-copy (`crate::surface`), in `device`'s box:
-/// turned as the device is ([`crate::device::Shared::rotation`]), as an iPhone rotated from
-/// anywhere shows (#800).
-pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32) -> El {
+/// turned `turn` (the window's whole turn: an iPhone Duo's stored one, then the device's
+/// orientation, [`crate::live_turn_of`]), as an iPhone rotated from anywhere shows (#800). The
+/// turned picture is keyed `key`.
+pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32, key: &str) -> El {
     match turn {
         Rotation::Deg0 => device.native_surface(native, SurfaceFit::Fill),
-        _ => turned_surface(device, native, turn, ratio, corners),
+        _ => turned_with(device, turn, ratio, corners, key, rune::ImageFilter::Linear, |e| e.native_surface(native, SurfaceFit::Fill)),
     }
 }
 
-/// [`turned`] for a native surface: the panel stays as it is and the view turns it.
-fn turned_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32) -> El {
-    turned_with(device, |e| e.key("device-surface").native_surface(native, SurfaceFit::Fill), turn, ratio, corners)
-}
-
-/// The panel's picture, drawn by `picture`, turned `turn` inside `device`'s box of `ratio`.
-fn turned_with(device: El, picture: impl FnOnce(El) -> El, turn: Rotation, ratio: f32, corners: f32) -> El {
+/// [`turned_as`] with the picture's source set by `source` (pixels, or a live native surface).
+pub fn turned_with(
+    device: El,
+    turn: Rotation,
+    ratio: f32,
+    corners: f32,
+    key: &str,
+    filter: rune::ImageFilter,
+    source: impl FnOnce(El) -> El,
+) -> El {
     let (w, h) = if turn.is_sideways() { (1.0 / ratio.max(f32::EPSILON), ratio) } else { (1.0, 1.0) };
-    let picture = picture(el())
-        .w_frac(w)
-        .h_frac(h)
-        .radius(corners)
+    let picture = source(el().key(key.to_owned()).image_filter(filter).w_frac(w).h_frac(h).radius(corners))
         .rotate((turn.degrees() as f32).to_radians())
         // The device turned: the picture shows the new way at once, as stock's window does,
         // and follows the box as the window resizes rather than springing after it.
@@ -883,7 +888,7 @@ mod tests {
         let (w, h) = t.shared.size().unwrap_or((1, 1));
         let ratio = w as f32 / h.max(1) as f32;
         let device = el().key("device-screen").aspect_fit(ratio);
-        let device = live_surface(device, &t.native, t.shared.rotation(), ratio, 0.0);
+        let device = live_surface(device, &t.native, t.shared.rotation(), ratio, 0.0, "device-surface");
         col().w_full().h_full().center().child(device)
     }
 

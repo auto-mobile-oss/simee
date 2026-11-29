@@ -81,12 +81,11 @@ impl Live {
         }
     }
 
-    /// Sends a touch at a point given in pixels of the screen as it's shown (turned as the device
-    /// is: [`Shared::to_panel`]), on the screen shown (an iPhone Duo's inner screen while it is
-    /// unfolded, the CarPlay display while it shows, through its HID service).
+    /// Sends a touch at a point given in the panel's pixels (as stored: the window undoes the turn
+    /// it shows, `crate::live_point_of`), on the screen shown (an iPhone Duo's inner screen while
+    /// it is unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
-        let (x, y) = self.shared.to_panel(x, y);
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
         let target = Target::of(carplay, self.shared.screen_id.load(Ordering::Relaxed));

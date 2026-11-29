@@ -199,17 +199,44 @@ pub struct Popped {
 }
 
 impl Popped {
-    /// The device screen in pixels, upright.
+    /// The device screen in pixels, upright (an iPhone Duo's inner screen turned, as the main
+    /// window shows it).
     pub fn screen_size(&self) -> (u32, u32) {
-        let live = self.live.as_ref().and_then(|l| l.shared.size());
+        let live = self.raw().map(|raw| self.live_turn().turned(raw));
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size)
     }
 
+    /// How far to turn the screen's pixels clockwise to show them upright: a live iOS device's
+    /// turn (the Duo's inner screen, then the device's orientation), a turned Android panel's, or
+    /// a headless scene's.
     fn rotation(&self) -> Rotation {
-        if let Some(live) = &self.live {
-            return live.shared.rotation();
+        if self.live.is_some() {
+            return self.live_turn();
         }
         self.screen.as_ref().map_or(self.turn, android::Screen::rotation)
+    }
+
+    /// The live iOS framebuffer's size as stored.
+    fn raw(&self) -> Option<(u32, u32)> {
+        self.live.as_ref().and_then(|l| l.shared.panel_size())
+    }
+
+    /// The live iOS device's whole turn: the main window's rule ([`crate::live_turn_of`]), then
+    /// the device's orientation (#800); a pop-out never shows CarPlay.
+    fn live_turn(&self) -> Rotation {
+        self.turn_for(self.raw())
+    }
+
+    /// The turn a live frame stored at `raw` takes on this device: its stored turn (the Duo's
+    /// inner screen), then the orientation the device is in.
+    fn turn_for(&self, raw: Option<(u32, u32)>) -> Rotation {
+        let oriented = self.live.as_ref().map_or(Rotation::Deg0, |l| l.shared.rotation());
+        crate::live_turn_of(Some(&self.info.device_type_id), raw, false).then(oriented)
+    }
+
+    /// Where a touch at `p` on the upright screen lands on a live frame stored at `raw`.
+    fn live_touch(&self, raw: Option<(u32, u32)>, p: (f32, f32)) -> (f32, f32) {
+        crate::live_point_of(self.turn_for(raw), raw, p, None).0
     }
 
     /// No live connection: a headless scene's device.
@@ -1083,7 +1110,8 @@ fn screen(d: &Popped) -> El {
     let device = el().key("popout-screen").aspect_fit(ratio).radius(corners);
     let turn = d.rotation();
     let device = match (&d.live, &d.screen) {
-        (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners),
+        // Turned upright as the main window does: the Duo's inner screen, a turned iPhone (#800).
+        (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners, "popout-pixels"),
         (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, &d.pixels, turn, ratio, corners),
@@ -1315,7 +1343,9 @@ fn perform_input(w: &mut Window, input: Input, t: f64, tx: &mut Tx) {
                 Input::Move(..) => sim_core::gesture::Phase::Move,
                 _ => sim_core::gesture::Phase::Up,
             };
-            d.live.iter().for_each(|l| l.touch(x, y, phase));
+            // Upright on screen, as the stored panel takes it (the Duo's inner screen).
+            let (lx, ly) = d.live_touch(d.raw(), (x, y));
+            d.live.iter().for_each(|l| l.touch(lx, ly, phase));
             d.screen.iter().for_each(|sc| sc.touch(x, y, phase));
         }
         Input::Key(KeyAction::Ignore) | Input::Hover(..) | Input::Leave | Input::Edge(..) => {}
@@ -1338,7 +1368,7 @@ fn screenshot(w: &mut Window) {
         });
         return;
     }
-    match d.live.as_ref().map(|l| l.capture().map(|f| l.shared.upright(f))) {
+    match d.live.as_ref().map(|l| l.capture().map(|f| sim_core::overlay::upright(f, d.rotation()))) {
         Some(Ok(frame)) if frame.width > 0 && frame.height > 0 => work::save_png(frame, path, w.outbox.clone(), |_, _| {}),
         Some(Ok(_)) => w.status = Some("no frame to save".into()),
         Some(Err(e)) => w.status = Some(format!("screenshot failed: {e}")),
@@ -2145,5 +2175,34 @@ mod tests {
             backend: None,
             scene_frames: None,
         }
+    }
+
+    /// A popped-out iPhone Duo shows its inner screen upright, as the main window does (#880):
+    /// the stored frame turns a quarter for display, the box is landscape, and an upright touch
+    /// lands on the stored panel. Its cover, and any other iPhone, stay as they are.
+    #[test]
+    fn a_duo_pop_out_turns_its_inner_screen_for_display_and_touches() {
+        let mut s = crate::init();
+        crate::duo_scene(&mut s);
+        let duo = Popped { info: s.selected_info().expect("the Duo").clone(), ..popped("A1") };
+        let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
+        assert_eq!(duo.turn_for(Some(inner)), crate::DUO_INNER_TURN);
+        assert_eq!(duo.turn_for(Some(outer)), Rotation::Deg0, "the cover");
+        assert_eq!(popped("A1").turn_for(Some(inner)), Rotation::Deg0, "another iPhone");
+        let (w, h) = inner;
+        assert_eq!(duo.turn_for(Some(inner)).turned(inner), (h, w), "an upright landscape box");
+        // The upright screen's bottom-left corner is the stored frame's bottom-right.
+        assert_eq!(duo.live_touch(Some(inner), (0.0, (w - 1) as f32)), ((w - 1) as f32, (h - 1) as f32));
+        assert_eq!(duo.live_touch(Some(outer), (10.0, 20.0)), (10.0, 20.0));
+        assert_eq!(duo.live_touch(None, (10.0, 20.0)), (10.0, 20.0), "before the first frame");
+        // Popped out of the main window, the Duo keeps the turn and the upright size, and its
+        // window draws the turned picture in a landscape box.
+        let mut main = main_window(crate::duo_scene);
+        act(&mut main, Action::PopOut("H8".into()));
+        let win = take_window(&mut main, "H8");
+        let d = win.state.device.as_ref().expect("the popped Duo");
+        assert_eq!((d.screen_size(), d.rotation()), ((h, w), crate::DUO_INNER_TURN));
+        let r = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-screen")).expect("the screen").rect;
+        assert!(r[2] > r[3], "landscape: {r:?}");
     }
 }

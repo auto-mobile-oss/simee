@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use sim_core::gesture::ScreenEdge;
 use sim_core::hid::Orientation;
 use sim_core::rotation::Rotation;
 
@@ -147,37 +146,6 @@ impl Shared {
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((next, now + TURN_SETTLE));
         self.set_rotation(next.rotation())
     }
-
-    /// A frame of the panel turned as the window shows it, for a saved screenshot (the
-    /// framebuffer keeps the panel's orientation, so a landscape iPhone's frame is sideways).
-    pub fn upright(&self, frame: sim_core::frame::Frame) -> sim_core::frame::Frame {
-        let turn = self.rotation();
-        if turn == Rotation::Deg0 {
-            return frame;
-        }
-        let mut rgba = vec![0; frame.rgba.len()];
-        let (width, height) = sim_core::rotation::rotate_rgba_into(&frame.rgba, frame.width, frame.height, turn, &mut rgba);
-        sim_core::frame::Frame { width, height, rgba }
-    }
-
-    /// The panel's edge along the shown screen's `edge` (a drag in from the bezel).
-    pub fn to_panel_edge(&self, edge: ScreenEdge) -> ScreenEdge {
-        self.rotation().screen_edge_to_panel(edge)
-    }
-
-    /// A point in the shown screen's pixels as the panel pixel under it, where the digitizer
-    /// (fixed to the panel) takes it.
-    pub fn to_panel(&self, x: f32, y: f32) -> (f32, f32) {
-        let turn = self.rotation();
-        match self.panel_size() {
-            Some(panel) if turn != Rotation::Deg0 => {
-                let (px, py) = turn.screen_to_panel((f64::from(x), f64::from(y)), panel);
-                // The pixel's centre: a drag keeps its sub-pixel steps to a pixel at most.
-                (px as f32 + 0.5, py as f32 + 0.5)
-            }
-            _ => (x, y),
-        }
-    }
 }
 
 /// The iOS side on hosts without the simulator service: no devices, and no way to get one.
@@ -293,18 +261,19 @@ mod tests {
         assert_eq!(shared.size(), None);
         shared.size.store((1206 << 16) | 2622, Ordering::Relaxed);
         assert!(!shared.follow(Some(Orientation::Portrait), false), "portrait is where it starts");
-        assert_eq!((shared.size(), shared.to_panel(10.0, 20.0)), (Some((1206, 2622)), (10.0, 20.0)));
+        // A touch lands where the window's whole turn puts it on the panel (`crate::live_point_of`).
+        let at = |p| crate::live_point_of(shared.rotation(), shared.panel_size(), p, Some(ScreenEdge::Top));
+        assert_eq!((shared.size(), at((10.0, 20.0))), (Some((1206, 2622)), ((10.0, 20.0), Some(ScreenEdge::Top))));
         assert!(shared.follow(Some(Orientation::LandscapeRight), false), "turned from outside the window");
         assert_eq!((shared.rotation(), shared.size(), shared.panel_size()), (Rotation::Deg90, Some((2622, 1206)), Some((1206, 2622))));
         // The top-left of the screen shown is the panel's bottom-left; the top edge its left.
-        assert_eq!(shared.to_panel(0.0, 0.0), (0.5, 2621.5));
-        assert_eq!(shared.to_panel_edge(ScreenEdge::Top), ScreenEdge::Left);
+        assert_eq!(at((0.0, 0.0)), ((0.0, 2621.0), Some(ScreenEdge::Left)));
         assert!(!shared.follow(None, false), "face up keeps the turn");
         assert_eq!(shared.rotation(), Rotation::Deg90);
         assert!(shared.follow(Some(Orientation::LandscapeRight), true), "CarPlay's display shows upright");
         assert_eq!(shared.size(), Some((1206, 2622)));
         assert!(shared.follow(Some(Orientation::LandscapeLeft), false));
-        assert_eq!((shared.size(), shared.to_panel(0.0, 0.0)), (Some((2622, 1206)), (1205.5, 0.5)));
+        assert_eq!((shared.size(), at((0.0, 0.0)).0), (Some((2622, 1206)), (1205.0, 0.0)));
     }
 
     /// A Rotate turns the window at once and holds the turn against reads from before the device
@@ -381,10 +350,10 @@ mod tests {
         let mut rgba = [0, 0, 255, 255].repeat(6);
         rgba[..4].copy_from_slice(&[255, 0, 0, 255]);
         let panel = Frame { width: 2, height: 3, rgba };
-        let still = shared.upright(panel.clone());
+        let still = sim_core::overlay::upright(panel.clone(), shared.rotation());
         assert_eq!((still.width, still.height, still.rgba), (2, 3, panel.rgba.clone()));
         shared.follow(Some(Orientation::LandscapeRight), false);
-        let shot = shared.upright(panel.clone());
+        let shot = sim_core::overlay::upright(panel.clone(), shared.rotation());
         assert_eq!((shot.width, shot.height), (3, 2), "wide, as the window shows it");
         // Turned a quarter clockwise, the panel's top-left is the shown screen's top-right.
         assert_eq!(&shot.rgba[2 * 4..3 * 4], &[255, 0, 0, 255]);
