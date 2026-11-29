@@ -619,13 +619,8 @@ fn token_path() -> Option<PathBuf> {
     std::env::home_dir().map(|h| h.join(".emulator_console_auth_token"))
 }
 
-/// The auth token, creating one like the stock emulator does when the file is missing.
-/// An empty file disables authentication.
-fn auth_token() -> Option<String> {
-    token_at(&token_path()?)
-}
-
-/// [`auth_token`] for the file at `path`.
+/// The auth token in the file at `path`, creating one like the stock emulator does when the file
+/// is missing. An empty file disables authentication.
 fn token_at(path: &std::path::Path) -> Option<String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
@@ -1096,7 +1091,7 @@ mod tests {
         use std::time::Instant;
         let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("probe").local_addr().expect("addr").port();
         serve(port, console(FormFactor::Phone)).expect("serve");
-        let auth = auth_token().map(|t| format!("auth {t}\r\n")).unwrap_or_default();
+        let auth = token_path().and_then(|p| token_at(&p)).map(|t| format!("auth {t}\r\n")).unwrap_or_default();
         for commands in [1usize, 10] {
             let script = format!("{auth}{}quit\r\n", "ping\r\n".repeat(commands));
             let n = 50;
