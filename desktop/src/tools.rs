@@ -89,6 +89,8 @@ const WINDOW_METHODS: &[&str] = &[
     "boot",
     "boot_many",
     "admission_check",
+    "farm_status",
+    "farm_ceiling",
     "clone",
     "export",
     "import",

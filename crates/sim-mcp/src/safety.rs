@@ -53,9 +53,10 @@ pub const CONFIRM: &[&str] = &[
 ];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
-/// `console` for a command that stops the emulator or deletes a snapshot, and `network_flows`
-/// with `reveal: true` (decrypted bodies and credential headers as sent).
-pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows"];
+/// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
+/// with `reveal: true` (decrypted bodies and credential headers as sent), and `farm_ceiling`
+/// setting the host's ceiling for a client limited to some devices (it limits every device).
+pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows", "farm_ceiling"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -75,6 +76,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         _ => "every time",
     };
     format!(
@@ -202,7 +204,7 @@ impl Safety {
         {
             return Verdict::Refuse(refusal);
         }
-        let sometimes = destructive_args(tool, args);
+        let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
         let asks = CONFIRM.contains(&tool) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());
@@ -611,6 +613,11 @@ fn what_it_does(
                              `records_gb: 0` deletes every record"
             .to_owned(),
         "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
+        "farm_ceiling" => format!(
+            "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
+             only this client's devices",
+            text("ceiling")
+        ),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) => format!(
@@ -672,6 +679,15 @@ enum Destructive {
     Deletes,
     /// A `network_flows` that reveals secrets (`reveal: true`).
     Reveals,
+    /// A `farm_ceiling` that sets the ceiling, from a client limited to some devices.
+    Ceiling,
+}
+
+/// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
+/// holds every boot of this user's simee processes, so it asks first. Reading it doesn't.
+fn ceiling_for_some(policy: &ClientPolicy, tool: &str, args: &Value) -> Option<Destructive> {
+    let sets = args.get("ceiling").is_some_and(|v| !v.is_null());
+    (tool == "farm_ceiling" && sets && policy.devices.is_some()).then_some(Destructive::Ceiling)
 }
 
 /// The commands a `console` call sends.

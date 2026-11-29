@@ -1,6 +1,6 @@
 //! The farm (#207): `farm_status` and `farm_ceiling`, the ceiling every admission applies, and the
 //! queue `admission: "wait"` boots take turns in. The state is `simee-host`'s
-//! [`Farm`](sim_host::farm::Farm), kept in `<state dir>/farm`, so every simee process on the host
+//! [`Farm`](sim_host::farm::Farm), kept in `<state dir>/farm`, so every simee process of one user
 //! (a server, the CLI, `simee mcp`, the desktop) shares one queue and one ceiling.
 
 use serde_json::{Value, json};
@@ -8,7 +8,8 @@ use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_host::admission::{Admission, Item, verdict_name};
-use sim_host::farm::{Farm, MAX_CEILING, Ticket};
+use sim_host::farm::{Farm, MAX_CEILING, Queued, Ticket};
+use std::io;
 
 use crate::methods::Session;
 
@@ -97,9 +98,17 @@ pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<Strin
 }
 
 /// `a`, held while boots are queued before `ticket`'s.
-pub(crate) fn queued(mut a: Admission, ticket: Option<&Ticket>) -> Admission {
-    if let Some(ahead) = ticket.and_then(|t| t.ahead().ok()) {
-        sim_host::farm::hold_for_queue(&mut a, &ahead);
+pub(crate) fn queued(a: Admission, ticket: Option<&Ticket>) -> Admission {
+    queued_by(a, ticket.map(Ticket::ahead))
+}
+
+/// [`queued`] given what the ticket's `ahead` read: a queue that can't be read holds `a` too,
+/// since booting then could start beside the head.
+fn queued_by(mut a: Admission, ahead: Option<io::Result<Vec<Queued>>>) -> Admission {
+    match ahead {
+        None => {}
+        Some(Ok(ahead)) => sim_host::farm::hold_for_queue(&mut a, &ahead),
+        Some(Err(e)) => sim_host::farm::hold_for_unread_queue(&mut a, &e),
     }
     a
 }
@@ -183,5 +192,36 @@ mod tests {
         assert_eq!(ceiling_param(&json!({"ceiling": 1001})), bad);
         assert_eq!(ceiling_param(&json!({"ceiling": -1})), bad);
         assert_eq!(ceiling_param(&json!({"ceiling": "six"})), bad);
+    }
+
+    fn one_phone() -> Admission {
+        use sim_host::admission::{HostState, Limits, admit, seed};
+        use sim_host::verdict::{Decision, Verdict};
+        let host = HostState {
+            cpus: 16,
+            load1: Some(1.0),
+            memory_total_bytes: Some(64 << 30),
+            memory_available_bytes: None,
+            memory_free_pct: Some(80.0),
+            now: Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 },
+            basis: None,
+        };
+        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone) }];
+        admit(&host, &items, 1, seed, &Limits::default())
+    }
+
+    #[test]
+    fn a_queue_that_cant_be_read_holds_the_boot() {
+        use sim_host::verdict::Verdict;
+        let free = one_phone();
+        assert_eq!((free.verdict, free.predicted.admissible), (Verdict::Admit, 1), "a calm host admits");
+        // No ticket, or nobody ahead: unchanged.
+        assert_eq!(queued_by(one_phone(), None), free);
+        assert_eq!(queued_by(one_phone(), Some(Ok(Vec::new()))), free);
+        // An I/O error reading the queue: held, never booted beside the head.
+        let err = io::Error::new(io::ErrorKind::PermissionDenied, "denied");
+        let a = queued_by(one_phone(), Some(Err(err)));
+        assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
+        assert!(a.reasons[0].starts_with("queue: can't read the boot queue (denied)"), "{:?}", a.reasons);
     }
 }

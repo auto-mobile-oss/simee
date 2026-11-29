@@ -1,13 +1,16 @@
 //! The farm's shared state (#207): the queue of boots waiting for admission and the device
-//! ceiling, kept in one directory that every simee process on the host reads.
+//! ceiling, kept in one directory under the user's state dir that every simee process of that
+//! user reads (another user on the host has a queue and ceiling of their own).
 //!
 //! A boot that waits for admission (`boot` and `boot_many` with `admission: "wait"`) takes a
 //! [`Ticket`]: a file in the directory, named by a sequence number that orders the queue first
-//! come, first served, and held under an exclusive OS file lock (flock on unix, `LockFileEx` on
-//! Windows) for as long as the boot waits and runs. The kernel drops that lock when its holder
-//! exits, however it exits, so a ticket whose lock anyone can take belongs to nobody: every read of
-//! the queue deletes those, and a crashed caller never blocks the ones behind it. Only the head of
-//! the queue may start; the ones behind it wait ([`hold_for_queue`]).
+//! come, first served, saying who is queued, and beside it a `.lock` file held under an exclusive
+//! OS file lock (flock on unix, `LockFileEx` on Windows) for as long as the boot waits and runs.
+//! The text and the lock are separate files because a Windows lock is mandatory: nobody else could
+//! read a locked file. The kernel drops the lock when its holder exits, however it exits, so a
+//! ticket whose lock anyone can take belongs to nobody: every read of the queue deletes those, and
+//! a crashed caller never blocks the ones behind it. Only the head of the queue may start; the
+//! ones behind it wait ([`hold_for_queue`]).
 //!
 //! The ceiling is a number in a file beside the queue: at most that many devices run on the host
 //! ([`apply_ceiling`]). With no file there is no ceiling, and admission is what it was.
@@ -17,7 +20,7 @@
 //! its contents never change while another process reads them.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,6 +35,8 @@ pub const MAX_CEILING: usize = 1000;
 const LOCK: &str = "queue.lock";
 const CEILING: &str = "ceiling";
 const PREFIX: &str = "ticket-";
+/// The suffix of a ticket's lock file.
+const LOCK_SUFFIX: &str = ".lock";
 
 /// The farm's directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,9 +81,11 @@ pub struct Queued {
 pub struct Ticket {
     farm: Farm,
     seq: u64,
+    /// The ticket's text: who is queued. Never locked, so any process can read it.
     path: PathBuf,
-    /// Holds the lock that says the ticket is alive.
-    file: File,
+    lock_path: PathBuf,
+    /// The open lock file, whose lock says the ticket is alive.
+    lock: File,
     entry: Entry,
     enqueued_ms: u64,
     booting_ms: Option<u64>,
@@ -145,13 +152,16 @@ impl Farm {
     pub fn join(&self, entry: Entry) -> io::Result<Ticket> {
         let _held = self.lock()?;
         let (_, last) = self.scan_all()?;
-        // After every ticket there was, live or not: a number is never reused.
+        // After every ticket there is: the queue stays in order. Numbers restart at 1 once the
+        // queue empties, which is fine, since only the tickets present are ever compared.
         let seq = last + 1;
         let path = self.dir.join(format!("{PREFIX}{seq:012}"));
-        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
-        // Nobody else can see the file before this: every reader holds `queue.lock` too.
-        file.lock()?;
-        let mut t = Ticket { farm: self.clone(), seq, path, file, entry, enqueued_ms: now_ms(), booting_ms: None };
+        let lock_path = self.dir.join(format!("{PREFIX}{seq:012}{LOCK_SUFFIX}"));
+        let lock = OpenOptions::new().read(true).write(true).create_new(true).open(&lock_path)?;
+        // Nobody else can see the ticket before this: every reader holds `queue.lock` too, and the
+        // lock is taken before the text exists.
+        lock.lock()?;
+        let mut t = Ticket { farm: self.clone(), seq, path, lock_path, lock, entry, enqueued_ms: now_ms(), booting_ms: None };
         t.write()?;
         Ok(t)
     }
@@ -171,34 +181,57 @@ impl Farm {
         Ok(self.scan_all()?.0)
     }
 
-    /// [`Farm::scan`], and the highest ticket number seen (0 for none).
+    /// [`Farm::scan`], and the highest ticket number seen (0 for none), lock files included.
     fn scan_all(&self) -> io::Result<(Vec<(u64, TicketText)>, u64)> {
-        let mut seqs: Vec<(u64, PathBuf)> = Vec::new();
+        let mut texts: Vec<u64> = Vec::new();
+        let mut locks: Vec<u64> = Vec::new();
         for e in fs::read_dir(&self.dir)? {
             let e = e?;
             let name = e.file_name();
-            if let Some(seq) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)).and_then(|n| n.parse::<u64>().ok()) {
-                seqs.push((seq, e.path()));
+            let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)) else { continue };
+            match rest.strip_suffix(LOCK_SUFFIX) {
+                Some(n) => locks.extend(n.parse::<u64>().ok()),
+                None => texts.extend(rest.parse::<u64>().ok()),
             }
         }
-        seqs.sort();
-        let last = seqs.last().map_or(0, |(seq, _)| *seq);
+        texts.sort_unstable();
+        let last = texts.iter().chain(&locks).copied().max().unwrap_or(0);
         let mut live = Vec::new();
-        for (seq, path) in seqs {
-            // A ticket being deleted (Windows keeps the name until the last handle closes) is gone.
-            let Ok(mut f) = OpenOptions::new().read(true).write(true).open(&path) else { continue };
+        for &seq in &texts {
+            let text_path = self.dir.join(format!("{PREFIX}{seq:012}"));
+            let lock_path = self.dir.join(format!("{PREFIX}{seq:012}{LOCK_SUFFIX}"));
+            let f = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+                Ok(f) => f,
+                // Text with no lock file: nobody can hold it.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let _ = fs::remove_file(&text_path);
+                    continue;
+                }
+                // A lock file being deleted (Windows keeps the name until the last handle closes).
+                Err(_) => continue,
+            };
             match f.try_lock() {
                 // Its holder exited without deleting it: the kernel released the lock.
                 Ok(()) => {
-                    let _ = fs::remove_file(&path);
+                    let _ = fs::remove_file(&text_path);
+                    let _ = fs::remove_file(&lock_path);
                     let _ = f.unlock();
                 }
-                Err(fs::TryLockError::WouldBlock) => {
-                    let mut text = String::new();
-                    f.read_to_string(&mut text)?;
-                    live.push((seq, TicketText::parse(&text)));
-                }
+                Err(fs::TryLockError::WouldBlock) => match fs::read_to_string(&text_path) {
+                    Ok(text) => live.push((seq, TicketText::parse(&text))),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                },
                 Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+        // A lock file with no text: a holder that died between the two, or one being dropped.
+        for &seq in locks.iter().filter(|s| texts.binary_search(s).is_err()) {
+            let lock_path = self.dir.join(format!("{PREFIX}{seq:012}{LOCK_SUFFIX}"));
+            let Ok(f) = OpenOptions::new().read(true).write(true).open(&lock_path) else { continue };
+            if f.try_lock().is_ok() {
+                let _ = fs::remove_file(&lock_path);
+                let _ = f.unlock();
             }
         }
         Ok((live, last))
@@ -257,27 +290,21 @@ impl Ticket {
         for d in &self.entry.devices {
             text.push_str(&format!("device={}\n", one_line(d)));
         }
-        self.file.set_len(0)?;
-        // The handle's offset stays where the last write left it; a write at 0 replaces the text.
-        write_at_start(&mut self.file, text.as_bytes())
+        // Under `queue.lock`, so no reader sees it half written.
+        fs::write(&self.path, text)
     }
-}
-
-fn write_at_start(f: &mut File, bytes: &[u8]) -> io::Result<()> {
-    use std::io::{Seek, SeekFrom};
-    f.seek(SeekFrom::Start(0))?;
-    f.write_all(bytes)?;
-    f.flush()
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         let held = self.farm.lock();
+        // The text first: a reader never finds text whose lock file is gone while it is held.
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(&self.lock_path);
         drop(held);
         // Unlock before the descriptor closes: a child forked meanwhile holds a copy of it until it
         // execs, and closing alone releases the lock only once every copy is closed (#749).
-        let _ = self.file.unlock();
+        let _ = self.lock.unlock();
     }
 }
 
@@ -375,6 +402,15 @@ pub fn hold_for_queue(a: &mut Admission, ahead: &[Queued]) {
     hold(a, reason, 0);
 }
 
+/// Holds `a` when the queue can't be read (`e`): its place is unknown, so it waits rather than
+/// risk booting beside the head.
+pub fn hold_for_unread_queue(a: &mut Admission, e: &io::Error) {
+    if a.predicted.devices == 0 {
+        return;
+    }
+    hold(a, format!("queue: can't read the boot queue ({e}); waiting until it can be read"), 0);
+}
+
 /// What the queue entry for booting `items` says.
 pub fn entry(method: &str, items: &[crate::admission::Item], devices: Vec<String>) -> Entry {
     Entry { pid: std::process::id(), method: method.to_owned(), subject: subject(items), devices }
@@ -387,6 +423,7 @@ mod tests {
     use crate::verdict::Decision;
     use sim_core::form_factor::FormFactor;
     use sim_core::platform::Platform;
+    use std::io::{Read, Write};
 
     /// A fresh directory for one test.
     fn dir(name: &str) -> PathBuf {
@@ -468,13 +505,32 @@ mod tests {
         let farm = Farm::at(dir("stale"));
         let a = farm.join(who("boot", "a")).expect("a");
         // What a holder that died leaves: the file, its lock released by the kernel.
-        a.file.unlock().expect("unlock");
-        let path = a.path.clone();
+        a.lock.unlock().expect("unlock");
+        let (path, lock_path) = (a.path.clone(), a.lock_path.clone());
         std::mem::forget(a);
         let b = farm.join(who("boot", "b")).expect("b");
         assert!(b.ahead().expect("b").is_empty(), "a dead holder blocks nobody");
-        assert!(!path.exists(), "and its ticket is gone");
+        assert!(!path.exists() && !lock_path.exists(), "and its ticket is gone");
         drop(b);
+        fs::remove_dir_all(farm.dir()).ok();
+    }
+
+    #[test]
+    fn a_live_ticket_is_read_without_its_lock_and_a_lock_left_alone_is_cleared() {
+        let farm = Farm::at(dir("split"));
+        let a = farm.join(who("boot", "a")).expect("a");
+        // The text is readable through any handle while the lock is held (Windows locks are
+        // mandatory, so the lock lives in a file of its own).
+        let text = fs::read_to_string(&a.path).expect("read the live ticket");
+        assert!(text.contains("device=a"), "{text}");
+        assert!(a.lock_path.exists(), "its lock file sits beside it");
+        // What a holder that died between creating its lock and writing its text leaves.
+        let orphan = farm.dir().join(format!("{PREFIX}{:012}{LOCK_SUFFIX}", a.seq + 1));
+        fs::write(&orphan, "").expect("orphan");
+        let b = farm.join(who("boot", "b")).expect("b joins past the orphan's number");
+        assert!(!orphan.exists(), "an unheld lock with no ticket is deleted");
+        assert_eq!(b.ahead().expect("ahead").iter().map(|q| q.devices.join(",")).collect::<Vec<_>>(), ["a"]);
+        drop((a, b));
         fs::remove_dir_all(farm.dir()).ok();
     }
 

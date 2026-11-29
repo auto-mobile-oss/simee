@@ -191,6 +191,24 @@ fn the_farm_shows_a_restricted_client_only_its_devices() {
     assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
 }
 
+/// The farm's ceiling (#207) holds every boot of this user's simee processes, so a client limited
+/// to some devices that sets it is asked first; reading it isn't, and an unrestricted client isn't.
+#[test]
+fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let limited = Arc::new(Safety::new(policy, None));
+    let set = limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1}));
+    let Verdict::Confirm(c, _) = set else { panic!("a limited client's farm_ceiling must be confirmed") };
+    assert!(c.message.contains("ceiling to 1") && c.message.contains("every boot"), "{}", c.message);
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1, "confirm": true})), Verdict::Confirm(..)));
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({})), Verdict::Go(..)), "a read");
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": null})), Verdict::Go(..)), "a read");
+    let open = Safety::default();
+    assert!(matches!(open.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1})), Verdict::Go(..)), "any device: its own call");
+    assert!(may_confirm("farm_ceiling") && !may_confirm("farm_status"));
+    assert!(confirm_sentence("farm_ceiling").contains("limited to some devices"));
+}
+
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
 /// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
 #[test]

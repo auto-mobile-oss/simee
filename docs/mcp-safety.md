@@ -8,7 +8,7 @@ all of it is on without a flag except the limits on devices and tools, which you
 
 | Default | What it does | How to change it |
 | --- | --- | --- |
-| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `perf_record_delete`, `perf_retention`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, and a `network_flows` with `reveal: true` | Add tools with `confirm` in the policy file. Nothing turns it off |
+| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `perf_record_delete`, `perf_retention`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
 | Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log` |
 | No limits on devices or tools | A client may touch any device and use the toolsets the server serves | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
@@ -79,6 +79,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `console` with `avd snapshot del` or `delete` | A snapshot's data. Always asked, also for a device this client booted |
 | `network_inspect` (on or off) | Adds this host's simee root CA to the device and decrypts its HTTPS (or takes both away) |
 | `perf_record_delete`, `perf_retention` | A performance record and its artifact (a trace, a heap dump), or whatever a shorter retention drops: `records_gb: 0` deletes every record. Asked on every call, a read of the retention too |
+| `farm_ceiling` with a `ceiling`, from a client limited to some devices | The farm's ceiling holds every boot of this user's simee processes on the host, not only this client's devices. A read of the ceiling doesn't ask, nor does a client allowed every device |
 | `network_flows` with `reveal: true` | Returns decrypted bodies and credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) as sent. Not a read: a read-only client is refused it. Without `reveal`, a listing has those headers as `[redacted]` and no bodies, and is a read |
 
 | Doesn't confirm | Why not, and what to do |
