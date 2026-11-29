@@ -148,9 +148,11 @@ fn composables_are_counted_by_name_with_their_inclusive_time() {
     let s = summarize(&system(&lines), Some(&in_process), PID, 500, 2);
     assert!(s.named);
     assert_eq!((s.passes, s.frames, s.updates, s.truncated), (3, 3, 9, 1));
-    let rows: Vec<(&str, &str, u32, u64, f64)> = s.nodes.iter().map(|n| (n.name.as_str(), n.file.as_str(), n.line, n.updates, n.total_ms)).collect();
+    let rows: Vec<(&str, &str, u32, u64, f64)> =
+        s.nodes.iter().map(|n| (n.name.as_str(), n.file.as_str(), n.line, n.updates, n.total_ms)).collect();
     assert_eq!(rows, [("app.Screen", "Main.kt", 58, 3, 15.0), ("app.CounterText", "Main.kt", 82, 3, 9.0)]);
     assert_eq!(s.per_frame.iter().map(|f| f.updates).collect::<Vec<_>>(), [3, 3, 3], "three composables ran in each frame");
+    assert!(s.limits.iter().any(|l| l.contains("include the tracer's own time")), "{:?}", s.limits);
 }
 
 #[test]
@@ -190,11 +192,15 @@ fn a_node_takes_as_cause_the_written_state_it_read() {
 #[test]
 fn a_write_with_no_app_frame_still_names_the_state() {
     assert_eq!(written_at("MutableState", &[]), "MutableState written");
-    let frame = |function: &str, file: Option<&str>, line: Option<u32>| StackFrame { function: function.into(), file: file.map(Into::into), line };
+    let frame =
+        |function: &str, file: Option<&str>, line: Option<u32>| StackFrame { function: function.into(), file: file.map(Into::into), line };
     assert_eq!(written_at("S", &[frame("kotlin.x", None, None), frame("a.b", None, Some(0))]), "S written at a.b");
     assert_eq!(written_at("S", &[frame("a.b.c", Some("D8$$SyntheticClass"), Some(0))]), "S written at a.b.c");
     // A minified app: R8 renamed the libraries' classes too, so no frame can be called the app's.
-    let minified = [frame("bi0.a", Some("r8-map-id-5b411dbcaec8520b"), Some(3)), frame("android.os.Handler.dispatchMessage", Some("Handler.java"), Some(99))];
+    let minified = [
+        frame("bi0.a", Some("r8-map-id-5b411dbcaec8520b"), Some(3)),
+        frame("android.os.Handler.dispatchMessage", Some("Handler.java"), Some(99)),
+    ];
     assert_eq!(written_at("S", &minified), "S written");
     assert_eq!(r8_map_id(&minified).as_deref(), Some("5b411dbcaec8520b"));
 }
@@ -212,7 +218,10 @@ fn lost_events_make_the_counts_inexact() {
 
 #[test]
 fn composable_names_split_into_function_file_and_line() {
-    assert_eq!(node_name("dev.simee.composesample.CounterText (MainActivity.kt:82)"), Some(("dev.simee.composesample.CounterText", "MainActivity.kt", 82)));
+    assert_eq!(
+        node_name("dev.simee.composesample.CounterText (MainActivity.kt:82)"),
+        Some(("dev.simee.composesample.CounterText", "MainActivity.kt", 82))
+    );
     assert_eq!(
         node_name("androidx.compose.runtime.<get-currentCompositeKeyHashCode> (Composables.kt:268)"),
         Some(("androidx.compose.runtime.<get-currentCompositeKeyHashCode>", "Composables.kt", 268))
@@ -235,7 +244,10 @@ fn the_config_names_the_app_and_adds_track_events_only_when_asked() {
 
 #[test]
 fn broadcast_answers_parse() {
-    assert_eq!(parse_broadcast("Broadcasting: Intent { act=x }\nBroadcast completed: result=0\n"), Some(Broadcast { result: 0, data: None }));
+    assert_eq!(
+        parse_broadcast("Broadcasting: Intent { act=x }\nBroadcast completed: result=0\n"),
+        Some(Broadcast { result: 0, data: None })
+    );
     assert_eq!(
         parse_broadcast("Broadcast completed: result=2, data=\"/storage/emulated/0/Android/media/app/perfetto_traces\"\n"),
         Some(Broadcast { result: 2, data: Some("/storage/emulated/0/Android/media/app/perfetto_traces".into()) })
@@ -250,7 +262,9 @@ fn the_sdk_handshake_reads_its_exit_code() {
     assert_eq!(sdk_handshake(&answer("{\"exitCode\":1,\"requiredVersion\":\"1.0.1\"}")), SdkHandshake::Enabled);
     assert_eq!(sdk_handshake(&answer("{\"exitCode\":2,\"requiredVersion\":\"1.0.1\"}")), SdkHandshake::Enabled);
     assert_eq!(
-        sdk_handshake(&answer("{\"exitCode\":11,\"requiredVersion\":\"1.0.1\",\"message\":\"java.lang.UnsatisfiedLinkError: dlopen failed\"}")),
+        sdk_handshake(&answer(
+            "{\"exitCode\":11,\"requiredVersion\":\"1.0.1\",\"message\":\"java.lang.UnsatisfiedLinkError: dlopen failed\"}"
+        )),
         SdkHandshake::BinaryMissing { version: "1.0.1".into() }
     );
     assert_eq!(
@@ -305,10 +319,14 @@ fn a_real_app_with_the_perfetto_sdk_tracer_names_its_composables() {
 
 #[test]
 fn a_real_app_with_its_own_tracer_names_composables_and_what_they_read() {
-    let system = fixture("sections-traced-release-compose-1.13-api36.pftrace");
-    let own = fixture("in-process-release-compose-1.13-api36.perfetto-trace");
+    let system = fixture("sections-own-tail-release-compose-1.13-api36.pftrace");
+    let own = fixture("in-process-tail-release-compose-1.13-api36.perfetto-trace");
     assert!(own.start.is_none() && own.prints.is_empty() && !own.lost);
-    let s = summarize(&system, Some(&own), 14404, 4000, 50);
+    // It is the tail of the app's trace file, the second window of one process (the first 67
+    // bytes were read by the window before): the tracer describes its threads again at each start.
+    let composables: Vec<_> = own.track_events.iter().filter(|e| node_name(&e.name).is_some()).collect();
+    assert!(composables.len() == 96 && composables.iter().all(|e| e.pid == Some(4473)));
+    let s = summarize(&system, Some(&own), 4473, 4000, 50);
     assert_eq!((s.passes, s.named, s.frames), (8, true, 18));
     let node = |name: &str| s.nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", s.nodes));
     assert_eq!(node("dev.simee.composesample.CounterText").updates, 8);
@@ -317,6 +335,32 @@ fn a_real_app_with_its_own_tracer_names_composables_and_what_they_read() {
     assert!(node("dev.simee.composesample.CounterText").causes.is_empty());
     assert!(s.limits.iter().any(|l| l.contains("minified") && l.contains("R8 map id 5b411dbcaec8")), "{:?}", s.limits);
     // Without the app's trace the same capture has passes and no names.
-    let s = summarize(&system, None, 14404, 4000, 50);
+    let s = summarize(&system, None, 4473, 4000, 50);
     assert_eq!((s.passes, s.updates, s.named), (8, 8, false));
+}
+
+#[test]
+fn the_apps_own_trace_needs_no_track_descriptor_and_the_captures_does() {
+    // The tail of a trace file can begin after the packet that described its tracks.
+    let run = [track_event(30, PID, 1, "app.Screen (Main.kt:58)", &[]), track_event(40, PID, 2, "", &[])];
+    let undescribed = read(&trace(&run)).expect("trace");
+    assert!(undescribed.track_events.iter().all(|e| e.pid.is_none()));
+    let lines = vec![(5, PID, format!("C|{PID}|x|1"))];
+    let s = summarize(&system(&lines), Some(&undescribed), PID, 1000, 50);
+    assert_eq!((s.named, s.updates), (true, 1), "every event of the app's own trace is the app's");
+    // In the capture, an event that names no process could be anyone's.
+    let mut packets = vec![prints(&[(5, PID, "C|1|x|1")])];
+    packets.extend(run);
+    let capture = read(&trace(&packets)).expect("trace");
+    let s = summarize(&capture, None, PID, 1000, 50);
+    assert_eq!((s.named, s.updates), (false, 0));
+    // And its own trace's events of another process (a stale file) aren't this app's.
+    let other = message(&[(1, 9), (2, 9)], &[]);
+    let stale = read(&trace(&[
+        message(&[(10, 1)], &[(60, &message(&[(1, u64::from(PID))], &[(4, &other)]))]),
+        track_event(30, PID, 1, "app.Screen (Main.kt:58)", &[]),
+        track_event(40, PID, 2, "", &[]),
+    ]))
+    .expect("trace");
+    assert!(!summarize(&system(&lines), Some(&stale), PID, 1000, 50).named);
 }

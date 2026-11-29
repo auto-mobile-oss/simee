@@ -9,7 +9,8 @@ use crate::testing::write_script;
 /// A fake adb for one test, in a directory of its own. It answers `pidof`, the `getprop`s,
 /// `dumpsys package`, each `am broadcast` from the file named for its action's last word
 /// (`START`, `ENABLE_TRACING`, ...; "result=0", as from a missing receiver, without one),
-/// `exec-out ... perfetto` with the file `trace` and `exec-out cat` with `in-process`.
+/// `exec-out ... perfetto` with the file `trace`, `exec-out tail` with `in-process`, and the
+/// n-th `stat` with the file `stat-<n>`.
 struct Rig {
     dir: PathBuf,
 }
@@ -26,7 +27,8 @@ case "$1 $2" in
   "shell dumpsys package "*) cat "$d/dumpsys";;
   "shell am broadcast -a "*) a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
   "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
-  "exec-out cat "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
+  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
+  "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;
   "shell cat /data/local/tmp/simee-compose-trace-"*) [ -e "$d/perfetto.log" ] && cat "$d/perfetto.log";;
   "shell rm -rf "*|"shell mkdir -p "*) ;;
   "push "*) [ -e "$d/push-fails" ] && { echo "adb: error: failed to copy" >&2; exit 1; }; echo "1 file pushed";;
@@ -59,11 +61,21 @@ impl Rig {
     }
 
     fn adb(&self) -> Adb {
-        Adb { adb: self.dir.join("adb"), serial: "emulator-5710".into(), bundletool: None, pid_wait: Duration::ZERO, deadlines: Deadlines::default() }
+        Adb {
+            adb: self.dir.join("adb"),
+            serial: "emulator-5710".into(),
+            bundletool: None,
+            pid_wait: Duration::ZERO,
+            deadlines: Deadlines::default(),
+        }
     }
 
     fn calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.join("adb.log")).unwrap_or_default().lines().map(|l| l.replacen("-s emulator-5710 ", "", 1)).collect()
+        std::fs::read_to_string(self.dir.join("adb.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.replacen("-s emulator-5710 ", "", 1))
+            .collect()
     }
 
     fn measure(&self, package: &str, seconds: u64, tracing_lib: Option<&Path>) -> Result<Captured, String> {
@@ -103,14 +115,23 @@ fn a_release_app_without_runtime_tracing_gives_passes_and_frames_and_says_why_no
     assert!(got.in_process.is_none() && !got.trace.is_empty());
     let calls = rig.calls();
     let perfetto = calls.iter().find(|c| c.starts_with("exec-out")).expect("perfetto ran");
-    assert!(perfetto.contains(&format!("atrace_apps: \"{PLAIN}\"")) && perfetto.contains("duration_ms: 4000") && !perfetto.contains("track_event"), "{perfetto}");
+    assert!(
+        perfetto.contains(&format!("atrace_apps: \"{PLAIN}\""))
+            && perfetto.contains("duration_ms: 4000")
+            && !perfetto.contains("track_event"),
+        "{perfetto}"
+    );
     assert!(perfetto.contains("| perfetto -c - --txt -o - 2>/data/local/tmp/simee-compose-trace-"), "{perfetto}");
     // Both tracers were asked for, in order, and nothing was pushed or pulled.
     let asked: Vec<&String> = calls.iter().filter(|c| c.contains("am broadcast")).collect();
     assert_eq!(asked.len(), 2, "{calls:?}");
-    assert!(asked[0].contains("androidx.tracing.profiler.action.START -n dev.simee.composesample.plain/androidx.tracing.profiler.ConnectedProfilerTracingReceiver"));
-    assert!(asked[1].contains("androidx.tracing.perfetto.action.ENABLE_TRACING -n dev.simee.composesample.plain/androidx.tracing.perfetto.TracingReceiver"));
-    assert!(!calls.iter().any(|c| c.starts_with("push") || c.starts_with("exec-out cat")));
+    assert!(asked[0].contains(
+        "androidx.tracing.profiler.action.START -n dev.simee.composesample.plain/androidx.tracing.profiler.ConnectedProfilerTracingReceiver"
+    ));
+    assert!(asked[1].contains(
+        "androidx.tracing.perfetto.action.ENABLE_TRACING -n dev.simee.composesample.plain/androidx.tracing.perfetto.TracingReceiver"
+    ));
+    assert!(!calls.iter().any(|c| c.starts_with("push") || c.starts_with("exec-out tail")));
 }
 
 #[test]
@@ -141,7 +162,12 @@ fn a_missing_native_library_is_pushed_when_given_and_explained_when_not() {
     rig.fixture("trace", "sections-release-compose-1.13-api36.pftrace");
     let got = rig.measure(LEGACY, 4, None).expect("measured");
     let limit = got.summary.limits.iter().find(|l| l.contains("per-composable")).expect("a limit");
-    assert!(limit.contains("without its native library") && limit.contains("libtracing_perfetto.so 1.0.1") && limit.contains("SIMEE_TRACING_PERFETTO"), "{limit}");
+    assert!(
+        limit.contains("without its native library")
+            && limit.contains("libtracing_perfetto.so 1.0.1")
+            && limit.contains("SIMEE_TRACING_PERFETTO"),
+        "{limit}"
+    );
     assert!(!rig.calls().iter().any(|c| c.starts_with("push")));
 
     // A directory laid out like the AAR's jni/: the device's ABI picks the file.
@@ -167,12 +193,17 @@ fn a_missing_native_library_is_pushed_when_given_and_explained_when_not() {
 #[test]
 fn the_apps_own_trace_names_composables_and_their_causes_and_is_stopped_and_removed() {
     let rig = Rig::new("wire");
-    rig.set("pid", "14404\n");
+    let dir = format!("/sdcard/Android/media/{TRACED}/perfetto_traces");
+    let flushed = format!("Broadcast completed: result=2, data=\"/storage/emulated/0/Android/media/{TRACED}/perfetto_traces\"\n");
+    rig.set("pid", "4473\n");
     rig.set("START", "Broadcast completed: result=1\n");
     rig.set("START_RECOMPOSE_TRACING", "Broadcast completed: result=1\n");
-    rig.set("FLUSH_TRACES_GET_PATH", &format!("Broadcast completed: result=2, data=\"/storage/emulated/0/Android/media/{TRACED}/perfetto_traces\"\n"));
-    rig.fixture("trace", "sections-traced-release-compose-1.13-api36.pftrace");
-    rig.fixture("in-process", "in-process-release-compose-1.13-api36.perfetto-trace");
+    rig.set("FLUSH_TRACES_GET_PATH", &flushed);
+    // The app's trace file held 5000 bytes from an earlier window, and an older process's file is whole.
+    rig.set("stat-1", &format!("{dir}/perfetto-2026-11-28-21-52-33-0.perfetto-trace 5000\n"));
+    rig.set("stat-2", &format!("{dir}/perfetto-2026-11-28-21-52-33-0.perfetto-trace 81000\n{dir}/perfetto-2026-11-28-22-00-00-0.perfetto-trace 700\n{dir}/$(reboot).perfetto-trace 9\n"));
+    rig.fixture("trace", "sections-own-tail-release-compose-1.13-api36.pftrace");
+    rig.fixture("in-process", "in-process-tail-release-compose-1.13-api36.perfetto-trace");
     let got = rig.measure(TRACED, 4, None).expect("measured");
     let s = &got.summary;
     assert!(s.named && s.passes == 8 && got.in_process.is_some(), "{s:?}");
@@ -180,13 +211,35 @@ fn the_apps_own_trace_names_composables_and_their_causes_and_is_stopped_and_remo
     assert_eq!(screen.updates, 8);
     assert_eq!(screen.causes, ["MutableIntState written"]);
     let calls = rig.calls();
-    let order: Vec<usize> = ["action.START -n", "START_RECOMPOSE_TRACING", "exec-out echo", "FLUSH_TRACES_GET_PATH", "exec-out cat", "action.STOP -n", "STOP_RECOMPOSE_TRACING"]
-        .iter()
-        .map(|what| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("no {what} in {calls:?}")))
-        .collect();
+    let order: Vec<usize> = [
+        "action.START -n",
+        "START_RECOMPOSE_TRACING",
+        "FLUSH_TRACES_GET_PATH",
+        "shell stat -c",
+        "exec-out echo",
+        "exec-out tail -c",
+        "action.STOP -n",
+        "STOP_RECOMPOSE_TRACING",
+    ]
+    .iter()
+    .map(|what| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("no {what} in {calls:?}")))
+    .collect();
     assert!(order.is_sorted(), "{calls:?}");
-    let dir = format!("/sdcard/Android/media/{TRACED}/perfetto_traces");
-    assert_eq!(calls.iter().filter(|c| **c == format!("shell rm -rf {dir}")).count(), 2, "before and after: {calls:?}");
+    assert_eq!(calls.iter().filter(|c| c.contains("FLUSH_TRACES_GET_PATH")).count(), 2, "before the window and after");
+    // Only what the window added is read: the first file past its 5000 bytes, the new one whole;
+    // a name that would run in the shell is left alone.
+    let read = calls.iter().find(|c| c.starts_with("exec-out tail")).expect("read");
+    assert_eq!(
+        *read,
+        format!(
+            "exec-out tail -c +5001 {dir}/perfetto-2026-11-28-21-52-33-0.perfetto-trace; tail -c +1 {dir}/perfetto-2026-11-28-22-00-00-0.perfetto-trace"
+        )
+    );
+    assert_eq!(
+        calls.iter().filter(|c| **c == format!("shell rm -rf {dir}")).count(),
+        3,
+        "before the start, after the first flush and at the end: {calls:?}"
+    );
     // The Perfetto SDK tracer isn't asked for once the app's own answered.
     assert!(!calls.iter().any(|c| c.contains("ENABLE_TRACING")) && !calls.iter().any(|c| c.contains("track_event")));
 }
@@ -194,22 +247,47 @@ fn the_apps_own_trace_names_composables_and_their_causes_and_is_stopped_and_remo
 #[test]
 fn an_own_trace_that_cant_be_read_costs_the_names_not_the_measurement() {
     let rig = Rig::new("wire-fail");
-    rig.set("pid", "14404\n");
+    rig.set("pid", "4473\n");
     rig.set("START", "Broadcast completed: result=1\n");
-    rig.fixture("trace", "sections-traced-release-compose-1.13-api36.pftrace");
+    rig.fixture("trace", "sections-own-tail-release-compose-1.13-api36.pftrace");
+    let limit = |got: &Captured| got.summary.limits.iter().find(|l| l.starts_with("no per-composable names")).cloned().unwrap_or_default();
     // The flush isn't answered (result=0).
     let got = rig.measure(TRACED, 4, None).expect("measured");
     assert!(!got.summary.named && got.summary.passes == 8);
-    assert!(got.summary.limits.iter().any(|l| l == "no per-composable names: the app's tracer answered 0 to the flush request"), "{:?}", got.summary.limits);
+    assert_eq!(limit(&got), "no per-composable names: the app's tracer answered 0 to the flush request");
     assert!(rig.calls().iter().any(|c| c.contains("action.STOP -n")), "stopped all the same");
-    // Flushed, and nothing there.
+    // Flushed, and no file there.
     rig.set("FLUSH_TRACES_GET_PATH", "Broadcast completed: result=2, data=\"/x\"\n");
     let got = rig.measure(TRACED, 4, None).expect("measured");
-    assert!(got.summary.limits.iter().any(|l| l == "no per-composable names: the app's tracer flushed no trace"), "{:?}", got.summary.limits);
+    assert_eq!(limit(&got), "no per-composable names: the app's tracer flushed no trace");
+    // A file that gained nothing in the window (stat calls 4 and 5: this measurement's two).
+    rig.set("stat-4", "/d/a.perfetto-trace 40\n");
+    rig.set("stat-5", "/d/a.perfetto-trace 40\n");
+    let got = rig.measure(TRACED, 4, None).expect("measured");
+    assert_eq!(limit(&got), "no per-composable names: the app's tracer wrote nothing in the window");
+    assert!(rig.calls().iter().any(|c| c.contains("tail -c +41 ")));
     // A tracer that only starts with the app.
     rig.set("START", "Broadcast completed: result=-2\n");
     let got = rig.measure(TRACED, 4, None).expect("measured");
-    assert!(got.summary.limits.iter().any(|l| l.contains("answered -2 to the start request") && l.contains("relaunch")), "{:?}", got.summary.limits);
+    assert!(limit(&got).contains("answered -2 to the start request") && limit(&got).contains("relaunch"), "{}", limit(&got));
+}
+
+#[test]
+fn sizes_parse_and_a_file_that_shrank_is_read_whole() {
+    assert_eq!(
+        parse_sizes("/a/b/x-1.perfetto-trace 12\n  /a/b/y.perfetto-trace 0\nstat: no such file\n/a/b/z z.perfetto-trace 5\n/a/b/q 1x\n"),
+        [("x-1.perfetto-trace".to_owned(), 12), ("y.perfetto-trace".to_owned(), 0)]
+    );
+    let rig = Rig::new("shrank");
+    rig.set("pid", "4473\n");
+    rig.set("START", "Broadcast completed: result=1\n");
+    rig.set("FLUSH_TRACES_GET_PATH", "Broadcast completed: result=2, data=\"/x\"\n");
+    rig.set("stat-1", "/d/a.perfetto-trace 900\n");
+    rig.set("stat-2", "/d/a.perfetto-trace 300\n");
+    rig.fixture("trace", "sections-own-tail-release-compose-1.13-api36.pftrace");
+    rig.fixture("in-process", "in-process-tail-release-compose-1.13-api36.perfetto-trace");
+    assert!(rig.measure(TRACED, 4, None).expect("measured").summary.named);
+    assert!(rig.calls().iter().any(|c| c.contains("tail -c +1 ")));
 }
 
 #[test]
@@ -220,7 +298,10 @@ fn frames_without_compose_sections_are_refused_with_the_likely_reason() {
     rig.set("debuggable", "0\n");
     rig.fixture("trace", "no-compose-sections-views-app-user-api36.pftrace");
     let err = rig.measure("com.android.vending", 2, None).expect_err("no sections");
-    assert!(err.starts_with("com.android.vending drew 13 frames and wrote no Compose trace section: it doesn't draw with Compose"), "{err}");
+    assert!(
+        err.starts_with("com.android.vending drew 13 frames and wrote no Compose trace section: it doesn't draw with Compose"),
+        "{err}"
+    );
     assert!(err.contains("<profileable android:enabled=\"false\"/>"), "{err}");
     // The same capture from a release build on a user image older than Android 12.
     rig.set("sdk", "30\n");
@@ -239,7 +320,10 @@ fn a_perfetto_that_writes_nothing_fails_with_what_it_said() {
     let rig = Rig::new("broken");
     rig.set("pid", "14293\n");
     rig.set("perfetto.log", "[001.2] perfetto_cmd.cc:1 Connecting\n[001.3] perfetto_cmd.cc:9 Could not parse TraceConfig proto\n\n");
-    assert_eq!(rig.measure(PLAIN, 4, None).expect_err("no trace"), "perfetto wrote no trace: [001.3] perfetto_cmd.cc:9 Could not parse TraceConfig proto");
+    assert_eq!(
+        rig.measure(PLAIN, 4, None).expect_err("no trace"),
+        "perfetto wrote no trace: [001.3] perfetto_cmd.cc:9 Could not parse TraceConfig proto"
+    );
     rig.set("trace", "this is not a trace");
     assert!(rig.measure(PLAIN, 4, None).expect_err("not a trace").starts_with("perfetto's output: not a Perfetto trace"));
 }

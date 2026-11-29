@@ -136,7 +136,10 @@ pub struct StackFrame {
 pub struct TrackEvent {
     /// Boot-clock nanoseconds.
     pub ts: u64,
-    /// The process and thread of the event's track, when the trace describes the track.
+    /// The event's track: slices nest per track.
+    pub track: u64,
+    /// The process and thread of the event's track, when the trace describes the track (the tail
+    /// of a trace doesn't: a track is described once, when it is first used).
     pub pid: Option<u32>,
     pub tid: Option<u32>,
     pub phase: Phase,
@@ -230,6 +233,7 @@ pub fn read(bytes: &[u8]) -> Result<Trace, String> {
         return Err(if bytes.is_empty() { "the trace is empty".into() } else { "not a Perfetto trace (no packets)".into() });
     }
     for (track, mut event) in pending {
+        event.track = track;
         if let Some((pid, tid)) = tracks.get(&track) {
             (event.pid, event.tid) = (*pid, *tid);
         }
@@ -406,8 +410,16 @@ fn read_track_descriptor(body: &[u8], tracks: &mut HashMap<u64, (Option<u32>, Op
 /// name = 23; callstack = 55 { frames = 1 { function_name = 1; source_file = 2; line_number = 3 } } }`.
 /// Returns the event and its track.
 fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence) -> (u64, TrackEvent) {
-    let mut event =
-        TrackEvent { ts, pid: None, tid: None, phase: Phase::Instant, name: String::new(), categories: Vec::new(), stack: Vec::new() };
+    let mut event = TrackEvent {
+        ts,
+        track: 0,
+        pid: None,
+        tid: None,
+        phase: Phase::Instant,
+        name: String::new(),
+        categories: Vec::new(),
+        stack: Vec::new(),
+    };
     let mut track = sequence.default_track.unwrap_or(0);
     for (number, value) in fields(body) {
         match (number, value) {
@@ -537,7 +549,8 @@ mod tests {
 
     #[test]
     fn print_events_come_out_in_time_order_without_their_newline() {
-        let t = read(&trace(&[prints(&[(30, 7, "E|7"), (10, 7, "B|7|Compose:recompose")]), prints(&[(20, 8, "C|7|heap|12")])])).expect("trace");
+        let t =
+            read(&trace(&[prints(&[(30, 7, "E|7"), (10, 7, "B|7|Compose:recompose")]), prints(&[(20, 8, "C|7|heap|12")])])).expect("trace");
         let lines: Vec<(u64, u32, &str)> = t.prints.iter().map(|p| (p.ts, p.tid, p.text.as_str())).collect();
         assert_eq!(lines, [(10, 7, "B|7|Compose:recompose"), (20, 8, "C|7|heap|12"), (30, 7, "E|7")]);
         assert!(!t.lost && !t.compressed && t.start.is_none() && t.track_events.is_empty());
@@ -609,7 +622,7 @@ mod tests {
         .expect("trace");
         assert_eq!(t.track_events.len(), 2);
         let begin = &t.track_events[0];
-        assert_eq!((begin.ts, begin.pid, begin.tid, begin.phase), (100, Some(40), Some(41), Phase::Begin));
+        assert_eq!((begin.ts, begin.track, begin.pid, begin.tid, begin.phase), (100, 77, Some(40), Some(41), Phase::Begin));
         assert_eq!((begin.name.as_str(), begin.categories.as_slice()), ("app.Screen (Main.kt:5)", &["androidx.compose".to_owned()][..]));
         assert_eq!((t.track_events[1].phase, t.track_events[1].name.as_str()), (Phase::End, ""));
     }
@@ -634,7 +647,11 @@ mod tests {
         let got: Vec<(u64, Phase, &str, Option<u32>)> = t.track_events.iter().map(|e| (e.ts, e.phase, e.name.as_str(), e.pid)).collect();
         assert_eq!(
             got,
-            [(5_010_000, Phase::Begin, "app.Row (List.kt:9)", Some(12)), (5_015_000, Phase::End, "", Some(12)), (7_000_000, Phase::Instant, "", None)]
+            [
+                (5_010_000, Phase::Begin, "app.Row (List.kt:9)", Some(12)),
+                (5_015_000, Phase::End, "", Some(12)),
+                (7_000_000, Phase::Instant, "", None)
+            ]
         );
         assert_eq!(t.track_events[0].categories, ["rendering"]);
         // The sequence's snapshot isn't the service's: it says nothing of when the capture began.
@@ -657,8 +674,12 @@ mod tests {
             int(&mut out, 3, line);
             out
         };
-        let stack = message(&[], &[(1, &frame("androidx.compose.runtime.Recomposer.x", Some("Recomposer.kt"), 1472)), (1, &frame("app.MainKt.Screen", None, 0))]);
-        let t = read(&trace(&[event(1, 9, &[(9, 3)], &[(23, b"State write of MutableIntState(value=2)@7"), (55, &stack)])])).expect("trace");
+        let stack = message(
+            &[],
+            &[(1, &frame("androidx.compose.runtime.Recomposer.x", Some("Recomposer.kt"), 1472)), (1, &frame("app.MainKt.Screen", None, 0))],
+        );
+        let t =
+            read(&trace(&[event(1, 9, &[(9, 3)], &[(23, b"State write of MutableIntState(value=2)@7"), (55, &stack)])])).expect("trace");
         let frames: Vec<(&str, Option<&str>, Option<u32>)> =
             t.track_events[0].stack.iter().map(|f| (f.function.as_str(), f.file.as_deref(), f.line)).collect();
         assert_eq!(

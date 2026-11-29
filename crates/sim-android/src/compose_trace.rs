@@ -6,7 +6,8 @@
 //! The capture is one `adb exec-out` whose stdout is the trace: no file is left on the device.
 //! Per-composable names come one of two ways, tried in this order:
 //! - Compose 1.13's runtime-tracing writes a trace of its own (androidx.tracing 2): three
-//!   broadcasts start it, flush it to a directory the shell can read, and stop it.
+//!   broadcasts start it, flush it to a directory the shell can read, and stop it. The app keeps
+//!   one file for its whole life and appends to it, so only what the window added is read.
 //! - Compose up to 1.12's runtime-tracing loads the Perfetto SDK on a broadcast and its events land
 //!   in the capture itself. An app that bundles the library without its native half needs
 //!   `libtracing_perfetto.so` pushed first ([`Request::tracing_lib`]).
@@ -55,8 +56,8 @@ pub struct Captured {
 /// Where per-composable names come from on this app.
 #[derive(Debug, PartialEq, Eq)]
 enum Names {
-    /// The app's own trace (androidx.tracing 2).
-    InProcess,
+    /// The app's own trace (androidx.tracing 2): its files and their sizes before the window.
+    InProcess { before: Vec<(String, u64)> },
     /// Track events in the capture (the Perfetto SDK).
     Sdk,
     /// Nowhere, and why.
@@ -73,7 +74,10 @@ impl Adb {
         let names = self.start_names(package, request.tracing_lib);
         let trace = self.perfetto(&sections::config(package, duration_ms, names == Names::Sdk), request.duration);
         // Whatever the capture did, the app's own tracer is stopped and its copy removed.
-        let in_process = (names == Names::InProcess).then(|| self.finish_in_process(package));
+        let in_process = match &names {
+            Names::InProcess { before } => Some(self.finish_in_process(package, before)),
+            _ => None,
+        };
         let trace = trace?;
         let system = perfetto::read(&trace).map_err(|e| format!("perfetto's output: {e}"))?;
         let (in_process, in_process_error) = match in_process {
@@ -91,7 +95,7 @@ impl Adb {
         }
         match names {
             Names::None(why) => summary.limits.push(why),
-            Names::InProcess if in_process_error.is_some() => {
+            Names::InProcess { .. } if in_process_error.is_some() => {
                 summary.limits.push(format!("no per-composable names: {}", in_process_error.unwrap_or_default()));
             }
             _ => {}
@@ -105,7 +109,8 @@ impl Adb {
     /// debuggable app's, or one profileable by the shell (AOSP's `ActivityThread`; not measured:
     /// the SDK has no `user` image that old).
     fn no_sections(&self, package: &str, frames: u32) -> String {
-        let prop = |name: &str| self.shell(&format!("getprop {name}"), self.deadlines.query).map(|v| v.trim().to_owned()).unwrap_or_default();
+        let prop =
+            |name: &str| self.shell(&format!("getprop {name}"), self.deadlines.query).map(|v| v.trim().to_owned()).unwrap_or_default();
         let old_user_build = prop("ro.debuggable") != "1" && prop("ro.build.version.sdk").parse::<u32>().is_ok_and(|sdk| sdk < 31);
         let debuggable = || self.shell(&format!("dumpsys package {package}"), self.deadlines.query).is_ok_and(|dump| is_debuggable(&dump));
         if old_user_build && !debuggable() {
@@ -136,7 +141,11 @@ impl Adb {
             Ok(Some(b)) if b.result == 1 => {
                 // State reads and writes, for `causes`; an app on an older 1.13 preview has no such receiver.
                 let _ = self.tracer_broadcast(sections::CAUSES_START, package, sections::CAUSES_RECEIVER, "");
-                return Names::InProcess;
+                // What the app's trace already holds (earlier windows of this process) is skipped on the read.
+                let _ = self.tracer_broadcast(sections::WIRE_FLUSH, package, sections::WIRE_RECEIVER, "");
+                let before = self.own_trace_sizes(package);
+                let _ = self.shell(&format!("rm -rf {}", in_process_dir(package)), self.deadlines.query);
+                return Names::InProcess { before };
             }
             Ok(Some(b)) if b.result != 0 => {
                 return Names::None(format!(
@@ -161,7 +170,9 @@ impl Adb {
             SdkHandshake::BinaryMissing { version } => match self.push_tracing_lib(package, tracing_lib) {
                 Ok(path) => match handshake(&format!(" --es path {}", shell_quote(&path))) {
                     SdkHandshake::Enabled => Names::Sdk,
-                    other => Names::None(format!("no per-composable names: the pushed libtracing_perfetto.so wasn't accepted ({other:?}); the app needs version {version}")),
+                    other => Names::None(format!(
+                        "no per-composable names: the pushed libtracing_perfetto.so wasn't accepted ({other:?}); the app needs version {version}"
+                    )),
                 },
                 Err(why) => Names::None(format!(
                     "no per-composable names: the app bundles runtime-tracing without its native library, and {why}. Give \
@@ -176,7 +187,9 @@ impl Adb {
     fn push_tracing_lib(&self, package: &str, tracing_lib: Option<&Path>) -> Result<String, String> {
         let given = tracing_lib.ok_or("none was given")?;
         let file: PathBuf = if given.is_dir() {
-            let abi = self.shell("getprop ro.product.cpu.abi", self.deadlines.query).map_err(|e| format!("the device's ABI couldn't be read ({e})"))?;
+            let abi = self
+                .shell("getprop ro.product.cpu.abi", self.deadlines.query)
+                .map_err(|e| format!("the device's ABI couldn't be read ({e})"))?;
             given.join(abi.trim()).join("libtracing_perfetto.so")
         } else {
             given.to_path_buf()
@@ -203,7 +216,8 @@ impl Adb {
         let script = format!("echo {} | perfetto -c - --txt -o - 2>{log}", shell_quote(&config.replace('\n', " ")));
         let what = format!("adb -s {} exec-out perfetto", self.serial);
         let limit = window.checked_add(SLACK).ok_or("the window is too long")?;
-        let ran = capture(Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &script]), None, limit, [MAX_TRACE, 1 << 16], &what);
+        let ran =
+            capture(Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &script]), None, limit, [MAX_TRACE, 1 << 16], &what);
         let said = self.shell(&format!("cat {log}; rm -f {log}"), self.deadlines.query).unwrap_or_default();
         let ran = ran?;
         if ran.timed_out {
@@ -213,26 +227,53 @@ impl Adb {
             return Err(format!("the trace passed {} MB; measure a shorter window", MAX_TRACE >> 20));
         }
         if ran.stdout.is_empty() {
-            let why = [said.as_str(), &String::from_utf8_lossy(&ran.stderr)].iter().flat_map(|t| t.lines()).rfind(|l| !l.trim().is_empty()).map(str::trim).unwrap_or("no output").to_owned();
+            let why = [said.as_str(), &String::from_utf8_lossy(&ran.stderr)]
+                .iter()
+                .flat_map(|t| t.lines())
+                .rfind(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("no output")
+                .to_owned();
             return Err(format!("perfetto wrote no trace: {why}"));
         }
         Ok(ran.stdout)
     }
 
-    /// Flushes the app's own trace, reads the copy, stops the tracer and removes the copy.
-    fn finish_in_process(&self, package: &str) -> Result<Vec<u8>, String> {
+    /// The flushed copies of the app's own trace files: each one's name and size.
+    fn own_trace_sizes(&self, package: &str) -> Vec<(String, u64)> {
+        let listed = self.shell(&format!("stat -c '%n %s' {}/*.perfetto-trace", in_process_dir(package)), self.deadlines.query);
+        parse_sizes(&listed.unwrap_or_default())
+    }
+
+    /// Flushes the app's own trace, reads what the copies gained since `before`, stops the tracer
+    /// and removes the copies.
+    fn finish_in_process(&self, package: &str, before: &[(String, u64)]) -> Result<Vec<u8>, String> {
         let flushed = self.tracer_broadcast(sections::WIRE_FLUSH, package, sections::WIRE_RECEIVER, "");
         let dir = in_process_dir(package);
-        let what = format!("adb -s {} exec-out cat {dir}/*.perfetto-trace", self.serial);
-        // The files are traces of the same protobuf message: one after another they are one trace.
+        let what = format!("adb -s {} exec-out tail -c {dir}/*.perfetto-trace", self.serial);
         let read = flushed.and_then(|out| match sections::parse_broadcast(&out) {
-            Some(b) if b.result == 2 => capture(
-                Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &format!("cat {dir}/*.perfetto-trace 2>/dev/null")]),
-                None,
-                self.deadlines.install,
-                [MAX_TRACE, 1 << 16],
-                &what,
-            ),
+            Some(b) if b.result == 2 => {
+                // The files are traces of the same protobuf message, and a flush ends on a whole
+                // packet: one file's tail after another's is one trace.
+                let tails: Vec<String> = self
+                    .own_trace_sizes(package)
+                    .iter()
+                    .map(|(name, size)| {
+                        let skip = before.iter().find(|(n, _)| n == name).map_or(0, |(_, s)| *s);
+                        format!("tail -c +{} {dir}/{name}", if skip <= *size { skip + 1 } else { 1 })
+                    })
+                    .collect();
+                if tails.is_empty() {
+                    return Err("the app's tracer flushed no trace".into());
+                }
+                capture(
+                    Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &tails.join("; ")]),
+                    None,
+                    self.deadlines.install,
+                    [MAX_TRACE, 1 << 16],
+                    &what,
+                )
+            }
             Some(b) => Err(format!("the app's tracer answered {} to the flush request", b.result)),
             None => Err(failure("the flush broadcast", &out)),
         });
@@ -244,10 +285,24 @@ impl Adb {
             return Err("the app's own trace was too large to read".into());
         }
         if read.stdout.is_empty() {
-            return Err("the app's tracer flushed no trace".into());
+            return Err("the app's tracer wrote nothing in the window".into());
         }
         Ok(read.stdout)
     }
+}
+
+/// `stat -c '%n %s'`'s lines as file names (without their directory) and sizes. A name with
+/// anything but letters, digits, `.`, `_` and `-` is left out: it goes into a shell command.
+fn parse_sizes(listed: &str) -> Vec<(String, u64)> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let (path, size) = line.trim().rsplit_once(' ')?;
+            let name = path.rsplit('/').next()?;
+            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            plain.then_some((name.to_owned(), size.parse().ok()?))
+        })
+        .collect()
 }
 
 /// Where androidx.tracing 2 copies an app's traces on a flush.

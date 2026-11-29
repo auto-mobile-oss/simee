@@ -24,7 +24,8 @@ fn main() -> Result<(), String> {
         return Err("usage: compose_trace [--sections] <trace> <pid> <seconds> [in-process trace]".into());
     };
     let pid: u32 = pid.parse().map_err(|_| format!("{pid} isn't a pid"))?;
-    let read = |path: &String| perfetto::read(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?).map_err(|e| format!("{path}: {e}"));
+    let read =
+        |path: &String| perfetto::read(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?).map_err(|e| format!("{path}: {e}"));
     let system = read(path)?;
     if list {
         return sections(&system, pid);
@@ -57,7 +58,8 @@ fn sections(trace: &perfetto::Trace, pid: u32) -> Result<(), String> {
         let mut parts = p.text.splitn(3, '|');
         match (parts.next(), parts.next(), parts.next()) {
             (Some("B"), Some(owner), Some(name)) if owner.parse() == Ok(pid) => {
-                let folded: String = name.split(' ').map(|w| if w.chars().all(|c| c.is_ascii_digit()) { "N" } else { w }).collect::<Vec<_>>().join(" ");
+                let folded: String =
+                    name.split(' ').map(|w| if w.chars().all(|c| c.is_ascii_digit()) { "N" } else { w }).collect::<Vec<_>>().join(" ");
                 open.entry(p.tid).or_default().push((folded, p.ts));
             }
             (Some("E"), owner, _) if owner.is_none_or(|o| o.trim().parse() == Ok(pid)) => {

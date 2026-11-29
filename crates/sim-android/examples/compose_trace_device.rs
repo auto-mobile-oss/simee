@@ -4,6 +4,10 @@
 //! ```text
 //! cargo run -p simee-android --example compose_trace_device -- <avd> <package> <seconds> [libtracing_perfetto.so or its jni dir]
 //! ```
+//!
+//! With `SIMEE_COMPOSE_TRACE_SAVE=<prefix>` it also writes the capture to `<prefix>.pftrace` and
+//! the app's own trace, when there is one, to `<prefix>.perfetto-trace` (how the test fixtures
+//! were recorded).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,6 +24,13 @@ fn main() -> Result<(), String> {
     let android = simee_android::Android::new(emu_avd::Env::from_env());
     let adb = android.device(avd)?.adb(&android)?;
     let got = adb.compose_trace(&Request { package, duration: Duration::from_secs_f64(seconds), top: 12, tracing_lib: lib.as_deref() })?;
+    if let Some(prefix) = std::env::var_os("SIMEE_COMPOSE_TRACE_SAVE") {
+        let path = |extension: &str| std::path::PathBuf::from(&prefix).with_extension(extension);
+        std::fs::write(path("pftrace"), &got.trace).map_err(|e| e.to_string())?;
+        if let Some(own) = &got.in_process {
+            std::fs::write(path("perfetto-trace"), own).map_err(|e| e.to_string())?;
+        }
+    }
     let s = &got.summary;
     println!(
         "pid {}  window {} ms  frames {}  passes {}  updates {}  update_ms {:.2}  exact {}  named {}  trace {} bytes  own trace {} bytes",

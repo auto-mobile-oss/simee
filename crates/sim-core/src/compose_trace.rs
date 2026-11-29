@@ -14,7 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::perfetto::{Phase, Print, StackFrame, Trace, TrackEvent};
 
-/// One per frame in which the Recomposer recomposed anything: an update pass.
+/// One per frame in which the Recomposer ran: an update pass. A pass can find nothing to
+/// recompose (a scroll moves state the Recomposer watches without invalidating a composition).
 pub const PASS: &str = "Recomposer:recompose";
 /// One per composition (the activity's content, each lazy-list item, a dialog) recomposed.
 pub const COMPOSE: &str = "Compose:recompose";
@@ -44,8 +45,9 @@ pub const CAUSES_RECEIVER: &str = "androidx.compose.runtime.tracing.Recompositio
 /// frame callbacks as ftrace print events, and with `track_events` the app's Perfetto SDK events.
 /// `package` must already be a checked package name.
 pub fn config(package: &str, duration_ms: u64, track_events: bool) -> String {
-    // About 25 KB/s of sections, 150 KB/s with per-composable events (measured, a 60 Hz phone
-    // recomposing every frame): 1 MB/s of room, at least 8 MB, at most 128.
+    // Measured on a 60 Hz phone: 17 KB/s for a counter changing 20 times a second, 245 KB/s for an
+    // app recomposing every frame, 55 KB/s more with per-composable events. 1 MB/s of room, at
+    // least 8 MB, at most 128.
     let size_kb = (duration_ms.div_ceil(1000) * 1024).clamp(8 * 1024, 128 * 1024);
     let mut text = format!(
         "buffers {{ size_kb: {size_kb} fill_policy: DISCARD }}\n\
@@ -84,7 +86,9 @@ pub enum SdkHandshake {
     Enabled,
     /// The app bundles the tracing library but not its native half: it needs
     /// `libtracing_perfetto.so` of this version, pushed and named in the broadcast.
-    BinaryMissing { version: String },
+    BinaryMissing {
+        version: String,
+    },
     /// The app doesn't have the receiver: runtime-tracing (up to 1.12) isn't bundled.
     NotBundled,
     Failed(String),
@@ -228,7 +232,8 @@ fn ms(ns: u64) -> f64 {
 /// Summarizes process `pid`'s Compose updates over the capture's window: `duration_ms` from when
 /// the capture began. `system` is the capture (`perfetto` with [`config`]); `in_process` the
 /// trace the app wrote itself, when it has one (it may cover more time than the capture: only the
-/// window counts). At most `top` nodes are kept.
+/// window counts, and it may be only the tail of that trace, whose events then name no process:
+/// every event of the app's own trace is the app's). At most `top` nodes are kept.
 pub fn summarize(system: &Trace, in_process: Option<&Trace>, pid: u32, duration_ms: u64, top: usize) -> Summary {
     let all = sections(&system.prints, pid);
     let start = system.start.or_else(|| Some(system.prints.first()?.ts)).unwrap_or(0);
@@ -250,13 +255,19 @@ pub fn summarize(system: &Trace, in_process: Option<&Trace>, pid: u32, duration_
     summary.update_ms = ms(work.iter().map(|s| s.end - s.start).sum());
 
     // Per-composable runs: track events of the app, from either trace.
-    let events = system.track_events.iter().chain(in_process.iter().flat_map(|t| &t.track_events));
-    let mut runs = composables(events.filter(|e| e.pid == Some(pid)));
+    let captured = system.track_events.iter().filter(|e| e.pid == Some(pid)).map(|e| (0, e));
+    let own = in_process.iter().flat_map(|t| &t.track_events).filter(|e| e.pid.is_none_or(|p| p == pid)).map(|e| (1, e));
+    let mut runs = composables(captured.chain(own));
     runs.slices.retain(|(s, _)| inside(s.start));
     summary.named = !runs.slices.is_empty();
+    if summary.named {
+        summary.limits.push("composables are traced as they run: update_ms and each total_ms include the tracer's own time".into());
+    }
     if let Some(map) = &runs.obfuscated {
         let id: String = map.chars().take(12).collect();
-        summary.limits.push(format!("the app is minified: where state was written is obfuscated (R8 map id {id}), so causes name the state's type alone"));
+        summary.limits.push(format!(
+            "the app is minified: where state was written is obfuscated (R8 map id {id}), so causes name the state's type alone"
+        ));
     }
 
     // What counts as one update: a composable's run when the app names them, else a composition.
@@ -282,9 +293,14 @@ pub fn summarize(system: &Trace, in_process: Option<&Trace>, pid: u32, duration_
     let mut nodes: HashMap<&str, Node> = HashMap::new();
     for (slice, causes) in &runs.slices {
         let Some((function, file, line)) = node_name(&slice.name) else { continue };
-        let node = nodes
-            .entry(&slice.name)
-            .or_insert_with(|| Node { name: function.into(), file: file.into(), line, updates: 0, total_ms: 0.0, causes: Vec::new() });
+        let node = nodes.entry(&slice.name).or_insert_with(|| Node {
+            name: function.into(),
+            file: file.into(),
+            line,
+            updates: 0,
+            total_ms: 0.0,
+            causes: Vec::new(),
+        });
         node.updates += 1;
         node.total_ms += ms(slice.end - slice.start);
         for cause in causes {
@@ -319,20 +335,20 @@ struct Composables {
     obfuscated: Option<String>,
 }
 
-/// Pairs the app's track events into composable runs, per thread, and attaches to each run the
-/// written state it read (the recomposition tracer's `State write of ...` and `State read of ...`
-/// instants, matched by the state object's id).
-fn composables<'a>(events: impl Iterator<Item = &'a TrackEvent>) -> Composables {
-    // Per thread: the open slices, each with its index in `out` when it is a composable's.
-    let mut open: HashMap<u32, Vec<Option<usize>>> = HashMap::new();
+/// Pairs the app's track events (each with the trace it came from) into composable runs, per
+/// track, and attaches to each run the written state it read (the recomposition tracer's `State
+/// write of ...` and `State read of ...` instants, matched by the state object's id).
+fn composables<'a>(events: impl Iterator<Item = (u8, &'a TrackEvent)>) -> Composables {
+    // Per track of each trace: the open slices, each with its index in `out` when it is a composable's.
+    let mut open: HashMap<(u8, u64), Vec<Option<usize>>> = HashMap::new();
     let mut out: Vec<(Slice, Vec<String>)> = Vec::new();
     let mut closed: HashSet<usize> = HashSet::new();
     // State object id -> where it was last written.
     let mut written: HashMap<&str, String> = HashMap::new();
     let mut obfuscated = None;
-    for event in events {
+    for (source, event) in events {
         let tid = event.tid.unwrap_or(0);
-        let stack = open.entry(tid).or_default();
+        let stack = open.entry((source, event.track)).or_default();
         match event.phase {
             Phase::Begin => {
                 let index = node_name(&event.name).map(|_| {
