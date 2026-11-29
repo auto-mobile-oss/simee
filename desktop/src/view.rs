@@ -757,9 +757,9 @@ pub fn screen_radius(shape: Shape, width: f32) -> f32 {
     }
 }
 
-/// What the Android log says when there's none: emu keeps the kernel console quiet, and the
-/// logcat stream exists only for devices booted from here.
-const EMPTY_LOG: &str = "No log yet. Devices booted here stream logcat (info and up) to this pane. \
+/// What the Android log says when there's none: logcat (info and up) streams in from the running
+/// device, and emu keeps the kernel console quiet.
+const EMPTY_LOG: &str = "No log yet. Logcat (info and up) streams here from the running device. \
                          The kernel console only has critical messages: for the full kernel log, \
                          start emu with -show-kernel or EMU_CONSOLE=full.";
 
@@ -782,7 +782,7 @@ pub fn android_tools(s: &State, head: El, t: Theme) -> El {
         .gap(10.0)
         .child(head)
         .child(crate::debug::facts(s, "android", t))
-        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t)))
+        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.debug.logs, "log", Some(LOG_TAIL), t)))
         .child(crate::tools::pane(s, t))
 }
 

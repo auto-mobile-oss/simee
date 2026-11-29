@@ -1061,7 +1061,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
   than stall the console worker; FILE rolls over at 4 MiB). sim-android starts emu with
-  `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which the desktop's Android panel shows.
+  `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
+  read the device.
 - **Giving guest memory back to the host.** `GuestRam::discard` uses `hv_vm_unmap`, then
   `mmap(MAP_FIXED)`, then `hv_vm_map` on whole 16 KiB pages. It is the only method measured that
   both lowers `phys_footprint` and reads back as zeroes. Measured with a VM in a test (64 MiB,
