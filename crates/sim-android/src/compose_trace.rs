@@ -136,7 +136,7 @@ impl Adb {
         let _ = self.shell(&format!("rm -rf {}", in_process_dir(package)), self.deadlines.query);
         match self.tracer_broadcast(sections::WIRE_START, package, sections::WIRE_RECEIVER, "").map(|out| sections::parse_broadcast(&out)) {
             Ok(Some(b)) if b.result == 1 => {
-                // State reads and writes, for `causes`; an app on an older 1.13 preview has no such receiver.
+                // State reads and writes, for `causes`. Without them the nodes still come, with no cause.
                 let _ = self.tracer_broadcast(sections::CAUSES_START, package, sections::CAUSES_RECEIVER, "");
                 // What the app's trace already holds (earlier windows of this process) is skipped on the read.
                 let _ = self.tracer_broadcast(sections::WIRE_FLUSH, package, sections::WIRE_RECEIVER, "");
