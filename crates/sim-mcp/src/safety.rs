@@ -33,7 +33,8 @@ use crate::tools::{self, VIEW_TOOL};
 /// app and its data, a container, the keychain, a preference), kill a process, (for `shutdown`)
 /// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
 /// down and erase as it does, (`network_inspect`) add a root CA to a device and decrypt its
-/// HTTPS, or take both away, or delete performance history nothing replaces (`perf_record_delete`
+/// HTTPS, or take both away, (`cert_install`, `cert_remove`) add any root CA to a device, which
+/// lets whoever holds its key read the device's TLS, or take one away, or delete performance history nothing replaces (`perf_record_delete`
 /// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
 /// at `records_gb: 0`). A policy may add tools (`confirm`).
 pub const CONFIRM: &[&str] = &[
@@ -48,6 +49,8 @@ pub const CONFIRM: &[&str] = &[
     "shutdown",
     "unlink",
     "network_inspect",
+    "cert_install",
+    "cert_remove",
     "perf_record_delete",
     "perf_retention",
 ];
@@ -618,6 +621,19 @@ fn what_it_does(
              recorded"
         ),
         "network_inspect" => format!("turn HTTPS inspection off on {on}: its simee CA and proxy setting are removed"),
+        "cert_install" => {
+            let scope = match args.get("scope").and_then(Value::as_str) {
+                Some("user") => "its user CA store (apps that opt in trust it)",
+                _ => "its trusted roots (on Android, the system store every app trusts, until reboot)",
+            };
+            format!("add a root CA to {scope} on {on}: whoever holds that CA's key can read and change the device's TLS traffic")
+        }
+        "cert_remove" => {
+            format!(
+                "remove the CA with SHA-256 `{}` from {on}: apps stop trusting it, and inspection through it stops working",
+                text("fingerprint")
+            )
+        }
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }

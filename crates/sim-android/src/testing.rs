@@ -565,9 +565,27 @@ impl FakeAdb {
         self.image("noroot");
     }
 
-    /// Whether the simee CA is in the fake guest's system store now.
+    /// Whether a CA simee added is in the fake guest's system store now.
     pub fn ca_trusted(&self) -> bool {
-        self.log.with_file_name("ca.trusted").exists()
+        std::fs::read_to_string(self.log.with_file_name("ca.added")).is_ok_and(|t| !t.trim().is_empty())
+    }
+
+    /// Puts the file `name` holding `bytes` in the fake guest's store: `ca.img` (the image's
+    /// system store), `ca.user` (the user store) or `ca.off` (system CAs turned off).
+    pub fn ca_file(&self, store: &str, name: &str, bytes: &[u8]) {
+        let dir = self.log.with_file_name(store);
+        std::fs::create_dir_all(&dir).expect("store");
+        std::fs::write(dir.join(name), bytes).expect("ca file");
+    }
+
+    /// The file names in the fake guest's store `store` (as [`FakeAdb::ca_file`] names them, or
+    /// `ca.ovl`: simee's tmpfs), sorted.
+    pub fn ca_names(&self, store: &str) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.log.with_file_name(store))
+            .map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
     }
 
     /// The fake guest's global HTTP proxy, if set.
@@ -577,6 +595,11 @@ impl FakeAdb {
 }
 
 const FAKE_ADB: &str = r#"echo "$*" >> "$(dirname "$0")/adb.log"
+# The PEM block in a CA install script (inside its `printf "%s" "..."`).
+ca_pem() {
+  sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' |
+    sed 's/^.*-----BEGIN CERTIFICATE-----/-----BEGIN CERTIFICATE-----/; s/-----END CERTIFICATE-----.*$/-----END CERTIFICATE-----/'
+}
 serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
@@ -1021,19 +1044,46 @@ shell)
       echo '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0'
       [ -e "$d/gearhead.server" ] && echo '   1: 00000000:149D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 2 1 0'
       true;;
-    # sim_android::inspect: the global HTTP proxy is `http_proxy` beside the script; the simee CA
-    # is `ca.trusted` (`noroot`: no su, as a google_play image).
+    # sim_android::inspect and certs: the global HTTP proxy is `http_proxy` beside the script.
+    # The CA stores are directories beside it: `ca.img` the image's system store, `ca.ovl` simee's
+    # tmpfs over it (with `ca.added` listing what simee added), `ca.user` the user store and
+    # `ca.off` the system CAs turned off in Settings (`noroot`: no su, as a google_play image).
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
-    "echo @simee-ca:install;"*)
-      echo @simee-ca:install
-      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else touch "$d/ca.trusted"; echo @simee-ca:ok; fi;;
-    "echo @simee-ca:remove;"*)
-      echo @simee-ca:remove
-      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else rm -f "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "echo @simee-ca:install "*|"echo @simee-ca:remove "*)
+      cmd="$2"; mark=${cmd%%;*}; mark=${mark#echo @simee-ca:}
+      echo "@simee-ca:$mark"
+      op=${mark%% *}; rest=${mark#* }; scope=${rest%% *}; name=${rest#* }
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
+        case "$op $scope" in
+          "install system")
+            if [ ! -d "$d/ca.ovl" ]; then mkdir -p "$d/ca.ovl"; cp "$d/ca.img/"* "$d/ca.ovl/" 2>/dev/null; rm -f "$d/ca.added"; fi
+            printf '%s\n' "$cmd" | ca_pem > "$d/ca.ovl/$name"
+            grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added";;
+          "remove system")
+            [ -d "$d/ca.ovl" ] && rm -f "$d/ca.ovl/$name"
+            if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi
+            [ -s "$d/ca.added" ] || rm -rf "$d/ca.ovl" "$d/ca.added";;
+          "install user") mkdir -p "$d/ca.user"; printf '%s\n' "$cmd" | ca_pem > "$d/ca.user/$name";;
+          "remove user") rm -f "$d/ca.user/$name";;
+        esac
+        echo @simee-ca:ok
+      fi;;
+    "echo @simee-ca:list;"*)
+      echo @simee-ca:list
+      if [ -d "$d/ca.ovl" ]; then s="$d/ca.ovl"; echo "@simee-ca:store 1 /system/etc/security/cacerts"
+      else s="$d/ca.img"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts"; fi
+      for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 < "$f"; done
+      [ -d "$d/ca.ovl" ] && [ -f "$d/ca.added" ] && sed 's/^/@simee-ca:added /' "$d/ca.added"
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
+        for f in "$d/ca.user"/*; do [ -f "$f" ] && echo "@simee-ca:file user ${f##*/}" && base64 < "$f"; done
+        for f in "$d/ca.off"/*; do [ -f "$f" ] && echo "@simee-ca:disabled ${f##*/}"; done
+      fi
+      echo @simee-ca:ok;;
     "ls /system/etc/security/cacerts/"*)
-      [ -e "$d/ca.trusted" ] && echo "${2#ls /system/etc/security/cacerts/}" | cut -d' ' -f1; true;;
+      n=${2#ls /system/etc/security/cacerts/}; n=${n%% *}
+      if [ -d "$d/ca.ovl" ]; then [ -e "$d/ca.ovl/$n" ] && echo "$n"; else [ -e "$d/ca.img/$n" ] && echo "$n"; fi; true;;
     "settings get global airplane_mode_on") cat "$(dirname "$0")/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
