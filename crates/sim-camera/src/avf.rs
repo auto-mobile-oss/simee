@@ -291,11 +291,29 @@ fn authorization_status_inner() -> Result<Authorization> {
     Authorization::from_av_status(raw).ok_or_else(|| Error::Unavailable(format!("unknown AVAuthorizationStatus {raw}")))
 }
 
+/// Whether the running process's main bundle declares `key` (an Info.plist usage description).
+/// A bare binary (`cargo run`, the CLI) has no Info.plist and answers false.
+fn bundle_declares(key: &str) -> Result<bool> {
+    let bundle = class(c"NSBundle")?;
+    autoreleasepool(|_| {
+        // SAFETY: `+[NSBundle mainBundle]` returns the main bundle (or nil).
+        let main: Option<Obj> = unsafe { msg_send![bundle, mainBundle] };
+        let Some(main) = main else { return Ok(false) };
+        let key = NSString::from_str(key);
+        // SAFETY: `objectForInfoDictionaryKey:` takes an NSString and returns an object or nil.
+        let value: Option<Obj> = unsafe { msg_send![&*main, objectForInfoDictionaryKey: &*key] };
+        let Some(value) = value else { return Ok(false) };
+        Ok(string(&value, sel!(description)).is_some_and(|s| !s.trim().is_empty()))
+    })
+}
+
 pub(crate) fn request_access() -> Result<Authorization> {
     let status = authorization_status()?;
     if status != Authorization::NotDetermined {
         return Ok(status);
     }
+    // Asking without `NSCameraUsageDescription` makes TCC kill the process: refuse instead.
+    crate::tcc::require_usage_description(bundle_declares(crate::tcc::CAMERA_USAGE_KEY)?)?;
     let api = api()?;
     let device = class(c"AVCaptureDevice")?;
     let (tx, rx) = mpsc::channel::<bool>();

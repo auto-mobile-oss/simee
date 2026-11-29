@@ -901,7 +901,7 @@ pub fn panel(s: &State, t: Theme) -> El {
 /// points.
 pub fn inspector(s: &State, t: Theme, platform: El) -> El {
     let panel = if s.prefs.current.resources.visible { panel(s, t) } else { platform };
-    panel.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar(s, t).pin(Some(0.0), Some(0.0), Some(0.0), None))
+    panel.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar().pin(Some(0.0), Some(0.0), Some(0.0), None))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
