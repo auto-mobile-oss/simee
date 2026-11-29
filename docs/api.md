@@ -693,41 +693,6 @@ alone.
   running across every call; their time grows with its heap (the same `leaks` command line on
   the device's SpringBoard, run directly: 4.9 s wall, one run).
 
-## UI updates on iOS
-
-`ui_updates` counts SwiftUI view body evaluations of one running app over a window: the iOS
-counterpart of Compose recompositions, in the same result (docs/research/ui-updates.md). How it was
-found and measured is in docs/research/swiftui-updates.md.
-
-- **`source: "trace"`** (the default). SwiftUI's dependency graph, AttributeGraph, can trace its own
-  updates, but only when asked from inside the app. `launch {bundle_id, ui_trace: true}` inserts a
-  small library (`crates/sim-api/native/uitrace.c`, built on first use with the device's simulator
-  SDK and cached) that does nothing until asked: no thread, no timer, tracing off. `ui_updates`
-  then has the app start a trace, waits `duration_s`, has it stop, reads the trace
-  (`sim_core::agtrace`) and removes it. The window is the trace's own, from the app's start to its
-  stop on the app's clock. It works on debug and release builds and on system apps, in any device
-  set, and needs no Xcode tool beyond the SDK's compiler.
-  - An app launched without `ui_trace` is refused with that fix; so is a process with no SwiftUI
-    in it. A running app keeps its environment, so `ui_trace` restarts it.
-  - Counts are exact: on the research note's sample app they equal the app's own, view by view.
-    `total_ms` is the time inside a view's evaluations, what they pulled included; `update_ms` is
-    the time in outermost evaluations; `passes` are the view graphs' update passes that evaluated a
-    body, and `per_frame` folds the passes of one frame together.
-  - Names are SwiftUI's own type names, generics included and the module left out (`Row`,
-    `Button<Text>`), so framework views are rows too, and two types of one name are one row.
-  - `skips`, `frames`, `file`, `line` and `causes` are null or empty: `limits` says why.
-- **`source: "instruments"`** records Instruments' SwiftUI template with
-  `xcrun xctrace record --template SwiftUI --device <udid> --attach <pid>` and reads the exported
-  `swiftui-updates` and `swiftui-update-groups` tables. It needs no `ui_trace`, and it fills `causes`
-  (the export's root causes). `xctrace` only sees the default device set, so a device of another
-  set is refused; so is a pair known never to finish saving (Xcode 26.6 with an iOS 26.5
-  simulator). The recording has `duration_s` (rounded up to a second) plus 180 s to stop and
-  save; past that it is stopped and the call fails. Recording a simulator this way has not been
-  verified on a device yet (#724).
-
-The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
-is open.
-
 ### Android memory tools
 
 `crates/sim-android/src/mem.rs` runs the commands over adb and `sim_core::androidmem` and
@@ -798,6 +763,48 @@ is open.
 - **Not measured.** These were written against the sources and the parsers' real or documented
   samples, tested on a fake adb, without an Android device or emulator: the timings, output sizes
   and the exact refusals of each image type are the research's open device checks (#698).
+
+## UI updates on iOS
+
+`ui_updates` counts SwiftUI view body evaluations of one running app over a window: the iOS
+counterpart of Compose recompositions, in the result Android's `ui_updates` answers with. How it
+was found and measured is in docs/research/swiftui-updates.md.
+
+- **`source: "trace"`** (the default). SwiftUI's dependency graph, AttributeGraph, can trace its own
+  updates, but only when asked from inside the app. `launch {bundle_id, ui_trace: true}` inserts a
+  small library (`crates/sim-api/native/uitrace.c`, built on first use with the device's simulator
+  SDK and cached) that does nothing until asked: no thread, no timer, tracing off. `ui_updates`
+  then has the app start a trace, waits `duration_s`, has it stop, reads the trace
+  (`sim_core::agtrace`) and removes it. The window is the trace's own, from the app's start to its
+  stop on the app's clock. It works on debug and release builds and on system apps, in any device
+  set, and needs no Xcode tool beyond the SDK's compiler.
+  - An app launched without `ui_trace` is refused with that fix; so is a process with no SwiftUI
+    in it. A running app keeps its environment, so `ui_trace` restarts it.
+  - Counts are exact: on the research note's sample app they equal the app's own, view by view.
+    `total_ms` is the time inside a view's evaluations, what they pulled included; `update_ms` is
+    the time in outermost evaluations; `passes` are the view graphs' update passes that evaluated a
+    body, and `per_frame` folds the passes of one frame together.
+  - Names are SwiftUI's own type names, generics included and the module left out (`Row`,
+    `Button<Text>`), so framework views are rows too, and two types of one name are one row.
+  - `skips`, `frames`, `file`, `line` and `causes` are null or empty: `limits` says why.
+- **`source: "instruments"`** records Instruments' SwiftUI template with
+  `xcrun xctrace record --template SwiftUI --device <udid> --attach <pid>` and reads the exported
+  `swiftui-updates` and `swiftui-update-groups` tables. It needs no `ui_trace`, and it fills `causes`
+  (the export's root causes). `xctrace` only sees the default device set, so a device of another
+  set is refused; so is a pair known never to finish saving (Xcode 26.6 with an iOS 26.5
+  simulator). The recording has `duration_s` (rounded up to a second) plus 180 s to stop and
+  save; past that it is stopped and the call fails. Recording a simulator this way has not been
+  verified on a device yet (#724).
+
+The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
+is open. One window at a time per app: a second call on an app whose window is open is refused at
+once ("a ui_updates window is already open on this app"), not queued, since a window can last
+300 s. When the app doesn't answer `stop` within 15 s, the call fails and the command stays, so
+the app stops tracing once its main thread is free.
+
+Each window, from either source, is kept as a `ui_updates` record of the performance store
+(`perf_records {kind: "ui_updates"}`; tool `simee` for the trace, `xctrace` for Instruments), and
+`record` is its id. When the store can't keep it, `record` is null and `limits` says why.
 
 ## App preferences (`prefs_*`)
 

@@ -11,13 +11,22 @@
 //!
 //! The window is the trace's own: it begins when the app starts tracing and ends when it stops, on
 //! the app's clock, so the wait for an answer is not part of what is measured.
+//!
+//! One window at a time per app: every connection runs on its own thread, and a second window's
+//! `start` would take the first's trace for an orphan and stop it. [`Control::open`] refuses the
+//! second instead of making it wait, because a window lasts up to [`MAX_SECONDS`] and its caller is
+//! better told now than held for minutes.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::agtrace::{self, Summary};
+use sim_core::perf::store::Store;
+use sim_core::platform::Platform;
 
 /// The library's source.
 pub const HELPER_SOURCE: &str = include_str!("../native/uitrace.c");
@@ -108,7 +117,19 @@ impl Control {
         }
     }
 
-    /// Sends one command and waits for its answer.
+    /// Opens this server's one window on the process, or says another is open. The window closes
+    /// when the returned guard is dropped.
+    pub fn open(&self) -> Result<Window, String> {
+        let key = (self.dir.clone(), self.pid);
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if !open.insert(key.clone()) {
+            return Err(format!("a ui_updates window is already open on this app (pid {}): ask again when it ends", self.pid));
+        }
+        Ok(Window { key })
+    }
+
+    /// Sends one command and waits for its answer. An answer to another command (a late answer to
+    /// an earlier `stop` that timed out) is not this one's, and is passed over.
     fn send(&self, command: &str, timeout: Duration) -> Result<(), String> {
         let (cmd, ack, staged) = (self.file(".cmd"), self.file(".ack"), self.file(".cmd.new"));
         let _ = fs::remove_file(&ack);
@@ -120,16 +141,23 @@ impl Control {
             if let Ok(answer) = fs::read_to_string(&ack) {
                 let _ = fs::remove_file(&ack);
                 let answer = answer.trim();
-                return match answer.strip_prefix(command).map(str::trim) {
-                    Some("ok") => Ok(()),
-                    Some(why) => Err(why.strip_prefix("error: ").unwrap_or(why).to_owned()),
-                    None => Err(format!("the app's tracer answered `{answer}` to `{command}`")),
-                };
+                match answer.strip_prefix(command).map(str::trim) {
+                    Some("ok") => return Ok(()),
+                    Some(why) => return Err(why.strip_prefix("error: ").unwrap_or(why).to_owned()),
+                    None => {}
+                }
             }
             if began.elapsed() >= timeout {
-                let _ = fs::remove_file(&cmd);
+                // A `start` the app never saw is withdrawn, or it would trace with no window open.
+                // A `stop` stays: the app stops tracing (~175 KB/s) once its main thread is free.
+                let left = if command == "stop" {
+                    "; the command stays, so it stops tracing once it is free"
+                } else {
+                    let _ = fs::remove_file(&cmd);
+                    ""
+                };
                 return Err(format!(
-                    "the app didn't answer `{command}` within {} s: its main thread is busy, or it has exited",
+                    "the app didn't answer `{command}` within {} s: its main thread is busy, or it has exited{left}",
                     timeout.as_secs_f64()
                 ));
             }
@@ -151,8 +179,9 @@ impl Control {
         found
     }
 
-    /// Starts a trace. A trace left running by a window that never ended (its caller went away) is
-    /// stopped first, and traces left behind are removed.
+    /// Starts a trace. A trace left running by a window that never ended (its caller went away, or
+    /// its `stop` timed out) is stopped first, and traces left behind are removed. Only a caller
+    /// holding the process's [`Window`] may call it: then no window of this server owns that trace.
     pub fn start(&self) -> Result<(), String> {
         match self.send("start", START_TIMEOUT) {
             Err(why) if why == "already tracing" => {
@@ -196,9 +225,26 @@ impl Control {
     }
 }
 
+/// The (directory, pid) pairs a window is open on, in this server.
+static OPEN: Mutex<BTreeSet<(PathBuf, i32)>> = Mutex::new(BTreeSet::new());
+
+/// One open window on a process ([`Control::open`]); dropping it closes the window.
+#[derive(Debug)]
+pub struct Window {
+    key: (PathBuf, i32),
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        OPEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
+    }
+}
+
 /// Traces the process for `window` and reads the trace (which is then removed). `wait` sleeps: the
-/// caller's, so a test doesn't.
+/// caller's, so a test doesn't. A second window on the same process, while this one is open, is
+/// refused.
 pub fn measure(control: &Control, window: Duration, wait: impl FnOnce(Duration)) -> Result<Summary, String> {
+    let _open = control.open()?;
     control.start()?;
     wait(window);
     let trace = control.stop()?;
@@ -224,7 +270,7 @@ pub fn refused(app: &str, why: &str) -> String {
     }
 }
 
-/// The `UiUpdates` result (docs/research/ui-updates.md) for a summary: `source` `trace` or
+/// The `ui_updates` result (docs/api.md's shared shape) for a summary: `source` `trace` or
 /// `instruments`, `window_ms` the measured window, at most `top` nodes.
 pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: usize, limits: &[&str]) -> Value {
     let origin = summary.timeline.first().map_or(0.0, |p| p.t_s).min(summary.first_s.unwrap_or(f64::MAX));
@@ -256,7 +302,7 @@ pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: u
         "source": source,
         "app": app,
         "duration_ms": window_ms.max(0.0).round() as u64,
-        "exact": true,
+        "exact": !summary.truncated,
         "frames": null,
         "passes": summary.passes,
         "updates": summary.updates,
@@ -268,6 +314,16 @@ pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: u
         "record": null,
         "limits": limits,
     })
+}
+
+/// Keeps a window's `result` in the performance store (`crate::perf::keep_ui_updates`) as an iOS
+/// record: `device` is the UDID, `tool` `simee` (the trace) or `xctrace`, and the window's span is
+/// its `duration_ms` ending when the call got its answer (`returned`), within the call.
+pub fn keep(store: Result<Store, String>, device: &str, tool: &str, (called, returned): (i64, i64), result: &mut Value) {
+    let returned = returned.max(called);
+    let ms = result["duration_ms"].as_i64().unwrap_or(0);
+    let t0 = returned.saturating_sub(ms).max(called);
+    crate::perf::keep_ui_updates(store, device, Platform::Ios, tool, (t0, returned), result);
 }
 
 /// The result of a trace window.
@@ -285,6 +341,47 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    /// A window is an iOS `ui_updates` record of the store: `perf_records` lists it with the
+    /// device, the app, the platform, the source and the tool, and `record` is its id.
+    #[test]
+    fn a_window_is_kept_as_an_ios_record() {
+        let root = std::env::temp_dir().join(format!("simee-uitrace-perf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let summary = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
+        let mut r = trace_result("dev.simee.research.updates", &summary, 3);
+        let returned = sim_core::perf::store::wall_ms();
+        let called = returned - 4000;
+        keep(Ok(store.clone()), "UDID-1", "simee", (called, returned), &mut r);
+        let id = r["record"].as_str().expect("a record id").to_owned();
+        let mut i = result("instruments", "dev.simee.research.updates", &summary, 2000.0, 3, &[]);
+        keep(Ok(store.clone()), "UDID-1", "xctrace", (called, returned), &mut i);
+        let listed =
+            crate::perf::call_in(&store, "perf_records", &json!({"kind": "ui_updates", "device": "UDID-1"}), returned, &mut |_| Ok(()))
+                .expect("perf_records");
+        let records = listed["records"].as_array().expect("records");
+        assert_eq!(records.len(), 2);
+        let m = records.iter().find(|m| m["id"] == json!(id)).expect("listed");
+        assert_eq!(
+            (m["kind"].clone(), m["platform"].clone(), m["app"].clone(), m["tool"].clone(), m["summary"]["source"].clone()),
+            (json!("ui_updates"), json!("ios"), json!("dev.simee.research.updates"), json!("simee"), json!("trace"))
+        );
+        // The span is the trace's own 3,017 ms, ending when the call got its answer.
+        assert_eq!((m["t0"].as_i64(), m["t1"].as_i64()), (Some(returned - 3017), Some(returned)));
+        let artifact: Value = serde_json::from_slice(&fs::read(m["artifact"].as_str().expect("artifact")).expect("read")).expect("json");
+        assert_eq!(artifact["record"], json!(id));
+        let x = records.iter().find(|m| m["id"] == i["record"]).expect("the instruments window");
+        assert_eq!((x["tool"].clone(), x["summary"]["source"].clone()), (json!("xctrace"), json!("instruments")));
+        // No store: the window still answers, with the reason in `limits`.
+        let mut r = trace_result("a", &summary, 3);
+        keep(Err("no performance store".into()), "UDID-1", "simee", (called, returned), &mut r);
+        assert!(r["record"].is_null());
+        assert!(
+            r["limits"].as_array().expect("limits").last().and_then(Value::as_str).is_some_and(|l| l.ends_with("no performance store"))
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     /// A trace the library made in the sample app (`sim_core::agtrace`'s window fixture).
     const TRACE: &[u8] = include_bytes!("../../sim-core/testdata/agtrace-updates-sample-window-ios27.2.ag-trace");
@@ -415,8 +512,78 @@ mod tests {
         let why = control.send("start", Duration::from_millis(30)).expect_err("no answer");
         assert!(why.contains("didn't answer `start` within 0.03 s"), "{why}");
         assert_eq!(names(&dir), Vec::<String>::new());
-        // An answer to something else is not taken for this command's.
+        // An answer to something else (a late `stop`) is not taken for this command's.
         fs::write(dir.join("44.ack"), "stop ok\n").expect("ack");
+        let ack = dir.join("44.ack");
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            fs::write(&ack, "stop ok\n").expect("late ack");
+        });
+        let why = control.send("start", Duration::from_millis(80)).expect_err("not its answer");
+        late.join().expect("late");
+        assert!(why.contains("didn't answer `start`"), "{why}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `stop` the app is too busy to answer stays, so the app stops tracing once it looks.
+    #[test]
+    fn a_stop_that_times_out_stays_until_the_app_takes_it() {
+        let dir = temp("busy");
+        fs::create_dir_all(&dir).expect("dir");
+        let control = Control::new(&dir, 46);
+        let why = control.send("stop", Duration::from_millis(30)).expect_err("busy");
+        assert!(why.contains("didn't answer `stop` within 0.03 s") && why.contains("stops tracing once it is free"), "{why}");
+        assert_eq!(fs::read_to_string(dir.join("46.cmd")).expect("stop left in place"), "stop\n");
+        // The app, tracing, frees its main thread and takes the command.
+        let app = FakeApp::start(&dir, 46, true, true);
+        let began = Instant::now();
+        while dir.join("46.cmd").exists() && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(app.finish(), ["stop"]);
+        // The next window takes the trace it left for an old one, and measures normally.
+        let app = FakeApp::start(&dir, 46, true, false);
+        measure(&control, Duration::ZERO, |_| {}).expect("measured");
+        assert_eq!(app.finish(), ["start", "stop"]);
+        assert_eq!(names(&dir), ["46.ready"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two callers on one app (an agent and the desktop panel): the second is refused while the
+    /// first's window is open, and the first's trace is untouched.
+    #[test]
+    fn a_second_window_on_the_same_app_is_refused_until_the_first_ends() {
+        let dir = temp("two");
+        let app = FakeApp::start(&dir, 47, true, false);
+        let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+        let (end_tx, end_rx) = std::sync::mpsc::channel::<()>();
+        let first = {
+            let control = Control::new(&dir, 47);
+            std::thread::spawn(move || {
+                measure(&control, Duration::from_secs(3), |_| {
+                    opened_tx.send(()).expect("opened");
+                    end_rx.recv().expect("end");
+                })
+            })
+        };
+        opened_rx.recv().expect("the first window opened");
+        let why = measure(&Control::new(&dir, 47), Duration::ZERO, |_| panic!("no window")).expect_err("refused");
+        assert_eq!(why, "a ui_updates window is already open on this app (pid 47): ask again when it ends");
+        // Another app is not held up.
+        let other = FakeApp::start(&dir, 48, true, false);
+        measure(&Control::new(&dir, 48), Duration::ZERO, |_| {}).expect("another app");
+        assert_eq!(other.finish(), ["start", "stop"]);
+        end_tx.send(()).expect("end");
+        let summary = first.join().expect("first").expect("the first window measured");
+        assert_eq!(summary.views.iter().find(|v| v.name == "CounterLabel").map(|v| v.updates), Some(12));
+        // Only the first window spoke to the app; once it ended, the next one may open.
+        measure(&Control::new(&dir, 47), Duration::ZERO, |_| {}).expect("after the first");
+        assert_eq!(app.finish(), ["start", "stop", "start", "stop"]);
+        // A window that fails closes too.
+        let silent = Control::new(&dir, 49);
+        fs::write(dir.join("49.ack"), "start error: boom\n").ok();
+        assert!(measure(&silent, Duration::ZERO, |_| {}).is_err());
+        assert!(silent.open().is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -475,6 +642,9 @@ mod tests {
         assert!(frames.windows(2).all(|w| w[0]["t_ms"].as_f64() < w[1]["t_ms"].as_f64()));
         assert!(frames[0]["t_ms"].as_f64().expect("t") >= 0.0 && frames.last().expect("last")["t_ms"].as_f64().expect("t") <= 3017.0);
         assert!(r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("skips:"))));
+        // A trace that ended inside a record is not exact.
+        let cut = Summary { truncated: true, ..summary.clone() };
+        assert_eq!(trace_result("a", &cut, 3)["exact"], json!(false));
         // Nothing measured is still a result.
         let empty = trace_result("a", &Summary::default(), 50);
         assert_eq!(

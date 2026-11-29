@@ -1,6 +1,6 @@
 //! `ui_updates` on Android: which composables of a running app were re-run over a window, how
-//! often, and how often they skipped (docs/research/ui-updates.md has the shape every platform
-//! answers in). Source `inspector`: simee's own agent attached to the app's ART runtime
+//! often, and how often they skipped, in the shape every platform answers in (iOS's is
+//! `ui_trace::result`). Source `inspector`: simee's own agent attached to the app's ART runtime
 //! (`sim_android::compose_inspector`, docs/research/compose-inspector.md). An app R8 minified is
 //! read through its `mapping.txt` (`mapping`): the agent hooks the runtime under the app's names
 //! and every node is retraced to its source name, file and line (`sim_core::r8`).

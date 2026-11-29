@@ -474,6 +474,7 @@ fn insert_library(env: &mut Vec<(String, String)>, library: &std::path::Path) ->
 /// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`).
 fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     use crate::ui_trace;
+    use sim_core::perf::store::wall_ms;
     let app = need_str(p, "app").or_else(|_| need_str(p, "bundle_id"))?.to_owned();
     let window = ui_trace::window(p)?;
     let top = ui_trace::top(p)?;
@@ -493,8 +494,11 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
                 return Err(ui_trace::not_traced(&app));
             }
             control.sweep(|other| sim_coresim::procs::proc(other).is_some());
+            let called = wall_ms();
             let summary = ui_trace::measure(&control, window, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
-            Ok(ui_trace::trace_result(&app, &summary, top))
+            let mut result = ui_trace::trace_result(&app, &summary, top);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), &mut result);
+            Ok(result)
         }
         "instruments" => {
             let tool = crate::xctrace::Xctrace::default();
@@ -503,11 +507,14 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
                 return Err(why);
             }
             let seconds = window.as_secs_f64().ceil() as u64;
+            let called = wall_ms();
             let summary = crate::xctrace::swiftui(&tool, &info.udid, pid, seconds)?;
-            Ok(ui_trace::result("instruments", &app, &summary, seconds as f64 * 1000.0, top, crate::xctrace::LIMITS))
+            let mut result = ui_trace::result("instruments", &app, &summary, seconds as f64 * 1000.0, top, crate::xctrace::LIMITS);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "xctrace", (called, wall_ms()), &mut result);
+            Ok(result)
         }
         other => Err(format!(
-            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) or `instruments`              (xctrace's SwiftUI template; a device in the default set)"
+            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) or `instruments` (xctrace's SwiftUI template; a device in the default set)"
         )),
     }
 }

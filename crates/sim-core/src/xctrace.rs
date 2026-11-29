@@ -310,8 +310,12 @@ pub fn swiftui_summary(updates: &Table, groups: Option<&Table>, pid: Option<i64>
         }
         passes.sort_unstable();
     }
+    // `spans` is sorted by start: a pass's evaluations are the run from the first one at or after
+    // its start, so each pass costs its own evaluations, not every one (#746's review).
     for (start_ns, ns) in passes {
-        let inside: Vec<_> = spans.iter().filter(|(s, _)| *s >= start_ns && *s <= start_ns + ns).collect();
+        let end_ns = start_ns.saturating_add(ns);
+        let first = spans.partition_point(|(s, _)| *s < start_ns);
+        let inside: Vec<_> = spans[first..].iter().take_while(|(s, _)| *s <= end_ns).collect();
         if inside.is_empty() {
             continue;
         }
@@ -482,6 +486,48 @@ mod tests {
             "<process ref=\"99\"/><sentinel/></row>\n<row><start-time id=\"13\"",
         );
         assert!(tables(&dangling).expect_err("ref").contains("refers to id 99"));
+    }
+
+    /// A long recording's passes are found in time linear in its rows: 300 s at 60 groups and
+    /// 1,200 bodies a second would be ~1e10 comparisons scanning every body for every group.
+    #[test]
+    fn a_long_recording_builds_its_passes_in_bounded_time() {
+        let cell = |kind: &str, text: String| Cell { kind: kind.into(), fmt: text.clone(), text, pid: None };
+        let process = Cell { kind: "process".into(), pid: Some(7), ..Cell::default() };
+        let (groups_n, per_group) = (18_000u64, 20u64);
+        let mut updates = Table {
+            schema: SWIFTUI_UPDATES.into(),
+            columns: ["start", "duration", "update-type", "description", "view-name", "process"].map(str::to_owned).to_vec(),
+            rows: Vec::new(),
+        };
+        let mut groups = Table {
+            schema: SWIFTUI_GROUPS.into(),
+            columns: ["start", "duration", "process"].map(str::to_owned).to_vec(),
+            rows: Vec::new(),
+        };
+        // A group every 16.6 ms, 1 ms long, with `per_group` 10 us bodies inside it; listed newest
+        // first, so the sort is exercised too.
+        for g in (0..groups_n).rev() {
+            let start = g * 16_600_000;
+            groups.rows.push(vec![cell("start-time", start.to_string()), cell("duration", "1000000".into()), process.clone()]);
+            for b in 0..per_group {
+                updates.rows.push(vec![
+                    cell("start-time", (start + b * 40_000).to_string()),
+                    cell("duration", "10000".into()),
+                    cell("swiftui-update", "View Body Updates".into()),
+                    cell("string", "x".into()),
+                    cell("string", format!("V{b}")),
+                    process.clone(),
+                ]);
+            }
+        }
+        let began = std::time::Instant::now();
+        let s = swiftui_summary(&updates, Some(&groups), Some(7)).expect("summary");
+        let took = began.elapsed();
+        assert_eq!((s.passes, s.updates), (groups_n as u32, groups_n * per_group));
+        assert!(s.timeline.iter().all(|p| p.updates == per_group as u32));
+        assert!((s.timeline[1].t_s - 0.0166).abs() < 1e-9, "{}", s.timeline[1].t_s);
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     }
 
     #[test]
