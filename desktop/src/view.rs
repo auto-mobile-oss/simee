@@ -732,11 +732,24 @@ fn screen(s: &State) -> El {
     let room = row().key("device-room").w_full().grow(1.0).min_h(0.0).center();
     let stage = stage
         .child(down("margin-top"))
-        .child(room.child(across("margin-left")).child(device).child(across("margin-right")))
+        .child(room.child(across("margin-left")).child(device).child(right_margin(s, across("margin-right"))))
         .child(down("margin-bottom"));
     // The slot takes the pointer, so it takes focus too (a click on the 3D view must not
     // blur the screen) and the screen's keys.
     stage.child(crate::scene::slot(inset, ratio, bleed, &s.view3d.view).focusable(true).on_key(device_key))
+}
+
+/// The stage's right margin, which in a pair holds the second device's flat screen (#506): the
+/// scene samples it for the head unit's screen ([`crate::scene::companion_rect`] is where it
+/// lies), and the scene's slot hides it like the first.
+fn right_margin(s: &State, margin: El) -> El {
+    match (&s.companion, crate::scene::active(s)) {
+        (Some(c), Some(_)) => {
+            let ratio = c.size.0 as f32 / c.size.1.max(1) as f32;
+            margin.h_full().center().child(el().key("companion-screen").aspect_fit(ratio).pixels_fit(&c.pixels, SurfaceFit::Fill))
+        }
+        _ => margin,
+    }
 }
 
 /// `pixels` as a turned device's panel lies, drawn turned clockwise by `turn` to fill `device`,
@@ -1068,6 +1081,48 @@ mod tests {
                 assert_eq!(rt.presented("device-screen").map(|p| p.0), Some(flat), "{what}: 3D off, the flat view's own size");
             }
         }
+    }
+
+    /// #506: the iPhone and the CarPlay head unit in one scene. The stage lays out the phone's
+    /// flat screen and the head unit's (in the right margin), side by side and apart, exactly
+    /// where the compositor samples them (`scene::screen_rect`, `scene::companion_rect`); the
+    /// margin is made for both bodies; with 3D off, or no head unit, there is no second screen.
+    #[test]
+    fn the_carplay_pair_lays_out_both_flat_screens_the_compositor_samples() {
+        for size in [(1240.0, 870.0), (2000.0, 760.0), (1000.0, 560.0)] {
+            let what = format!("at {size:?}");
+            let mut rt = runtime(crate::scene::carplay_pair_scene, size);
+            assert!(rt.find("companion-screen").is_none(), "{what}: flat, the window shows the iPhone alone");
+            rt.update(|s, _| s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
+            settle(&mut rt);
+            let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{what}: the 3D slot"));
+            let (phone, _) = rt.presented("device-screen").unwrap_or_else(|| panic!("{what}: the phone's screen"));
+            let (head, _) = rt.presented("companion-screen").unwrap_or_else(|| panic!("{what}: the head unit's screen"));
+            let bleed = crate::scene::bleed(&rt.state);
+            let data = [crate::bezel::BAND, 402.0 / 874.0, bleed[0], bleed[1]];
+            let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+            let want = crate::scene::screen_rect(slot, 1.0, data);
+            assert!(near(phone, want), "{what}: the phone's screen is laid out {phone:?}, the compositor's {want:?}");
+            let want = crate::scene::companion_rect(slot, 1.0, data, 800.0 / 480.0);
+            assert!(near(head, want), "{what}: the head unit's screen is laid out {head:?}, the compositor's {want:?}");
+            // Side by side: the head unit's screen right of the phone's, inside the slot, and in
+            // the same 800:480 shape as the display.
+            assert!(head[0] >= phone[0] + phone[2], "{what}: {phone:?} then {head:?}");
+            assert!(head[0] + head[2] <= slot[0] + slot[2] + 0.01 && head[1] >= slot[1] && head[1] + head[3] <= slot[1] + slot[3] + 0.01);
+            assert!((head[2] / head[3] / (800.0 / 480.0) - 1.0).abs() < 0.01, "{what}: {head:?}");
+            // The margin holds both bodies: wider than a phone alone needs.
+            let alone = {
+                rt.update(|s, _| s.companion = None);
+                crate::scene::bleed(&rt.state)
+            };
+            assert!(bleed[0] > 4.0 * alone[0], "{what}: {bleed:?} against {alone:?}");
+            settle(&mut rt);
+            assert!(rt.find("companion-screen").is_none(), "{what}: no head unit, no second screen");
+        }
+        let mut rt = runtime(crate::scene::carplay_pair_scene, (1240.0, 870.0));
+        rt.update(|s, _| s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() });
+        settle(&mut rt);
+        assert!(rt.find("companion-screen").is_none(), "with 3D off there is no second screen");
     }
 
     /// #591: with no body for the device, or no compositor, the cube is there but dimmed, says

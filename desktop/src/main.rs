@@ -231,6 +231,9 @@ pub struct State {
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
     pub view3d: scene::Toggle,
+    /// The second device standing beside the selected one in the 3D view (a head unit showing
+    /// the iPhone's CarPlay screen), when there is one ([`scene::Companion`]).
+    pub companion: Option<scene::Companion>,
     /// The screenshot previews in the window's bottom-right corner ([`shot_preview`]).
     pub previews: shot_preview::Previews,
     /// Seconds the mark has been moving (a job running, a device starting or stopping), and the
@@ -517,6 +520,7 @@ impl State {
 fn init() -> State {
     let (view3d, view3d_status) = scene::Toggle::from_process();
     State {
+        companion: None,
         devices: Vec::new(),
         selected: std::env::var("SIMEE_DEVICE").ok(),
         pixels: Pixels::new(),
@@ -1766,6 +1770,7 @@ fn main() {
             ("apple-tv", apple_tv_scene),
             ("auto", auto_scene),
             ("carplay", carplay_scene),
+            ("carplay-pair", scene::carplay_pair_scene),
             ("vision-pro", vision_pro_scene),
             ("android-xr", android_xr_scene),
             ("glasses", glasses_scene),

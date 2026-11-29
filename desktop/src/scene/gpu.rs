@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{Body, Face, Mesh, Role};
+use sim_core::body::{self, Body, Bounds, Face, Mesh, Role};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
 use super::layout::{self, STRIDE};
@@ -42,65 +42,64 @@ struct Job {
     /// The screen shown faces away from the front once the hinge is set (a book's cover screen
     /// folded shut, any back-face screen); a flip's cover screen on its lid faces the front shut.
     back: bool,
+    /// A second body standing beside this one, at its real size (#506).
+    mate: Option<Mate>,
+}
+
+/// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
+/// screen, a second flat element of the stage (`super::companion_rect`).
+#[derive(Clone)]
+pub struct Mate {
+    body: Arc<Body>,
+    mesh: Arc<Mesh>,
+    placement: Placement,
+    back: bool,
+    /// The aspect ratio of its flat screen.
+    pub aspect: f32,
+}
+
+impl Mate {
+    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32) -> Mate {
+        let mesh = body::cached_mesh(&body);
+        Mate { back: facing_back(&body, &placement), body, mesh, placement, aspect }
+    }
+}
+
+/// One body's geometry: its mesh as the scene lays it (rolled to read upright, a panel's hinge
+/// set), whichever of a [`Job`]'s bodies it is.
+struct Item<'a> {
+    body: &'a Body,
+    mesh: &'a Mesh,
+    placement: Placement,
+    back: bool,
 }
 
 /// One frame's camera and the body's turn, solved for its slot.
 struct Solved {
     view_proj: Mat4,
     eye: [f32; 3],
-    /// The device's [`Turn`] about the body's centre, applied after its placement.
+    /// The scene's [`Turn`] about the middle of its box, applied after each body's placement.
     turn: Mat4,
+    /// Where the second body's centre moves to stand beside the first (the placement's, before
+    /// the turn).
+    shift: [f32; 3],
     /// Where the live screen's corners land, slot device pixels, when it faces the camera.
     screen: Option<[[f32; 2]; 4]>,
-    /// The box the turned body fills (its centre and half size, world): what the floor lies under.
+    /// The box the turned scene fills (its centre and half size, world): what the floor lies under.
     body: ([f32; 3], [f32; 3]),
 }
 
-impl Job {
-    fn from_state(s: &State) -> Option<Job> {
-        let body = super::active(s)?;
-        let placement = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh(&body);
-        let back = facing_back(&body, &placement);
-        let view = &s.view3d.view;
-        Some(Job { body, mesh, placement, camera: view.camera_now(), turn: view.turn_now(), back })
-    }
-
+impl Item<'_> {
     /// The box the live screen's face fills, placed (without the turn).
-    fn screen_box(&self, root: &Mat4) -> ([f32; 3], [f32; 3]) {
+    fn screen_box(&self, root: &Mat4) -> Bounds {
         let models = [self.panel(root, 0), self.panel(root, 1)];
-        let mesh = &self.mesh;
-        let live = sim_core::body::Role::Screen(self.placement.display);
+        let mesh = self.mesh;
+        let live = Role::Screen(self.placement.display);
         let points = mesh.parts.iter().filter(|p| p.role == live).flat_map(move |part| {
             let m = models[part.panel.min(1)];
             mesh.part_positions(part).iter().map(move |&p| camera::apply(&m, p))
         });
         camera::bounds(points)
-    }
-
-    /// The camera and turn for a slot of `size` device pixels whose flat screen is `flat` (its
-    /// centre off the slot's centre and its height, device pixels).
-    fn solve(&self, size: (u32, u32), flat: [f32; 3]) -> Solved {
-        let root = self.root();
-        let (center, placed) = self.bounds(&root);
-        let (screen, screen_half) = self.screen_box(&root);
-        let turn = self.turn.matrix(center);
-        // The fit is the turned body's box: a spun phone lies across the slot and fits that way.
-        let half = if self.turn == Turn::default() { placed } else { self.bounds(&camera::mul(&turn, &root)).1 };
-        let framing = Framing { center, half, screen: camera::apply(&turn, screen), screen_h: 2.0 * screen_half[1], flat };
-        let (view_proj, eye) = self.camera.solve(&framing, size, self.back);
-        // The screen's corners on its face's plane, and whether that face looks at the eye.
-        let normal = camera::turn(&turn, [0.0, 0.0, if self.back { -1.0 } else { 1.0 }]);
-        let to_eye: [f32; 3] = std::array::from_fn(|k| eye[k] - framing.screen[k]);
-        let facing = (0..3).map(|k| normal[k] * to_eye[k]).sum::<f32>() > 0.0;
-        let (w, h) = (size.0 as f32, size.1 as f32);
-        let corners = [[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].map(|[sx, sy]: [f32; 2]| {
-            let p = camera::apply(&turn, [screen[0] + sx * screen_half[0], screen[1] + sy * screen_half[1], screen[2]]);
-            camera::apply(&view_proj, p)
-        });
-        let in_front = corners.iter().all(|c| (0.0..=1.0).contains(&c[2]));
-        let screen = (facing && in_front).then(|| corners.map(|[x, y, _]| [(x + 1.0) / 2.0 * w, (1.0 - y) / 2.0 * h]));
-        Solved { view_proj, eye, turn, screen, body: (center, half) }
     }
 
     /// The body's roll about z: clockwise as its screen is seen (from the back for a back-face
@@ -120,9 +119,9 @@ impl Job {
 
     /// The box the drawn body fills (every vertex under its panel's transform): what the camera
     /// frames, a folded foldable's stacked panels included.
-    fn bounds(&self, root: &Mat4) -> ([f32; 3], [f32; 3]) {
+    fn bounds(&self, root: &Mat4) -> Bounds {
         let models = [self.panel(root, 0), self.panel(root, 1)];
-        let mesh = &self.mesh;
+        let mesh = self.mesh;
         // Each vertex once: a part's positions, and a panel's skin (three parts on the same
         // vertices) by its band alone.
         let points = mesh.parts.iter().filter(|p| !matches!(p.role, Role::Glass | Role::Back)).flat_map(move |part| {
@@ -130,6 +129,85 @@ impl Job {
             mesh.part_positions(part).iter().map(move |&p| camera::apply(&m, p))
         });
         camera::bounds(points)
+    }
+}
+
+impl Job {
+    fn from_state(s: &State) -> Option<Job> {
+        let body = super::active(s)?;
+        let placement = super::place(&body, s.screen_size(), s.screen_rotation())?;
+        let mesh = sim_core::body::cached_mesh(&body);
+        let back = facing_back(&body, &placement);
+        let view = &s.view3d.view;
+        Some(Job { body, mesh, placement, camera: view.camera_now(), turn: view.turn_now(), back, mate: super::mate(s) })
+    }
+
+    fn item(&self) -> Item<'_> {
+        Item { body: &self.body, mesh: &self.mesh, placement: self.placement, back: self.back }
+    }
+
+    fn mate_item(&self) -> Option<Item<'_>> {
+        self.mate.as_ref().map(|m| Item { body: &m.body, mesh: &m.mesh, placement: m.placement, back: m.back })
+    }
+
+    fn root(&self) -> Mat4 {
+        self.item().root()
+    }
+
+    fn panel(&self, root: &Mat4, panel: usize) -> Mat4 {
+        self.item().panel(root, panel)
+    }
+
+    fn bounds(&self, root: &Mat4) -> Bounds {
+        self.item().bounds(root)
+    }
+
+    fn screen_box(&self, root: &Mat4) -> Bounds {
+        self.item().screen_box(root)
+    }
+
+    /// Where the second body's centre moves to stand beside the first, placed and not turned.
+    fn shift(&self) -> [f32; 3] {
+        let Some(mate) = self.mate_item() else { return [0.0; 3] };
+        let first = self.bounds(&self.root());
+        let (center, half) = mate.bounds(&mate.root());
+        let at = body::beside(first, half);
+        std::array::from_fn(|k| at[k] - center[k])
+    }
+
+    /// The box the whole scene fills under `turn`: the first body's, and with a pair the union
+    /// with the second's, each as it is placed.
+    fn scene_box(&self, turn: &Mat4, shift: [f32; 3]) -> Bounds {
+        let first = self.bounds(&camera::mul(turn, &self.root()));
+        let Some(mate) = self.mate_item() else { return first };
+        let root = camera::mul(turn, &camera::mul(&camera::translate(shift), &mate.root()));
+        body::union(first, mate.bounds(&root))
+    }
+
+    /// The camera and turn for a slot of `size` device pixels whose flat screen is `flat` (its
+    /// centre off the slot's centre and its height, device pixels).
+    fn solve(&self, size: (u32, u32), flat: [f32; 3]) -> Solved {
+        let root = self.root();
+        let shift = self.shift();
+        let (center, placed) = self.scene_box(&camera::IDENTITY, shift);
+        let (screen, screen_half) = self.screen_box(&root);
+        let turn = self.turn.matrix(center);
+        // The fit is the turned scene's box: a spun phone lies across the slot and fits that way.
+        let half = if self.turn == Turn::default() { placed } else { self.scene_box(&turn, shift).1 };
+        let framing = Framing { center, half, screen: camera::apply(&turn, screen), screen_h: 2.0 * screen_half[1], flat };
+        let (view_proj, eye) = self.camera.solve(&framing, size, self.back);
+        // The screen's corners on its face's plane, and whether that face looks at the eye.
+        let normal = camera::turn(&turn, [0.0, 0.0, if self.back { -1.0 } else { 1.0 }]);
+        let to_eye: [f32; 3] = std::array::from_fn(|k| eye[k] - framing.screen[k]);
+        let facing = (0..3).map(|k| normal[k] * to_eye[k]).sum::<f32>() > 0.0;
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let corners = [[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].map(|[sx, sy]: [f32; 2]| {
+            let p = camera::apply(&turn, [screen[0] + sx * screen_half[0], screen[1] + sy * screen_half[1], screen[2]]);
+            camera::apply(&view_proj, p)
+        });
+        let in_front = corners.iter().all(|c| (0.0..=1.0).contains(&c[2]));
+        let screen = (facing && in_front).then(|| corners.map(|[x, y, _]| [(x + 1.0) / 2.0 * w, (1.0 - y) / 2.0 * h]));
+        Solved { view_proj, eye, turn, shift, screen, body: (center, half) }
     }
 }
 
@@ -142,11 +220,12 @@ const BLEED_SLACK: f32 = 0.001;
 /// (`super::bleed`). The box's face nearest the eye can stand in front of the screen's plane,
 /// and perspective draws it larger: by as much as it can at 1:1, where the eye is nearest (the
 /// screen filling the slot's height), so the margin made from this always holds the body.
-pub fn bleed(body: Arc<Body>, placement: Placement) -> [f32; 2] {
+/// With a `mate`, the box both bodies fill: the second body stands beside the first.
+pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32; 2] {
     let mesh = sim_core::body::cached_mesh(&body);
-    let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default() };
+    let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default(), mate };
     let root = job.root();
-    let (center, half) = job.bounds(&root);
+    let (center, half) = job.scene_box(&camera::IDENTITY, job.shift());
     let (screen, face) = job.screen_box(&root);
     let toward = if job.back { -1.0 } else { 1.0 };
     let ahead = (toward * (center[2] - screen[2]) + half[2]).max(0.0);
@@ -270,11 +349,14 @@ struct Gpu {
     pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     frame_u: wgpu::Buffer,
+    /// The second body's frame uniform: the same, with its own screen's rect.
+    mate_frame_u: wgpu::Buffer,
     draw_layout: wgpu::BindGroupLayout,
     draws: Option<(usize, wgpu::Buffer, wgpu::BindGroup)>,
     draw_stride: u64,
     sampler: wgpu::Sampler,
     mesh: Option<MeshBuffers>,
+    mate_mesh: Option<MeshBuffers>,
     targets: Option<Targets>,
     blit_layout: wgpu::BindGroupLayout,
     blit_pipeline_layout: wgpu::PipelineLayout,
@@ -410,6 +492,7 @@ impl Gpu {
             key,
             pipeline,
             frame_u: uniform_buffer(device, "simee scene frame", FRAME_BYTES),
+            mate_frame_u: uniform_buffer(device, "simee scene mate frame", FRAME_BYTES),
             frame_layout,
             draw_layout,
             draws: None,
@@ -421,6 +504,7 @@ impl Gpu {
                 ..Default::default()
             }),
             mesh: None,
+            mate_mesh: None,
             targets: None,
             blit_layout,
             blit_pipeline_layout,
@@ -466,8 +550,8 @@ impl Gpu {
     }
 
     /// The body's vertex and index buffers, made once per body.
-    fn mesh(&mut self, device: &wgpu::Device, job: &Job) {
-        if self.mesh.as_ref().is_some_and(|m| m.id == job.body.id) {
+    fn buffers(device: &wgpu::Device, slot: &mut Option<MeshBuffers>, body: &Body, mesh: &Mesh) {
+        if slot.as_ref().is_some_and(|m| m.id == body.id) {
             return;
         }
         let buffer = |label, data: Vec<u8>, usage| {
@@ -475,15 +559,15 @@ impl Gpu {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &data, usage })
         };
         // The floor's quad rides at the end of the body's buffers.
-        let (mut vertices, mut indices) = (layout::vertices(&job.mesh), layout::indices(&job.mesh));
-        let (quad_v, quad_i) = layout::floor_quad(job.mesh.positions.len() as u32);
+        let (mut vertices, mut indices) = (layout::vertices(mesh), layout::indices(mesh));
+        let (quad_v, quad_i) = layout::floor_quad(mesh.positions.len() as u32);
         vertices.extend(quad_v);
         indices.extend(quad_i);
-        self.mesh = Some(MeshBuffers {
-            id: job.body.id.clone(),
+        *slot = Some(MeshBuffers {
+            id: body.id.clone(),
             vertices: buffer("simee body vertices", vertices, wgpu::BufferUsages::VERTEX),
             indices: buffer("simee body indices", indices, wgpu::BufferUsages::INDEX),
-            floor: job.mesh.indices.len() as u32,
+            floor: mesh.indices.len() as u32,
         });
     }
 
@@ -524,16 +608,21 @@ impl Gpu {
         let r = site.instance.rect;
         let size = ((r[2].round() as u32).max(1), (r[3].round() as u32).max(1));
         self.targets(device, size);
-        self.mesh(device, job);
-        // One draw per part, and the floor.
+        Gpu::buffers(device, &mut self.mesh, &job.body, &job.mesh);
+        match &job.mate {
+            Some(m) => Gpu::buffers(device, &mut self.mate_mesh, &m.body, &m.mesh),
+            None => self.mate_mesh = None,
+        }
+        // One draw per part of each body, and the floor.
         let parts = job.mesh.parts.len();
-        self.draws(device, parts + 1);
+        let mate_parts = job.mate.as_ref().map_or(0, |m| m.mesh.parts.len());
+        self.draws(device, parts + mate_parts + 1);
         let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return None };
 
         let root = job.root();
         let [x, y, w, h] = super::screen_rect(r, site.scale, site.data);
         let flat_screen = [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h];
-        let Solved { view_proj, eye, turn, screen, body: (center, half) } = job.solve(size, flat_screen);
+        let Solved { view_proj, eye, turn, shift, screen, body: (center, half) } = job.solve(size, flat_screen);
         // The studio is fixed to the camera: its axes in the world.
         let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| job.camera.world(v, job.back));
         // The floor lies just under the turned body, which casts its footprint on it.
@@ -544,16 +633,25 @@ impl Gpu {
         let bd = backdrop.texture();
         let (bw, bh) = (bd.width().max(1) as f32, bd.height().max(1) as f32);
         let (x, y) = (x - site.origin[0], y - site.origin[1]);
-        let mut frame: Vec<f32> = flat(&view_proj).collect();
-        frame.extend([eye[0], eye[1], eye[2], sheen]);
-        for a in axes {
-            frame.extend([a[0], a[1], a[2], 0.0]);
+        // A body's frame uniform: the scene's, and where its screen is in the backdrop.
+        let frame = |uv: [f32; 4], quarters: u32| {
+            let mut frame: Vec<f32> = flat(&view_proj).collect();
+            frame.extend([eye[0], eye[1], eye[2], sheen]);
+            for a in axes {
+                frame.extend([a[0], a[1], a[2], 0.0]);
+            }
+            frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
+            frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, 0.0, 0.0]);
+            frame.extend([bg.r, bg.g, bg.b, SHADOW]);
+            frame.extend(floor.foot);
+            bytes(&frame)
+        };
+        queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
+        if let Some(m) = &job.mate {
+            let [mx, my, mw, mh] = super::companion_rect(r, site.scale, site.data, m.aspect);
+            queue.write_buffer(&self.mate_frame_u, 0, &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters));
         }
-        frame.extend([x / bw, y / bh, w / bw, h / bh, if site.srgb_blend { 1.0 } else { 0.0 }, job.placement.quarters as f32, 0.0, 0.0]);
-        frame.extend([bg.r, bg.g, bg.b, SHADOW]);
-        frame.extend(floor.foot);
-        queue.write_buffer(&self.frame_u, 0, &bytes(&frame));
-        let mut draws = vec![0u8; (parts + 1) * self.draw_stride as usize];
+        let mut draws = vec![0u8; (parts + mate_parts + 1) * self.draw_stride as usize];
         let mut put = |i: usize, model: &Mat4, m: &layout::Material, extra: f32| {
             let mut d: Vec<f32> = flat(model).collect();
             d.extend([m.base[0], m.base[1], m.base[2], m.kind.code(), m.metallic, m.roughness, m.reflectance, extra]);
@@ -564,17 +662,28 @@ impl Gpu {
             let m = layout::material(part.role, job.placement.display, &job.body.finish);
             put(i, &camera::mul(&turn, &job.panel(&root, part.panel)), &m, 0.0);
         }
-        put(parts, &floor.model, &layout::FLOOR, floor.blur);
+        if let Some(m) = &job.mate {
+            let item = job.mate_item().expect("a mate");
+            let root = camera::mul(&turn, &camera::mul(&camera::translate(shift), &item.root()));
+            for (i, part) in m.mesh.parts.iter().enumerate() {
+                let material = layout::material(part.role, m.placement.display, &m.body.finish);
+                put(parts + i, &item.panel(&root, part.panel), &material, 0.0);
+            }
+        }
+        put(parts + mate_parts, &floor.model, &layout::FLOOR, floor.blur);
         queue.write_buffer(draw_u, 0, &draws);
-        let frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("simee scene frame"),
-            layout: &self.frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame_u.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(backdrop) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
+        let frame_group = |buffer: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("simee scene frame"),
+                layout: &self.frame_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(backdrop) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            })
+        };
+        let (frame_group, mate_group) = (frame_group(&self.frame_u), frame_group(&self.mate_frame_u));
         let [cr, cg, cb] = [bg.r, bg.g, bg.b].map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
@@ -597,15 +706,29 @@ impl Gpu {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &frame_group, &[]);
-        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (i, part) in job.mesh.parts.iter().enumerate() {
-            pass.set_bind_group(1, draw_group, &[(i as u64 * self.draw_stride) as u32]);
-            pass.draw_indexed(part.first..part.first + part.count, 0, 0..1);
+        let draw_body = |pass: &mut wgpu::RenderPass<'_>,
+                         buffers: &MeshBuffers,
+                         group: &wgpu::BindGroup,
+                         parts: std::ops::Range<usize>,
+                         mesh: &Mesh| {
+            pass.set_bind_group(0, group, &[]);
+            pass.set_vertex_buffer(0, buffers.vertices.slice(..));
+            pass.set_index_buffer(buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for (i, part) in parts.zip(&mesh.parts) {
+                pass.set_bind_group(1, draw_group, &[(i as u64 * self.draw_stride) as u32]);
+                pass.draw_indexed(part.first..part.first + part.count, 0, 0..1);
+            }
+        };
+        draw_body(&mut pass, mesh, &frame_group, 0..parts, &job.mesh);
+        if let (Some(m), Some(buffers)) = (&job.mate, &self.mate_mesh) {
+            draw_body(&mut pass, buffers, &mate_group, parts..parts + mate_parts, &m.mesh);
+            // Back to the first body's buffers, where the floor's quad is.
+            pass.set_bind_group(0, &frame_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         }
-        // The floor last: the body has already written its depth over it.
-        pass.set_bind_group(1, draw_group, &[(parts as u64 * self.draw_stride) as u32]);
+        // The floor last: the bodies have already written their depth over it.
+        pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
         pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
         drop(pass);
         self.ready = true;
@@ -737,7 +860,7 @@ mod tests {
         let body = sim_core::body::get("iPhone-17").unwrap();
         let placement = super::super::place(&body, (1206, 2622), sim_core::rotation::Rotation::Deg0).unwrap();
         let mesh = sim_core::body::cached_mesh(&body);
-        Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn }
+        Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn, mate: None }
     }
 
     /// A 1700x1500 px slot (850x750 points at 2x) whose flat screen is the one the view lays out
@@ -758,7 +881,7 @@ mod tests {
     /// (centre offset and height, device pixels at 2x): its margin the band or, with `margin`
     /// (the 3D view's stage), the body's bleed where that is wider.
     fn laid_out(job: &Job, shown: (u32, u32), slot: (u32, u32), margin: bool) -> [f32; 3] {
-        let [kx, ky] = if margin { bleed(job.body.clone(), job.placement) } else { [0.0; 2] };
+        let [kx, ky] = if margin { bleed(job.body.clone(), job.placement, None) } else { [0.0; 2] };
         let aspect = shown.0 as f32 / shown.1 as f32;
         let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [crate::bezel::BAND, aspect, kx, ky]);
         [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h]
@@ -845,7 +968,7 @@ mod tests {
         let placement = super::super::place(&body, shown, turn).unwrap();
         let mesh = sim_core::body::cached_mesh(&body);
         let camera = Camera::preset(super::super::Preset::Face);
-        let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn: Turn::default() };
+        let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn: Turn::default(), mate: None };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)
     }
@@ -1003,5 +1126,119 @@ mod tests {
         let (job, _) = shown("pixel_9", (1080, 2424), Rotation::Deg0, slot);
         let flat = laid_out(&job, (1080, 2424), slot, false);
         one_to_one(&job, (1080, 2424), slot, flat).unwrap_or_else(|e| panic!("portrait Pixel 9, fitted: {e}"));
+    }
+
+    /// The iPhone 17 with the CarPlay head unit beside it, face on, and the flat screen the 3D
+    /// stage lays out for the phone in `slot` (the margin made for both bodies).
+    fn pair(slot: (u32, u32)) -> (Job, [f32; 3]) {
+        use sim_core::rotation::Rotation;
+        let head_unit = sim_core::body::get(super::super::CARPLAY_BODY).unwrap();
+        let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
+        let placement = super::super::place(&head_unit, px, Rotation::Deg0).unwrap();
+        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32);
+        let (mut job, _) = shown("iPhone-17", (402, 874), Rotation::Deg0, slot);
+        job.mate = Some(mate.clone());
+        let [kx, ky] = bleed(job.body.clone(), job.placement, Some(mate));
+        let [x, y, w, h] =
+            super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [crate::bezel::BAND, 402.0 / 874.0, kx, ky]);
+        (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
+    }
+
+    /// Where a screen's face (`centre`, `half` extents, world) lands in `slot` device pixels:
+    /// left, right, top and bottom.
+    fn projected(view_proj: &Mat4, (center, half): Bounds, slot: (u32, u32)) -> [f32; 4] {
+        let at = |sx: f32, sy: f32| {
+            let [x, y, _] = camera::apply(view_proj, [center[0] + sx * half[0], center[1] + sy * half[1], center[2]]);
+            [(x + 1.0) / 2.0 * slot.0 as f32, (1.0 - y) / 2.0 * slot.1 as f32]
+        };
+        let (lt, rb) = (at(-1.0, 1.0), at(1.0, -1.0));
+        [lt[0], rb[0], lt[1], rb[1]]
+    }
+
+    #[test]
+    fn a_pair_stands_side_by_side_at_real_size_with_both_screens_facing_the_camera() {
+        let (job, flat) = pair(DEFAULT_SLOT);
+        let mate = job.mate_item().expect("the head unit");
+        let (mine, mate_box) = (job.bounds(&job.root()), mate.bounds(&mate.root()));
+        // Standing beside the phone: its left edge a gap past the phone's right edge, level, the
+        // fronts in one plane (so one camera looks at both face on).
+        let shift = job.shift();
+        let at: [f32; 3] = std::array::from_fn(|k| mate_box.0[k] + shift[k]);
+        assert!((at[0] - mate_box.1[0] - (mine.0[0] + mine.1[0] + sim_core::body::PAIR_GAP)).abs() < 1e-3);
+        assert!((at[1] - mine.0[1]).abs() < 1e-3);
+        assert!(((at[2] + mate_box.1[2]) - (mine.0[2] + mine.1[2])).abs() < 1e-3);
+        // The scene's box holds both bodies, the phone's centre off it.
+        let (center, half) = job.scene_box(&camera::IDENTITY, shift);
+        assert!(half[0] > mine.1[0] + mate_box.1[0], "wider than the two bodies' widths: {half:?}");
+        assert!(center[0] > mine.0[0], "the scene's middle is toward the head unit");
+        // Both screens are drawn, the phone's first and left of the head unit's, apart.
+        let solved = job.solve(DEFAULT_SLOT, flat);
+        assert!(solved.screen.is_some(), "the phone's screen faces the camera");
+        let root = camera::mul(&solved.turn, &camera::mul(&camera::translate(solved.shift), &mate.root()));
+        let head = projected(&solved.view_proj, mate.screen_box(&root), DEFAULT_SLOT);
+        let phone = projected(&solved.view_proj, job.screen_box(&camera::mul(&solved.turn, &job.root())), DEFAULT_SLOT);
+        assert!(phone[1] < head[0], "the phone's screen ends ({}) before the head unit's starts ({})", phone[1], head[0]);
+        for [l, r, t, b] in [phone, head] {
+            assert!(l >= 0.0 && r <= DEFAULT_SLOT.0 as f32 && t >= 0.0 && b <= DEFAULT_SLOT.1 as f32, "on screen: {l} {r} {t} {b}");
+        }
+    }
+
+    #[test]
+    fn a_pair_keeps_the_phone_one_to_one_and_draws_the_head_unit_at_the_real_scale_beside_it() {
+        // The phone is the anchor: face on, its screen is the flat view's 1:1 (the rule of every
+        // single body), where the stage has the room. The head unit is not scaled to match it:
+        // its screen is as much bigger than the phone's as the real panels are (the 7.5 inch
+        // panel's 163 mm against the phone's 68 mm), so its 800 px land at 1.2x (not 1:1).
+        for slot in [DEFAULT_SLOT, WIDE_SLOT, (3200, 1500)] {
+            let (job, flat) = pair(slot);
+            let what = format!("in {slot:?}");
+            let solved = job.solve(slot, flat);
+            let phone = projected(&solved.view_proj, job.screen_box(&camera::mul(&solved.turn, &job.root())), slot);
+            let mate = job.mate_item().expect("the head unit");
+            let root = camera::mul(&solved.turn, &camera::mul(&camera::translate(solved.shift), &mate.root()));
+            let head = projected(&solved.view_proj, mate.screen_box(&root), slot);
+            // Anchored on the phone: where the flat view puts its screen.
+            let h = flat[2];
+            let want_w = h * 402.0 / 874.0;
+            let near = (phone[1] - phone[0] - want_w).abs() < 0.5 && (phone[3] - phone[2] - h).abs() < 0.5;
+            assert!(near, "{what}: the phone's screen is {phone:?}, the flat view's is {want_w} x {h}");
+            // The head unit at the real ratio of the two screens' widths, to a few percent: its
+            // glass stands a little nearer or farther than the phone's, and perspective shows it.
+            let (mm_phone, mm_head) = (job.body.screens[0].size()[0], mate.body.screens[0].size()[0]);
+            let ratio = (head[1] - head[0]) / (phone[1] - phone[0]);
+            assert!((ratio / (mm_head / mm_phone) - 1.0).abs() < 0.03, "{what}: {ratio} against {}", mm_head / mm_phone);
+            // The head unit's screen keeps its own aspect (800 x 480).
+            let aspect = (head[1] - head[0]) / (head[3] - head[2]);
+            assert!((aspect / (800.0 / 480.0) - 1.0).abs() < 0.01, "{what}: {aspect}");
+            // The camera fits both bodies in the slot.
+            let r = reach(&job, slot, flat);
+            assert!(r <= 1.0 + 1e-4, "{what}: a corner at {r}, past the slot's edge");
+        }
+    }
+
+    #[test]
+    fn a_pair_fits_the_slot_in_every_view_and_turn() {
+        let (mut job, flat) = pair(DEFAULT_SLOT);
+        use super::super::Preset;
+        for preset in [Preset::Front, Preset::ThreeQuarter, Preset::Side, Preset::Back] {
+            job.camera = Camera::preset(preset);
+            for turn in [Turn::default(), Turn::default().flip(), Turn::default().spin_by(1)] {
+                job.turn = turn;
+                let r = reach(&job, DEFAULT_SLOT, flat);
+                assert!(r < 1.0, "{preset:?} {turn:?}: the pair reaches {r}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_body_is_what_it_was_with_no_mate() {
+        // The pair's changes leave one body's layout alone: its margin is its own.
+        let (mut job, _) = shown("iPhone-17", (402, 874), sim_core::rotation::Rotation::Deg0, DEFAULT_SLOT);
+        let alone = bleed(job.body.clone(), job.placement, None);
+        assert_eq!(job.shift(), [0.0; 3]);
+        job.mate = pair(DEFAULT_SLOT).0.mate;
+        let both = bleed(job.body.clone(), job.placement, job.mate.clone());
+        assert!(both[0] > 4.0 * alone[0], "{both:?} against {alone:?}: the pair's side margin makes room for the head unit");
+        assert_eq!(both[1], alone[1].max(both[1]), "never shorter than the phone's own");
     }
 }

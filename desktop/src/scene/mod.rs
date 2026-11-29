@@ -22,7 +22,8 @@
 //! the pointer is an open hand wherever a drag moves the camera. Keys and the toolbar reach the
 //! saved views ([`Command`]), each an eased [`Motion`] of one [`Camera`] value; the device's own
 //! [`Turn`] (flipped, spun) moves the same way. Nothing runs while nothing moves: `poll` asks for
-//! frames only while a motion is on its way. One device; arranging several is #155's part 3.
+//! frames only while a motion is on its way. One device, or a pair (#506): a second
+//! body stands beside the first at its real size ([`Companion`], `docs/desktop.md`); arranging more is #155's part 3.
 //! A foldable lies flat: the desktop doesn't track the hinge's angle (#154 animates it).
 
 // Live Rust editing (`hot`) runs the spec without a compositor.
@@ -43,6 +44,7 @@ use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
 
 pub use camera::{Camera, Preset, Turn};
+use gpu::Mate;
 pub use gpu::Scene;
 pub use motion::{DURATION, Motion};
 
@@ -61,6 +63,9 @@ pub const SCREEN_DRAG: &str = "Touches on the 3D screen come with #156: drag bes
 /// The body row of an iPhone's CarPlay display (a car head unit, `sim_core::body`'s car rows):
 /// drawn while the display shows ([`body_for`]). Without that row the view stays flat.
 pub const CARPLAY_BODY: &str = "CarPlay-800x480";
+/// The id of the head unit that stands beside an iPhone in the `carplay-pair` scene (#506): the
+/// same row as [`CARPLAY_BODY`].
+pub const PAIR_BODY: &str = CARPLAY_BODY;
 /// What ⌘3 says for a device with no body: the form factors that have one ([`body::has_body`]).
 pub static NO_BODY: LazyLock<String> = LazyLock::new(|| no_body(body::has_body));
 
@@ -465,6 +470,40 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
         })
 }
 
+/// The second device of a pair (#506): the screen of the head unit that stands beside the
+/// selected device while the 3D view is on. Its body is the table's row `body`; `pixels` are its
+/// frames at `size`, shown by a second flat element laid out in the stage's right margin (the
+/// scene samples it like the first, `view::companion_screen`).
+pub struct Companion {
+    pub body: &'static str,
+    pub size: (u32, u32),
+    pub pixels: rune::Pixels,
+}
+
+/// The headless `carplay-pair` scene (#506): an iPhone 17 running iOS 26.5 with the CarPlay head
+/// unit beside it, each with its own synthetic screen. Flat, the window shows the iPhone alone;
+/// `SIMEE_VIEW=3d` draws both bodies in one scene.
+pub fn carplay_pair_scene(s: &mut State) {
+    crate::select_running(s, "A1", (402, 874), sim_core::form_factor::Shape::Rounded);
+    let (w, h) = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
+    // Not the iPhone's gradient: each screen is told apart in the scene.
+    let rgba = (0..w * h).flat_map(|i| [(255 - (i % w) * 255 / w) as u8, 200, ((i / w) * 255 / h) as u8, 255]).collect();
+    let pixels = rune::Pixels::new();
+    pixels.set(w, h, rgba);
+    s.companion = Some(Companion { body: PAIR_BODY, size: (w, h), pixels });
+}
+
+/// The pair's second body with its placement, when the 3D view is on and shows a device beside
+/// which one stands. It stands at its real size ([`body::beside`]), so the scene is as wide as
+/// the two real devices and a phone is as small beside it as a phone is: see `docs/form-factors.md`.
+fn mate(s: &State) -> Option<Mate> {
+    active(s)?;
+    let c = s.companion.as_ref()?;
+    let body = body::get(c.body)?;
+    let placement = place(&body, c.size, Rotation::Deg0)?;
+    Some(Mate::new(body, placement, aspect(c.size)))
+}
+
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
 /// pixels per point, from the slot's payload `[inset, aspect, bleed x, bleed y]`: the largest
 /// rect of the screen's aspect inside the stage's margin, centred, as the view lays it out. The
@@ -472,12 +511,33 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
 /// screen face on at 1:1 ([`bleed`], a share of the screen's width or height), whichever is
 /// wider ([`margin`]): so the 3D view's face-on body fits the slot at 1:1 at any size.
 pub fn screen_rect(rect: [f32; 4], scale: f32, [inset, aspect, kx, ky]: [f32; 4]) -> [f32; 4] {
+    let (px, py) = margins(rect, scale, inset, [kx, ky]);
+    fit([rect[0] + px, rect[1] + py, rect[2] - 2.0 * px, rect[3] - 2.0 * py], aspect)
+}
+
+/// The flat screen of a pair's second device ([`Companion`]): the largest rect of its `aspect`
+/// inside the stage's right margin, centred, as the view lays it out (`view::companion_screen` is
+/// the margin's one child). The scene samples this rect for the second body's screen, so it is the
+/// view's own layout, not a second guess at it; a test holds the two together.
+pub fn companion_rect(rect: [f32; 4], scale: f32, [inset, _, kx, ky]: [f32; 4], aspect: f32) -> [f32; 4] {
+    let (px, py) = margins(rect, scale, inset, [kx, ky]);
+    fit([rect[0] + rect[2] - px, rect[1] + py, px, rect[3] - 2.0 * py], aspect)
+}
+
+/// The stage's margin on each side (across, down), device pixels: the padding or the share
+/// [`margin`] takes of the stage, whichever is wider.
+fn margins(rect: [f32; 4], scale: f32, inset: f32, [kx, ky]: [f32; 2]) -> (f32, f32) {
     let pad = inset * scale;
-    let (px, py) = (pad.max(rect[2] * margin(kx)), pad.max(rect[3] * margin(ky)));
-    let (w, h) = ((rect[2] - 2.0 * px).max(1.0), (rect[3] - 2.0 * py).max(1.0));
+    (pad.max(rect[2] * margin(kx)), pad.max(rect[3] * margin(ky)))
+}
+
+/// The largest rect of `aspect` (width over height, the area's own when it isn't a ratio) inside
+/// `area` (`[x, y, w, h]`), centred.
+fn fit([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
+    let (w, h) = (w.max(1.0), h.max(1.0));
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { w / h };
     let (sw, sh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
-    [rect[0] + px + (w - sw) / 2.0, rect[1] + py + (h - sh) / 2.0, sw, sh]
+    [x + (w - sw) / 2.0, y + (h - sh) / 2.0, sw, sh]
 }
 
 /// The share of the stage's width (or height) each side's margin takes so that a screen filling
@@ -495,7 +555,7 @@ pub fn margin(bleed: f32) -> f32 {
 pub fn bleed(s: &State) -> [f32; 2] {
     let Some(body) = active(s) else { return [0.0; 2] };
     let Some(placement) = place(&body, s.screen_size(), s.screen_rotation()) else { return [0.0; 2] };
-    gpu::bleed(body, placement)
+    gpu::bleed(body, placement, mate(s))
 }
 
 /// What the scene is cleared to: the stage's colour (the window is always dark).
