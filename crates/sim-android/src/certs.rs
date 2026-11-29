@@ -152,6 +152,7 @@ mod tests {
     use super::*;
 
     /// A CA (`CN=Example Root CA, O=Example Org, C=US`; its `subject_hash_old` is 0297e8ef).
+    #[cfg(unix)]
     const ROOT: &str = "-----BEGIN CERTIFICATE-----
 MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
 PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
