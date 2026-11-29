@@ -157,9 +157,7 @@ impl Ca {
     /// Its file name in an Android CA store, `<subject_hash_old>.0`: the first four bytes of the
     /// MD5 of its subject name's DER, little-endian, as Android's cacerts directories name files.
     pub fn android_name(&self) -> String {
-        let subject = der::subject(&self.cert_der).unwrap_or_default();
-        let d = md5::digest(subject);
-        format!("{:08x}.0", u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
+        android_name(&self.cert_der)
     }
 
     /// A certificate for `host` (a name or an address) signed by this CA, with the CA after it.
@@ -272,6 +270,12 @@ impl rustls::server::ResolvesServerCert for Fixed {
     fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         Some(self.0.clone())
     }
+}
+
+/// A certificate's (DER) file name in an Android CA store: OpenSSL's `subject_hash_old` and `.0`.
+fn android_name(cert: &[u8]) -> String {
+    let d = md5::digest(der::subject(cert).unwrap_or_default());
+    format!("{:08x}.0", u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
 }
 
 fn unix_now() -> i64 {
@@ -516,6 +520,29 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sim-netshape-inspect-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// A simee CA's certificate (public, no key) and what `openssl x509 -subject_hash_old` and
+    /// `-enddate` say of it: the Android file name and the expiry match OpenSSL's.
+    #[test]
+    fn android_names_and_expiry_match_openssl() {
+        const PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBsTCCAVegAwIBAgIQK4wLEISlk8IzGsVJXPEyLzAKBggqhkjOPQQDAjA3MSUw
+IwYDVQQDDBxzaW1lZSBpbnNwZWN0aW9uIENBIGU1NjcxYjM2MQ4wDAYDVQQKDAVz
+aW1lZTAeFw0yNjExMjgwMDAwMDBaFw0yODExMjgwMDAwMDBaMDcxJTAjBgNVBAMM
+HHNpbWVlIGluc3BlY3Rpb24gQ0EgZTU2NzFiMzYxDjAMBgNVBAoMBXNpbWVlMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPaU4ILNFE1t31gxS0KPzrNjD7XhoWRtU
+t4+MtQK35xvvPQi6fzX4lxLGuGZ9knhQZ8vylymJx/RDh8zPGXeF3aNFMEMwDgYD
+VR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSxL4eYRAA0wS43fgEJm8pDhaYW+zASBgNV
+HRMBAf8ECDAGAQH/AgEAMAoGCCqGSM49BAMCA0gAMEUCIC1uB+JLLtbj7nVwmrDi
+7m9mzCMj0ZqDUraAEhAuodR5AiEAzQRqFqjhn+ftkgULGk4C29N6f0fBcDWCIfbM
+w5NlGXw=
+-----END CERTIFICATE-----
+";
+        let der = pem_der(PEM).expect("der");
+        assert_eq!(android_name(&der), "c9339cf8.0");
+        // notAfter=Nov 28 00:00:00 2028 GMT
+        assert_eq!(der::not_after(&der), Some(1_858_982_400));
     }
 
     #[test]
