@@ -230,4 +230,16 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(guarded.call("network_flows", &json!({"device": "phone", "reveal": true})).expect_err("guard").contains("read-only"));
     assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
+    // A HAR export writes a file: not a read, but asked about only when it writes secrets.
+    let har = json!({"device": "phone", "path": "/tmp/x.har"});
+    assert!(matches!(safety.check(&TwoSets, "agent", "network_har", &har), Verdict::Go(..)));
+    for (extra, says) in [("bodies", "bodies"), ("reveal", "bearer tokens")] {
+        let mut args = har.clone();
+        args[extra] = json!(true);
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "network_har", &args) else { panic!("{extra} must be confirmed") };
+        assert!(c.message.contains("/tmp/x.har") && c.message.contains(says), "{}", c.message);
+    }
+    assert!(may_confirm("network_har") && confirm_sentence("network_har").contains("bodies: true"));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "network_har", &har) else { panic!("a read-only client writes no file") };
+    assert!(why.contains("read-only"), "{why}");
 }

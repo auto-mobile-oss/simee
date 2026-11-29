@@ -1029,7 +1029,7 @@ fn header_list(key: &str, headers: &[(String, String)], why: &'static str, t: Th
 
 fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
     let counts = st.counts();
-    let mut bar = row().key("requests-filters").w_full().gap(4.0).flex_wrap();
+    let mut bar = row().key("requests-filters").gap(4.0).flex_wrap();
     let tab = |key: String, label: String, on: bool, mark: bool| {
         let mut b = row()
             .key(key)
@@ -1061,6 +1061,35 @@ fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
     bar
 }
 
+/// Where Export saves a HAR file: `simee-network-<ms>.har` on the Desktop under `home`, or in the
+/// temp directory without one.
+pub fn har_path(home: Option<std::path::PathBuf>, ms: u64) -> std::path::PathBuf {
+    let dir = home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    dir.join(format!("simee-network-{ms}.har"))
+}
+
+/// The status line after an export: where the file went, how many requests it holds, and what it
+/// is missing (`network_har`'s `note`: flows the log had already dropped, bodies left out).
+pub fn har_saved(v: &Value) -> String {
+    let n = v["entries"].as_u64().unwrap_or(0);
+    let mut line = format!("HAR saved to {}: {n} request{}", v["path"].as_str().unwrap_or("?"), if n == 1 { "" } else { "s" });
+    if let Some(note) = v["note"].as_str() {
+        line.push_str(". ");
+        line.push_str(note);
+    }
+    line
+}
+
+/// The Export button: the proxied requests as a HAR file (`network_har`, #710), without bodies or
+/// credentials, which stay in memory unless asked for from the API.
+fn export_button<S: Streams>(t: Theme) -> El {
+    crate::debug::icon_button("requests-export", &icons::EXPORT, "Export HAR", false, t, act::<S>(DebugAction::ExportHar)).help(
+        "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
+         [redacted] and bodies are left out; `simee call network_har` with bodies: true or reveal: true writes them"
+            .to_owned(),
+    )
+}
+
 fn note(key: &str, line: &str, t: Theme) -> El {
     text(line.to_owned()).key(key.to_owned()).font(type_::BODY).color(t.text_secondary).wrap()
 }
@@ -1088,7 +1117,14 @@ pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
         .gap(6.0)
         .child(note("requests-coverage", coverage(android), t).font(type_::LABEL))
         .child(search)
-        .child(filter_tabs::<S>(st, t));
+        .child(
+            row()
+                .key("requests-toolbar")
+                .w_full()
+                .gap(4.0)
+                .child(filter_tabs::<S>(st, t).grow(1.0).min_w(0.0))
+                .child(export_button::<S>(t)),
+        );
     if let Some(e) = &st.error {
         return c.child(
             col()
@@ -1407,6 +1443,22 @@ pub fn demo(st: &mut Stream, android: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Export saves on the Desktop when there is one, and the status line says where, how many
+    /// requests and what the file is missing.
+    #[test]
+    fn har_paths_and_the_saved_line() {
+        let home = std::env::temp_dir().join(format!("simee-har-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("Desktop")).expect("desktop");
+        assert_eq!(super::har_path(Some(home.clone()), 42), home.join("Desktop").join("simee-network-42.har"));
+        assert_eq!(super::har_path(None, 42), std::env::temp_dir().join("simee-network-42.har"));
+        std::fs::remove_dir_all(&home).ok();
+        let line = super::har_saved(&serde_json::json!({"path": "/x/a.har", "entries": 1}));
+        assert_eq!(line, "HAR saved to /x/a.har: 1 request");
+        let line =
+            super::har_saved(&serde_json::json!({"path": "/x/a.har", "entries": 3, "note": "3 older flows had already left the log."}));
+        assert_eq!(line, "HAR saved to /x/a.har: 3 requests. 3 older flows had already left the log.");
+    }
 
     fn sock(pid: i32, protocol: &str, remote: &str) -> Connection {
         Connection {
@@ -1921,6 +1973,19 @@ mod tests {
                 assert!(rt.find(key).is_some(), "{key}");
             }
             assert!(help(&rt, "detail-path").is_some_and(|h| h.contains("Inspect HTTPS")));
+        }
+
+        /// Export (#710) sits beside the category tabs on both platforms, says what the file
+        /// leaves out, and queues `network_har`.
+        #[test]
+        fn export_queues_a_har_on_both_platforms() {
+            for scene in [crate::network_scene as fn(&mut State), crate::network_android_scene] {
+                let mut rt = runtime(scene);
+                assert!(help(&rt, "requests-export").is_some_and(|h| h.contains("HAR") && h.contains("[redacted]")));
+                rt.poll = None;
+                press(&mut rt, "requests-export");
+                assert_eq!(rt.state.actions, [crate::Action::Debug(crate::debug::DebugAction::ExportHar)]);
+            }
         }
 
         /// Nothing captured yet, and a listing that failed: each says so, the failure with Retry.

@@ -131,7 +131,7 @@ crate:
   `reset_keychain`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
   `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
-  is refused it and any other confirms it ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
+  is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
 - `processes`, `logs`, `connections` and `devices_usage` (its `devices`) page: with `limit` (1 to
@@ -173,7 +173,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read`, `defaults_write`, `reset_keychain` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_inspect`, `network_clear`, `network_env`, `cellular` |
+| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_inspect`, `network_clear`, `network_env`, `cellular` |
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
@@ -208,7 +208,7 @@ reverse):
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
 | `frames`, `frame_stats` | Android, iOS (`frames`: the host-side frame monitor, emu's on Android, the frame callback on iOS; `frame_stats`: Android's `dumpsys gfxinfo`, iOS unavailable until #676) |
-| `network_inspect`, `network_flows` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system CA store on a google_apis image, with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms) |
+| `network_inspect`, `network_flows`, `network_har` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system CA store on a google_apis image, with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms; `network_har` writes a HAR 1.2 file, without bodies or credentials unless `bodies: true` or `reveal: true`, either of which confirms) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; mute needs API 35) |

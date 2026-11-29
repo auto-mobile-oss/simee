@@ -21,6 +21,11 @@
 //! with `[redacted]` and leaves bodies out, unless the call passes `reveal: true` (which the MCP
 //! server classes as more than a read and confirms).
 //!
+//! **HAR export.** `network_har` (#710) writes the log as a HAR 1.2 file
+//! ([`sim_netshape::har`]): the one place bodies leave memory, so they are written only with
+//! `bodies: true`, credential headers only with `reveal: true` (both make the MCP server confirm),
+//! and the file is made only its owner can read (0600).
+//!
 //! Decrypting needs sim-netshape's `inspect` feature (this crate's `inspect`); a build without it
 //! answers `network_inspect {on: true}` with [`unavailable`], and still cleans up what a record
 //! says.
@@ -84,10 +89,16 @@ pub(crate) fn state(key: &str) -> (bool, Vec<String>) {
     with_proxies(|m| m.get(key).map(|px| (px.inspecting(), px.pinned()))).unwrap_or_default()
 }
 
-/// Whether a `network_flows` call asks for secrets: decrypted bodies and credential headers as
-/// they were sent (`reveal: true`). The MCP server classes such a call as more than a read.
+/// Whether a call asks for secrets: a `network_flows` listing of decrypted bodies and credential
+/// headers as they were sent (`reveal: true`), or a `network_har` that writes either to a file
+/// (`bodies: true` or `reveal: true`). The MCP server classes such a call as more than a read.
 pub(crate) fn reveals_secrets(method: &str, p: &Value) -> bool {
-    method == "network_flows" && p.get("reveal").is_some_and(|v| v != &Value::Bool(false) && !v.is_null())
+    let set = |k: &str| p.get(k).is_some_and(|v| v != &Value::Bool(false) && !v.is_null());
+    match method {
+        "network_flows" => set("reveal"),
+        "network_har" => set("reveal") || set("bodies"),
+        _ => false,
+    }
 }
 
 /// `network_flows` for the proxy at `key`: every flow, or those after `since`, or the one `seq`
@@ -113,6 +124,57 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
         let flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
         serde_json::to_value(flows).map_err(|e| e.to_string())
     })
+}
+
+/// `network_har` for the proxy at `key` (the device `device`): writes its log to `path` as a HAR
+/// 1.2 file only its owner can read, and says what it holds and what the log had already dropped.
+/// Bodies only with `bodies: true`, credential headers as sent only with `reveal: true`.
+pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<Value, String> {
+    let path = crate::params::need_str(p, "path")?;
+    let opts = sim_netshape::har::Options {
+        bodies: crate::params::opt_bool(p, "bodies")?.unwrap_or(false),
+        reveal: crate::params::opt_bool(p, "reveal")?.unwrap_or(false),
+    };
+    let (flows, stats) = with_proxies(|m| m.get(key).map(|px| px.export(opts.bodies))).ok_or_else(|| missing.to_owned())?;
+    let har = sim_netshape::har::build(&flows, &stats, device, env!("CARGO_PKG_VERSION"), opts);
+    let text = serde_json::to_vec_pretty(&har).map_err(|e| e.to_string())?;
+    write_owner_only(std::path::Path::new(path), &text)?;
+    let s = &har.log.simee;
+    let mut out = json!({
+        "path": path, "bytes": text.len(), "entries": s.entries, "tunnels_skipped": s.tunnels_skipped,
+        "flows_dropped": s.flows_dropped, "bodies_dropped": s.bodies_dropped, "headers_dropped": s.headers_dropped,
+        "bodies_truncated": s.bodies_truncated, "bodies": opts.bodies, "reveal": opts.reveal,
+    });
+    if !har.log.comment.is_empty() {
+        out["note"] = har.log.comment.clone().into();
+    }
+    Ok(out)
+}
+
+/// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
+/// a file already at `path` is replaced, never written through with its own (wider) mode, and
+/// a reader never sees half a file.
+fn write_owner_only(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    use sim_core::hostfs::OpenOptionsExt as _;
+    use std::io::Write as _;
+    if path.is_dir() {
+        return Err(format!("{} is a directory: name the HAR file to write", path.display()));
+    }
+    let mut name = path.file_name().ok_or_else(|| format!("{}: name the HAR file to write", path.display()))?.to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let _ = std::fs::remove_file(&tmp);
+    let done = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done.map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 /// Stops inspecting on `key`'s proxy (its decrypted connections close and its bodies go);
@@ -507,6 +569,9 @@ pub(crate) mod tests {
         assert!(super::reveals_secrets("network_flows", &json!({"reveal": true})));
         assert!(!super::reveals_secrets("network_flows", &json!({"reveal": false, "seq": 3})));
         assert!(!super::reveals_secrets("network_state", &json!({"reveal": true})));
+        assert!(super::reveals_secrets("network_har", &json!({"bodies": true})));
+        assert!(super::reveals_secrets("network_har", &json!({"reveal": true})));
+        assert!(!super::reveals_secrets("network_har", &json!({"path": "/tmp/x.har", "bodies": false})));
     }
 
     /// A listing redacts credential headers and leaves bodies out; `reveal: true` returns them.
@@ -537,6 +602,68 @@ pub(crate) mod tests {
         let all = super::flows("redact", &json!({"bodies": true, "reveal": true}), "none").expect("bodies");
         assert!(all[0].get("response_body").is_some());
         super::with_proxies(|m| m.remove("redact"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// `network_har` writes a HAR 1.2 file only its owner can read: requests without bodies or
+    /// credentials by default, with them when asked, and says what the log had dropped.
+    #[test]
+    fn har_exports_are_private_and_hold_secrets_only_when_asked() {
+        use serde_json::{Value, json};
+        use sim_netshape::capture::Body;
+        use sim_netshape::proxy::{Flow, MAX_FLOWS, Proxy};
+        let dir = std::env::temp_dir().join(format!("sa-inspect-har-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = Proxy::start(dir.join("p.conf")).expect("proxy");
+        // One tunnel, then more requests than the log keeps: the oldest go.
+        px.record_flow(Flow::connection("CONNECT", "pinned.test", 443));
+        for i in 0..MAX_FLOWS + 2 {
+            let mut f = Flow::connection("GET", "api.test", 443);
+            f.url = Some(format!("https://api.test/item/{i}?token=t0k"));
+            f.status = Some(200);
+            f.request_headers = vec![("Authorization".into(), "Bearer s3cret".into())];
+            f.response_body = Some(Body { size: 4, encoding: "utf8".into(), data: "body".into(), ..Body::default() });
+            px.record_flow(f);
+        }
+        super::with_proxies(|m| m.insert("har".into(), px));
+        let path = dir.join("out.har");
+        // A file already there, readable by anyone: replaced by one only its owner can read.
+        std::fs::write(&path, "old").expect("old");
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("chmod");
+        let p = json!({"path": path.to_str()});
+        let out = super::har("har", "dev", &p, "no proxy").expect("har");
+        assert_eq!((out["entries"].as_u64(), out["flows_dropped"].as_u64()), (Some(MAX_FLOWS as u64), Some(3)));
+        assert!(out["note"].as_str().is_some_and(|n| n.contains("3 older flows had already left the log")), "{out}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
+        }
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("s3cret") && !text.contains("t0k") && !text.contains("\"text\": \"body\""), "no secrets by default");
+        let har: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(har["log"]["version"], "1.2");
+        assert_eq!(har["log"]["entries"][0]["request"]["url"], "https://api.test/item/2?token=[redacted]");
+        assert_eq!(har["log"]["_simee"]["flows_dropped"], 3);
+        // Asked for: bodies and credentials as sent.
+        let out = super::har("har", "dev", &json!({"path": path.to_str(), "bodies": true, "reveal": true}), "x").expect("har");
+        assert_eq!((out["bodies"].as_bool(), out["reveal"].as_bool()), (Some(true), Some(true)));
+        let har: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(har["log"]["entries"][0]["response"]["content"]["text"], "body");
+        assert_eq!(har["log"]["entries"][0]["request"]["headers"][0]["value"], "Bearer s3cret");
+        // A copy for checking the file against a HAR validator by hand (docs/api.md "HAR export").
+        if let Some(sample) = std::env::var_os("SIMEE_HAR_SAMPLE") {
+            std::fs::copy(&path, sample).expect("sample");
+        }
+        // No proxy, no path, a directory: errors, and no file left behind.
+        assert_eq!(super::har("none-such", "dev", &p, "no proxy"), Err("no proxy".into()));
+        assert!(super::har("har", "dev", &json!({}), "x").is_err());
+        assert!(super::har("har", "dev", &json!({"path": dir.to_str()}), "x").expect_err("dir").contains("directory"));
+        let names: Vec<String> =
+            std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+        super::with_proxies(|m| m.remove("har"));
         std::fs::remove_dir_all(dir).ok();
     }
 

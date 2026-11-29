@@ -53,9 +53,10 @@ pub const CONFIRM: &[&str] = &[
 ];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
-/// `console` for a command that stops the emulator or deletes a snapshot, and `network_flows`
-/// with `reveal: true` (decrypted bodies and credential headers as sent).
-pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows"];
+/// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
+/// with `reveal: true` (decrypted bodies and credential headers as sent), and `network_har` with
+/// `bodies: true` or `reveal: true` (the same, written to a file).
+pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows", "network_har"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -75,6 +76,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
         _ => "every time",
     };
     format!(
@@ -621,6 +623,14 @@ fn what_it_does(
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }
+        "network_har" => {
+            let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
+                (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
+                (true, false) => "request and response bodies (which may hold tokens and personal data)",
+                _ => "bearer tokens, cookies and API keys",
+            };
+            format!("write the decrypted HTTPS of {on} to `{}` (mode 0600): {what}", text("path"))
+        }
         "console" => {
             let commands = console_commands(args).join("; ").replace(['\r', '\n'], " ");
             match sometimes {
@@ -670,7 +680,8 @@ enum Destructive {
     Console(sim_core::console::Effects),
     /// A batch of preferences with a delete in it.
     Deletes,
-    /// A `network_flows` that reveals secrets (`reveal: true`).
+    /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
+    /// them (`bodies` or `reveal`).
     Reveals,
 }
 
@@ -697,6 +708,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
         "network_flows" => (!tools::read_only_call(tool, args)).then_some(Destructive::Reveals),
+        "network_har" => {
+            (sim_api::catalog::call_effect(tool, args) == Some(sim_api::catalog::Effect::Danger)).then_some(Destructive::Reveals)
+        }
         _ => None,
     }
 }
