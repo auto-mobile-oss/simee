@@ -24,20 +24,28 @@
 //! [`Turn`] (flipped, spun) moves the same way. Nothing runs while nothing moves: `poll` asks for
 //! frames only while a motion is on its way. One device, or a pair (#506): a second
 //! body stands beside the first at its real size ([`Companion`], `docs/desktop.md`); arranging more is #155's part 3.
-//! A foldable lies flat: the desktop doesn't track the hinge's angle (#154 animates it).
+//! A foldable's hinge ([`hinge`], #154): a slider over the stage and an open/closed toggle set
+//! one target angle, the drawn hinge eases to it along the hinge's own rotation (each panel
+//! carrying its half of the live screen), the angle goes to the device through the API's `fold`,
+//! and the device's own fold changes move the drawn hinge. The same path for every foldable body.
 
 // Live Rust editing (`hot`) runs the spec without a compositor.
 #![cfg_attr(feature = "hot", allow(dead_code))]
 
 mod camera;
 mod gpu;
+pub mod hinge;
 mod layout;
 mod motion;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use rune::{Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent};
+use rune::tok::{radius, type_};
+use rune::{
+    Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
+    row, text,
+};
 use sim_core::body::{self, Body, Display, Face};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
@@ -652,7 +660,8 @@ fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
 /// frame a quarter turn clockwise, as `sim_core::body::Screen` documents: the body rolls a quarter
 /// counter-clockwise so the frame reads upright. A frame no screen matches goes on the first front screen.
 /// The hinge is closed when the frame is a foldable's outer screen (emu streams only that one
-/// folded) and flat otherwise: the desktop doesn't know a half-open angle (#154).
+/// folded) and flat otherwise: where a new hinge track rests ([`poll_hinge`]); the drawn angle
+/// is the track's ([`hinge_angle`]).
 pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement> {
     let panel = if turn.is_sideways() { (shown.1, shown.0) } else { shown };
     let hinge = |d: Display| match (d, &body.fold) {
@@ -676,6 +685,324 @@ pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement
         }
     }
     body.screens.iter().find(|s| s.face == Face::Front).map(|s| at(s, 0))
+}
+
+/// The 3D view's hinge for the selected foldable ([`hinge`]): its drawn track and the angles on
+/// their way to the device. Kept apart from [`Toggle`]: it holds the replies' mailbox.
+#[derive(Default)]
+pub struct Hinge {
+    pub track: Option<hinge::Track>,
+    throttle: hinge::Throttle,
+    inbox: Arc<Mutex<Inbox>>,
+    /// Clock time of the next ask for a device's own angle.
+    next_poll: f64,
+    /// It moved at the last poll, so the next one draws where it landed.
+    moving: bool,
+}
+
+/// What the threads that talk to the device leave for the next poll.
+#[derive(Default)]
+struct Inbox {
+    /// The `fold` call that sent the last angle returned.
+    replied: bool,
+    /// The angle the device reported (a poll of simee's emulator).
+    angle: Option<f32>,
+    /// A poll is out.
+    polling: bool,
+    error: Option<String>,
+}
+
+fn inbox(m: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The hinge of the body the 3D view shows, its motion profile and the live screen's placement:
+/// any foldable.
+fn folding(s: &State) -> Option<(body::HingeAxis, &'static hinge::Profile, Placement)> {
+    let body = active(s)?;
+    let axis = body.fold.as_ref()?.hinge;
+    Some((axis, hinge::profile(&body.id), place(&body, s.screen_size(), s.screen_rotation())?))
+}
+
+/// Where a new track rests: as the screen shown says (`place`: shut, or flat), flat being where
+/// the profile's open rests.
+fn rest_angle(axis: &body::HingeAxis, profile: &hinge::Profile, placement: &Placement) -> f32 {
+    if placement.hinge >= body::HingeAxis::FLAT { hinge::opened(profile, axis.range) } else { placement.hinge }
+}
+
+/// The view's hinge track, when it is the selected device's.
+fn track(s: &State) -> Option<&hinge::Track> {
+    s.hinge.track.as_ref().filter(|k| s.selected.as_deref() == Some(k.device.as_str()))
+}
+
+/// The drawn angle of the hinge [`active`]'s body has, at the view's clock, while the view tracks it.
+pub fn hinge_angle(s: &State) -> Option<f32> {
+    track(s).map(|k| k.at(s.view3d.view.clock))
+}
+
+/// The panel that holds still while the hinge turns: the one without the cover screen, so the
+/// cover swings over it and faces the camera shut, with no flip of the view at any angle (the
+/// iPhone Duo's camera half, a Pixel Fold's right half, a flip's lid); panel 0 with no cover.
+pub fn fixed_panel(b: &Body) -> usize {
+    match (&b.fold, b.screen(Display::Outer)) {
+        (Some(_), Some(cover)) => 1 - b.panel_at(cover.center).min(1),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+pub use gpu::{drawn, face_source};
+
+/// The selected foldable's hinge at rest at `angle` (held to its range): a headless scene's pose.
+pub fn rest_hinge(s: &mut State, angle: f32) {
+    if let (Some((axis, profile, _)), Some(device)) = (folding(s), s.selected.clone()) {
+        s.hinge.track = Some(hinge::Track::new(&device, axis.range, profile, angle));
+    }
+}
+
+/// The slider's and the toggle's one way in: the drawn hinge sets off toward `angle` at `now`,
+/// and the device gets it after.
+pub fn set_hinge(s: &mut State, angle: f32, now: f64) {
+    let Some(k) = s.hinge.track.as_mut() else { return };
+    // A device that only sweeps to postures gets one when the drag ends, not as it goes.
+    let streams = !k.dragging || k.profile.sync == hinge::Sync::Angles;
+    if let Some(to) = k.go(angle, now)
+        && streams
+    {
+        s.hinge.throttle.want(to);
+    }
+}
+
+/// The slider let go: the device gets where it ended (a posture device, the nearest posture).
+pub fn release_hinge(s: &mut State) {
+    if let Some(k) = s.hinge.track.as_mut() {
+        k.dragging = false;
+        let to = k.target();
+        s.hinge.throttle.want(to);
+    }
+}
+
+/// The toolbar's fold buttons (which send their own posture): the drawn hinge goes there by the
+/// same motion, and the device's reports wait for that posture to land.
+pub fn hinge_follows(s: &mut State, angle: f32, now: f64) {
+    if let Some(to) = s.hinge.track.as_mut().and_then(|k| k.go(angle, now)) {
+        s.hinge.throttle.note(to, now);
+    }
+}
+
+/// The open/closed toggle: shut when open at all, else flat.
+pub fn toggle_hinge(s: &mut State, now: f64) {
+    if let Some(k) = track(s) {
+        let to = hinge::toggled(k.target(), k.range, k.profile);
+        set_hinge(s, to, now);
+    }
+}
+
+/// `poll` at clock `t`, after the view's step: the selected foldable's track (made at the angle
+/// its screen says, `place`), the device's replies and reports, the angle due to go out, and a
+/// frame for every step of the motion and one to land it. True when the frame must draw.
+pub fn poll_hinge(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let Some((axis, profile, placement)) = folding(s) else {
+        return std::mem::take(&mut s.hinge).track.is_some();
+    };
+    let device = s.selected.clone().unwrap_or_default();
+    let range = axis.range;
+    if s.hinge.track.as_ref().is_none_or(|k| k.device != device || k.range != range) {
+        // A fresh mailbox too: a reply still out for another device lands in the old one.
+        let rest = rest_angle(&axis, profile, &placement);
+        s.hinge = Hinge { track: Some(hinge::Track::new(&device, range, profile, rest)), ..Hinge::default() };
+    }
+    let mut changed = false;
+    let (replied, reported, error) = {
+        let mut i = inbox(&s.hinge.inbox);
+        (std::mem::take(&mut i.replied), i.angle.take(), i.error.take())
+    };
+    if replied {
+        s.hinge.throttle.done();
+    }
+    if let Some(e) = error {
+        s.status = Some(format!("fold: {e}"));
+        changed = true;
+    }
+    let quiet = s.hinge.throttle.busy(t) || s.hinge.track.as_ref().is_some_and(|k| k.dragging);
+    if !quiet && let Some(k) = s.hinge.track.as_mut() {
+        // A device that reports its angle moves the drawn hinge there; one that only shows which
+        // screen is in use (a live iPhone Duo), to that screen's side of its swap.
+        let swap = profile.swap.filter(|_| s.live.is_some());
+        let to = reported
+            .and_then(|a| hinge::follow_angle(k.target(), a, range))
+            .or_else(|| swap.and_then(|w| hinge::follow_screen(k.target(), placement.display, w, range, profile)));
+        if let Some(to) = to {
+            k.go(to, t);
+        }
+    }
+    if let Some(angle) = s.hinge.throttle.take(t)
+        && !send_fold(s, angle, profile)
+    {
+        // No device to send to (a headless scene): the view's angle stands.
+        s.hinge.throttle.done();
+    }
+    if let Some(wait) = s.hinge.throttle.wake_in(t) {
+        tx.wake_after(std::time::Duration::from_secs_f64(wait));
+    }
+    if s.screen.is_some() {
+        if !quiet && t >= s.hinge.next_poll {
+            s.hinge.next_poll = t + hinge::POLL_EVERY;
+            poll_device(s);
+        }
+        tx.wake_after(std::time::Duration::from_secs_f64((s.hinge.next_poll - t).max(0.05)));
+    }
+    let moving = s.hinge.track.as_ref().is_some_and(|k| k.moving(t));
+    if moving {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    changed |= moving || s.hinge.moving;
+    s.hinge.moving = moving;
+    changed
+}
+
+/// Sends `angle` to the selected device through the API's `fold`, off the UI thread; the reply
+/// lands in the mailbox and wakes the window. False when there is no device to send to.
+fn send_fold(s: &State, angle: f32, profile: &hinge::Profile) -> bool {
+    let mut params = match (&s.live, &s.screen) {
+        (Some(l), _) => serde_json::json!({"device": l.udid}),
+        (None, Some(sc)) => serde_json::json!({"device": sc.udid, "platform": "android"}),
+        (None, None) => return false,
+    };
+    match profile.sync {
+        hinge::Sync::Angles => params["angle"] = angle.into(),
+        hinge::Sync::Postures(postures) => match hinge::nearest(angle, postures) {
+            Some((name, _)) => params["posture"] = name.into(),
+            None => return false,
+        },
+    }
+    let (call, mailbox, waker) = (s.api, s.hinge.inbox.clone(), s.waker.clone());
+    std::thread::Builder::new()
+        .name("simee-fold".into())
+        .spawn(move || {
+            let reply = call(&mut sim_api::Session::default(), "fold", &params);
+            {
+                let mut i = inbox(&mailbox);
+                i.replied = true;
+                if let Err(e) = reply {
+                    i.error = Some(e);
+                }
+            }
+            if let Some(w) = waker {
+                w();
+            }
+        })
+        .is_ok()
+}
+
+/// Asks a running Android foldable for its hinge (simee's `fold status`) on its console worker;
+/// the angle lands in the mailbox. A device that doesn't say (the stock emulator) leaves nothing.
+fn poll_device(s: &State) {
+    let Some(sc) = &s.screen else { return };
+    let (mailbox, waker) = (s.hinge.inbox.clone(), s.waker.clone());
+    {
+        let mut i = inbox(&mailbox);
+        if i.polling {
+            return;
+        }
+        i.polling = true;
+    }
+    let out = mailbox.clone();
+    let queued = sc.console(move |d| {
+        let state = d.fold_state();
+        {
+            let mut i = inbox(&out);
+            i.polling = false;
+            if let Ok(Some(st)) = state {
+                i.angle = Some(st.angle);
+            }
+        }
+        if let Some(w) = waker {
+            w();
+        }
+        Ok(None)
+    });
+    if !queued {
+        inbox(&mailbox).polling = false;
+    }
+}
+
+/// The slider's track width, points.
+pub const SLIDER_W: f32 = 180.0;
+/// The hinge controls' inset from the stage's bottom-left corner, points.
+pub const HINGE_INSET: f32 = 8.0;
+
+/// The hinge controls over the stage's bottom-left corner while the 3D view shows a foldable: the
+/// open/closed toggle, the slider across the body's whole hinge range, and the angle with its
+/// posture. Both controls set the one target angle ([`set_hinge`]).
+pub fn hinge_controls(s: &State) -> Option<El> {
+    active(s)?;
+    let k = track(s)?;
+    let (range, target) = (k.range, k.target());
+    let shut = hinge::shut(target, range);
+    let at = hinge::fraction(target, range) * SLIDER_W;
+    let white = Color::WHITE;
+    let toggle = row()
+        .key("hinge-toggle")
+        .role("button")
+        .label(if shut { "Open the hinge" } else { "Close the hinge" })
+        .checked(!shut)
+        .focusable(true)
+        .h(22.0)
+        .px(8.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(white.alpha(0.16))
+        .hover(white.alpha(0.26))
+        .on_press(|s: &mut State| {
+            let now = s.view3d.view.clock;
+            toggle_hinge(s, now);
+        })
+        .child(text(if shut { "Open" } else { "Close" }).font(type_::LABEL).color(white));
+    let part = |key: &str| el().key(key.to_owned()).inert();
+    let slider = el()
+        .key("hinge-slider")
+        .role("slider")
+        .label("Hinge angle")
+        .range_value(f64::from(target), f64::from(range.0), f64::from(range.1))
+        .range_step(f64::from(hinge::STEP))
+        .focusable(true)
+        .size(SLIDER_W, 22.0)
+        .cursor(Cursor::Default)
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            let Some(range) = s.hinge.track.as_ref().map(|k| k.range) else { return };
+            if let Some(k) = s.hinge.track.as_mut() {
+                k.dragging = true;
+            }
+            set_hinge(s, hinge::angle_at(d.x, d.w, range), tx.clock());
+            if d.phase == Phase::Up {
+                release_hinge(s);
+            }
+        })
+        .on_step(|s: &mut State, steps: i32, tx: &mut Tx| {
+            if let Some(target) = s.hinge.track.as_ref().map(hinge::Track::target) {
+                set_hinge(s, target + steps as f32 * hinge::STEP, tx.clock());
+            }
+        })
+        .on_set_value(|s: &mut State, v: f64, tx: &mut Tx| set_hinge(s, v as f32, tx.clock()))
+        .child(part("hinge-groove").pin(Some(0.0), Some(9.0), Some(0.0), None).h(4.0).radius(2.0).fill(white.alpha(0.28)))
+        .child(part("hinge-fill").pin(Some(0.0), Some(9.0), None, None).size(at, 4.0).radius(2.0).fill(white.alpha(0.85)))
+        .child(part("hinge-thumb").pin(Some(at - 7.0), Some(4.0), None, None).size(14.0, 14.0).radius(7.0).fill(white));
+    let said = format!("{:.0}° {}", target, hinge::posture(target));
+    Some(
+        row()
+            .key("hinge-controls")
+            .pin(Some(HINGE_INSET), None, None, Some(HINGE_INSET))
+            .px(8.0)
+            .py(5.0)
+            .gap(10.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(Color::BLACK.alpha(0.55))
+            .child(toggle)
+            .child(slider)
+            .child(col().min_w(110.0).child(text(said).key("hinge-angle").font(type_::MONO_CAPTION).color(white))),
+    )
 }
 
 /// Where the body UV `uv` of the screen face falls in the upright frame, with the body rolled

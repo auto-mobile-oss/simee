@@ -8,7 +8,8 @@ One window for iOS and Android devices.
 cd desktop
 cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
 cargo run -- --snap shot.png --scene demo   # headless render; scenes: demo, android, foldable,
-                                            # folded, tablet, ipad, watch, tv, apple-watch, apple-tv,
+                                            # folded, duo, duo-half, duo-17, foldable-half,
+                                            # tablet, ipad, watch, tv, apple-watch, apple-tv,
                                             # iphone-pro, pixel-pro, watch-ultra, empty, resources,
                                             # network, network-android, pane-<pane> (and its
                                             # -light, -android, -android-light), sidebar-narrow,
@@ -157,11 +158,27 @@ housing, keys, knob and dash estimated).
   today (one capture at a time, #505), so the live window can't feed both at once yet; the
   `carplay-pair` scene feeds both with synthetic frames. Touches on the 3D screens are #156.
 
-When a screen is on the back of the device (a folded book's cover screen), every view looks at
-the back. A turned device rolls the body with its panel, so the screen reads as the flat view
-shows it. A foldable lies flat while it streams its inner screen. When it streams its cover
-screen, emu has folded it, so the body is shown shut. The desktop doesn't know a half-open
-angle (#154). The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
+When a screen is on the back of a device that doesn't fold, every view looks at the back. A
+turned device rolls the body with its panel, so the screen reads as the flat view shows it. An
+iPhone Duo's inner screen, which the simulator stores a quarter turn from upright, is turned
+upright (landscape) in the flat view and in 3D, its touches and edge swipes mapped back (#880).
+
+A foldable (#154) gets a hinge bar over the stage's bottom-left corner in 3D: an Open/Close
+toggle and a slider across the body's whole hinge range (`desktop/src/scene/hinge.rs`). Both set
+one target angle, and the drawn hinge sweeps to it about the hinge's axis: the half without the
+cover screen holds still and the cover half swings, so the camera never flips; a sweep follows
+the body's motion profile (the iPhone Duo's is its runtime's recorded hand fold, about 0.6 s,
+open resting at 177°; others a 0.3 s ease), and a drag retargets it as it goes. The body, its
+mesh and the camera's framing are the same at every angle. Between closed and open both
+displays are lit: the live one, and the other showing its last frame (kept once it has been live
+for half a second), or the live frame until it has been shown; each fades over the last 15% of
+travel to where it faces away. The angle goes to the device through the API's `fold`: an
+Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
+iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
+nearest posture when the slider is let go. The device's own fold changes move the drawn hinge:
+an Android foldable's angle is polled once a second, an iPhone Duo's screen in use says which
+side of its swap boundary (about 85°) the hinge rests on. Scenes `duo`, `duo-half`, `duo-17` and
+`foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets, and the
 camera is where you left it when it comes back on.
 
