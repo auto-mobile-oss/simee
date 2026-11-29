@@ -1373,6 +1373,10 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
+  idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
+  protocol; and any vCPU stall while the guest reports free pages during settle.
+
 - The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
   under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
   time under the quiet-host protocol. Only the hot path's microbenchmark exists

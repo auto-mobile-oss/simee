@@ -15,9 +15,12 @@
 //! Not on the stock board: emu adds it only on request (`-balloon`), in a slot the stock board
 //! leaves empty (`layout::slots::BALLOON`). The device tree describes every slot either way.
 //!
-//! Requests are served on the vCPU thread that notifies: a report of 32 runs of 2 MiB costs a few
-//! milliseconds of `discard` (`docs/android.md`, "Performance notes"), and the guest only reports
-//! pages that stayed free for seconds.
+//! Requests are served on the vCPU thread that notifies, with the transport lock held. Linux
+//! reports up to 32 entries per request, each of up to 4 MiB on a 4 KiB-page kernel (about
+//! 128 MiB, a few to ~10 ms of `discard`) and up to 32 MiB on a 16 KiB-page kernel (up to 1 GiB,
+//! tens of ms). The guest only reports pages that stayed free for seconds, so this lands on an
+//! idle guest; if a measured stall shows up during settle, move the releases to a worker thread
+//! (`docs/android.md`, "Performance notes").
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
