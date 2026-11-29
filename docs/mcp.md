@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks`, `mem_heap` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks`, `mem_heap` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -159,7 +159,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | Toolset | Tools |
 | --- | --- |
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
-| `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status` |
+| `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
 | `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `biometric`, `sensor`, `shake` |
 | `observe` | `screen`, `screenshot`, `wait_idle`, `contrast_check`, `logs`, `device_view` |
@@ -213,6 +213,7 @@ reverse):
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS links come with #445, see [design/device-links.md](design/device-links.md)) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` | Android, iOS (the performance store in `~/.simee/perf`, by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; see [research/perf-store.md](research/perf-store.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history` | iOS (the host's memory tools on one app; Android answers that they aren't available there) |
+| `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `processes`, `screen` and `screenshot` answer with `parked: true`, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
 A test keeps this page honest: it fails if a tool isn't named here.
 
@@ -234,6 +235,10 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
+
+A resource read never unparks a parked simulator (#653): nobody asked for it, and a subscription
+reads every second or two. Info, screen, screenshot and processes are read from the host as it
+is; logs, apps and preferences fail saying the device is parked (call the tool, or `unpark`).
 
 `{device}` is a UDID or an AVD name; `{bundle_id}` and `{store}` are as the `prefs_*` tools take
 them. Each is percent-encoded as one path segment. `simee://device/{device}…` is read as
@@ -342,8 +347,8 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks` and
-`mem_heap` (seconds each; see their notes in docs/api.md): the result
+`boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`,
+`mem_leaks` and `mem_heap` (seconds each; see their notes in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
 
