@@ -108,8 +108,8 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             for s in r["series"].as_array().unwrap_or(&empty) {
                 let m = text(&s["metric"]);
                 for p in s["points"].as_array().unwrap_or(&empty) {
-                    if p.is_array() {
-                        writeln!(out, "{m} {} {}", p[0], p[1])?;
+                    if s["raw"] == true {
+                        writeln!(out, "{m} {} {}", p["t"], p["mean"])?;
                     } else {
                         writeln!(out, "{m} {} {} {} {} {} {}", p["t"], p["mean"], p["min"], p["max"], p["p95"], p["count"])?;
                     }
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn series_print_a_line_a_point_and_records_after() {
         let reply = json!({"series": [
-            {"metric": "cpu.pct", "points": [[1000, 12.5], [2000, 13.0]]},
+            {"metric": "cpu.pct", "raw": true, "points": [{"t": 1000, "mean": 12.5}, {"t": 2000, "mean": 13.0}]},
             {"metric": "frames.fps", "points": [{"t": 0, "mean": 59.5, "min": 58.0, "max": 60.0, "p95": 60.0, "count": 10}]}
         ], "records": [{"id": "trace-1-a", "kind": "trace", "device": "pixel", "app": "com.x", "t0": 1, "t1": 2, "bytes": 5, "artifact": "/p/t"}]});
         let cmd = PerfCmd::Series {

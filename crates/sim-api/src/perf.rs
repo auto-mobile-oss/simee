@@ -127,11 +127,8 @@ pub(crate) fn call_in(
             let mut series = Vec::new();
             for m in &metrics {
                 let s = store.query(device, m, Window { from, to, step_ms }, now, &[]).map_err(err)?;
-                let points: Vec<Value> = if s.raw {
-                    s.points.iter().map(|a| json!([a.t, a.mean])).collect()
-                } else {
-                    s.points.iter().map(|a| json!(a)).collect()
-                };
+                // One shape for every tier: a raw sample is a point of count 1.
+                let points: Vec<Value> = s.points.iter().map(|a| json!(a)).collect();
                 series.push(json!({"metric": m, "unit": unit(m), "tier": s.tier, "step_ms": s.step_ms, "raw": s.raw, "points": points}));
             }
             let filter = Filter { device: Some(device), from: Some(from), to: Some(to), ..Filter::default() };
@@ -227,10 +224,18 @@ mod tests {
         }
     }
 
+    /// A store whose clock reads two hours after `T0`, after every sample the tests push.
     fn store(name: &str) -> Temp {
         let dir = std::env::temp_dir().join(format!("simee-api-perf-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        Temp(Store::new(dir))
+        Temp(Store::with_clock(dir, std::sync::Arc::new(|| T0 + 2 * 3_600_000)))
+    }
+
+    #[test]
+    fn reading_history_never_unparks_a_device() {
+        for m in METHODS {
+            assert_eq!(sim_core::park::before(m), sim_core::park::Before::Nothing, "{m}: add it to park::NEVER");
+        }
     }
 
     fn record(s: &Store, t0: i64, t1: i64, open_with: Option<&str>) -> Manifest {
@@ -286,7 +291,7 @@ mod tests {
         let cpu = &v["series"][0];
         assert_eq!((cpu["tier"].as_str(), cpu["raw"].as_bool(), cpu["unit"].as_str()), (Some("raw"), Some(true), Some("% of a core")));
         assert_eq!(cpu["points"].as_array().map(Vec::len), Some(120));
-        assert_eq!(cpu["points"][3], json!([T0 + 3000, 3.0]));
+        assert_eq!(cpu["points"][3], json!({"t": T0 + 3000, "min": 3.0, "max": 3.0, "mean": 3.0, "p95": 3.0, "count": 1}));
         assert_eq!(v["records"].as_array().map(|r| r.iter().map(|m| m["id"].clone()).collect::<Vec<_>>()), Some(vec![json!(inside.id)]));
         assert!(v["records"][0]["artifact"].as_str().is_some_and(|a| a.ends_with("t.perfetto-trace")));
         // The last hour at the default step (6 s): raw samples rolled up.

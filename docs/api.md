@@ -667,8 +667,8 @@ simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `~/.sim
 
 - **Series**: a compact time-series store per device, queryable by device, metric and time
   range. Raw samples (about 1 s apart) are kept 24 h, 10 s rollups 7 days and 1 min rollups 90
-  days (`perf_retention` changes them). A rollup point is `{t, min, max, mean, p95, count}`; a
-  raw point is `[t, value]`. Metric names are shared across platforms (`frames.fps`,
+  days (`perf_retention` changes them). Every point is `{t, min, max, mean, p95, count}`:
+  a raw sample is a point of count 1 (the series' `raw` says so). Metric names are shared across platforms (`frames.fps`,
   `frames.long`, `cpu.pct`, `mem.footprint`, `energy.w`, each with its `unit`), and
   platform-specific detail goes under `native.`.
 - **Records**: a capture artifact (a Perfetto or xctrace trace, an hprof, a memgraph) or a
@@ -685,8 +685,10 @@ longer keeps `from`; raw samples are rolled up to the step and rollups merged (t
 the largest of its parts', an upper bound).
 
 One process writes a device's series (it holds `series/<device>/writer.lock`); others read the
-blocks on disk, which trail the writer by at most 10 s. The writer prunes to the retention each
-time an hour closes. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+blocks on disk, which trail the writer by at most 10 s plus a sample interval, and the owning
+process sees the writer's samples not yet on disk too. The writer prunes its device's series and
+the records to the retention, by the host's clock, when it opens and each time an hour closes,
+and refuses a sample more than 60 s past that clock. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
 up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
 dumps and traces). What a crash can lose is in the research page. The samplers that write
 the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:

@@ -25,10 +25,12 @@
 //! `WouldBlock` and asks the owner instead. Readers take no lock: a frame being written is not yet
 //! whole, and [`codec::scan`] stops before it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -40,16 +42,57 @@ use super::{private_dir, private_file, replace_file, sync_dir, valid_device, val
 /// How much of each metric a writer keeps in memory for live charts, in ms.
 pub const HEAD_MS: i64 = 15 * 60_000;
 
-/// The longest a sample waits in memory before its (short) block is written, in ms of sample time.
+/// The longest a sample waits in memory before its (short) block is written, in ms of sample time:
+/// checked for every metric on every push, so a metric pushed rarely is written once any later
+/// sample is this much newer.
 pub const FLUSH_MS: i64 = 10_000;
+
+/// How far past the store's clock a sample may be, in ms: a sample further ahead (a µs time pushed
+/// as ms, a device's clock) is refused, so it can't close the hour being written early.
+pub const FUTURE_SLACK_MS: i64 = 60_000;
+
+/// Unix ms by the host's clock.
+pub fn wall_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// What a store reads the time from.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// One writer's in-memory head, shared with the store's queries in its process.
+type Heads = Mutex<BTreeMap<String, VecDeque<(i64, f64)>>>;
+
+/// The writers open in this process, by device directory: a query here merges its head, so the
+/// process that owns a device's series sees every sample, flushed or not.
+static LIVE: Mutex<Vec<(PathBuf, Weak<Heads>)>> = Mutex::new(Vec::new());
+
+fn live_head(dir: &Path, metric: &str, from: i64, to: i64) -> Vec<(i64, f64)> {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(heads) = live.iter().find(|(d, _)| d == dir).and_then(|(_, w)| w.upgrade()) else { return Vec::new() };
+    drop(live);
+    let heads = heads.lock().unwrap_or_else(|e| e.into_inner());
+    heads.get(metric).map(|h| h.iter().filter(|(t, _)| (from..=to).contains(t)).copied().collect()).unwrap_or_default()
+}
+
+/// What each segment file holds of each metric (count, first and last time), by path, kept while
+/// the file's length is unchanged: a closed raw hour never changes, and a rollup file only grows.
+type SpanCache = HashMap<PathBuf, (u64, Vec<(String, u64, i64, i64)>)>;
+static SPANS: Mutex<Option<SpanCache>> = Mutex::new(None);
 
 /// The variable that names the user's home: `HOME` on unix, `USERPROFILE` on Windows.
 const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
-/// The store's root: `series/`, `records/` and `retention.json`.
-#[derive(Clone, Debug)]
+/// The store's root: `series/`, `records/` and `retention.json`, and the clock its writers prune by.
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    clock: Clock,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").field("root", &self.root).finish_non_exhaustive()
+    }
 }
 
 /// What a query covers: `[from, to]` (Unix ms) at about `step_ms` a point.
@@ -141,6 +184,48 @@ fn read_blocks(path: &Path, metric: Option<&str>) -> io::Result<Vec<Block>> {
     Ok(codec::scan(&bytes).0.into_iter().filter(wanted).filter_map(|p| codec::decode(p).ok()).collect())
 }
 
+/// Each metric in a segment file: (metric, points, first time, last time), from the cache while the
+/// file's length is what it was. A file gone since the listing has none.
+fn segment_summary(path: &Path) -> io::Result<Vec<(String, u64, i64, i64)>> {
+    let len = match fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    if let Some((l, summary)) = SPANS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(path)
+        && *l == len
+    {
+        return Ok(summary.clone());
+    }
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut by_metric: BTreeMap<&str, (u64, i64, &[u8])> = BTreeMap::new();
+    for payload in codec::scan(&bytes).0 {
+        let Some((metric, n, first)) = codec::header(payload) else { continue };
+        let e = by_metric.entry(metric).or_insert((0, first, payload));
+        e.0 += n as u64;
+        e.1 = e.1.min(first);
+        e.2 = payload;
+    }
+    let summary: Vec<(String, u64, i64, i64)> = by_metric
+        .into_iter()
+        .map(|(m, (n, first, last))| {
+            let to = codec::decode(last).ok().and_then(|b| b.times.last().copied()).unwrap_or(first);
+            (m.to_owned(), n, first, to)
+        })
+        .collect();
+    let mut cache = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_default();
+    // A host's store has a few thousand segment files at most; forget files pruned since.
+    if cache.len() > 4096 {
+        cache.retain(|p, _| p.exists());
+    }
+    cache.insert(path.to_owned(), (bytes.len() as u64, summary.clone()));
+    Ok(summary)
+}
+
 /// Opens `path` for appending after its last whole frame, cutting off a torn tail first.
 fn open_for_append(path: &Path) -> io::Result<File> {
     let mut f = private_file().read(true).write(true).create(true).truncate(false).open(path)?;
@@ -168,8 +253,19 @@ fn frames(metric: &str, columns: usize, points: &[(i64, Vec<f64>)]) -> Vec<u8> {
 }
 
 impl Store {
+    /// The store at `root`, on the host's clock.
     pub fn new(root: impl Into<PathBuf>) -> Store {
-        Store { root: root.into() }
+        Store::with_clock(root, Arc::new(wall_ms))
+    }
+
+    /// The store at `root` on `clock` (Unix ms): what its writers prune by and refuse samples past.
+    pub fn with_clock(root: impl Into<PathBuf>, clock: Clock) -> Store {
+        Store { root: root.into(), clock }
+    }
+
+    /// Now, by the store's clock.
+    pub fn now(&self) -> i64 {
+        (self.clock)()
     }
 
     /// `$SIMEE_PERF_DIR`, else `~/.simee/perf` (`%USERPROFILE%\.simee\perf` on Windows); `None` when
@@ -266,6 +362,10 @@ impl Store {
     pub fn query(&self, device: &str, metric: &str, w: Window, now: i64, head: &[(i64, f64)]) -> io::Result<Series> {
         let Window { from, to, step_ms } = w;
         let step_ms = step_ms.max(1);
+        check_device(device)?;
+        let live = live_head(&self.device_dir(device), metric, from, to);
+        let head: Vec<(i64, f64)> = head.iter().copied().chain(live).collect();
+        let head = head.as_slice();
         let t = tier::select(step_ms, from, now, &self.retention());
         let in_window = |at: i64| (from..=to).contains(&at);
         let raw_samples = |blocks: &[Block], since: i64| -> Vec<(i64, f64)> {
@@ -308,30 +408,20 @@ impl Store {
         Ok(Series { metric: metric.to_owned(), tier: t, step_ms: if raw { t.step_ms() } else { step_ms.max(t.step_ms()) }, raw, points })
     }
 
-    /// Each metric `device` has, with what each tier holds of it. Read from the blocks' headers:
-    /// only each segment's last block of a metric is decoded (for its last time).
+    /// Each metric `device` has, with what each tier holds of it. Each segment file's summary is
+    /// read from its blocks' headers (only each metric's last block is decoded, for its last time)
+    /// and kept in memory while the file's length is unchanged.
     pub fn metrics(&self, device: &str) -> io::Result<BTreeMap<String, Vec<Span>>> {
         check_device(device)?;
         let mut out: BTreeMap<String, Vec<Span>> = BTreeMap::new();
         for t in Tier::ALL {
             let mut spans: BTreeMap<String, Span> = BTreeMap::new();
             for (_, _, path) in segments(&self.device_dir(device).join(t.dir()))? {
-                let bytes = match fs::read(&path) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    r => r?,
-                };
-                let mut last: BTreeMap<&str, &[u8]> = BTreeMap::new();
-                for payload in codec::scan(&bytes).0 {
-                    let Some((metric, n, first)) = codec::header(payload) else { continue };
-                    let s = spans.entry(metric.to_owned()).or_insert(Span { tier: t, from: first, to: first, points: 0 });
+                for (metric, n, first, last) in segment_summary(&path)? {
+                    let s = spans.entry(metric).or_insert(Span { tier: t, from: first, to: last, points: 0 });
                     s.from = s.from.min(first);
-                    s.points += n as u64;
-                    last.insert(metric, payload);
-                }
-                for (metric, payload) in last {
-                    if let (Ok(b), Some(s)) = (codec::decode(payload), spans.get_mut(metric)) {
-                        s.to = s.to.max(b.times.last().copied().unwrap_or(s.to));
-                    }
+                    s.to = s.to.max(last);
+                    s.points += n;
                 }
             }
             for (m, s) in spans {
@@ -341,33 +431,59 @@ impl Store {
         Ok(out)
     }
 
-    /// Deletes closed segments older than the retention keeps, and records older than the long
-    /// tier or past `records_gb` (oldest first).
+    /// Deletes every device's closed segments older than the retention keeps at `now`, and the
+    /// records [`Store::prune_records`] deletes.
     pub fn prune(&self, now: i64) -> io::Result<Pruned> {
-        let r = self.retention();
         let mut pruned = Pruned::default();
-        let devices = match fs::read_dir(self.root.join("series")) {
-            Ok(entries) => entries.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
+        let devices: Vec<String> = match fs::read_dir(self.root.join("series")) {
+            Ok(entries) => entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str().map(str::to_owned)).collect(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        for dir in devices {
-            for t in Tier::ALL {
-                for (start, open, path) in segments(&dir.join(t.dir()))? {
-                    if !open && start + t.segment_ms() <= now - r.keep_ms(t) {
-                        let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                        if fs::remove_file(&path).is_ok() {
-                            pruned.segments += 1;
-                            pruned.segment_bytes += bytes;
-                        }
+        for d in devices.iter().filter(|d| valid_device(d)) {
+            let (n, bytes) = self.prune_series(d, now)?;
+            pruned.segments += n;
+            pruned.segment_bytes += bytes;
+        }
+        (pruned.records, pruned.record_bytes) = self.prune_records(now)?;
+        Ok(pruned)
+    }
+
+    /// Deletes `device`'s closed segments older than the retention keeps at `now` (never an open
+    /// hour). Returns how many went and their bytes.
+    pub fn prune_series(&self, device: &str, now: i64) -> io::Result<(u64, u64)> {
+        check_device(device)?;
+        let r = self.retention();
+        let (mut n, mut bytes) = (0, 0);
+        for t in Tier::ALL {
+            for (start, open, path) in segments(&self.device_dir(device).join(t.dir()))? {
+                if !open && start + t.segment_ms() <= now - r.keep_ms(t) {
+                    let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if fs::remove_file(&path).is_ok() {
+                        n += 1;
+                        bytes += len;
                     }
                 }
             }
         }
-        let (records, bytes) = self.records().prune(now - r.keep_ms(Tier::Long), r.records_bytes())?;
-        pruned.records = records;
-        pruned.record_bytes = bytes;
-        Ok(pruned)
+        Ok((n, bytes))
+    }
+
+    /// Deletes records that ended longer ago at `now` than the long tier keeps, then the oldest
+    /// past `records_gb`.
+    pub fn prune_records(&self, now: i64) -> io::Result<(u64, u64)> {
+        let r = self.retention();
+        self.records().prune(now - r.keep_ms(Tier::Long), r.records_bytes())
+    }
+
+    /// Adds a record ([`Records::commit`]), then prunes the records to the retention by the
+    /// store's clock (a failed prune is logged, never the commit's error).
+    pub fn commit_record(&self, m: super::record::Manifest) -> io::Result<super::record::Manifest> {
+        let m = self.records().commit(m)?;
+        if let Err(e) = self.prune_records(self.now()) {
+            eprintln!("simee: perf: pruning the records after adding {}: {e}", m.id);
+        }
+        Ok(m)
     }
 }
 
@@ -380,7 +496,9 @@ pub struct Writer {
     /// The raw segment being written: its start and an append handle.
     open: Option<(i64, File)>,
     pending: BTreeMap<String, Vec<(i64, f64)>>,
-    head: BTreeMap<String, VecDeque<(i64, f64)>>,
+    /// The oldest sample in `pending` (i64::MAX when none): which push has blocks due.
+    oldest: i64,
+    head: Arc<Heads>,
 }
 
 impl Writer {
@@ -397,8 +515,14 @@ impl Writer {
             ),
             fs::TryLockError::Error(e) => e,
         })?;
+        let head: Arc<Heads> = Arc::default();
+        {
+            let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            live.retain(|(d, w)| d != &dir && w.strong_count() > 0);
+            live.push((dir.clone(), Arc::downgrade(&head)));
+        }
         let mut w =
-            Writer { store, dir, device: device.to_owned(), _lock: lock, open: None, pending: BTreeMap::new(), head: BTreeMap::new() };
+            Writer { store, dir, device: device.to_owned(), _lock: lock, open: None, pending: BTreeMap::new(), oldest: i64::MAX, head };
         let mut open = Vec::new();
         for (start, is_open, path) in segments(&w.dir.join(Tier::Raw.dir()))? {
             if !is_open {
@@ -417,15 +541,22 @@ impl Writer {
                 w.close(*start)?;
             }
             w.open = Some((*newest, open_for_append(path)?));
-            if !older.is_empty() {
-                w.store.prune(*newest)?;
-            }
         }
+        w.prune();
         Ok(w)
     }
 
     pub fn device(&self) -> &str {
         &self.device
+    }
+
+    /// Prunes this device's series and the records by the store's clock. A failure is logged:
+    /// recording goes on.
+    fn prune(&self) {
+        let now = self.store.now();
+        if let Err(e) = self.store.prune_series(&self.device, now).and_then(|_| self.store.prune_records(now)) {
+            eprintln!("simee: perf: pruning {}'s series: {e}", self.device);
+        }
     }
 
     fn raw_path(&self, start: i64, open: bool) -> PathBuf {
@@ -438,12 +569,18 @@ impl Writer {
     /// of a later hour closes the hour before, after which nothing can be added to it. So a
     /// sampler pushes every metric of one reading before the next reading's (a late `cpu.pct` at
     /// hh:59:59.9 after `frames.fps` at hh+1:00:00.1 is refused), and a host clock stepped back
-    /// has its samples refused until it passes the last one again.
+    /// has its samples refused until it passes the last one again. A sample more than
+    /// [`FUTURE_SLACK_MS`] past the store's clock is refused.
     pub fn push(&mut self, metric: &str, t: i64, v: f64) -> io::Result<()> {
         if !valid_metric(metric) {
             return Err(invalid(format!("`{metric}` isn't a metric name (lowercase letters, digits, `.` and `_`)")));
         }
-        let last = self.head.get(metric).and_then(|h| h.back()).map(|(at, _)| *at);
+        let now = self.store.now();
+        if t > now + FUTURE_SLACK_MS {
+            return Err(invalid(format!("{metric} at {t} is {} s past the host's clock ({now}): times are Unix ms", (t - now) / 1000)));
+        }
+        let mut heads = self.head.lock().unwrap_or_else(|e| e.into_inner());
+        let last = heads.get(metric).and_then(|h| h.back()).map(|(at, _)| *at);
         if last.is_some_and(|l| t <= l) {
             return Err(invalid(format!("{metric} at {t} isn't after its last sample")));
         }
@@ -451,27 +588,42 @@ impl Writer {
         match self.open.as_ref().map(|(s, _)| *s) {
             Some(s) if seg < s => return Err(invalid(format!("{metric} at {t} is before the hour being written"))),
             Some(s) if seg > s => {
+                drop(heads);
                 self.flush()?;
                 self.open = None;
                 self.close(s)?;
-                self.store.prune(t)?;
+                self.prune();
+                heads = self.head.lock().unwrap_or_else(|e| e.into_inner());
             }
             _ => {}
         }
-        if self.open.is_none() {
-            self.open = Some((seg, open_for_append(&self.raw_path(seg, true))?));
-        }
-        let head = self.head.entry(metric.to_owned()).or_default();
+        let head = heads.entry(metric.to_owned()).or_default();
         head.push_back((t, v));
         while head.front().is_some_and(|(at, _)| *at <= t - HEAD_MS) {
             head.pop_front();
         }
+        drop(heads);
+        if self.open.is_none() {
+            self.open = Some((seg, open_for_append(&self.raw_path(seg, true))?));
+        }
         let pending = self.pending.entry(metric.to_owned()).or_default();
         pending.push((t, v));
-        if pending.len() >= BLOCK_SAMPLES || pending.first().is_some_and(|(at, _)| t - at >= FLUSH_MS) {
-            let full = std::mem::take(pending);
-            self.write_raw(metric, &full)?;
+        self.oldest = self.oldest.min(t);
+        if pending.len() < BLOCK_SAMPLES && t - self.oldest < FLUSH_MS {
+            return Ok(());
         }
+        // This metric's block when full; any metric's whose oldest sample is FLUSH_MS old.
+        let due: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(m, p)| (m.as_str() == metric && p.len() >= BLOCK_SAMPLES) || p.first().is_some_and(|(at, _)| t - at >= FLUSH_MS))
+            .map(|(m, _)| m.clone())
+            .collect();
+        for m in due {
+            let samples = self.pending.remove(&m).unwrap_or_default();
+            self.write_raw(&m, &samples)?;
+        }
+        self.oldest = self.pending.values().filter_map(|p| p.first().map(|(at, _)| *at)).min().unwrap_or(i64::MAX);
         Ok(())
     }
 
@@ -483,6 +635,7 @@ impl Writer {
 
     /// Writes every metric's waiting samples as (short) blocks.
     pub fn flush(&mut self) -> io::Result<()> {
+        self.oldest = i64::MAX;
         for (metric, samples) in std::mem::take(&mut self.pending) {
             if !samples.is_empty() {
                 self.write_raw(&metric, &samples)?;
@@ -493,7 +646,8 @@ impl Writer {
 
     /// `metric`'s samples in memory since `since` (Unix ms): the last [`HEAD_MS`] at most.
     pub fn head(&self, metric: &str, since: i64) -> Vec<(i64, f64)> {
-        self.head.get(metric).map(|h| h.iter().filter(|(t, _)| *t >= since).copied().collect()).unwrap_or_default()
+        let heads = self.head.lock().unwrap_or_else(|e| e.into_inner());
+        heads.get(metric).map(|h| h.iter().filter(|(t, _)| *t >= since).copied().collect()).unwrap_or_default()
     }
 
     /// Closes the raw hour starting at `start`: rolls it up into the 10 s and 1 min tiers, writes it
@@ -516,9 +670,13 @@ impl Writer {
             }
             if !out.is_empty() {
                 let target = self.dir.join(t.dir()).join(format!("{}.seg", t.segment_of(start)));
+                let new = !target.exists();
                 let mut f = open_for_append(&target)?;
                 f.write_all(&out)?;
                 f.sync_data()?;
+                if new {
+                    sync_dir(&self.dir.join(t.dir()));
+                }
             }
         }
         // The open hour's blocks are as short as FLUSH_MS made them: closed, it is full blocks.
@@ -537,6 +695,7 @@ impl Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         let _ = self.flush();
+        LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, w)| d != &self.dir && w.strong_count() > 0);
     }
 }
 
@@ -548,10 +707,15 @@ mod tests {
     /// On the hour (2025-11-24 16:00 UTC).
     const T0: i64 = 1_764_000_000_000;
 
+    /// A store whose clock reads `T0 + 6 h`: after every sample the tests push.
     fn temp(name: &str) -> Store {
+        temp_at(name, T0 + 6 * 3_600_000)
+    }
+
+    fn temp_at(name: &str, now: i64) -> Store {
         let dir = std::env::temp_dir().join(format!("simee-perf-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        Store::new(dir)
+        Store::with_clock(dir, Arc::new(move || now))
     }
 
     #[test]
@@ -594,20 +758,21 @@ mod tests {
     fn the_head_serves_what_is_not_yet_on_disk() {
         let s = temp("head");
         let mut w = s.writer("ios-1").expect("writer");
+        let on_disk = |s: &Store| -> usize {
+            s.blocks("ios-1", Tier::Raw, Some("frames.fps"), T0, T0 + 60_000).expect("blocks").iter().map(|b| b.times.len()).sum()
+        };
         // 9 s: under FLUSH_MS, so all in memory.
         for i in 0..10 {
             w.push("frames.fps", T0 + i * 1000, 60.0).expect("push");
         }
-        assert!(
-            s.query("ios-1", "frames.fps", Window { from: T0, to: T0 + 60_000, step_ms: 1000 }, T0, &[]).expect("disk").points.is_empty()
-        );
+        assert_eq!(on_disk(&s), 0);
         let head = w.head("frames.fps", T0);
         assert_eq!(head.len(), 10);
         let window = Window { from: T0, to: T0 + 60_000, step_ms: 1000 };
         assert_eq!(s.query("ios-1", "frames.fps", window, T0, &head).expect("with head").points.len(), 10);
         // The 11th second's sample is FLUSH_MS after the first: another process sees all 11.
         w.push("frames.fps", T0 + 10_000, 60.0).expect("push");
-        assert_eq!(s.query("ios-1", "frames.fps", window, T0, &[]).expect("flushed").points.len(), 11);
+        assert_eq!(on_disk(&s), 11);
         // So does a 10 s chart, rolled up from the open hour's raw samples.
         let mid = s.query("ios-1", "frames.fps", Window { step_ms: 10_000, ..window }, T0, &[]).expect("10 s");
         assert_eq!((mid.tier, mid.points.iter().map(|a| a.count).collect::<Vec<_>>()), (Tier::Mid, vec![10, 1]));
@@ -745,7 +910,8 @@ mod tests {
 
     #[test]
     fn a_writer_prunes_as_hours_close() {
-        let s = temp("autoprune");
+        // The clock at the last sample's time.
+        let s = temp_at("autoprune", T0 + 29 * 600_000);
         s.set_retention(&Retention { raw_h: 2, ..Retention::default() }).expect("retention");
         let mut w = s.writer("pixel").expect("writer");
         // A sample every 10 min for 5 hours: each new hour closes the last and prunes.
@@ -765,6 +931,54 @@ mod tests {
         let blocks = read_blocks(&s.device_dir("pixel").join("raw").join(format!("{}.seg", T0 + 2 * h)), None).expect("closed");
         assert_eq!(blocks.iter().map(|b| b.times.len()).collect::<Vec<_>>(), [6]);
         drop(w);
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn a_sample_from_the_future_is_refused_and_prunes_nothing() {
+        let s = temp_at("future", T0 + 3_600_000);
+        let mut w = s.writer("pixel").expect("writer");
+        let mut other = s.writer("ipad").expect("another device");
+        w.push("cpu.pct", T0, 1.0).expect("now-ish");
+        other.push("cpu.pct", T0, 1.0).expect("now-ish");
+        other.push("cpu.pct", T0 + 1_000, 1.0).expect("now-ish");
+        // A µs time pushed as ms, a day ahead: refused, and the hour being written stays open.
+        let err = w.push("cpu.pct", (T0 + 1_000) * 1000, 1.0).expect_err("µs");
+        assert!(err.to_string().contains("past the host's clock"), "{err}");
+        assert!(w.push("cpu.pct", T0 + 86_400_000, 1.0).is_err(), "a day ahead");
+        // Within the slack is fine, and the writer goes on taking real samples.
+        w.push("cpu.pct", T0 + 3_600_000 + FUTURE_SLACK_MS, 1.0).expect("within the slack");
+        // Closing pixel's hour pruned by the clock, and only pixel's series: ipad's hour is open still.
+        assert!(s.device_dir("ipad").join("raw").join(format!("{T0}.open")).exists());
+        drop((w, other));
+        let _ = fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn the_owner_sees_samples_not_yet_flushed_and_sparse_metrics_are_flushed() {
+        let s = temp("owner");
+        let mut w = s.writer("pixel").expect("writer");
+        for i in 0..5 {
+            w.push("cpu.pct", T0 + i * 1000, 1.0).expect("push");
+        }
+        // Nothing is on disk, but this process owns the writer: a query sees its head.
+        let window = Window { from: T0, to: T0 + 60_000, step_ms: 1000 };
+        assert_eq!(s.query("pixel", "cpu.pct", window, T0, &[]).expect("owner").points.len(), 5);
+        // A metric pushed once is written when any later sample is FLUSH_MS newer.
+        w.push("frames.long", T0 + 4_500, 3.0).expect("sparse");
+        w.push("cpu.pct", T0 + 4_500 + FLUSH_MS, 1.0).expect("push");
+        let on_disk = s.blocks("pixel", Tier::Raw, Some("frames.long"), T0, T0 + 60_000).expect("blocks");
+        assert_eq!(on_disk.iter().map(|b| b.times.len()).sum::<usize>(), 1);
+        // perf_metrics' summary follows the file as it grows.
+        let points = |s: &Store| s.metrics("pixel").expect("metrics")["cpu.pct"][0].points;
+        assert_eq!(points(&s), 6);
+        for i in 20..40 {
+            w.push("cpu.pct", T0 + i * 1000, 1.0).expect("push");
+        }
+        assert_eq!(points(&s), 6 + 11, "20 s to 30 s, written when the 30 s sample came");
+        drop(w);
+        // The writer gone, its head is too.
+        assert_eq!(s.query("pixel", "cpu.pct", window, T0, &[]).expect("closed").points.len(), 26);
         let _ = fs::remove_dir_all(s.root());
     }
 

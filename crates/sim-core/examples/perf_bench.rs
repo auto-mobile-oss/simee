@@ -6,6 +6,8 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
 use simee_core::perf::store::{Store, Window};
@@ -59,7 +61,10 @@ fn main() {
     for round in 0..rounds {
         let root = std::env::temp_dir().join(format!("simee-perf-bench-{}-{round}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let store = Store::new(&root);
+        // The simulated day's clock: the writer prunes by it and refuses samples past it.
+        let clock = Arc::new(AtomicI64::new(t0));
+        let reads = Arc::clone(&clock);
+        let store = Store::with_clock(&root, Arc::new(move || reads.load(Ordering::Relaxed)));
         let mut w = store.writer("bench").expect("writer");
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let mut footprint = 800e6;
@@ -67,6 +72,7 @@ fn main() {
         let started = Instant::now();
         for i in 0..=DAY_S {
             let t = t0 + i * 1000;
+            clock.store(t, Ordering::Relaxed);
             for (m, v) in METRICS.iter().zip(sample(&mut rng, i, &mut footprint)) {
                 w.push(m, t, v).expect("push");
             }
@@ -93,6 +99,7 @@ fn main() {
         let mut rng = Rng(7);
         for i in 0..3599 {
             for (m, v) in METRICS.iter().zip(sample(&mut rng, i, &mut footprint)) {
+                clock.store(hour + 1000 + i * 1000, Ordering::Relaxed);
                 w.push(m, hour + 1000 + i * 1000, v).expect("push");
             }
         }
@@ -113,9 +120,13 @@ fn main() {
     println!("rounds: {rounds}; one device, {} metrics at 1 Hz for 24 h", METRICS.len());
     println!("write: {:.0} ns per sample (median; rollups included)", median(write_ns));
     println!("bytes per device-day: raw {raw}, 10s {mid}, 1m {long}");
+    // Pruning deletes whole files (1 h raw, 1-day 10 s, 7-day 1 min segments), so at steady state
+    // a file waits up to its span past its tier's retention: 25 h, 8 days and 97 days.
     println!(
-        "kept at the default retention (raw 24 h, 10 s 7 d, 1 min 90 d): {:.2} MiB; written in 30 days: {:.2} MiB",
+        "kept at the default retention (raw 24 h, 10 s 7 d, 1 min 90 d): {:.2} MiB nominal, {:.2} MiB at most (whole files); \
+         written in 30 days: {:.2} MiB",
         mib(raw as f64 + 7.0 * mid as f64 + 90.0 * long as f64),
+        mib(raw as f64 * 25.0 / 24.0 + 8.0 * mid as f64 + 97.0 * long as f64),
         mib(30.0 * (raw + mid + long) as f64)
     );
     println!("query 24 h at 10 s (8640 points): {:.2} ms one metric, {:.2} ms all five (median)", median(query_ms), median(query5_ms));

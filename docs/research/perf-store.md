@@ -16,14 +16,14 @@ lists them.
 - It needs no new dependency. The codec, rollups, tier choice, retention and recovery are pure
   Rust in `sim-core`, with unit tests that need no device. `lz4_flex` turned out not to be
   needed: the XOR coding already brings a sample to about 3.4 bytes.
-- It is cheap to write: about 0.75 µs a sample, rollups, compaction and syncs included (below).
+- It is cheap to write: under 1 µs a sample, rollups, compaction, syncs and pruning included (below).
 - Recovery is simple. A file is frames back to back, so a torn write fails a frame's length or
   CRC check. Readers stop before that frame. A writer cuts the file back to the last whole frame
   before it appends.
 
 | Option | Measured here | Not chosen because |
 | --- | --- | --- |
-| Own segments | 1.45 MB per device-day raw, 0.75 µs a sample, 4.0 ms for 24 h at 10 s | — |
+| Own segments | 1.45 MB per device-day raw, under 1 µs a sample, 4.3 ms for 24 h at 10 s | — |
 | SQLite (`rusqlite` bundled) | 8.6 MB per device-day raw (the same samples, Python's `sqlite3` 3.45.1, a `WITHOUT ROWID` table keyed by metric and time) | 5.9x the bytes, a C dependency and its build time. Its insert cost wasn't measured from Rust: the Python driver's 4.8 µs a sample includes the interpreter |
 | `redb` | not measured | A new dependency, and a key-value shape for range scans. The segment files already meet the budget |
 
@@ -31,9 +31,13 @@ Rollups, retention and crash safety, which SQLite would have provided, are small
 
 - Rollups are computed from raw samples as each hour closes, so min, max, mean, p95 and count are
   exact.
-- Retention deletes whole closed segments. The writer prunes each time an hour closes (and when
-  it opens on hours a crashed writer left), so the store stays at its retention while it records;
-  `perf_retention` prunes at once when it shortens one.
+- Retention deletes whole closed segments. A writer prunes its own device's series, and the
+  records, by the host's clock when it opens and each time an hour closes. `perf_retention` prunes
+  every device at once when it shortens one. `Store::commit_record` prunes the records after it
+  adds one, so records stay inside `records_gb` with no sampler running. A failed prune is logged
+  and recording goes on.
+- A sample more than 60 s past the host's clock is refused (a µs time pushed as ms, a device's
+  clock), so it can't close the hour being written early or prune by a time that hasn't come.
 - A crash part way through closing an hour redoes the close on the next open: the rollups are
   appended twice, and reads drop the duplicate points by time.
 
@@ -66,8 +70,11 @@ Rollups, retention and crash safety, which SQLite would have provided, are small
 A segment's name is its start time in Unix ms, a multiple of its span. A rollup bucket therefore
 never crosses two segments, and pruning by age deletes whole files. A writer keeps each metric's
 last 15 minutes in memory, for live charts that shouldn't read the disk. Samples reach the disk
-in blocks of 120, or once a block's first sample is 10 s old, or on `flush`. A reader in another
-process sees the blocks on disk, so it trails the writer by at most 10 s. A closed hour is
+in blocks of 120, or on `flush`, or once a block's first sample is 10 s older than the newest
+sample of any metric (checked on every push, so a metric pushed rarely is written too). A reader
+in another process sees the blocks on disk, so while samples arrive it trails the writer by at
+most 10 s plus the interval between samples. The process that owns the writer merges the writer's
+head into its own queries, so it sees every sample. A closed hour is
 rewritten as full blocks, so the short blocks cost bytes only while their hour is open. A query
 answered by the 10 s or 1 min tier rolls the hour not yet closed up from its raw samples, so a
 24 h chart's last hour is never blank.
@@ -94,21 +101,22 @@ numbers guide the design and are not table rows for docs/benchmarks.md.
 
 | Measure | Result |
 | --- | --- |
-| Write cost | 751 ns a sample, including block encoding, the file writes, the hourly rollups, rewriting each closed hour as full blocks, the syncs, and pruning |
+| Write cost | 846 to 943 ns a sample across three runs, including block encoding, the file writes, the hourly rollups, rewriting each closed hour as full blocks, the syncs, and pruning |
 | Raw tier, one device-day | 1,453,622 bytes (3.4 bytes a sample) |
 | 10 s tier, one device-day | 591,491 bytes |
 | 1 min tier, one device-day | 94,507 bytes |
-| Kept at the default retention (raw 24 h, 10 s 7 days, 1 min 90 days) | 13.45 MiB a device: under the 50 MB per device-month budget (the writer prunes as hours close) |
-| Written in 30 days | 61.22 MiB a device, most of it raw samples that are pruned after 24 h, so at most 13.45 MiB is on disk at once |
-| Query: 24 h of one metric at 10 s (8,640 points) | 4.01 ms |
-| Query: 24 h of all five metrics at 10 s | 14.16 ms |
-| Open a writer on a torn full-hour segment (scan, cut, reopen) | 0.22 ms |
+| Kept at the default retention (raw 24 h, 10 s 7 days, 1 min 90 days) | 13.45 MiB a device nominally. Pruning deletes whole files, so a file is kept up to its span past its retention (25 h, 8 days, 97 days): 14.70 MiB at most. Both are under the 50 MB per device-month budget |
+| Written in 30 days | 61.22 MiB a device, most of it raw samples that are pruned after 24 h, so at most 14.70 MiB is on disk at once |
+| Query: 24 h of one metric at 10 s (8,640 points) | 4.30 ms |
+| Query: 24 h of all five metrics at 10 s | 13.95 ms |
+| Open a writer on a torn full-hour segment (scan, cut, reopen) | 0.24 ms |
 
 Reading a metric checks each block's name before decoding it. Before that check, a 24 h query
 for one metric took 9.4 ms, because it decoded the other four metrics' blocks too. `perf_metrics`
 reads each block's header (its metric, count and first time) and decodes only the last block of
-each metric in a segment. Before the review fixes, writes cost 522 ns a sample, without the syncs
-and without rewriting each closed hour.
+each metric in a segment, and keeps each file's summary in memory while its length is unchanged.
+Before the review fixes, writes cost 522 ns a sample, without the syncs, the rewrite of each
+closed hour or pruning. The host is noisy: the same code measured 751 and 827 ns on two runs.
 
 ## Not yet
 
@@ -116,5 +124,8 @@ and without rewriting each closed hour.
   and the captures that add records are #668 and #669.
 - The desktop's Performance pane needs the tabbed sidebar (#662).
 - Another process can't yet ask the writer for its in-memory head over the API. It sees the
-  blocks on disk, which trail the writer by at most 10 s. One process per host owns the writers:
-  the `simee serve` that runs the samplers (#665, #666).
+  blocks on disk, which trail the writer by at most 10 s plus a sample interval. One process per
+  host owns the writers: the `simee serve` that runs the samplers (#665, #666).
+- The `.open` hour of a device that never gets a writer again is never closed or pruned (one
+  hour of raw samples). A crash inside a file replace leaves a `.<name>.tmp` beside it, which
+  pruning doesn't remove.

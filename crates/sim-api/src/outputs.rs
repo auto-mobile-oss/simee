@@ -181,7 +181,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "perf_series",
         r#"{device: string, from: number, to: number, series: [{metric: string, unit: string|null, tier: "raw"|"mid"|"long",
-            step_ms: number, raw: boolean, points: [[number] | {t: number, min: number, max: number, mean: number, p95: number,
+            step_ms: number, raw: boolean, points: [{t: number, min: number, max: number, mean: number, p95: number,
             count: number}]}], records: [@perf_record]}"#,
     ),
     (

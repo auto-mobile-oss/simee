@@ -57,10 +57,12 @@ pub fn valid_device(id: &str) -> bool {
 }
 
 /// Makes `dir` (and its missing parents) and makes it this user's alone: 0700, repaired if it
-/// exists with group or other bits. Fails when it exists and isn't a directory.
+/// exists with group or other bits. Fails when it exists and isn't a directory (a symlink to a
+/// directory is that directory).
 pub fn private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let meta = fs::symlink_metadata(dir)?;
+    // Follows a symlink: a root linked to another volume is that volume's directory.
+    let meta = fs::metadata(dir)?;
     if !meta.is_dir() {
         return Err(io::Error::other(format!("{} isn't a directory", dir.display())));
     }
