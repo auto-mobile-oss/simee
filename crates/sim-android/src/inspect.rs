@@ -37,7 +37,7 @@ pub(crate) const NO_ROOT: &str = "@simee-ca:noroot";
 pub use sim_core::ca_trust::{APEX_STORE, SYSTEM_STORE};
 
 /// The system-store names simee added to its tmpfs, one per line. It means something only while
-/// that tmpfs is mounted: a reboot drops the tmpfs but not this file, so [`ADDED_BOOT`] holds the
+/// that tmpfs is mounted: a reboot drops the tmpfs but not this file, so `ADDED_BOOT` holds the
 /// guest's boot id from when the list was last written. A list whose stamp isn't this boot's (or
 /// has none) is stale: the listing clears it and says so, and nothing is unmounted on its say-so,
 /// because whatever covers the store now (another tool's tmpfs) isn't simee's.
