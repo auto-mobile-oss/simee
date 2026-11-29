@@ -74,17 +74,50 @@ fn now_unix() -> u64 {
 /// The registry under `state_dir`: empty when there is none yet, an error naming the problem when
 /// the file can't be read or doesn't parse (the caller says so; nothing is changed).
 pub fn read(state_dir: &Path) -> Result<Registry, String> {
+    read_checked(state_dir).map_err(|e| e.to_string())
+}
+
+/// Why a registry file wasn't usable: only `Parse` means its content is bad.
+enum ReadError {
+    Parse(String),
+    Io(String),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(s) | Self::Io(s) => f.write_str(s),
+        }
+    }
+}
+
+fn read_checked(state_dir: &Path) -> Result<Registry, ReadError> {
     let path = state_dir.join(DIR).join(FILE);
     match std::fs::read(&path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} doesn't parse ({e}); its homes are not scanned", path.display())),
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| ReadError::Parse(format!("{} doesn't parse ({e}); its homes are not scanned", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Registry::default()),
-        Err(e) => Err(format!("{} can't be read ({e}); its homes are not scanned", path.display())),
+        Err(e) => Err(ReadError::Io(format!("{} can't be read ({e}); its homes are not scanned", path.display()))),
     }
 }
 
 /// [`read`], empty when it fails.
 pub fn load(state_dir: &Path) -> Registry {
     read(state_dir).unwrap_or_default()
+}
+
+/// The `registry.json.corrupt-*` files kept aside in `<state dir>/tooling/`, sorted: homes a
+/// quarantined registry held that nothing scans until someone merges them back.
+pub fn quarantined(state_dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(state_dir.join(DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("registry.json.corrupt-"))
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v
 }
 
 /// Moves a registry file that doesn't parse to `registry.json.corrupt-<unix time>` and warns,
@@ -119,12 +152,14 @@ pub fn remember(state_dir: &Path, kind: Kind, path: &Path) -> std::io::Result<()
     std::fs::create_dir_all(&dir)?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK))?;
     lock.lock()?;
-    let mut reg = match read(state_dir) {
+    let mut reg = match read_checked(state_dir) {
         Ok(r) => r,
-        Err(why) => {
+        Err(ReadError::Parse(why)) => {
             quarantine(&dir, now, &why);
             Registry::default()
         }
+        // A read error (EMFILE, EIO) says nothing about the content: leave the file alone.
+        Err(ReadError::Io(why)) => return Err(std::io::Error::other(why)),
     };
     if reg.note(kind, &path, now) {
         let tmp = dir.join(format!(".{FILE}.{}", std::process::id()));
@@ -177,7 +212,9 @@ mod tests {
         assert_eq!(load(&state), Registry::default(), "a corrupt file isn't trusted");
         assert!(read(&state).expect_err("corrupt").contains("doesn't parse"));
         assert_eq!(std::fs::read_to_string(state.join(DIR).join(FILE)).expect("still there"), "{not json", "reading changes nothing");
+        assert_eq!(quarantined(&state), Vec::<PathBuf>::new());
         remember(&state, Kind::AvdHome, &two).expect("starts a new one");
+        assert_eq!(quarantined(&state).len(), 1);
         assert_eq!(load(&state).avd_homes.len(), 1);
         let kept: Vec<_> = std::fs::read_dir(state.join(DIR))
             .expect("dir")
@@ -186,6 +223,28 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1, "the corrupt file is kept aside");
         assert_eq!(std::fs::read_to_string(kept[0].path()).expect("kept"), "{not json");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_registry_is_not_quarantined() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = tmp("io");
+        remember(&state, Kind::AvdHome, &state.join("homes/one")).expect("remember");
+        let file = state.join(DIR).join(FILE);
+        let good = std::fs::read(&file).expect("read");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::read(&file).is_ok() {
+            // Running as root: the read can't be made to fail.
+            let _ = std::fs::remove_dir_all(&state);
+            return;
+        }
+        let err = remember(&state, Kind::AvdHome, &state.join("homes/two")).expect_err("a read error is returned");
+        assert!(err.to_string().contains("can't be read"), "{err}");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod back");
+        assert_eq!(std::fs::read(&file).expect("still there"), good, "left untouched");
+        assert!(quarantined(&state).is_empty(), "nothing set aside");
         let _ = std::fs::remove_dir_all(&state);
     }
 }

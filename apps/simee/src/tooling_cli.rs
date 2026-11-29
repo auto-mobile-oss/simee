@@ -60,6 +60,12 @@ fn print_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     if let Some(note) = r["note"].as_str() {
         writeln!(out, "note: {note}")?;
     }
+    if let Some(note) = r["registry_note"].as_str() {
+        writeln!(out, "registry: {note}")?;
+    }
+    if r["stock_emulators_running"] == true {
+        writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
+    }
     if let Some(b) = r["bytes"].as_u64() {
         writeln!(out, "total {}", size(b))?;
     }
@@ -170,5 +176,13 @@ mod tests {
         let (out, calls) = printed(ToolingCmd::List(ListArgs { kind: Some("golden".into()), no_sizes: true, json: true }), reply.clone());
         assert_eq!(calls[0].1, json!({"kind": "golden", "sizes": false}));
         assert_eq!(serde_json::from_str::<Value>(&out).expect("json"), reply);
+    }
+
+    #[test]
+    fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
+        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false }), reply);
+        assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
+        assert!(out.contains("a stock emulator is running"), "{out}");
     }
 }

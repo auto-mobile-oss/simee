@@ -14,6 +14,13 @@
 //! A golden's `in_use` is its build lock only. Nothing marks a clone from it in progress: `apply`
 //! holds the target AVD's `simee/instance.lock` (so that AVD reads as in use), not the golden's.
 
+//! A stock emulator 36.x writes no `pid_<pid>.ini`, so one running from a home no scan covers is
+//! invisible here: an image only it uses would read `idle`. When a process named `qemu-system-*` or
+//! `emulator` runs, every image that would read `idle` reads `in_use: null` with a note instead.
+//! That is a hint, not a proof: **any cleanup built on this inventory (#859's `cleanup`) must
+//! re-check for running emulators itself, right before it deletes, and refuse on any it can't
+//! account for.** It must never act on an `in_use: false` taken earlier.
+
 pub mod registry;
 
 use std::collections::BTreeMap;
@@ -39,16 +46,24 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
     match method {
         "tooling_inventory" => {
             let env = s.android.backend().env.clone();
-            let (reg, reg_note) = match crate::state_dir() {
-                Some(dir) => match registry::read(&dir) {
+            let state = crate::state_dir();
+            let (reg, reg_err) = match &state {
+                Some(dir) => match registry::read(dir) {
                     Ok(r) => (r, None),
                     Err(e) => (registry::Registry::default(), Some(e)),
                 },
                 None => Default::default(),
             };
+            let kept = state.as_deref().map(registry::quarantined).unwrap_or_default();
+            let reg_note = registry_note(reg_err, &kept);
             let (kind, sizes) = options(p)?;
-            let scan =
-                Scan { sdk_root: env.sdk_root.clone(), homes: known_homes(&env.avd_home, reg), running_dir: emu_avd::running_dir(), sizes };
+            let scan = Scan {
+                sdk_root: env.sdk_root.clone(),
+                homes: known_homes(&env.avd_home, reg),
+                running_dir: emu_avd::running_dir(),
+                sizes,
+                stock_emulators: stock_emulator_running(),
+            };
             let mut out = inventory(&scan, kind)?;
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
@@ -57,6 +72,20 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
+}
+
+/// What to tell about the registry: it doesn't read now, and/or earlier ones were set aside
+/// (their homes aren't scanned until merged back into `registry.json`).
+fn registry_note(err: Option<String>, kept: &[PathBuf]) -> Option<String> {
+    let mut parts: Vec<String> = err.into_iter().collect();
+    if !kept.is_empty() {
+        let names: Vec<String> = kept.iter().map(|p| p.display().to_string()).collect();
+        parts.push(format!(
+            "kept-aside registries hold homes that aren't scanned; merge their entries back into registry.json: {}",
+            names.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// `tooling_inventory`'s `kind` (checked against [`KINDS`]) and `sizes` (default true).
@@ -102,6 +131,36 @@ pub struct Scan {
     pub running_dir: Option<PathBuf>,
     /// Whether to total each item's allocated bytes (a walk of every file).
     pub sizes: bool,
+    /// Whether a stock emulator may be running untracked (see [`stock_emulator_running`]): an
+    /// image nothing else claims then reads `in_use: null`, not `false`.
+    pub stock_emulators: bool,
+}
+
+/// Whether `comm` (a process name or path) is a stock emulator: `qemu-system-*` or `emulator*`.
+fn is_stock_emulator(comm: &str) -> bool {
+    let name = comm.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("qemu-system-") || name == "emulator" || name == "emulator.exe"
+}
+
+/// Whether any line of a `ps -axo comm=` listing is a stock emulator.
+fn any_stock_emulator(listing: &str) -> bool {
+    listing.lines().any(is_stock_emulator)
+}
+
+/// Whether a stock emulator process runs on this host, by the host's `ps`. False where there is
+/// no `ps` (Windows) or it fails.
+pub fn stock_emulator_running() -> bool {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("ps")
+            .args(["-axo", "comm="])
+            .output()
+            .is_ok_and(|o| any_stock_emulator(&String::from_utf8_lossy(&o.stdout)))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 /// One thing on disk.
@@ -221,7 +280,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let mut items: Vec<Item> = Vec::new();
     let renderer_lib64 = scan.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64);
     if let Some(sdk) = scan.sdk_root.as_deref() {
-        items.extend(system_images(sdk, &avds, &running_avds, &goldens, &size));
+        items.extend(system_images(sdk, &avds, &running_avds, &goldens, scan.stock_emulators, &size));
         items.extend(renderers(sdk, renderer_lib64.as_deref(), &running, &size));
         items.extend(sdk_emulator(sdk, &running, &size));
         items.extend(platform_tools(sdk, &size));
@@ -254,6 +313,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "running": running_out,
         "items": items,
         "totals": by_kind,
+        "stock_emulators_running": scan.stock_emulators,
     });
     if scan.sizes {
         out["bytes"] = json!(items.iter().filter_map(|i| i.bytes).sum::<u64>());
@@ -336,6 +396,7 @@ fn system_images(
     avds: &[AvdRow],
     running_avds: &[RunningAvd],
     goldens: &[(Item, PathBuf)],
+    stock_emulators: bool,
     size: &dyn Fn(&Path) -> Option<u64>,
 ) -> Vec<Item> {
     let mut dirs = Vec::new();
@@ -378,6 +439,12 @@ fn system_images(
             }
             if item.referenced_by.is_empty() {
                 item.note = Some("no AVD or golden in the scanned homes uses it".into());
+            }
+            if stock_emulators && item.in_use == Some(false) {
+                // A stock emulator 36.x leaves no pid file: one in an unscanned home can't be seen.
+                item.in_use = None;
+                let why = "a stock emulator (qemu-system-* or emulator) is running and may use it from a home simee doesn't scan";
+                item.note = Some(item.note.take().map_or_else(|| why.to_owned(), |n| format!("{n}; {why}")));
             }
             item
         })

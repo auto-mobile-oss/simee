@@ -89,6 +89,7 @@ impl Fixture {
             ],
             running_dir: Some(self.running.clone()),
             sizes,
+            stock_emulators: false,
         }
     }
 }
@@ -303,4 +304,39 @@ fn a_same_named_idle_avd_in_another_home_is_not_running() {
         let running = p["home"] == serde_json::json!(f.home);
         assert_eq!(p["in_use"], running, "{p:#}");
     }
+}
+
+#[test]
+fn a_running_stock_emulator_makes_idle_images_unknown() {
+    let fx = Fixture::new("stock");
+    let mut scan = fx.scan(false);
+    scan.stock_emulators = true;
+    let r = inventory(&scan, Some("system_image")).expect("inventory");
+    assert_eq!(r["stock_emulators_running"], true);
+    let items = r["items"].as_array().expect("items");
+    let idle = items.iter().filter(|i| i["in_use"] == Value::Null).collect::<Vec<_>>();
+    assert!(!idle.is_empty(), "{r:#}");
+    for i in idle {
+        assert!(i["note"].as_str().expect("note").contains("stock emulator"), "{i:#}");
+    }
+    assert!(items.iter().any(|i| i["in_use"] == true), "claimed images stay in use");
+    assert!(items.iter().all(|i| i["in_use"] != false), "no image claims idle while one may run");
+}
+
+#[test]
+fn stock_emulator_processes_are_recognised() {
+    assert!(is_stock_emulator("/Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"));
+    assert!(is_stock_emulator("/sdk/emulator/emulator"));
+    assert!(is_stock_emulator("qemu-system-x86_64"));
+    assert!(!is_stock_emulator("/usr/bin/emu"));
+    assert!(!is_stock_emulator("emulator-helper"));
+    assert!(any_stock_emulator("launchd\n/sdk/emulator/emulator\n"));
+    assert!(!any_stock_emulator("launchd\nzsh\n"));
+}
+
+#[test]
+fn a_registry_note_names_the_error_and_the_kept_files() {
+    assert_eq!(registry_note(None, &[]), None);
+    let n = registry_note(Some("bad".into()), &["/s/registry.json.corrupt-5".into()]).expect("note");
+    assert!(n.starts_with("bad; ") && n.contains("registry.json.corrupt-5"), "{n}");
 }
