@@ -74,6 +74,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
         "perf_record_open" => Act,
         "perf_retention" | "perf_record_delete" => Destroy,
+        // The farm (#207): its status reads; the ceiling, given one, is set for every process.
+        "farm_status" => Read,
+        "farm_ceiling" => Set,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -97,6 +100,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "audio_mute" | "fold" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" => Set,
+        // Reads; with a target, sizes the balloon and reads back what it holds.
+        "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
@@ -131,6 +136,10 @@ pub fn effect(method: &str) -> Option<Effect> {
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
+    }
+    // With no ceiling given, `farm_ceiling` only reads it.
+    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
     }
     effect(method)
 }
@@ -222,7 +231,7 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -235,7 +244,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
         | "car_stop" | "battery" | "phone_call" | "sms" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,

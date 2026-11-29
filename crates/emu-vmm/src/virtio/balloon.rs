@@ -102,6 +102,8 @@ pub struct Snapshot {
     pub release_errors: u64,
     /// The guest's last statistics as (tag, value), in the order it sent them.
     pub stats: Vec<(u16, u64)>,
+    /// How many times the guest has sent statistics: it changes when a fresh set arrives.
+    pub stats_updates: u64,
 }
 
 impl Snapshot {
@@ -313,6 +315,7 @@ impl VirtioDevice for Balloon {
                             .iter()
                             .map(|e| (u16::from_le_bytes([e[0], e[1]]), u64::from_le_bytes(e[2..10].try_into().unwrap_or_default())))
                             .collect();
+                        snap.stats_updates += 1;
                     }
                     // Held until the host asks for fresh statistics; one the driver replaced
                     // goes back now.
@@ -575,10 +578,14 @@ mod tests {
         r.dev.notify(STATS);
         let snap = r.control.snapshot();
         assert_eq!((snap.stat(stat::MEMFREE), snap.stat(stat::MEMTOT), snap.stat(stat::AVAIL)), (Some(512 << 20), Some(2 << 30), None));
+        assert_eq!(snap.stats_updates, 1);
         assert_eq!(r.drivers[STATS as usize].used_idx(&r.mem), 0, "held");
         assert!(r.control.request_stats());
         assert_eq!(r.drivers[STATS as usize].used_idx(&r.mem), 1, "returned for fresh statistics");
         assert!(!r.control.request_stats(), "nothing held until the guest sends again");
+        r.drivers[STATS as usize].push(&r.mem, &[(buf, bytes.len() as u32, false)]);
+        r.dev.notify(STATS);
+        assert_eq!(r.control.snapshot().stats_updates, 2, "a fresh set counts");
     }
 
     #[test]

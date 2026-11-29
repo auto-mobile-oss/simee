@@ -1190,6 +1190,26 @@ impl Device {
         Ok(port)
     }
 
+    /// The device's orientation as backboardd holds it: whatever last rotated it (simee, another
+    /// simee process, Simulator.app), read from the `com.apple.backboardd.orientation` Darwin
+    /// notification state in the device. One call to the service, no process in the device.
+    /// None while the device lies face up or down.
+    pub fn orientation(&self) -> Result<Option<Orientation>> {
+        let sel = sel!(darwinNotificationGetState:name:error:);
+        rt::require(&self.obj, sel)?;
+        let name = rt::nsstring("com.apple.backboardd.orientation");
+        let mut state: u64 = 0;
+        let mut error: *mut NSError = std::ptr::null_mut();
+        // SAFETY: the device responds to the selector (checked above), which takes
+        // (unsigned long long *, NSString *, NSError **) and returns BOOL; `state` and `error`
+        // outlive the call.
+        let ok: bool = unsafe { msg_send![&*self.obj, darwinNotificationGetState: &mut state, name: &*name, error: &mut error] };
+        if !ok {
+            return Err(rt::raw_error("read the orientation", error));
+        }
+        Ok(Orientation::from_backboard(state))
+    }
+
     /// Rotates the device's interface to `orientation`: a GSEvent to SpringBoard's
     /// PurpleWorkspacePort, what Simulator.app's Rotate Left/Right send.
     pub fn set_orientation(&self, orientation: Orientation) -> Result<()> {
