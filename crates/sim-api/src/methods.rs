@@ -1068,6 +1068,12 @@ pub fn platforms(method: &str) -> &'static [Platform] {
 pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), String> {
     let query = str_param(p, "device").unwrap_or("booted");
     let only = opt_platform(p)?;
+    // An adb serial (`emulator-5730`) is the AVD running on that console port.
+    if only != Some(Platform::Ios)
+        && let Some(avd) = s.android.backend().avd_of_serial(query)
+    {
+        return Ok((Platform::Android, avd?));
+    }
     // An AVD's name is its UDID: resolve it without listing every device on both platforms
     // (AVD names have no spaces, simulator names usually do; `platform` decides otherwise).
     if only != Some(Platform::Ios) && s.android.backend().has_avd(query) {

@@ -284,6 +284,15 @@ impl Android {
         self.running().iter().map(|r| (r.avd_name.clone(), r.serial())).collect()
     }
 
+    /// The AVD an adb serial (`emulator-<port>`) names: `None` when `query` isn't a serial, an
+    /// error listing the running serials when none matches ([`sim_core::device::resolve_serial`]).
+    pub fn avd_of_serial(&self, query: &str) -> Option<Result<String, String>> {
+        if !sim_core::device::is_emulator_serial(query) {
+            return None;
+        }
+        sim_core::device::resolve_serial(&self.running_serials(), query)
+    }
+
     /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let avds = self.listed();
@@ -311,6 +320,10 @@ impl Android {
     /// Resolves a UDID-or-name query (`booted` is the only running device) to a device. An exact
     /// AVD name loads just that AVD.
     pub fn device(&self, query: &str) -> Result<Device, String> {
+        // An adb serial names the AVD running on that console port.
+        if let Some(avd) = self.avd_of_serial(query) {
+            return self.device(&avd?);
+        }
         // An exact AVD name (what every API call passes) is one stat of its pointer, and probes
         // that AVD alone: nothing lists the home.
         if self.env.has_avd(query) {

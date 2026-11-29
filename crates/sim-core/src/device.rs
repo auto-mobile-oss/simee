@@ -166,6 +166,34 @@ pub fn select(devices: &[DeviceInfo], query: &str) -> Selection {
     }
 }
 
+/// Whether `query` is an adb emulator serial, `emulator-<console port>` (case-insensitive, port
+/// digits only).
+pub fn is_emulator_serial(query: &str) -> bool {
+    query
+        .get(..9)
+        .zip(query.get(9..))
+        .is_some_and(|(head, port)| head.eq_ignore_ascii_case("emulator-") && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Resolves an adb serial against the running emulators, given as `(AVD name, serial)` pairs.
+/// `None` when `query` isn't a serial; `Some(Ok(avd))` when a running instance has that console
+/// port; `Some(Err)` for a serial no instance has, listing the running ones.
+pub fn resolve_serial(running: &[(String, String)], query: &str) -> Option<Result<String, String>> {
+    if !is_emulator_serial(query) {
+        return None;
+    }
+    if let Some((avd, _)) = running.iter().find(|(_, serial)| serial.eq_ignore_ascii_case(query)) {
+        return Some(Ok(avd.clone()));
+    }
+    let list = if running.is_empty() {
+        "no emulator is running".to_owned()
+    } else {
+        let all: Vec<String> = running.iter().map(|(avd, serial)| format!("{serial} ({avd})")).collect();
+        format!("running: {}", all.join(", "))
+    };
+    Some(Err(format!("no running emulator has the adb serial `{query}`; {list}")))
+}
+
 /// Whether `query` has a simulator UDID's shape (8-4-4-4-12 hex digits): it selects that device
 /// before any name (see [`select`]), so callers can key per-device state by it without a lookup.
 pub fn is_udid(query: &str) -> bool {
@@ -302,6 +330,26 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_adb_serial_resolves_to_its_running_avd() {
+        let running = vec![("lane-1".to_owned(), "emulator-5730".to_owned()), ("Pixel_9".to_owned(), "emulator-5554".to_owned())];
+        assert_eq!(resolve_serial(&running, "emulator-5730"), Some(Ok("lane-1".into())));
+        assert_eq!(resolve_serial(&running, "Emulator-5554"), Some(Ok("Pixel_9".into())));
+        let e = resolve_serial(&running, "emulator-5556").expect("a serial").expect_err("unknown");
+        assert!(e.contains("emulator-5730 (lane-1)") && e.contains("emulator-5554 (Pixel_9)"), "{e}");
+        let none = resolve_serial(&[], "emulator-5556").expect("a serial").expect_err("none running");
+        assert!(none.contains("no emulator is running"), "{none}");
+    }
+
+    #[test]
+    fn only_emulator_dash_digits_is_a_serial() {
+        assert!(is_emulator_serial("emulator-5554"));
+        for no in ["emulator-", "emulator-55a4", "emulator5554", "booted", "lane-smoke-1", "emulator-5554 ", "ünicode-5554", ""] {
+            assert!(!is_emulator_serial(no), "{no:?}");
+            assert_eq!(resolve_serial(&[], no), None, "{no:?}");
+        }
+    }
+
     #[test]
     fn a_new_name_is_trimmed_and_checked() {
         let peers = [("A", "Pixel 9"), ("B", "iPhone")];
