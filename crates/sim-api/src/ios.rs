@@ -1465,23 +1465,31 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
 }
 
 /// The orientation simee last set per device (UDID), so `rotate` without one turns 90° from there.
+/// Held only to read or record one: never while a device turns, which on an iPhone Duo can take
+/// seconds (a first display-tool build and parse) and would stall every other device's `rotate`.
 static ORIENTATIONS: std::sync::Mutex<Option<std::collections::HashMap<String, Orientation>>> = std::sync::Mutex::new(None);
 
-fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
-    let udid = device.info().udid;
+fn known_orientation(udid: &str) -> Option<Orientation> {
+    ORIENTATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(udid).copied()
+}
+
+fn remember_orientation(udid: &str, o: Orientation) {
     let mut guard = ORIENTATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let known = guard.get_or_insert_with(Default::default);
-    let next = wanted.unwrap_or_else(|| known.get(&udid).copied().unwrap_or(Orientation::Portrait).clockwise());
+    guard.get_or_insert_with(Default::default).insert(udid.to_owned(), o);
+}
+
+fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
+    let info = device.info();
+    let next = wanted.unwrap_or_else(|| known_orientation(&info.udid).unwrap_or(Orientation::Portrait).clockwise());
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
     // An iPhone Duo's inner screen ignores the orientation event (#880): SpringBoard takes it
     // with a display-tool sweep that leaves the hinge where it is.
-    let duo = device.builtin_displays().is_ok_and(|(_, inner)| inner.is_some());
-    let sent = if duo { crate::duo::rotate(device, next) } else { device.set_orientation(next).map_err(err) };
+    let sent = if duo::folds(&info.device_type_id) { crate::duo::rotate(device, next) } else { device.set_orientation(next).map_err(err) };
     TURNS.fetch_add(1, Ordering::AcqRel);
     sent?;
-    known.insert(udid, next);
+    remember_orientation(&info.udid, next);
     Ok(json!({"orientation": next.as_str()}))
 }
 
@@ -2386,6 +2394,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             TURNS.fetch_add(1, Ordering::AcqRel);
             let folded = crate::duo::fold(&device, p);
             TURNS.fetch_add(1, Ordering::AcqRel);
+            // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
+            // device: a bare `rotate` turns on from there.
+            if let Some(o) = folded.as_ref().ok().and_then(|r| r["orientation"].as_str()).and_then(Orientation::parse) {
+                remember_orientation(&device.info().udid, o);
+            }
             folded
         }
         "carplay" => {

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_core::duo::{self, Screen};
 use sim_core::hid::Orientation;
-use sim_coresim::{Device, Display};
+use sim_coresim::{Device, Display, ExecOutput};
 
 use crate::params::{err, opt_bool, opt_orientation, str_param};
 
@@ -24,12 +24,30 @@ const ENTITLEMENTS: &str = include_str!("../native/displaytool.entitlements");
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long to wait for SpringBoard's pose log to start before moving the hinge anyway.
 const LOG_READY: Duration = Duration::from_secs(1);
-/// How long SpringBoard's last pose lines may trail its reply.
-const LOG_TAIL: Duration = Duration::from_millis(250);
+/// How long after SpringBoard's reply its lines may still say where the fold ended: a tent's
+/// transition is cancelled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
+/// loaded host. Lines that say it sooner end the wait sooner.
+const POSE_WAIT: Duration = Duration::from_secs(3);
+
+/// The display tool built for a device's runtime, and what its kept settings are keyed by.
+struct Tool {
+    path: PathBuf,
+    runtime: String,
+    /// The runtime's build (`ProductBuildVersion`), empty when its root doesn't say.
+    build: String,
+}
+
+impl Tool {
+    fn key<'a>(&'a self, flags: &'a [String]) -> duo::KeptKey<'a> {
+        let tool = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("displaytool");
+        duo::KeptKey { tool, runtime: &self.runtime, build: &self.build, flags }
+    }
+}
 
 /// The display tool for the device's simulator SDK, built on first use.
-fn tool(device: &Device) -> Result<PathBuf, String> {
-    let sdk = sim_netshape::Sdk::for_runtime(&device.info().runtime_id)?;
+fn tool(device: &Device) -> Result<Tool, String> {
+    let runtime = device.info().runtime_id;
+    let sdk = sim_netshape::Sdk::for_runtime(&runtime)?;
     let dir = sim_netshape::cache_dir();
     std::fs::create_dir_all(&dir).map_err(err)?;
     let plist = dir.join("displaytool.entitlements");
@@ -37,7 +55,14 @@ fn tool(device: &Device) -> Result<PathBuf, String> {
     let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
     // The entitlements are part of the build: other ones make another tool.
     let source = format!("{SOURCE}\n/* entitlements:\n{ENTITLEMENTS}*/\n");
-    sim_netshape::objc_tool(sdk, "displaytool", &source, &["-framework", "Foundation", &section])
+    let path = sim_netshape::objc_tool(sdk, "displaytool", &source, &["-framework", "Foundation", &section])?;
+    let build = device
+        .runtime_root()
+        .ok()
+        .and_then(|root| std::fs::read_to_string(Path::new(&root).join("System/Library/CoreServices/SystemVersion.plist")).ok())
+        .and_then(|plist| duo::runtime_build(&plist))
+        .unwrap_or_default();
+    Ok(Tool { path, runtime, build })
 }
 
 /// `fold`'s options for an iPhone Duo, from its parameters: where the hinge goes (`folded`, an
@@ -65,42 +90,49 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let fold = request(p)?;
     let folded = opt_bool(p, "folded")?;
     let info = device.info();
+    if !duo::folds(&info.device_type_id) {
+        return Err(format!("folding needs an iPhone Duo (two built-in screens); {} is {}", info.name, info.label()));
+    }
     let (outer, inner) = device.builtin_displays().map_err(err)?;
     let Some(inner) = inner else {
-        return Err(format!("folding needs an iPhone Duo (two built-in screens); {} is {}", info.name, info.label()));
+        return Err(format!("{} has no inner screen yet; boot it and try again", info.name));
     };
     let tool = tool(device)?;
     let flags = fold.args();
-    let settings = settings(device, &tool, &info.runtime_id, &flags)?;
-    let udid = info.udid.clone();
+    // Parsed before the hinge moves and the pose log starts: a first parse takes seconds.
+    let (settings, kept) = settings(device, &tool, &flags, false)?;
     if let Some(o) = fold.turn_first() {
         // A replay's settings carry no orientation: a sweep to where the hinge is carries it.
-        turn(device, &tool, &info.runtime_id, &udid, duo::active(outer.lit(), inner.lit()), o)?;
+        turn(device, &tool, o)?;
     }
     let before = duo::active(outer.lit(), inner.lit());
     let poses = PoseLog::start(device);
     let started = Instant::now();
-    let out = device.exec(&tool.display().to_string(), &[flags[0].clone(), settings], &[]).map_err(err);
+    let sent = send(device, &tool, &flags, settings, kept);
     let swept = started.elapsed();
-    let out = match out {
+    let out = match sent {
         Ok(out) => out,
         Err(e) => {
-            poses.map(PoseLog::stop);
-            return Err(e);
+            poses.into_iter().for_each(PoseLog::stop);
+            return Err(format!("fold: {e}"));
         }
     };
-    if let Err(said) = duo::tool_finished(&out.stdout, &out.stderr) {
-        poses.map(PoseLog::stop);
-        return Err(format!("fold: {said}"));
-    }
-    // SpringBoard's pose lines say where the hinge stopped and which screen it left in use (the
-    // angle alone doesn't between the ends: the swap boundary depends on the way it moved).
-    let lines = poses.map(PoseLog::stop).unwrap_or_default();
+    // SpringBoard's pose lines for this request say where the hinge stopped and which screen it
+    // left in use (the angle alone doesn't between the ends: the swap boundary depends on the way
+    // it moved).
+    let lines = match poses {
+        Some(mut log) => {
+            let lines = log.wait(out.pid, Instant::now() + POSE_WAIT);
+            log.stop();
+            lines
+        }
+        None => Vec::new(),
+    };
     let logged = duo::logged_angle(lines.iter().map(String::as_str));
-    let expected = duo::logged_screen(before, lines.iter().map(String::as_str)).or(duo::expected_screen(fold.target.angle));
+    // At either end the angle says which screen; between, SpringBoard's lines do.
+    let expected = duo::expected_screen(fold.target.angle).or_else(|| duo::logged_screen(before, lines.iter().map(String::as_str)));
     let screen = settle(&outer, &inner, before, expected);
     let angle = logged.unwrap_or(fold.target.angle);
-    remember(&udid, angle);
     if folded.is_some_and(|f| f != (screen == Screen::Outer)) {
         return Err(format!(
             "SpringBoard moved the hinge but the {} screen still shows the device; it may not serve simee's display tool on {}",
@@ -134,64 +166,105 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
 /// event for the inner screen (#880), and once a fold has carried an orientation it keeps that one
 /// over the event on either screen; the sweep's settings reach both.
 pub fn rotate(device: &Device, orientation: Orientation) -> Result<(), String> {
-    let info = device.info();
-    let (outer, inner) = device.builtin_displays().map_err(err)?;
-    let Some(inner) = inner else {
-        return Err(format!("{} has one built-in screen; it turns with the orientation event", info.name));
-    };
     let tool = tool(device)?;
-    turn(device, &tool, &info.runtime_id, &info.udid, duo::active(outer.lit(), inner.lit()), orientation)
+    turn(device, &tool, orientation)
 }
 
-/// Sends SpringBoard `orientation` with a sweep to the angle the hinge was left at (the end the
-/// screen in use, `shown`, says when simee hasn't folded the device).
-fn turn(device: &Device, tool: &Path, runtime: &str, udid: &str, shown: Screen, orientation: Orientation) -> Result<(), String> {
-    let angle = remembered(udid).unwrap_or(if shown == Screen::Inner { duo::OPEN } else { duo::CLOSED });
-    let fold = duo::Fold::turn(angle, orientation);
+/// Sends SpringBoard `orientation` with a sweep to where SpringBoard says the hinge rests
+/// ([`resting_angle`]): the display tool can't send an orientation without a position (a swap
+/// with none goes to the other screen), so the position is the hinge's own.
+fn turn(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), String> {
+    let fold = turn_to(|window| springboard_log(device, window), orientation)?;
     let flags = fold.args();
-    let settings = settings(device, tool, runtime, &flags)?;
-    let out = device.exec(&tool.display().to_string(), &[flags[0].clone(), settings], &[]).map_err(err)?;
-    duo::tool_finished(&out.stdout, &out.stderr).map_err(|said| format!("rotate: {said}"))
+    let (settings, kept) = settings(device, tool, &flags, false)?;
+    send(device, tool, &flags, settings, kept).map(drop).map_err(|e| format!("rotate: {e}"))
 }
 
-/// The angle each device's hinge was last left at, by UDID (this process's folds).
-static ANGLES: std::sync::Mutex<Option<std::collections::HashMap<String, f64>>> = std::sync::Mutex::new(None);
-
-fn remember(udid: &str, angle: f64) {
-    let mut angles = ANGLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    angles.get_or_insert_with(Default::default).insert(udid.to_owned(), angle);
+/// The sweep that turns a Duo to `orientation` without moving its hinge, from SpringBoard's log as
+/// `show` reads it over a window ([`duo::REST_WINDOWS`]).
+fn turn_to(show: impl FnMut(&str) -> Result<String, String>, orientation: Orientation) -> Result<duo::Fold, String> {
+    resting_angle(show).map(|angle| duo::Fold::turn(angle, orientation))
 }
 
-fn remembered(udid: &str) -> Option<f64> {
-    ANGLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(udid).copied()
+/// Where SpringBoard says the hinge rests ([`duo::resting_angle`]), read from its log over the
+/// short window first and the long one when that has no pose. SpringBoard logs one at boot, at
+/// the end of every fold and on every turn, so a pose is there unless the device sat a day
+/// untouched; then the turn is refused rather than guessed (a guess moves the hinge).
+fn resting_angle(mut show: impl FnMut(&str) -> Result<String, String>) -> Result<f64, String> {
+    for window in duo::REST_WINDOWS {
+        if let Some(angle) = duo::resting_angle(show(window)?.lines()) {
+            return Ok(angle);
+        }
+    }
+    let last = duo::REST_WINDOWS[duo::REST_WINDOWS.len() - 1];
+    Err(format!(
+        "rotate: SpringBoard hasn't logged where the hinge rests in the last {last}, and turning a Duo sweeps to it; fold it to a posture first (`simee fold <device> half-opened`)"
+    ))
 }
 
-/// SpringBoard's settings for the display tool's `flags` on `runtime` ([`duo::kept_settings`]):
-/// kept beside the tool once its `parse` has run SpringBoard's own parser, which takes seconds to
-/// load.
-fn settings(device: &Device, tool: &Path, runtime: &str, flags: &[String]) -> Result<String, String> {
-    let kept_path = tool.with_extension("settings");
+/// SpringBoard's pose lines over the last `window` of the device's log (`log show`, in the device).
+fn springboard_log(device: &Device, window: &str) -> Result<String, String> {
+    let args = ["show", "--last", window, "--style", "compact", "--predicate", duo::POSE_LOG_PREDICATE].map(str::to_owned);
+    device.exec("log", &args, &[]).map(|out| out.stdout).map_err(err)
+}
+
+/// Sends the display tool's verb (`flags[0]`) with the settings `hex`. Settings that came from the kept file
+/// (`kept`) and didn't work are dropped and parsed again, once: a kept line that a runtime no
+/// longer takes heals instead of failing every later fold.
+fn send(device: &Device, tool: &Tool, flags: &[String], hex: String, kept: bool) -> Result<ExecOutput, String> {
+    let run = |hex: String| device.exec(&tool.path.display().to_string(), &[flags[0].clone(), hex], &[]).map_err(err);
+    let out = run(hex)?;
+    match duo::tool_finished(&out.stdout, &out.stderr) {
+        Ok(()) => Ok(out),
+        Err(_) if kept => {
+            let (fresh, _) = settings(device, tool, flags, true)?;
+            let out = run(fresh)?;
+            duo::tool_finished(&out.stdout, &out.stderr).map(|()| out)
+        }
+        Err(said) => Err(said),
+    }
+}
+
+/// SpringBoard's settings for the display tool's `flags` ([`duo::kept_settings`]): kept beside the
+/// tool once its `parse` has run SpringBoard's own parser, which takes seconds to load; `fresh`
+/// parses again and replaces the kept line. Answers whether they came from the file. It holds the [`duo::KEPT_ENTRIES`] most
+/// recently used. It is rewritten whole (a temporary file renamed over it), so two folds at once
+/// each leave a whole file; one's entry may be lost, and that fold's flags parse again next time.
+fn settings(device: &Device, tool: &Tool, flags: &[String], fresh: bool) -> Result<(String, bool), String> {
+    let key = tool.key(flags);
+    let kept_path = tool.path.with_extension("settings");
     let kept = std::fs::read_to_string(&kept_path).unwrap_or_default();
-    if let Some(hex) = duo::kept_settings(&kept, runtime, flags) {
-        return Ok(hex);
+    if !fresh && let Some(hex) = duo::kept_settings(&kept, &key) {
+        keep(&kept_path, &kept, &duo::kept_with(&kept, &key, Some(&hex)));
+        return Ok((hex, true));
     }
     let args: Vec<String> = std::iter::once("parse".to_string()).chain(flags.iter().cloned()).collect();
-    let out = device.exec(&tool.display().to_string(), &args, &[]).map_err(err)?;
-    let hex = duo::parsed_settings(&out.stdout, &out.stderr).map_err(|said| format!("fold: {said}"))?;
-    // A cache: when it can't be written, the next fold parses again.
-    let line = duo::settings_line(runtime, flags, &hex);
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&kept_path)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
-    Ok(hex)
+    let out = device.exec(&tool.path.display().to_string(), &args, &[]).map_err(err)?;
+    let hex = duo::parsed_settings(&out.stdout, &out.stderr)?;
+    keep(&kept_path, &kept, &duo::kept_with(&kept, &key, Some(&hex)));
+    Ok((hex, false))
+}
+
+/// Writes the kept settings when they changed. A cache: when it can't be written, the next fold
+/// parses again.
+fn keep(path: &Path, was: &str, now: &str) {
+    if was == now {
+        return;
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("settings.{}.{n}", std::process::id()));
+    if std::fs::write(&tmp, now).and_then(|()| std::fs::rename(&tmp, path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// SpringBoard's hinge pose lines, streamed while the hinge moves ([`duo::POSE_LOG_PREDICATE`]).
 struct PoseLog {
     pid: i32,
-    lines: std::thread::JoinHandle<Vec<String>>,
+    lines: Vec<String>,
+    incoming: mpsc::Receiver<String>,
+    reader: std::thread::JoinHandle<()>,
 }
 
 impl PoseLog {
@@ -200,28 +273,40 @@ impl PoseLog {
     fn start(device: &Device) -> Option<Self> {
         let args = ["stream", "--style", "compact", "--predicate", duo::POSE_LOG_PREDICATE].map(str::to_owned);
         let (pid, reader) = device.exec_stream("log", &args, &[]).ok()?;
-        let (ready, started) = mpsc::channel();
-        let lines = std::thread::spawn(move || {
-            let mut lines = Vec::new();
+        let (send, incoming) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
             for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                if lines.is_empty() {
-                    let _ = ready.send(());
+                if send.send(line).is_err() {
+                    break;
                 }
-                lines.push(line);
             }
-            lines
         });
-        let _ = started.recv_timeout(LOG_READY);
-        Some(Self { pid, lines })
+        let mut lines = Vec::new();
+        lines.extend(incoming.recv_timeout(LOG_READY).ok());
+        Some(Self { pid, lines, incoming, reader })
     }
 
-    /// Stops the stream after [`LOG_TAIL`] and answers the lines it read.
-    fn stop(self) -> Vec<String> {
-        std::thread::sleep(LOG_TAIL);
-        // The device's programs are host processes; the stream hasn't exited (its output is
-        // open until it is signalled), so the pid is still its own.
-        let _ = std::process::Command::new("/bin/kill").arg(self.pid.to_string()).status();
-        self.lines.join().unwrap_or_default()
+    /// The lines of the request the display tool process `tool_pid` made ([`duo::request_lines`]),
+    /// once they say where it ended ([`duo::request_done`]) or at `deadline`.
+    fn wait(&mut self, tool_pid: i32, deadline: Instant) -> Vec<String> {
+        while !duo::request_done(duo::request_lines(&self.lines, tool_pid)) {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+            match self.incoming.recv_timeout(left) {
+                Ok(line) => self.lines.push(line),
+                Err(_) => break,
+            }
+        }
+        duo::request_lines(&self.lines, tool_pid).to_vec()
+    }
+
+    /// Stops the stream. Its pid is signalled only while its reader still runs: a stream that
+    /// exited (its output closed, so the reader finished) may have had its pid reused.
+    fn stop(self) {
+        if !self.reader.is_finished() {
+            let _ = std::process::Command::new("/bin/kill").arg(self.pid.to_string()).status();
+        }
+        drop(self.incoming);
+        let _ = self.reader.join();
     }
 }
 
@@ -247,7 +332,7 @@ mod tests {
     use sim_core::duo::{Band, Motion, Profile, TENT};
     use sim_core::hid::Orientation;
 
-    use super::request;
+    use super::{request, resting_angle, turn_to};
 
     #[test]
     fn a_bare_fold_keeps_its_old_parameters_and_gets_the_realistic_defaults() {
@@ -267,6 +352,49 @@ mod tests {
         assert!(request(&json!({"folded": false, "duration": "fast"})).expect_err("type").contains("number of seconds"));
         assert!(request(&json!({"folded": false, "orientation": "sideways"})).expect_err("orientation").contains("unknown orientation"));
         assert!(request(&json!({"folded": false, "band": "fast"})).expect_err("band without hand").contains("motion `hand`"));
+    }
+
+    /// SpringBoard's log as `log show` answers over each window, from canned lines; records the windows read.
+    fn log<'a>(
+        by_window: &'a [(&'a str, &'a str)],
+        read: &'a std::cell::RefCell<Vec<String>>,
+    ) -> impl FnMut(&str) -> Result<String, String> + 'a {
+        move |window| {
+            read.borrow_mut().push(window.to_owned());
+            Ok(by_window.iter().find(|(w, _)| *w == window).map_or("", |(_, lines)| lines).to_owned())
+        }
+    }
+
+    const STALL_BOOK: &str =
+        "15:10:01.000 Df SpringBoard[11248:1] [com.apple.SpringBoard:DevicePose] Hinge stalled at 100.00°; swap boundary 20.0° -> 85.0°";
+    const CANCEL_TENT: &str = "15:11:02.000 Df SpringBoard[11248:1] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
+
+    #[test]
+    fn a_duo_rotate_sweeps_to_where_springboard_says_the_hinge_rests() {
+        // `simee fold duo half-opened` in one process, then `simee rotate duo` in another: nothing in
+        // memory, and the outer screen may be lit; the hinge stays at 100°, not 0° or 180°.
+        let read = std::cell::RefCell::new(Vec::new());
+        let book = [("3m", STALL_BOOK)];
+        let turn = turn_to(log(&book, &read), Orientation::LandscapeLeft).expect("turn");
+        assert_eq!(turn.args(), ["swap", "-position=0.5556", "-deviceOrientation=landscapeLeft", "-continuous", "-wait"]);
+        assert_eq!(*read.borrow(), ["3m"], "the short window had the pose");
+        // After a tent (cover screen in use, 70°): still 70°, not closed.
+        let tent = format!("{STALL_BOOK}\n{CANCEL_TENT}\n");
+        let turn = turn_to(log(&[("3m", tent.as_str())], &read), Orientation::Portrait).expect("turn");
+        assert_eq!(turn.target.angle, 70.0);
+        assert!(turn.args().contains(&"-position=0.3889".to_owned()));
+    }
+
+    #[test]
+    fn an_old_pose_is_read_from_the_long_window_and_none_refuses_the_turn() {
+        let read = std::cell::RefCell::new(Vec::new());
+        let old = [("3m", "Timestamp               Ty Process[PID:TID]\n"), ("24h", CANCEL_TENT)];
+        assert_eq!(resting_angle(log(&old, &read)), Ok(70.0));
+        assert_eq!(*read.borrow(), ["3m", "24h"]);
+        let silent = std::cell::RefCell::new(Vec::new());
+        let err = resting_angle(log(&[], &silent)).expect_err("no pose");
+        assert!(err.contains("hasn't logged where the hinge rests"), "{err}");
+        assert!(resting_angle(|_: &str| Err("log: not found".to_owned())).expect_err("no log").contains("not found"));
     }
 
     #[test]

@@ -367,8 +367,26 @@ enum Cmd {
         orientation: Option<String>,
     },
     /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
-    /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, opened, 0-180).
-    Fold { device: String, posture: String },
+    /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
+    Fold {
+        device: String,
+        posture: String,
+        /// iOS: sweep (SpringBoard's synthetic sweep, the default) or hand (a replay of its hand recording).
+        #[arg(long)]
+        motion: Option<String>,
+        /// iOS: a sweep's duration in seconds (0-10; default: SpringBoard's median hand fold).
+        #[arg(long)]
+        duration: Option<f64>,
+        /// iOS: a sweep's profile: continuous (the default), fade or default (SpringBoard's).
+        #[arg(long)]
+        profile: Option<String>,
+        /// iOS: a hand replay's speed: fast, medium (the default), slow or any.
+        #[arg(long)]
+        band: Option<String>,
+        /// iOS: the orientation SpringBoard is told with the fold: portrait, landscape-right, portrait-upside-down or landscape-left.
+        #[arg(long)]
+        orientation: Option<String>,
+    },
     /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (metres), options day|night
     /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y \[PHASE\].
     Xr {
@@ -1269,13 +1287,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "rotation: {degrees}")?;
             }
         }
-        Cmd::Fold { device, posture } => {
-            let params = match (posture.as_str(), posture.parse::<f64>()) {
+        Cmd::Fold { device, posture, motion, duration, profile, band, orientation } => {
+            let mut params = match (posture.as_str(), posture.parse::<f64>()) {
                 // The console's `fold` and `unfold`: to the folded screen, or flat.
                 ("fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
                 (_, Ok(angle)) => json!({"device": device, "angle": angle}),
                 (_, Err(_)) => json!({"device": device, "posture": posture}),
             };
+            // How an iPhone Duo's hinge moves; only the options given are sent.
+            let how = [("motion", motion.map(Value::from)), ("duration", duration.map(Value::from)), ("profile", profile.map(Value::from))];
+            let more = [("band", band.map(Value::from)), ("orientation", orientation.map(Value::from))];
+            for (name, value) in how.into_iter().chain(more) {
+                if let Some(v) = value {
+                    params[name] = v;
+                }
+            }
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,

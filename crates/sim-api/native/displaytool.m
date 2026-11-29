@@ -27,15 +27,24 @@
 
 // The settings structs' sizes, as the methods' type encodings give them on iOS 27.1 and 27.2:
 // swap {?=qdqqBqdd}, replay {?=qddqqQqddqqdBdff}. Only SpringBoard's parsers fill them; simee
-// checks the size so a changed layout is "unavailable", not a crash.
+// checks the size (in `parse` before the parser runs, and again before sending) so a changed
+// layout is "unavailable", not a crash.
 #define SWAP_SETTINGS_SIZE 64
 #define REPLAY_SETTINGS_SIZE 120
 
 typedef struct { unsigned char bytes[SWAP_SETTINGS_SIZE]; } SwapSettings;
 typedef struct { unsigned char bytes[REPLAY_SETTINGS_SIZE]; } ReplaySettings;
 
-typedef BOOL (*SwapParser)(NSArray<NSString *> *, SwapSettings *, NSError **);
-typedef BOOL (*ReplayParser)(NSArray<NSString *> *, ReplaySettings *, NSString **, NSError **);
+// The parsers fill a buffer far larger than either struct: `parse` checks the size the service's
+// methods take first, and this room is only against a parser that writes more than they take.
+#define PARSE_ROOM 4096
+
+typedef BOOL (*SwapParser)(NSArray<NSString *> *, void *, NSError **);
+typedef BOOL (*ReplayParser)(NSArray<NSString *> *, void *, NSString **, NSError **);
+
+static const char *SWAP = "swapDisplayWithSettings:completionHandler:";
+static const char *SWAP_OLDER = "swapDisplayWithSettings:completion:";
+static const char *REPLAY = "replayHingeSamplesWithSettings:samplesPath:completionHandler:";
 
 static int unavailable(NSString *what) {
     printf("unavailable: %s\n", what.UTF8String);
@@ -114,24 +123,42 @@ static BOOL readHex(const char *hex, unsigned char *bytes, size_t n) {
     return YES;
 }
 
+// SpringBoardServices' display tool service class, or nil.
+static Class serviceClass(void) {
+    dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    return objc_getClass("SBSDisplayToolService");
+}
+
+// Whether the service's swap takes the settings struct simee knows (either variant), else why not.
+static BOOL swapTakesKnownSize(Class cls, NSString **why) {
+    NSString *older = nil;
+    return checkedMethod(cls, SWAP, SWAP_SETTINGS_SIZE, why) || checkedMethod(cls, SWAP_OLDER, SWAP_SETTINGS_SIZE, &older);
+}
+
 static int parse(BOOL isSwap, NSArray<NSString *> *flags) {
+    // The struct's size first: a runtime whose methods take another is "unavailable" before its
+    // parser writes anything.
+    Class cls = serviceClass();
+    if (!cls) return unavailable(@"this runtime has no SBSDisplayToolService");
+    NSString *why = nil;
+    if (isSwap ? !swapTakesKnownSize(cls, &why) : !checkedMethod(cls, REPLAY, REPLAY_SETTINGS_SIZE, &why)) return unavailable(why);
     dlopen("/System/Library/PrivateFrameworks/SpringBoardFoundation.framework/SpringBoardFoundation", RTLD_NOW);
     NSError *error = nil;
+    static unsigned char room[PARSE_ROOM];
+    memset(room, 0, sizeof room);
     if (isSwap) {
         SwapParser parser = (SwapParser)dlsym(RTLD_DEFAULT, "SBFDisplayToolSwapSettingsFromArguments");
         if (!parser) return unavailable(@"this runtime has no SBFDisplayToolSwapSettingsFromArguments");
-        SwapSettings settings = {{0}};
-        if (!parser(flags, &settings, &error)) return parseFailed(error);
+        if (!parser(flags, room, &error)) return parseFailed(error);
         printf("settings ");
-        printHex(settings.bytes, sizeof settings.bytes);
+        printHex(room, SWAP_SETTINGS_SIZE);
         printf("\n");
         return 0;
     }
     ReplayParser parser = (ReplayParser)dlsym(RTLD_DEFAULT, "SBFHingeReplaySettingsFromArguments");
     if (!parser) return unavailable(@"this runtime has no SBFHingeReplaySettingsFromArguments");
-    ReplaySettings settings = {{0}};
     NSString *file = nil;
-    if (!parser(flags, &settings, &file, &error)) return parseFailed(error);
+    if (!parser(flags, room, &file, &error)) return parseFailed(error);
     // SpringBoard refuses a caller's recording outside internal builds, so simee names none: the
     // replay plays the one SpringBoard ships.
     if (file.length) {
@@ -139,19 +166,17 @@ static int parse(BOOL isSwap, NSArray<NSString *> *flags) {
         return 64;
     }
     printf("settings ");
-    printHex(settings.bytes, sizeof settings.bytes);
+    printHex(room, REPLAY_SETTINGS_SIZE);
     printf("\n");
     return 0;
 }
 
 static int swap(Class cls, const char *hex) {
-    // The variant with a completion handler hears SpringBoard's error; the older one doesn't.
+    // The variant with a completion handler hears SpringBoard's error; the older one's block takes
+    // no argument, so it gets a block of its own.
     NSString *why = nil, *older = nil;
-    const char *name = "swapDisplayWithSettings:completionHandler:";
-    if (!checkedMethod(cls, name, SWAP_SETTINGS_SIZE, &why)) {
-        name = "swapDisplayWithSettings:completion:";
-        if (!checkedMethod(cls, name, SWAP_SETTINGS_SIZE, &older)) return unavailable(why);
-    }
+    BOOL withError = checkedMethod(cls, SWAP, SWAP_SETTINGS_SIZE, &why) != NULL;
+    if (!withError && !checkedMethod(cls, SWAP_OLDER, SWAP_SETTINGS_SIZE, &older)) return unavailable(why);
     SwapSettings settings;
     if (!readHex(hex, settings.bytes, sizeof settings.bytes)) {
         printf("invalid: swap settings are %d bytes of hex\n", SWAP_SETTINGS_SIZE);
@@ -160,17 +185,22 @@ static int swap(Class cls, const char *hex) {
     id service = [[cls alloc] init];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSError *error = nil;
-    ((void (*)(id, SEL, SwapSettings, id))objc_msgSend)(service, sel_registerName(name), settings, ^(NSError *e) {
-        error = e;
-        dispatch_semaphore_signal(done);
-    });
+    if (withError) {
+        ((void (*)(id, SEL, SwapSettings, void (^)(NSError *)))objc_msgSend)(service, sel_registerName(SWAP), settings, ^(NSError *e) {
+            error = e;
+            dispatch_semaphore_signal(done);
+        });
+    } else {
+        ((void (*)(id, SEL, SwapSettings, void (^)(void)))objc_msgSend)(service, sel_registerName(SWAP_OLDER), settings, ^{
+            dispatch_semaphore_signal(done);
+        });
+    }
     return finish(service, "swap", done, &error);
 }
 
 static int replay(Class cls, const char *hex) {
     NSString *why = nil;
-    const char *name = "replayHingeSamplesWithSettings:samplesPath:completionHandler:";
-    if (!checkedMethod(cls, name, REPLAY_SETTINGS_SIZE, &why)) return unavailable(why);
+    if (!checkedMethod(cls, REPLAY, REPLAY_SETTINGS_SIZE, &why)) return unavailable(why);
     ReplaySettings settings;
     if (!readHex(hex, settings.bytes, sizeof settings.bytes)) {
         printf("invalid: replay settings are %d bytes of hex\n", REPLAY_SETTINGS_SIZE);
@@ -179,7 +209,7 @@ static int replay(Class cls, const char *hex) {
     id service = [[cls alloc] init];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSError *error = nil;
-    ((void (*)(id, SEL, ReplaySettings, NSString *, id))objc_msgSend)(service, sel_registerName(name), settings, nil, ^(NSError *e) {
+    ((void (*)(id, SEL, ReplaySettings, NSString *, void (^)(NSError *)))objc_msgSend)(service, sel_registerName(REPLAY), settings, nil, ^(NSError *e) {
         error = e;
         dispatch_semaphore_signal(done);
     });
@@ -204,8 +234,7 @@ int main(int argc, char **argv) {
         }
         BOOL isSwap = strcmp(verb, "swap") == 0;
         if (!isSwap && strcmp(verb, "replay") != 0) return usage();
-        dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-        Class cls = objc_getClass("SBSDisplayToolService");
+        Class cls = serviceClass();
         if (!cls) return unavailable(@"this runtime has no SBSDisplayToolService");
         return isSwap ? swap(cls, argv[2]) : replay(cls, argv[2]);
     }

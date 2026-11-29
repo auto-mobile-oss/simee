@@ -452,51 +452,162 @@ fn said(line: &str, stderr: &str) -> String {
     if line.is_empty() { stderr.trim().to_string() } else { line.to_string() }
 }
 
-/// The settings the display tool's `parse` printed for one set of flags on one runtime, as simee
-/// keeps them beside the tool (loading SpringBoard's parser takes seconds; sending takes 0.3 s):
-/// one line each, `runtime`, the flags and the hex, tab-separated.
-pub fn settings_line(runtime: &str, flags: &[String], hex: &str) -> String {
-    format!("{runtime}\t{}\t{hex}\n", flags.join(" "))
+/// The settings struct's size, in bytes, for a display tool verb (`swap`, `replay`), as the tool
+/// knows them (iOS 27.1 and 27.2); its `parse` refuses a runtime whose methods take another size.
+pub fn settings_size(verb: &str) -> Option<usize> {
+    match verb {
+        "swap" => Some(64),
+        "replay" => Some(120),
+        _ => None,
+    }
 }
 
-/// The kept settings for `flags` on `runtime` in `kept` ([`settings_line`]'s lines), the last
-/// one written winning.
-pub fn kept_settings(kept: &str, runtime: &str, flags: &[String]) -> Option<String> {
-    let flags = flags.join(" ");
+/// How many parsed settings simee keeps beside the tool, the least recently used dropped first.
+pub const KEPT_ENTRIES: usize = 32;
+
+/// What one kept settings line is for: the display tool build (its file name, which carries its
+/// source hash), the runtime and its build (a respin keeps the identifier), and the flags.
+#[derive(Clone, Copy, Debug)]
+pub struct KeptKey<'a> {
+    pub tool: &'a str,
+    pub runtime: &'a str,
+    pub build: &'a str,
+    pub flags: &'a [String],
+}
+
+impl KeptKey<'_> {
+    fn fields(&self) -> [String; 4] {
+        [self.tool.to_owned(), self.runtime.to_owned(), self.build.to_owned(), self.flags.join(" ")]
+    }
+
+    /// The hex a kept line for these flags must hold: the verb's struct, two digits a byte.
+    fn hex_ok(&self, hex: &str) -> bool {
+        let size = self.flags.first().and_then(|verb| settings_size(verb));
+        size.is_some_and(|n| hex.len() == n * 2) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+/// The settings the display tool's `parse` printed for one [`KeptKey`], as simee keeps them beside
+/// the tool (loading SpringBoard's parser takes seconds; sending takes 0.3 s): one line each, the
+/// key's fields and the hex, tab-separated.
+pub fn settings_line(key: &KeptKey, hex: &str) -> String {
+    format!("{}\t{hex}\n", key.fields().join("\t"))
+}
+
+/// A kept line's key fields and hex, when it is one (five tab-separated fields).
+fn kept_fields(line: &str) -> Option<([&str; 4], &str)> {
+    let mut parts = line.split('\t');
+    let fields = [parts.next()?, parts.next()?, parts.next()?, parts.next()?];
+    let hex = parts.next()?;
+    parts.next().is_none().then_some((fields, hex))
+}
+
+/// The kept settings for `key` in `kept` ([`settings_line`]'s lines), the last one written
+/// winning; a line whose hex isn't the verb's struct size is no answer.
+pub fn kept_settings(kept: &str, key: &KeptKey) -> Option<String> {
+    let want = key.fields();
     kept.lines().rev().find_map(|line| {
-        let mut parts = line.split('\t');
-        match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some(r), Some(f), Some(hex), None)
-                if r == runtime && f == flags && parsed_settings(&format!("settings {hex}"), "").is_ok() =>
-            {
-                Some(hex.to_string())
-            }
-            _ => None,
-        }
+        let (fields, hex) = kept_fields(line)?;
+        (fields == want.each_ref().map(String::as_str) && key.hex_ok(hex)).then(|| hex.to_string())
     })
 }
 
-/// The `log stream` predicate for SpringBoard's hinge pose lines, which carry its angle:
-/// `DCMPose: 88.8° (0.49 fold:0.49): ...`, `COMPLETED: ... | 180.0° (1.00 fold:1.00): openFlat`,
-/// and, when a sweep stops short of either end, `Hinge stalled at 70.00°; swap boundary ...`.
-pub const POSE_LOG_PREDICATE: &str =
-    "process == \"SpringBoard\" AND (eventMessage CONTAINS \"° (\" OR eventMessage CONTAINS \"stalled at\")";
+/// `kept` with `key`'s lines dropped and, given `hex`, one line for it last (the most recently
+/// used), malformed lines dropped, and at most [`KEPT_ENTRIES`] lines (the oldest go).
+pub fn kept_with(kept: &str, key: &KeptKey, hex: Option<&str>) -> String {
+    let want = key.fields();
+    let mut lines: Vec<String> = kept
+        .lines()
+        .filter(|line| kept_fields(line).is_some_and(|(fields, _)| fields != want.each_ref().map(String::as_str)))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    lines.extend(hex.map(|hex| settings_line(key, hex)));
+    let drop = lines.len().saturating_sub(KEPT_ENTRIES);
+    lines.drain(..drop);
+    lines.concat()
+}
+
+/// A runtime's build (`ProductBuildVersion`) from its `System/Library/CoreServices/SystemVersion.plist`
+/// (an XML property list).
+pub fn runtime_build(plist: &str) -> Option<String> {
+    let (_, rest) = plist.split_once("<key>ProductBuildVersion</key>")?;
+    let (_, rest) = rest.split_once("<string>")?;
+    let (build, _) = rest.split_once("</string>")?;
+    let build = build.trim();
+    (!build.is_empty() && !build.contains(['\t', '\n'])).then(|| build.to_owned())
+}
+
+/// The `log stream` / `log show` predicate for SpringBoard's hinge pose lines, which carry its
+/// angle: `DCMPose: 88.8° (0.49 fold:0.49): ...`, `COMPLETED: ... | 180.0° (1.00 fold:1.00):
+/// openFlat`, and, when a sweep stops short of either end, `Hinge stalled at 70.00°; swap boundary
+/// ...`; where a sweep goes (`absoluteSweeping (100.0 -> 180.0 over 0.42s, ...)`); and its display
+/// tool service's `swap request from <...; displaytool-...:<pid>; ...>`,
+/// which says which request the lines after it belong to.
+pub const POSE_LOG_PREDICATE: &str = "process == \"SpringBoard\" AND (eventMessage CONTAINS \"° (\" OR eventMessage CONTAINS \"stalled at\" \
+     OR eventMessage CONTAINS \"absoluteSweeping (\" OR eventMessage CONTAINS \"request from\")";
+
+/// The windows `rotate` reads SpringBoard's log over for where the hinge rests (`log show --last`),
+/// the short one first: one is about 1 s to read, a day about 6 s (iOS 27.2).
+pub const REST_WINDOWS: [&str; 2] = ["3m", "24h"];
+
+/// Whether `line` is SpringBoard's display tool service taking a request from the process `pid`.
+fn request_from(line: &str, pid: Option<i32>) -> bool {
+    line.split_once("request from ").is_some_and(|(_, rest)| pid.is_none_or(|pid| rest.contains(&format!(":{pid};"))))
+}
+
+/// The pose lines of the display tool request the process `pid` made: from SpringBoard's line
+/// taking it to the next request's (another fold's or turn's lines aren't this one's); none when
+/// SpringBoard didn't log taking it.
+pub fn request_lines(lines: &[String], pid: i32) -> &[String] {
+    let Some(start) = lines.iter().position(|l| l.contains("SpringBoard") && request_from(l, Some(pid))) else {
+        return &[];
+    };
+    let rest = &lines[start..];
+    let end = rest.iter().skip(1).position(|l| l.contains("SpringBoard") && request_from(l, None)).map_or(rest.len(), |i| i + 1);
+    &rest[..end]
+}
+
+/// Whether one request's lines ([`request_lines`]) say where it ended: a display transition that
+/// started has `COMPLETED` or been `CANCELLED` (which may come a second or more after the stall,
+/// 1.3 s for a tent), or, with none started, the hinge stalled, reached an end or swept (asked
+/// once the tool has answered, so the sweep is over).
+pub fn request_done(lines: &[String]) -> bool {
+    let sb = || lines.iter().filter(|l| l.contains("SpringBoard"));
+    if sb().any(|l| l.contains("STARTING:") || l.contains("transitioning ")) {
+        sb().any(|l| l.contains("COMPLETED:") || l.contains("CANCELLED:"))
+    } else {
+        sb().any(|l| !l.contains("currentPose:") && settled_line(l))
+    }
+}
 
 /// The hinge angle SpringBoard logged last in `lines` (its compact log lines): the last
-/// `<degrees>° (` or `stalled at <degrees>°` on the last line that has one, the pose it settled in.
+/// `<degrees>° (` or `stalled at <degrees>°` on the last line that has one, the pose it settled in,
+/// 0-180°. An orientation deferral's `currentPose` is left out: it can be logged mid-sweep.
 /// (A sweep that stops between the ends logs its last pose about a second after it answers, but
 /// where it stalled as it answers.)
 pub fn logged_angle<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<f64> {
-    lines.into_iter().filter(|l| l.contains("SpringBoard") && settled_line(l)).filter_map(angle_in).last()
+    lines.into_iter().filter(|l| l.contains("SpringBoard") && !l.contains("currentPose:") && settled_line(l)).filter_map(angle_in).last()
+}
+
+/// Where SpringBoard's log says the hinge rests now: the last settled pose, an orientation
+/// deferral's `currentPose` included (SpringBoard logs one at boot and on each turn), 0-180°.
+pub fn resting_angle<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<f64> {
+    lines.into_iter().filter(|l| l.contains("SpringBoard") && (l.contains("currentPose:") || settled_line(l))).filter_map(angle_in).last()
 }
 
 /// Whether a pose line says where the hinge stopped, not where it passed: a display transition
-/// that ended (`COMPLETED`, `CANCELLED`), a stall, or a pose at either end (`fullyClosed`,
-/// `openFlat`). A mid-sweep pose (`DCMPose: 84.3° ... closed+toClosed`) is the last line logged
-/// when the transition's end comes after simee stops listening, and isn't where it ended.
+/// that ended (`COMPLETED`, `CANCELLED`), a stall, a pose at either end (`fullyClosed`,
+/// `openFlat`), or where a sweep goes (`absoluteSweeping (100.0 -> 180.0 ...)`: a sweep that
+/// crosses no swap boundary logs no pose at all, only this; a stall after it says where it stopped
+/// short). A mid-sweep pose (`DCMPose: 84.3° ... closed+toClosed`) is the last line logged when
+/// the transition's end comes after simee stops listening, and isn't where it ended.
 fn settled_line(line: &str) -> bool {
-    ["COMPLETED:", "CANCELLED:", "stalled at", "): fullyClosed", "): openFlat"].iter().any(|m| line.contains(m))
+    ["COMPLETED:", "CANCELLED:", "stalled at", "): fullyClosed", "): openFlat", SWEEPING].iter().any(|m| line.contains(m))
 }
+
+/// What SpringBoard's display tool coordinator logs as a sweep starts: `absoluteSweeping (<from> ->
+/// <to> over <seconds>s, position=<0-1>)`.
+const SWEEPING: &str = "absoluteSweeping (";
 
 /// The screen SpringBoard's pose lines say the content moved to, for a device that showed `before`
 /// when they started: the primary one of the last display transition that `COMPLETED`
@@ -519,8 +630,13 @@ pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str
     moved.or(posed.then_some(before))
 }
 
-/// The last `<degrees>° (` in a line, or where it says the hinge `stalled at <degrees>°`.
+/// The last `<degrees>° (` in a line, or where it says the hinge `stalled at <degrees>°`, clamped to
+/// 0-180° (SpringBoard's poses stray a degree past either end).
 fn angle_in(line: &str) -> Option<f64> {
+    if let Some((_, rest)) = line.split_once(SWEEPING).and_then(|(_, sweep)| sweep.split_once("-> ")) {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        return digits.parse::<f64>().ok().filter(|a| a.is_finite()).map(|a| a.clamp(CLOSED, OPEN));
+    }
     if let Some((_, rest)) = line.split_once("stalled at ") {
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
         if let Some(a) = digits.parse::<f64>().ok().filter(|a| (CLOSED..=OPEN).contains(a)) {
@@ -534,6 +650,7 @@ fn angle_in(line: &str) -> Option<f64> {
             head[start..].parse::<f64>().ok().filter(|a| a.is_finite() && (CLOSED - 1.0..=OPEN + 1.0).contains(a))
         })
         .last()
+        .map(|a| a.clamp(CLOSED, OPEN))
 }
 
 #[cfg(test)]
@@ -742,17 +859,74 @@ mod tests {
         );
     }
 
+    fn key<'a>(tool: &'a str, runtime: &'a str, build: &'a str, flags: &'a [String]) -> KeptKey<'a> {
+        KeptKey { tool, runtime, build, flags }
+    }
+
     #[test]
-    fn parsed_settings_are_kept_per_runtime_and_flags() {
-        let flags = fold("book").swap_args();
-        let mut kept = settings_line("iOS-27-2", &flags, "00aa");
-        kept += &settings_line("iOS-27-1", &flags, "00bb");
-        assert_eq!(kept_settings(&kept, "iOS-27-2", &flags), Some("00aa".into()));
-        assert_eq!(kept_settings(&kept, "iOS-27-1", &flags), Some("00bb".into()));
-        assert_eq!(kept_settings(&kept, "iOS-27-2", &fold("tent").swap_args()), None, "other flags");
-        kept += &settings_line("iOS-27-2", &flags, "00cc");
-        assert_eq!(kept_settings(&kept, "iOS-27-2", &flags), Some("00cc".into()), "the last written wins");
-        assert_eq!(kept_settings("garbage\nx\ty\tnothex\n", "x", &["y".into()]), None);
+    fn parsed_settings_are_kept_per_tool_runtime_build_and_flags() {
+        let (book, tent) = (fold("book").swap_args(), fold("tent").swap_args());
+        let (aa, bb, cc) = ("aa".repeat(64), "bb".repeat(64), "cc".repeat(64));
+        let here = key("displaytool-1", "iOS-27-2", "24B91016s", &book);
+        let mut kept = settings_line(&here, &aa);
+        kept += &settings_line(&key("displaytool-1", "iOS-27-1", "24A94401", &book), &bb);
+        assert_eq!(kept_settings(&kept, &here), Some(aa.clone()));
+        assert_eq!(kept_settings(&kept, &key("displaytool-1", "iOS-27-1", "24A94401", &book)), Some(bb.clone()));
+        assert_eq!(kept_settings(&kept, &key("displaytool-1", "iOS-27-2", "24B91016s", &tent)), None, "other flags");
+        // A respin keeps the runtime's identifier and changes its build; a rebuilt tool has another name.
+        assert_eq!(kept_settings(&kept, &key("displaytool-1", "iOS-27-2", "24B91017", &book)), None, "another runtime build");
+        assert_eq!(kept_settings(&kept, &key("displaytool-2", "iOS-27-2", "24B91016s", &book)), None, "another tool build");
+        kept += &settings_line(&here, &cc);
+        assert_eq!(kept_settings(&kept, &here), Some(cc.clone()), "the last written wins");
+        assert_eq!(kept_settings("garbage\nx\ty\tz\tw\tnothex\n", &key("x", "y", "z", &["w".into()])), None);
+    }
+
+    #[test]
+    fn kept_settings_of_the_wrong_size_are_no_answer_and_a_new_parse_replaces_them() {
+        let book = fold("book").swap_args();
+        let here = key("displaytool-1", "iOS-27-2", "24B91016s", &book);
+        // An even-length hex string that isn't a 64-byte swap struct.
+        let short = settings_line(&here, "00ff");
+        assert_eq!(kept_settings(&short, &here), None);
+        let replay =
+            Fold::new(target(Some(false), None, None).expect("open"), None, Profile::default(), Motion::Hand, None).expect("hand").args();
+        let replay_key = key("displaytool-1", "iOS-27-2", "24B91016s", &replay);
+        assert_eq!(kept_settings(&settings_line(&replay_key, &"00".repeat(64)), &replay_key), None, "a replay's struct is 120 bytes");
+        assert_eq!(kept_settings(&settings_line(&replay_key, &"00".repeat(120)), &replay_key), Some("00".repeat(120)));
+        // Evicting: the bad line goes, the new parse is kept once.
+        let healed = kept_with(&short, &here, Some(&"ab".repeat(64)));
+        assert_eq!(healed.lines().count(), 1);
+        assert_eq!(kept_settings(&healed, &here), Some("ab".repeat(64)));
+        assert_eq!(kept_with(&healed, &here, None), "", "evicted without a replacement");
+        assert_eq!((settings_size("swap"), settings_size("replay"), settings_size("parse")), (Some(64), Some(120), None));
+    }
+
+    #[test]
+    fn the_kept_settings_stay_bounded_least_recently_used_first_out() {
+        let flags: Vec<Vec<String>> = (0..KEPT_ENTRIES + 8).map(|i| vec!["swap".into(), format!("-position={i}")]).collect();
+        let hex = "00".repeat(64);
+        let mut kept = String::new();
+        for f in &flags {
+            kept = kept_with(&kept, &key("t", "r", "b", f), Some(&hex));
+        }
+        assert_eq!(kept.lines().count(), KEPT_ENTRIES);
+        assert_eq!(kept_settings(&kept, &key("t", "r", "b", &flags[0])), None, "the oldest went");
+        let oldest_kept = &flags[8];
+        assert!(kept_settings(&kept, &key("t", "r", "b", oldest_kept)).is_some());
+        // Using an entry makes it the newest: the next new one drops another.
+        kept = kept_with(&kept, &key("t", "r", "b", oldest_kept), Some(&hex));
+        kept = kept_with(&kept, &key("t", "r", "b", &flags[0]), Some(&hex));
+        assert!(kept_settings(&kept, &key("t", "r", "b", oldest_kept)).is_some(), "recently used");
+        assert_eq!(kept_settings(&kept, &key("t", "r", "b", &flags[9])), None, "now the least recently used, gone");
+        assert!(kept_with("not a line\n", &key("t", "r", "b", &flags[0]), None).is_empty(), "malformed lines go");
+    }
+
+    #[test]
+    fn the_runtime_build_comes_from_its_system_version() {
+        let plist = "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>BuildID</key>\n\t<string>41880804</string>\n\t<key>ProductBuildVersion</key>\n\t<string>24B91016s</string>\n\t<key>ProductVersion</key>\n\t<string>27.2</string>\n</dict>\n</plist>\n";
+        assert_eq!(runtime_build(plist), Some("24B91016s".into()));
+        assert_eq!(runtime_build("<dict></dict>"), None);
+        assert_eq!(runtime_build("<key>ProductBuildVersion</key><string></string>"), None);
     }
 
     #[test]
@@ -766,7 +940,8 @@ mod tests {
         assert_eq!(logged_angle(lines), Some(0.0));
         assert_eq!(logged_angle(lines[..2].iter().copied()), None, "mid-sweep poses aren't where it ended");
         let deferral = "2026-11-29 14:35:07.663 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DeviceOrientationUpdateDeferral] Updated device orientation update to: portrait (1) animated: YES for reason: Device orientation update deferral state changed (surfaceType: .inner currentPose: 177.0° (0.98 fold:1.00): openFlat)";
-        assert_eq!(logged_angle([deferral]), Some(177.0), "an end pose");
+        assert_eq!(logged_angle([deferral]), None, "a deferral's pose can be mid-sweep: not where a fold ended");
+        assert_eq!(resting_angle([deferral]), Some(177.0), "but it says where the hinge rests between folds");
         assert_eq!(logged_angle(["Timestamp               Ty Process[PID:TID]", "Filtering the log data using ..."]), None);
         assert_eq!(logged_angle(["x Df backboardd[1:2] 90.0° (0.5)"]), None, "only SpringBoard's lines");
         // Which screen: the last completed transition's primary one; none crossed, the one before.
@@ -786,5 +961,95 @@ mod tests {
         assert_eq!(logged_screen(Screen::Outer, tent_sweep), Some(Screen::Outer), "a transition still in flight isn't a move");
         let cancelled = "14:47:55.496 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
         assert_eq!(logged_screen(Screen::Inner, [cancelled]), Some(Screen::Outer));
+    }
+
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    const SB: &str = "14:47:5x.000 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard";
+
+    #[test]
+    fn a_fold_reads_only_the_lines_of_its_own_request() {
+        let lines = owned(&[
+            // The previous fold's late cancel, logged after this fold's stream started.
+            &format!("{SB}:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr]"),
+            &format!(
+                "{SB}:Common] SBDisplayToolService: swap request from <BSProcessHandle: 0x1; displaytool-25aa2a849e1b50c7:72503; valid: YES> (duration=-1.00)"
+            ),
+            &format!(
+                "{SB}:DisplayContentMode] STARTING:      .cover:pri→aux .inner:off→pri | style .continuousLive | 9.8° (0.05 fold:0.03): closed+toOpen"
+            ),
+            &format!("{SB}:DevicePose] DCMPose: 88.8° (0.49 fold:0.49): partiallyOpen+toOpen"),
+        ]);
+        let mine = request_lines(&lines, 72503);
+        assert_eq!(mine.len(), 3, "from SpringBoard taking the request on");
+        assert_eq!(logged_angle(mine.iter().map(String::as_str)), None, "not the old fold's 70°");
+        assert_eq!(logged_screen(Screen::Inner, mine.iter().map(String::as_str)), Some(Screen::Inner), "posed, nothing completed yet");
+        assert!(!request_done(mine), "a transition started and hasn't ended");
+        assert!(request_lines(&lines, 1).is_empty(), "another process's request");
+        assert!(request_lines(&lines, 7250).is_empty(), "a pid is matched whole");
+        let mut later = lines.clone();
+        later
+            .push(format!("{SB}:DisplayContentMode] COMPLETED:     .cover:aux .inner:pri | 180.0° (1.00 fold:1.00): openFlat [device:Pu]"));
+        later.push(format!(
+            "{SB}:Common] SBDisplayToolService: swap request from <BSProcessHandle: 0x2; displaytool-25aa2a849e1b50c7:72600; valid: YES>"
+        ));
+        later.push(format!(
+            "{SB}:DisplayContentMode] COMPLETED:     .cover:pri .inner:off | 0.0° (0.00 fold:0.00): fullyClosed [device:Pu]"
+        ));
+        let mine = request_lines(&later, 72503);
+        assert!(request_done(mine));
+        assert_eq!(logged_angle(mine.iter().map(String::as_str)), Some(OPEN), "the next request's lines aren't this one's");
+    }
+
+    #[test]
+    fn a_stall_with_no_transition_is_done_but_a_started_one_waits_for_its_end() {
+        let request = format!("{SB}:Common] SBDisplayToolService: swap request from <BSProcessHandle: 0x1; displaytool:5; valid: YES>");
+        let stall = format!("{SB}:DevicePose] Hinge stalled at 70.00°; swap boundary 20.0° -> 85.0° for style .fade");
+        assert!(request_done(&owned(&[&request, &stall])), "no transition: the stall says where it ended");
+        let started =
+            format!("{SB}:DisplayContentMode] transitioning  .cover:aux .inner:pri (interactive) ← noted swap | 21.8° (0.12 fold:0.10)");
+        assert!(!request_done(&owned(&[&request, &started, &stall])), "the screen isn't decided until the cancel");
+        let cancelled = format!("{SB}:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed");
+        assert!(request_done(&owned(&[&request, &started, &stall, &cancelled])));
+        assert!(!request_done(&owned(&[&request])));
+        let deferral = format!(
+            "{SB}:DeviceOrientationUpdateDeferral] Updated device orientation (surfaceType: .inner currentPose: 177.0° (0.98 fold:1.00): openFlat)"
+        );
+        assert!(!request_done(&owned(&[&request, &deferral])), "a deferral's pose isn't where the request ended");
+    }
+
+    #[test]
+    fn the_hinge_rests_where_springboard_last_logged_it_settled() {
+        let book = format!("{SB}:DevicePose] Hinge stalled at 100.00°; swap boundary 20.0° -> 85.0°");
+        let mid = format!("{SB}:DevicePose] DCMPose: 84.3° (0.47 fold:0.47): closed+toClosed (progress:0.53)");
+        assert_eq!(resting_angle([book.as_str(), mid.as_str()]), Some(BOOK), "a mid-sweep pose isn't a rest");
+        let boot = format!(
+            "{SB}:DeviceOrientationUpdateDeferral] Deferred device orientation update to: portrait (1) (surfaceType: .cover currentPose: 0.0° (0.00 fold:0.00): fullyClosed [device:Pu])"
+        );
+        assert_eq!(resting_angle([book.as_str(), boot.as_str()]), Some(CLOSED), "a reboot's first pose");
+        assert_eq!(resting_angle(["Timestamp               Ty Process[PID:TID]"]), None);
+        assert_eq!(REST_WINDOWS.first(), Some(&"3m"), "the cheap window first");
+        // Book to open flat crosses no swap boundary: SpringBoard logs no pose, only the sweep
+        // (iOS 27.2, seen on the device: a turn read 100° here and swept the hinge back).
+        let completed = format!(
+            "{SB}:DisplayContentMode] COMPLETED:     .inner:pri .cover:aux | 100.0° (0.56 fold:1.00): partiallyOpen+foldAvoidance [device:Pu]"
+        );
+        let sweep =
+            format!("{SB}:DevicePose] SBDisplayToolServiceCoordinator: absoluteSweeping (100.0 -> 180.0 over 0.42s, position=1.00)");
+        assert_eq!(resting_angle([completed.as_str(), sweep.as_str()]), Some(OPEN));
+        assert_eq!(logged_angle([completed.as_str(), sweep.as_str()]), Some(OPEN));
+        let request =
+            format!("{SB}:Common] SBDisplayToolService: swap request from <BSProcessHandle: 0x1; displaytool-1c7:27142; valid: YES>");
+        assert!(request_done(&owned(&[&request, &sweep])), "no transition: the sweep is over when the tool answers");
+    }
+
+    #[test]
+    fn reported_angles_stay_within_0_to_180() {
+        let past = format!("{SB}:DisplayContentMode] COMPLETED:     .cover:aux .inner:pri | 180.6° (1.00 fold:1.00): openFlat");
+        assert_eq!(logged_angle([past.as_str()]), Some(OPEN));
+        let below = format!("{SB}:DisplayContentMode] COMPLETED:     .cover:pri .inner:off | -0.4° (0.00 fold:0.00): fullyClosed");
+        assert_eq!(logged_angle([below.as_str()]), Some(CLOSED));
     }
 }
