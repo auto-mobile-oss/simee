@@ -264,6 +264,16 @@ pub fn metric_of(payload: &[u8]) -> Option<&str> {
     std::str::from_utf8(payload.get(1..1 + len)?).ok()
 }
 
+/// A payload's metric, sample count and first timestamp, read without decoding the rest.
+pub fn header(payload: &[u8]) -> Option<(&str, usize, i64)> {
+    let metric = metric_of(payload)?;
+    let rest = payload.get(1 + metric.len()..)?;
+    let n = usize::from(u16::from_le_bytes(rest.get(1..3)?.try_into().ok()?));
+    // The bit stream starts with the first timestamp, 64 bits, most significant first.
+    let first = i64::from_be_bytes(rest.get(3..11)?.try_into().ok()?);
+    Some((metric, n, first))
+}
+
 /// Decodes a payload [`encode`] wrote.
 pub fn decode(payload: &[u8]) -> Result<Block, CodecError> {
     let short = CodecError::Corrupt("header ends early");
@@ -405,6 +415,16 @@ mod tests {
         let ok = encode("m", 1, &[1, 2, 3], &[1.0, 2.0, 3.0]).expect("encode");
         assert!(decode(&ok[..ok.len() - 1]).is_err(), "truncated");
         assert!(decode(&[]).is_err());
+    }
+
+    #[test]
+    fn the_header_reads_without_decoding() {
+        let t0 = 1_764_000_000_123;
+        let times: Vec<i64> = (0..50).map(|i| t0 + i * 1000).collect();
+        let payload = encode("cpu.pct", 1, &times, &vec![1.5; 50]).expect("encode");
+        assert_eq!(header(&payload), Some(("cpu.pct", 50, t0)));
+        assert_eq!(header(&payload[..5]), None);
+        assert_eq!(header(&[]), None);
     }
 
     #[test]

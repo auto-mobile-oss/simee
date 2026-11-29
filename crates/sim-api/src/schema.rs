@@ -70,6 +70,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "admission_timeout_s" | "count" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
+        // park, unpark and boot_many's spares (#653)
+        "ready" => Bool,
+        "ready_timeout_s" | "park_spare" => Int,
         // Android's kill and exec (#414)
         "force" => Bool,
         "max_bytes" => Int,
@@ -552,6 +555,10 @@ mod tests {
             (Platform::Ios, "boot_many") => text(crate::ios::boot_plan_text(p, true)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "settle") => text(crate::ios::settle_options(p)),
+            #[cfg(target_os = "macos")]
+            (Platform::Ios, "park") => text(crate::ios::park_options(p)),
+            #[cfg(target_os = "macos")]
+            (Platform::Ios, "unpark") => text(crate::ios::unpark_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
             #[cfg(target_os = "macos")]

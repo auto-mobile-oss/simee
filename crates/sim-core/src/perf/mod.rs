@@ -11,13 +11,16 @@
 //! ```
 //!
 //! Raw samples are kept 24 h, 10 s rollups (min, max, mean, p95, count) 7 days and 1 min rollups
-//! 90 days, by default. The format and its measured costs: docs/research/perf-store.md.
+//! 90 days, by default, and the writer enforces that (store). Directories are 0700 and files 0600.
+//! The format, the live reads and their lag, crash safety and the measured costs:
+//! docs/research/perf-store.md.
 //!
 //! Unlike the rest of this crate, this module reads and writes files: it is the store's whole
 //! logic, tested against temporary directories, so every front end (the API, the desktop) shares
 //! one implementation.
 
 pub mod codec;
+mod private;
 pub mod record;
 pub mod store;
 pub mod tier;

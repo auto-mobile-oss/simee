@@ -6,17 +6,29 @@
 //! and run, each documented where it only approximates: [`FileExt`] is over `seek_read` and
 //! `seek_write`, which move the file's cursor (don't mix them with `Read`/`Write` on one
 //! handle); [`MetadataExt`] has no inode or change time; [`PermissionsExt`] only knows read-only;
-//! [`OpenOptionsExt::mode`] and [`CommandExt::process_group`] do nothing.
+//! [`OpenOptionsExt::mode`], [`DirBuilderExt::mode`], [`set_mode`] and [`CommandExt::process_group`] do nothing.
 
 use std::fs::Metadata;
 
 #[cfg(unix)]
-pub use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+pub use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
 pub use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
-pub use windows::{CommandExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+pub use windows::{CommandExt, DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+/// Sets `path`'s permission bits to `mode`. A no-op on Windows, where a file in the user's profile
+/// is private by its ACL and a mode doesn't exist.
+pub fn set_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    #[cfg(not(unix))]
+    return {
+        let _ = (path, mode);
+        Ok(())
+    };
+}
 
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
 /// only. Windows reports the length: std has no allocated size there.
@@ -87,6 +99,17 @@ mod windows {
     }
 
     impl OpenOptionsExt for std::fs::OpenOptions {
+        fn mode(&mut self, _mode: u32) -> &mut Self {
+            self
+        }
+    }
+
+    /// Creation modes don't exist on Windows: `mode` is accepted and ignored.
+    pub trait DirBuilderExt {
+        fn mode(&mut self, mode: u32) -> &mut Self;
+    }
+
+    impl DirBuilderExt for std::fs::DirBuilder {
         fn mode(&mut self, _mode: u32) -> &mut Self {
             self
         }
@@ -186,6 +209,7 @@ mod tests {
         let mut command = Command::new("any");
         command.process_group(0);
         std::fs::OpenOptions::new().mode(0o600);
+        std::fs::DirBuilder::new().mode(0o700);
     }
 
     #[test]

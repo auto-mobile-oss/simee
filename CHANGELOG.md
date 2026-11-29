@@ -8,6 +8,14 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 ### Added
 
+- `park` and `unpark` (iOS, #653): a settled spare's processes under its `launchd_sim` stopped
+  with SIGSTOP (never `launchd_sim`) and recorded by pid and start time, so it costs the host
+  about nothing; `unpark` continues them and waits until the device answers. `simee serve` and
+  `simee mcp` stop jobs started while parked every 5 s, a device method that needs the device
+  running unparks it first (`unparked: true`) while `info`, `processes`, `screen` and `screenshot`
+  answer parked (`parked: true`), MCP resources, subscriptions and confirmations never unpark, a
+  park is refused while a call on the device runs in the same process, `devices` shows `parked`
+  and `parked_since`, and `boot_many {park_spare}` parks the last n devices once they settle.
 - simee's mark, a cut emerald, drawn from one description in `sim_core::mark` (its cut, light,
   colours and motion states): the macOS app icon (`.icns`), favicon, menu bar template, PNGs and
   SVGs in `assets/brand/` (`scripts/brand.sh` redraws them), and in the desktop window the

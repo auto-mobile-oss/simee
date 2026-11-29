@@ -5,9 +5,13 @@
 //!
 //! Every change to the index holds `records/index.lock` (an OS file lock) while it writes, so two
 //! processes adding records never interleave a line, and a prune's rewrite of the index never
-//! drops one added meanwhile. A torn last line (a crash mid-append) is skipped on read.
+//! drops one added meanwhile. A torn last line (a crash mid-append) is skipped on read. Loading the
+//! index is one pass (a map by id), so its cost grows with the lines, not their square.
+//!
+//! The directories are created 0700 and the files 0600: an artifact can be a heap dump.
 
-use std::fs::{self, File, OpenOptions};
+use std::collections::HashMap;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +20,7 @@ use serde_json::Value;
 
 use crate::platform::Platform;
 
-use super::valid_device;
+use super::{private, valid_device};
 
 /// The kinds of record the store keeps: capture artifacts, then detailed events.
 pub const KINDS: &[&str] = &["trace", "hprof", "memgraph", "long_frames", "hang", "app_death", "audit", "budget_breach"];
@@ -80,6 +84,8 @@ impl Filter<'_> {
 #[derive(Clone, Debug)]
 pub struct Records {
     root: PathBuf,
+    /// The store's root, made private with it (when the records belong to a store).
+    top: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +104,17 @@ pub fn valid_id(id: &str) -> bool {
     (1..=96).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Whether `path` is an artifact's path inside its record's directory: components of letters,
+/// digits, `.`, `_` and `-`, none of them `.` or `..`. (Nothing a shell or `cmd` would read as
+/// more than a name, as the host opens it by this path.)
+pub fn valid_artifact_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 256
+        && path.split('/').all(|c| {
+            !c.is_empty() && c != "." && c != ".." && c.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        })
+}
+
 fn dir_bytes(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else { return 0 };
     entries
@@ -111,12 +128,26 @@ fn dir_bytes(dir: &Path) -> u64 {
 
 impl Records {
     pub fn new(root: impl Into<PathBuf>) -> Records {
-        Records { root: root.into() }
+        Records { root: root.into(), top: None }
+    }
+
+    /// The records of the store at `top` (`top/records`), whose root is made private with them.
+    pub fn under(top: impl Into<PathBuf>) -> Records {
+        let top = top.into();
+        Records { root: top.join("records"), top: Some(top) }
+    }
+
+    /// Creates the records directory (and the store's root) private, repairing looser bits.
+    fn ensure(&self) -> io::Result<()> {
+        if let Some(top) = &self.top {
+            private::dir(top)?;
+        }
+        private::dir(&self.root)
     }
 
     fn lock(&self) -> io::Result<File> {
-        fs::create_dir_all(&self.root)?;
-        let f = OpenOptions::new().write(true).create(true).truncate(false).open(self.root.join("index.lock"))?;
+        self.ensure()?;
+        let f = private::open(&self.root.join("index.lock"))?;
         f.lock()?;
         Ok(f)
     }
@@ -140,6 +171,16 @@ impl Records {
         Ok(self.root.join(device).join(id))
     }
 
+    /// Creates (private) and returns the directory of `device`'s record `id`, for the artifact to be
+    /// written into before [`Records::commit`]. Use this instead of `create_dir_all(dir(..))`: the
+    /// directory is 0700.
+    pub fn create_dir(&self, device: &str, id: &str) -> io::Result<PathBuf> {
+        let dir = self.dir(device, id)?;
+        self.ensure()?;
+        private::dir(&dir)?;
+        Ok(dir)
+    }
+
     /// Adds `m` (its artifact already in [`Records::dir`]): sizes the directory, writes
     /// `manifest.json` and appends the manifest to the index.
     pub fn commit(&self, mut m: Manifest) -> io::Result<Manifest> {
@@ -149,20 +190,22 @@ impl Records {
         if m.t1 < m.t0 {
             return Err(invalid(format!("record {} ends ({}) before it starts ({})", m.id, m.t1, m.t0)));
         }
-        if m.path.split(['/', '\\']).any(|c| c == "..") || Path::new(&m.path).is_absolute() {
-            return Err(invalid(format!("a record's path is inside its directory, not `{}`", m.path)));
+        if !valid_artifact_path(&m.path) {
+            return Err(invalid(format!(
+                "a record's path is inside its directory, of letters, digits, `.`, `_` and `-` (with `/` between parts), not `{}`",
+                m.path
+            )));
         }
-        let dir = self.dir(&m.device, &m.id)?;
-        fs::create_dir_all(&dir)?;
+        let dir = self.create_dir(&m.device, &m.id)?;
         let manifest = dir.join("manifest.json");
         let _ = fs::remove_file(&manifest);
         m.bytes = dir_bytes(&dir);
         let body = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
         m.bytes += body.len() as u64;
-        fs::write(&manifest, serde_json::to_vec_pretty(&m).map_err(io::Error::other)?)?;
+        private::write_synced(&manifest, &serde_json::to_vec_pretty(&m).map_err(io::Error::other)?)?;
         let line = serde_json::to_string(&m).map_err(io::Error::other)?;
         let _lock = self.lock()?;
-        let mut f = OpenOptions::new().create(true).append(true).open(self.index())?;
+        let mut f = private::append(&self.index())?;
         f.write_all(format!("{line}\n").as_bytes())?;
         Ok(m)
     }
@@ -174,17 +217,20 @@ impl Records {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let mut out: Vec<Manifest> = Vec::new();
+        // Folded by id: a later line for an id replaces the earlier, a deletion drops it.
+        let mut by_id: HashMap<String, Manifest> = HashMap::new();
         for line in text.lines() {
             match serde_json::from_str::<Line>(line) {
-                Ok(Line::Deleted { deleted }) => out.retain(|m| m.id != deleted),
+                Ok(Line::Deleted { deleted }) => {
+                    by_id.remove(&deleted);
+                }
                 Ok(Line::Record(m)) => {
-                    out.retain(|o| o.id != m.id);
-                    out.push(*m);
+                    by_id.insert(m.id.clone(), *m);
                 }
                 Err(_) => {}
             }
         }
+        let mut out: Vec<Manifest> = by_id.into_values().collect();
         out.sort_by(|a, b| (a.t0, &a.id).cmp(&(b.t0, &b.id)));
         Ok(out)
     }
@@ -200,6 +246,9 @@ impl Records {
 
     /// The artifact's full path.
     pub fn artifact(&self, m: &Manifest) -> io::Result<PathBuf> {
+        if !valid_artifact_path(&m.path) {
+            return Err(invalid(format!("record {}'s path `{}` isn't inside its directory", m.id, m.path)));
+        }
         Ok(self.dir(&m.device, &m.id)?.join(&m.path))
     }
 
@@ -216,7 +265,7 @@ impl Records {
             _ => {}
         }
         let _lock = self.lock()?;
-        let mut f = OpenOptions::new().create(true).append(true).open(self.index())?;
+        let mut f = private::append(&self.index())?;
         f.write_all(format!("{}\n", serde_json::json!({"deleted": m.id})).as_bytes())
     }
 
@@ -248,15 +297,16 @@ impl Records {
         }
         // Rewrite under the lock from what the index holds then, so a record added since stays.
         let _lock = self.lock()?;
-        let kept: Vec<Manifest> = self.all()?.into_iter().filter(|m| !gone.iter().any(|g| g.id == m.id)).collect();
+        let gone_ids: std::collections::HashSet<&str> = gone.iter().map(|g| g.id.as_str()).collect();
+        let kept: Vec<Manifest> = self.all()?.into_iter().filter(|m| !gone_ids.contains(m.id.as_str())).collect();
         let tmp = self.root.join("index.jsonl.tmp");
         let mut text = String::new();
         for m in &kept {
             text.push_str(&serde_json::to_string(m).map_err(io::Error::other)?);
             text.push('\n');
         }
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, self.index())?;
+        private::write_synced(&tmp, text.as_bytes())?;
+        private::replace(&tmp, &self.index())?;
         Ok((gone.len() as u64, gone.iter().map(|m| m.bytes).sum()))
     }
 }
@@ -275,7 +325,7 @@ mod tests {
     pub(crate) fn add(r: &Records, device: &str, kind: &str, t0: i64, t1: i64, size: usize) -> Manifest {
         let id = Records::new_id(kind, t0);
         let dir = r.dir(device, &id).expect("dir");
-        fs::create_dir_all(&dir).expect("mkdir");
+        r.create_dir(device, &id).expect("mkdir");
         fs::write(dir.join("trace.perfetto-trace"), vec![0u8; size]).expect("artifact");
         r.commit(Manifest {
             id,
@@ -318,7 +368,7 @@ mod tests {
         assert_eq!(r.delete(&a.id).expect("again"), None);
         assert_eq!(r.get(&b.id).expect("get"), Some(b));
         // A torn last line is skipped.
-        let mut f = OpenOptions::new().append(true).open(r.index()).expect("index");
+        let mut f = private::append(&r.index()).expect("index");
         f.write_all(b"{\"id\":\"half").expect("torn");
         assert_eq!(r.all().expect("all").len(), 2);
         let _ = fs::remove_dir_all(&r.root);
@@ -331,8 +381,11 @@ mod tests {
         m.kind = "nonsense".into();
         assert!(r.commit(m.clone()).is_err());
         m.kind = "trace".into();
-        m.path = "../../escape".into();
-        assert!(r.commit(m.clone()).is_err());
+        for bad in ["../../escape", "/abs", "a&b.trace", "a b", "x|y", "^x", "a\\b", "", "./x", "a//b"] {
+            m.path = bad.into();
+            assert!(r.commit(m.clone()).is_err(), "{bad}");
+            assert!(r.artifact(&m).is_err(), "{bad}");
+        }
         m.path = "trace.perfetto-trace".into();
         m.t1 = 0;
         assert!(r.commit(m).is_err());

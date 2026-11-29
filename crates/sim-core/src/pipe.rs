@@ -56,16 +56,18 @@ pub fn default_endpoint(sid: Option<&str>, user: Option<&str>) -> String {
     format!("{PREFIX}simee-{user}")
 }
 
-/// A security descriptor, as SDDL, that gives `sid` full access to the object and everyone else
-/// none: a protected DACL (`P`: nothing is inherited into it) with one allow entry. Full access
-/// includes making more instances of the pipe, which the server does for each client.
+/// A security descriptor, as SDDL, that makes `sid` the object's owner and gives it full access
+/// while everyone else gets none. The owner is named, not left to the creating token's default
+/// (an elevated token's is the Administrators group), so a client can check the pipe's owner
+/// against its own account (`sim-winpipe`'s `owner_sid`). The DACL is protected (`P`: nothing is
+/// inherited into it) with one allow entry. Full access includes making more instances of the pipe, which the server does for each client.
 ///
 /// An error for anything that is not a SID (`S-1-5-21-…`), so text from outside can't add entries.
 pub fn owner_only_sddl(sid: &str) -> Result<String, String> {
     if !is_sid(sid) {
         return Err(format!("`{sid}` is not a SID"));
     }
-    Ok(format!("D:P(A;;GA;;;{sid})"))
+    Ok(format!("O:{sid}D:P(A;;GA;;;{sid})"))
 }
 
 /// Whether `text` is a SID in its string form: `S-<revision>-<authority>` and sub-authorities,
@@ -133,7 +135,10 @@ mod tests {
     #[test]
     fn the_descriptor_names_one_sid_and_nothing_else() {
         let sid = "S-1-5-21-1004336348-1177238915-682003330-1001";
-        assert_eq!(owner_only_sddl(sid).as_deref(), Ok("D:P(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)"));
+        assert_eq!(
+            owner_only_sddl(sid).as_deref(),
+            Ok("O:S-1-5-21-1004336348-1177238915-682003330-1001D:P(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)")
+        );
         for bad in ["", "S-1", "S-1-", "S-1-5-21-x", "S-1-5-21-1)(A;;GA;;;WD", "WD", "D:P(A;;GA;;;WD)", "s-1-5-18", " S-1-5-18"] {
             assert!(owner_only_sddl(bad).is_err(), "{bad:?}");
         }

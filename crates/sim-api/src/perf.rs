@@ -126,12 +126,11 @@ pub(crate) fn call_in(
             };
             let mut series = Vec::new();
             for m in &metrics {
-                let s = store.query(device, m, Window { from, to, step_ms }, now, &[]).map_err(err)?;
-                let points: Vec<Value> = if s.raw {
-                    s.points.iter().map(|a| json!([a.t, a.mean])).collect()
-                } else {
-                    s.points.iter().map(|a| json!(a)).collect()
-                };
+                // In the process that owns the device's writer this includes its in-memory samples.
+                let s = store.query(device, m, Window { from, to, step_ms }, now).map_err(err)?;
+                // One shape for every tier: a raw point is a sample (`raw: true`, count 1, all four
+                // values equal).
+                let points: Vec<Value> = s.points.iter().map(|a| json!(a)).collect();
                 series.push(json!({"metric": m, "unit": unit(m), "tier": s.tier, "step_ms": s.step_ms, "raw": s.raw, "points": points}));
             }
             let filter = Filter { device: Some(device), from: Some(from), to: Some(to), ..Filter::default() };
@@ -266,7 +265,7 @@ mod tests {
     fn series_come_with_the_records_that_overlap_them() {
         let t = store("series");
         let s = &t.0;
-        let mut w = s.writer("pixel").expect("writer");
+        let mut w = s.writer_at("pixel", T0).expect("writer");
         for i in 0..3700 {
             w.push("cpu.pct", T0 + i * 1000, (i % 10) as f64).expect("push");
             w.push("frames.fps", T0 + i * 1000, 60.0).expect("push");
@@ -286,17 +285,18 @@ mod tests {
         let cpu = &v["series"][0];
         assert_eq!((cpu["tier"].as_str(), cpu["raw"].as_bool(), cpu["unit"].as_str()), (Some("raw"), Some(true), Some("% of a core")));
         assert_eq!(cpu["points"].as_array().map(Vec::len), Some(120));
-        assert_eq!(cpu["points"][3], json!([T0 + 3000, 3.0]));
+        assert_eq!(cpu["points"][3], json!({"t": T0 + 3000, "min": 3.0, "max": 3.0, "mean": 3.0, "p95": 3.0, "count": 1}));
         assert_eq!(v["records"].as_array().map(|r| r.iter().map(|m| m["id"].clone()).collect::<Vec<_>>()), Some(vec![json!(inside.id)]));
         assert!(v["records"][0]["artifact"].as_str().is_some_and(|a| a.ends_with("t.perfetto-trace")));
         // The last hour at the default step (6 s): raw samples rolled up.
         let v = call(s, "perf_series", json!({"device": "pixel", "metrics": ["cpu.pct"], "last_s": 3600}), now).expect("last hour");
         assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["step_ms"].as_i64()), (Some("raw"), Some(6000)));
         assert_eq!(v["series"][0]["points"][1]["count"], 6);
-        // A 1 min step from the closed hour's rollups.
+        // A 1 min step: the closed hour's 60 rollups, and the open hour's 100 samples, rolled up on
+        // the read, add 2 more.
         let v = call(s, "perf_series", json!({"device": "pixel", "metrics": ["cpu.pct"], "from": T0, "to": now, "step_s": 60}), now)
             .expect("1m");
-        assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["points"].as_array().map(Vec::len)), (Some("long"), Some(60)));
+        assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["points"].as_array().map(Vec::len)), (Some("long"), Some(62)));
         for (p, want) in [
             (json!({"device": "pixel"}), "missing `metrics`"),
             (json!({"metrics": ["cpu.pct"]}), "missing"),
@@ -315,6 +315,28 @@ mod tests {
             m["devices"][0]["metrics"][0]["tiers"].as_array().expect("tiers").iter().filter_map(|t| t["tier"].as_str()).collect();
         assert_eq!(tiers, ["raw", "mid", "long"]);
         assert_eq!(m["retention"]["raw_h"], 24);
+    }
+
+    #[test]
+    fn the_owner_process_sees_samples_not_yet_flushed() {
+        let t = store("live");
+        let s = &t.0;
+        let mut w = s.writer_at("pixel", T0).expect("writer");
+        for i in 0..8 {
+            w.push("cpu.pct", T0 + i * 1000, 1.0).expect("push");
+        }
+        let now = T0 + 8_000;
+        // Nothing is on disk, but the call runs in the writer's process: both the raw chart and a
+        // 24 h chart at its default step (the 1 min tier) have the samples.
+        for p in [json!({"step_s": 1, "last_s": 60}), json!({"last_s": 86_400})] {
+            let mut p = p;
+            p["device"] = json!("pixel");
+            p["metrics"] = json!(["cpu.pct"]);
+            let v = call(s, "perf_series", p, now).expect("series");
+            let count: u64 = v["series"][0]["points"].as_array().expect("points").iter().filter_map(|a| a["count"].as_u64()).sum();
+            assert_eq!(count, 8, "{v}");
+        }
+        drop(w);
     }
 
     #[test]
@@ -365,6 +387,13 @@ mod tests {
         assert_eq!(s.retention().long_d, 2);
         assert!(call(s, "perf_retention", json!({"raw_h": 0}), 0).is_err());
         assert!(call(s, "perf_retention", json!({"raw_h": -1}), 0).is_err());
+    }
+
+    #[test]
+    fn no_perf_method_unparks_a_device() {
+        for m in METHODS {
+            assert_eq!(sim_core::park::before(m), sim_core::park::Before::Nothing, "{m}");
+        }
     }
 
     #[test]

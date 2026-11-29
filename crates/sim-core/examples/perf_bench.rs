@@ -60,7 +60,7 @@ fn main() {
         let root = std::env::temp_dir().join(format!("simee-perf-bench-{}-{round}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let store = Store::new(&root);
-        let mut w = store.writer("bench").expect("writer");
+        let mut w = store.writer_at("bench", t0).expect("writer");
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let mut footprint = 800e6;
         // A day and one sample more, so the day's last hour closes and rolls up.
@@ -78,18 +78,19 @@ fn main() {
         let now = t0 + (DAY_S + 1) * 1000;
         let from = t0;
         let started = Instant::now();
-        let s = store.query("bench", "cpu.pct", Window { from, to: now, step_ms: 10_000 }, now, &[]).expect("query");
+        let s = store.query("bench", "cpu.pct", Window { from, to: now, step_ms: 10_000 }, now).expect("query");
         query_ms.push(started.elapsed().as_secs_f64() * 1e3);
-        assert_eq!((s.tier, s.points.len()), (Tier::Mid, 8640));
+        // The day's 8,640 buckets and the one the last sample opened (rolled up on the read).
+        assert_eq!((s.tier, s.points.len()), (Tier::Mid, 8641));
         let started = Instant::now();
         for m in METRICS {
-            store.query("bench", m, Window { from, to: now, step_ms: 10_000 }, now, &[]).expect("query");
+            store.query("bench", m, Window { from, to: now, step_ms: 10_000 }, now).expect("query");
         }
         query5_ms.push(started.elapsed().as_secs_f64() * 1e3);
         drop(w);
         // A full hour's open segment with half a frame on its end.
         let hour = t0 + DAY_S * 1000;
-        let mut w = store.writer("bench").expect("writer");
+        let mut w = store.writer_at("bench", hour).expect("writer");
         let mut rng = Rng(7);
         for i in 0..3599 {
             for (m, v) in METRICS.iter().zip(sample(&mut rng, i, &mut footprint)) {
@@ -103,7 +104,7 @@ fn main() {
         f.write_all(&[255, 1, 0, 0, 9, 9, 9]).expect("torn");
         drop(f);
         let started = Instant::now();
-        let w = store.writer("bench").expect("recover");
+        let w = store.writer_at("bench", hour + 3_600_000).expect("recover");
         recover_ms.push(started.elapsed().as_secs_f64() * 1e3);
         drop(w);
         let _ = fs::remove_dir_all(&root);
@@ -118,6 +119,6 @@ fn main() {
         mib(raw as f64 + 7.0 * mid as f64 + 90.0 * long as f64),
         mib(30.0 * (raw + mid + long) as f64)
     );
-    println!("query 24 h at 10 s (8640 points): {:.2} ms one metric, {:.2} ms all five (median)", median(query_ms), median(query5_ms));
+    println!("query 24 h at 10 s (8641 points): {:.2} ms one metric, {:.2} ms all five (median)", median(query_ms), median(query5_ms));
     println!("open a writer on a full hour's torn segment: {:.2} ms (median)", median(recover_ms));
 }

@@ -5,7 +5,7 @@
 //!
 //! **Unix.** They are `UnixStream` and `UnixListener`, unchanged.
 //!
-//! **Windows.** A named pipe, `\\.\pipe\simee-<user>` by default (`SIMEE_SOCKET` and `--socket`
+//! **Windows.** A named pipe, `\\.\pipe\simee-<SID>` by default (`SIMEE_SOCKET` and `--socket`
 //! take another name: [`sim_core::pipe`]). Chosen over loopback TCP with a token: a pipe is
 //! reached by name and checked by the kernel against a security descriptor, so the server need
 //! not store a secret, a port, or a file only its user can read, and it takes no firewall prompt.
@@ -18,7 +18,9 @@
 //! Pipe names are global, so a local account could create a pipe named like yours before your
 //! server starts. A client therefore opens its end at `SECURITY_IDENTIFICATION` (the server can
 //! see who connected but can't act as it) and, before it sends a byte, checks that the process
-//! serving the pipe runs as the same account (`sim-winpipe`). Both are in [`Stream::connect`], so
+//! serving the pipe runs as the same account and that the pipe's owner is this account too
+//! (`sim-winpipe`). The owner is the creator's, set when the pipe is made, so it holds even if
+//! Windows reports another process as the server. All three are in [`Stream::connect`], so
 //! every client has them, `simee call` included.
 //!
 //! What a pipe can't do that a socket can: wait with a deadline (so [`set_timeouts`] does nothing
@@ -72,12 +74,19 @@ mod pipe {
     impl Stream {
         /// Opens the pipe `path` names ([`sim_core::pipe::resolve`]) and checks its server. A pipe
         /// nobody serves is `NotFound` at once; one whose server is busy waits for it, briefly; one
-        /// served by another account is `PermissionDenied`.
+        /// served by, or owned by, another account is `PermissionDenied`.
         pub fn connect(path: impl AsRef<Path>) -> io::Result<Stream> {
             let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
             let handle = sim_winpipe::connect(&name, Duration::from_secs(5))?;
             let pipe = Pipe::try_from(handle).map_err(io::Error::from)?;
             let (server, ours) = (sim_winpipe::server_user_sid(pipe.as_handle())?, sim_winpipe::current_user_sid()?);
+            let owner = sim_winpipe::owner_sid(pipe.as_handle())?;
+            if owner != ours {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("the pipe {name} is owned by {owner}, not by this account ({ours}): nothing was sent"),
+                ));
+            }
             if server != ours {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -131,9 +140,14 @@ mod pipe {
         /// Creates the pipe `path` names, open to the account running this process and nobody
         /// else. `AddrInUse` when a server already has the name.
         pub fn bind(path: impl AsRef<Path>) -> io::Result<Listener> {
-            let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
             let sddl = sim_core::pipe::owner_only_sddl(&sim_winpipe::current_user_sid()?).map_err(io::Error::other)?;
-            let sddl = U16CString::from_str(&sddl).map_err(|e| io::Error::other(e.to_string()))?;
+            Self::bind_with(path, &sddl)
+        }
+
+        /// `bind` with the security descriptor `sddl` instead of the owner-only one.
+        pub(super) fn bind_with(path: impl AsRef<Path>, sddl: &str) -> io::Result<Listener> {
+            let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
+            let sddl = U16CString::from_str(sddl).map_err(|e| io::Error::other(e.to_string()))?;
             let listener = PipeListenerOptions::new()
                 .path(name)
                 .security_descriptor(Some(SecurityDescriptor::deserialize(&sddl)?))
@@ -205,7 +219,8 @@ pub(crate) fn pair() -> (Stream, Stream) {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    use std::io::{self, Read as _, Write as _};
+    use std::os::windows::io::AsHandle as _;
     use std::path::PathBuf;
     use std::sync::mpsc::channel;
 
@@ -246,6 +261,36 @@ mod tests {
         drop(done);
         client.join().expect("the client ends");
         opened
+    }
+
+    /// `ERROR_INVALID_OWNER`: the token may not make that SID an object's owner.
+    const INVALID_OWNER: i32 = 1307;
+
+    #[test]
+    fn a_pipe_another_account_owns_is_refused_and_ours_is_not() {
+        let me = sim_winpipe::current_user_sid().expect("sid");
+        let path = PathBuf::from(format!(r"\\.\pipe\simee-test-owner-{}", std::process::id()));
+        let ours = Listener::bind(&path).expect("bind");
+        let client = Stream::connect(&path).expect("a pipe this account owns is accepted");
+        assert_eq!(sim_winpipe::owner_sid(client.pipe().as_handle()).expect("owner"), me);
+        drop((client, ours));
+
+        // The nearest to another account's pipe a test can make: a pipe whose owner is the
+        // Administrators group (`BA`), which an elevated token may assign (CI's runner is elevated)
+        // and the account's own SID is not. A real second account needs a second logon.
+        let foreign = format!("O:BAD:P(A;;GA;;;{me})");
+        let path = PathBuf::from(format!(r"\\.\pipe\simee-test-owner-foreign-{}", std::process::id()));
+        let _squatter = match Listener::bind_with(&path, &foreign) {
+            Ok(listener) => listener,
+            Err(e) if e.raw_os_error() == Some(INVALID_OWNER) => {
+                eprintln!("skipped: this token can't make the Administrators group a pipe's owner (not elevated): {e}");
+                return;
+            }
+            Err(e) => panic!("bind: {e}"),
+        };
+        let error = Stream::connect(&path).expect_err("a pipe the Administrators group owns is refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert!(error.to_string().contains("S-1-5-32-544"), "names the owner: {error}");
     }
 
     #[test]

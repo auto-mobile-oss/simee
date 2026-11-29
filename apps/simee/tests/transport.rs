@@ -178,4 +178,6 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
     assert_eq!(entries.len(), 1, "one entry: {entries:?}");
     assert_eq!((entries[0].sid.as_str(), entries[0].allow, entries[0].inherited), (me.as_str(), true, false), "{entries:?}");
     assert_ne!(entries[0].mask, 0);
+    let owner = sim_winpipe::owner_sid(pipe.as_handle()).expect("the pipe's owner");
+    assert_eq!(owner, me, "the server names itself the owner, whatever its token's default owner is");
 }
