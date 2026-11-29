@@ -62,8 +62,9 @@ fn which_tools_name_which_devices() {
     assert_eq!(device_queries("create", &json!({"device": "pixel_fold", "name": "n"})), Vec::<String>::new());
     assert_eq!(device_queries("tap", &json!({"device": 7})), Vec::<String>::new(), "the method's own error says so");
     // Every tool that confirms takes the device it confirms about, but `unlink`, which names its
-    // links by id or by a device and whose members `linked_members` finds.
-    for tool in CONFIRM.iter().filter(|t| **t != "unlink") {
+    // links by id or by a device and whose members `linked_members` finds, and the performance
+    // store's, which is the host's and not a device's.
+    for tool in CONFIRM.iter().filter(|t| **t != "unlink" && !t.starts_with("perf_")) {
         assert_eq!(device_param(tool), Some(true), "{tool}");
     }
     assert_eq!(device_param("unlink"), Some(false));
@@ -170,6 +171,26 @@ fn the_policy_judges_a_named_device_in_the_set_the_call_acts_in() {
     assert!(guarded.call("tap", &json!({"device": "phone", "x": 1, "y": 1})).is_ok());
     let refused = guarded.call("tap", &json!({"device": "phone", "set": "B", "x": 1, "y": 1})).expect_err("set B");
     assert!(refused.starts_with(REFUSED), "{refused}");
+}
+
+/// The performance store's deletions (#727): a record and its artifact, and a retention that drops
+/// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
+#[test]
+fn deleting_performance_history_is_confirmed() {
+    let safety = Arc::new(Safety::default());
+    let delete = safety.check(&TwoSets, "agent", "perf_record_delete", &json!({"id": "hprof-1-abc"}));
+    let Verdict::Confirm(c, _) = delete else { panic!("perf_record_delete must be confirmed") };
+    assert!(c.message.contains("`hprof-1-abc`") && c.message.contains("heap dump"), "{}", c.message);
+    let retention = safety.check(&TwoSets, "agent", "perf_retention", &json!({"records_gb": 0}));
+    let Verdict::Confirm(c, _) = retention else { panic!("perf_retention must be confirmed") };
+    assert!(c.message.contains("records_gb: 0"), "{}", c.message);
+    // An agent's own `confirm: true` doesn't skip the question.
+    assert!(matches!(safety.check(&TwoSets, "agent", "perf_retention", &json!({"raw_h": 1, "confirm": true})), Verdict::Confirm(..)));
+    // Reading the history doesn't ask.
+    assert!(matches!(safety.check(&TwoSets, "agent", "perf_records", &json!({})), Verdict::Go(..)));
+    assert!(may_confirm("perf_retention") && may_confirm("perf_record_delete") && !may_confirm("perf_record_open"));
+    // Neither is a read, so a read-only client is refused both.
+    assert!(!tools::read_only("perf_retention") && !tools::read_only("perf_record_delete"));
 }
 
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only

@@ -64,11 +64,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
-        // with no parameters and sets with them; data past it is pruned as hours close anyway.
+        // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
+        // deletes every record), so it is a deletion like `perf_record_delete`.
         "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
         "perf_record_open" => Act,
-        "perf_retention" => Set,
-        "perf_record_delete" => Destroy,
+        "perf_retention" | "perf_record_delete" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
         | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"

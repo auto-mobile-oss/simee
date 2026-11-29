@@ -212,7 +212,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
 | `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
 | `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
-| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and prunes what is now too old, returning `pruned` |
+| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and deletes what is now too old or over `records_gb` (`records_gb: 0` deletes every record, and no record can be added), returning `pruned` |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS) | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
@@ -926,7 +926,11 @@ One process writes a device's series (it holds `series/<device>/writer.lock`); o
 blocks on disk, which trail the writer by at most 10 s plus a sample interval, and the owning
 process sees the writer's samples not yet on disk too. The writer prunes its device's series and
 the records to the retention, by the host's clock, when it opens and each time an hour closes,
-and refuses a sample more than 60 s past that clock. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+and refuses a sample more than 60 s past that clock. A host clock stepped back by more than that
+doesn't wedge the writer: the hour it had moved to is closed (its samples stay at their times) and
+it follows the clock again; a step back of under 60 s is refused until the clock passes the last
+sample. A record bigger than `records_gb` is refused when it is added, not added and then deleted
+(its artifact stays in its directory for the caller to keep or delete). A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
 up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
 dumps and traces). What a crash can lose is in the research page. The samplers that write
 the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
