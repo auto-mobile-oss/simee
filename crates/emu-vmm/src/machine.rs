@@ -349,6 +349,9 @@ pub struct MachineConfig {
     /// fsync persistent disks when the guest flushes (`-disk-cache fsync`); default off.
     pub disk_fsync: bool,
     pub rng: bool,
+    /// virtio-balloon with free page reporting (`-balloon`; not on the stock board), and the
+    /// host's handle on it.
+    pub balloon: Option<Arc<virtio::balloon::Control>>,
     /// The host TCP port bridged to the guest's adbd (stock: console port + 1), bound by the
     /// caller once and kept across guest resets.
     pub adb: Option<Arc<pipe::adb::AdbListener>>,
@@ -656,6 +659,9 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     if cfg.rng {
         slots[slots::RNG as usize] = Some(Box::new(virtio::rng::Rng::new()));
+    }
+    if let Some(control) = &cfg.balloon {
+        slots[slots::BALLOON as usize] = Some(Box::new(virtio::balloon::Balloon::new(control.clone())));
     }
     // eth0, which the radio HAL configures from the modem's data-call reply, behind the
     // user-mode NAT (10.0.2.2 the host's loopback, 10.0.2.3 its resolver). `EMU_NET=link`: the
