@@ -335,8 +335,16 @@ impl State {
     /// screen's stored turn ([`DUO_INNER_TURN`]), then the orientation the device is in, whoever
     /// turned it (#800; CarPlay's display never turns).
     fn live_turn(&self) -> Rotation {
-        let oriented = self.live.as_ref().map_or(Rotation::Deg0, |l| l.shared.rotation());
-        live_turn_of(self.selected_info().map(|d| d.device_type_id.as_str()), self.live_raw(), self.carplay_shown()).then(oriented)
+        self.live_turn_on(self.live.as_ref().map(|l| &*l.shared))
+    }
+
+    /// [`State::live_turn`] for the live device whose capture state is `shared`: its stored
+    /// panel, the orientation it's in and whether it shows CarPlay's display. Tests drive it with
+    /// a [`device::Shared`] of their own (no `Live` exists without the simulator service).
+    fn live_turn_on(&self, shared: Option<&device::Shared>) -> Rotation {
+        let oriented = shared.map_or(Rotation::Deg0, device::Shared::rotation);
+        let raw = shared.and_then(device::Shared::panel_size);
+        live_turn_of(self.selected_info().map(|d| d.device_type_id.as_str()), raw, self.carplay_shown_on(shared)).then(oriented)
     }
 
     /// The live iOS framebuffer's size as stored (the panel's, before any turn).
@@ -358,7 +366,12 @@ impl State {
     /// Whether the screen shown is the iPhone's CarPlay display: its size, touches and body
     /// ([`scene::body_for`]) are the car display's.
     pub fn carplay_shown(&self) -> bool {
-        self.offline_carplay.is_some() || self.live.as_ref().is_some_and(|l| l.shared.showing_carplay.load(Ordering::Relaxed))
+        self.carplay_shown_on(self.live.as_ref().map(|l| &*l.shared))
+    }
+
+    /// [`State::carplay_shown`] with the live device's capture state `shared`.
+    fn carplay_shown_on(&self, shared: Option<&device::Shared>) -> bool {
+        self.offline_carplay.is_some() || shared.is_some_and(|sh| sh.showing_carplay.load(Ordering::Relaxed))
     }
 
     /// Asks the scanner for a scan now; `poll` applies it when it arrives.
@@ -2384,6 +2397,38 @@ mod tests {
         let shot = sim_core::overlay::upright(sim_core::frame::Frame { width: fw, height: fh, rgba }, turn);
         assert_eq!((shot.width, shot.height), (fw, fh));
         assert_eq!(&shot.rgba[shot.rgba.len() - 4..], &[255, 0, 0, 255]);
+    }
+
+    /// The main window's live turn itself (#903), not a formula re-derived beside it: the turn
+    /// [`State::live_turn`] gives a live device is its stored turn, then the orientation the
+    /// capture thread read. A landscape iPhone or iPad shows sideways if the orientation is
+    /// dropped; a Duo's inner screen takes both turns; CarPlay's display never turns.
+    #[test]
+    fn the_main_windows_live_turn_follows_the_devices_orientation() {
+        use device::Shared;
+        use sim_core::hid::Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut s = init();
+        demo(&mut s);
+        let phone = (1206, 2622);
+        s.selected = Some("A1".into());
+        assert_eq!(s.live_turn_on(Some(&Shared::read_as(phone, LandscapeRight, false))), Rotation::Deg90, "an iPhone");
+        assert_eq!(s.live_turn_on(Some(&Shared::read_as(phone, Portrait, false))), Rotation::Deg0);
+        assert_eq!(s.live_turn_on(None), Rotation::Deg0, "no live device");
+        // CarPlay's display, whatever the iPhone reads: upright.
+        let car = Shared::read_as((800, 480), LandscapeRight, true);
+        assert!(s.carplay_shown_on(Some(&car)));
+        assert_eq!(s.live_turn_on(Some(&car)), Rotation::Deg0, "CarPlay");
+        // An iPad in landscape-left: three quarters, a landscape screen.
+        let pad = (1668, 2420);
+        s.selected = Some("D4".into());
+        let turn = s.live_turn_on(Some(&Shared::read_as(pad, LandscapeLeft, false)));
+        assert_eq!((turn, turn.turned(pad)), (Rotation::Deg270, (2420, 1668)), "an iPad");
+        // A Duo's inner screen in landscape-right: its stored quarter, then the device's.
+        duo_scene(&mut s);
+        let inner = sim_core::duo::INNER_PX;
+        assert_eq!(s.live_turn_on(Some(&Shared::read_as(inner, LandscapeRight, false))), Rotation::Deg180, "the Duo");
+        assert_eq!(s.live_turn_on(Some(&Shared::read_as(inner, Portrait, false))), DUO_INNER_TURN);
+        assert_eq!(s.live_turn_on(Some(&Shared::read_as(inner, LandscapeRight, true))), Rotation::Deg0, "the Duo's CarPlay");
     }
 
     /// One body through the whole fold (#154, owner 2026-11-29): stepping the hinge 0 → 180 → 0
