@@ -319,6 +319,48 @@ AutoMobile harness (`scripts/automobile-harness.sh`: getApple, observe, pressBut
 both, and a reboot of the iOS 27.2 device with `--profile slim` settled in 20 s on all CPU (no
 spinning client, unlike sleepd).
 
+### Parking spares
+
+A booted spare that waits for a lease still costs the host: a settled iPhone 17 on iOS 27.2 idled
+at about 1.25 % of a core (45 CPU-s an hour) and ran deferred bursts. `simee park` stops its
+processes with SIGSTOP, so it costs about nothing. `simee unpark` continued them in 70-90 ms, and
+an app launch completed about 5 s later, far less than a boot and settle (20-50 s for a slim clone,
+105 s for a fresh device).
+The measurements are in [#474's research](https://github.com/kaeawc/simee/issues/474) (a loaded host, so noisy:
+none of them is in [benchmarks.md](benchmarks.md) yet); the API's rules are in
+[api.md](api.md#parking-park-unpark).
+
+```sh
+# Boot four clones and park the last two once they settle: two warm spares at ~0 CPU.
+simee boot-many farm-1 farm-2 farm-3 farm-4 --park-spare 2
+# A lease takes a spare: continued, then ready once it answers inside and its resume burst ends.
+simee unpark farm-4            # device=… continued=… cont_ms=… answer_ms=… ready_ms=…
+simee park farm-3              # park a settled device later (refused if it isn't settled)
+```
+
+Run the farm through `simee serve` (or `simee mcp`): while any device is parked it stops the jobs
+`launchd_sim` starts in it every 5 s. A park from a CLI with no server gets one park's passes and
+says so.
+
+The guards, from the research:
+
+- **Park only a spare you expect to idle for more than about 5 minutes.** A resume costs a burst of
+  CPU (deferred timers firing at once), about as much as the idle a 1-minute park skipped, so a
+  short park saves nothing. A 10-minute park saved about 62 % of the spare's CPU and a 60-minute
+  one about 89 %. Parking after the post-boot deferred burst (about 10 minutes after boot) also
+  keeps that burst out of every lease.
+- **Unpark before anything outside simee touches the device.** `simctl io`, `simctl launch`,
+  `xcodebuild test` and AutoMobile hang on a parked device until it is unparked. simee's own
+  methods unpark first on their own (the result says `unparked: true`); a lease that hands the
+  device to another tool calls `unpark` (with `ready`, the default) first.
+- **`launchd_sim` is never stopped**, so the simulator service keeps answering for every device.
+- `devices` shows each simulator's `parked` and `parked_since`; `devices_usage` shows a parked
+  device near 0 % of a core.
+
+Still to measure on a quiet host (#653's device check): 5 park and unpark cycles for the medians
+of `cont_ms`, `ready_ms` and the 60-s burst, a parked slim clone, and several parked devices at
+once.
+
 ### Forwarding to `simee serve`
 
 A CLI call that runs in its own process costs several times more than one forwarded to a running
