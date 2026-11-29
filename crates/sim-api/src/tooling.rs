@@ -16,7 +16,8 @@
 
 //! A stock emulator 36.x writes no `pid_<pid>.ini`, so one running from a home no scan covers is
 //! invisible here: an image only it uses would read `idle`. When a process named `qemu-system-*` or
-//! `emulator` runs, every image that would read `idle` reads `in_use: null` with a note instead.
+//! `emulator` runs (other than one that advertised itself in a `pid_<pid>.ini`, as simee's own emu
+//! does), or the host's processes can't be listed, every image that would read `idle` reads `in_use: null` with a note instead.
 //! That is a hint, not a proof: **any cleanup built on this inventory (#859's `cleanup`) must
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
@@ -62,7 +63,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 homes: known_homes(&env.avd_home, reg),
                 running_dir: emu_avd::running_dir(),
                 sizes,
-                stock_emulators: stock_emulator_running(),
+                processes: host_processes(),
             };
             let mut out = inventory(&scan, kind)?;
             if let Some(n) = reg_note {
@@ -131,38 +132,56 @@ pub struct Scan {
     pub running_dir: Option<PathBuf>,
     /// Whether to total each item's allocated bytes (a walk of every file).
     pub sizes: bool,
-    /// Whether a stock emulator may be running untracked (see [`stock_emulator_running`]): an
-    /// image nothing else claims then reads `in_use: null`, not `false`.
-    pub stock_emulators: bool,
+    /// The host's processes (see [`host_processes`]), `None` when they can't be listed. A stock
+    /// emulator among them, or not knowing, makes an image nothing else claims read `in_use: null`,
+    /// not `false`.
+    pub processes: Option<Vec<(i32, String)>>,
 }
 
 /// Whether `comm` (a process name or path) is a stock emulator: `qemu-system-*` or `emulator*`.
-/// Only unix reads a process listing; the tests use both helpers on every host.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn is_stock_emulator(comm: &str) -> bool {
     let name = comm.trim().rsplit(['/', '\\']).next().unwrap_or("");
     name.starts_with("qemu-system-") || name == "emulator" || name == "emulator.exe"
 }
 
-/// Whether any line of a `ps -axo comm=` listing is a stock emulator.
+/// The `(pid, comm)` lines of a `ps -axo pid=,comm=` listing. `None` when no line parses, so output
+/// this can't read (a BusyBox `ps`, an error message) is "can't tell", not "nothing runs": the
+/// listing always holds `ps` itself.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn any_stock_emulator(listing: &str) -> bool {
-    listing.lines().any(is_stock_emulator)
+fn parse_processes(listing: &str) -> Option<Vec<(i32, String)>> {
+    let rows: Vec<(i32, String)> = listing
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let (pid, comm) = l.split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, comm.trim().to_owned()))
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
 }
 
-/// Whether a stock emulator process runs on this host, by the host's `ps`. False where there is
-/// no `ps` (Windows) or it fails.
-pub fn stock_emulator_running() -> bool {
+/// Whether a stock emulator runs among `processes`: a `qemu-system-*` or `emulator` process whose
+/// pid has no advertisement in `known` (simee's own emu, run through `scripts/sdk-shim.sh`, is
+/// named `emulator` too, and writes a `pid_<pid>.ini`). `None` when the processes are unknown.
+fn stock_emulator_among(processes: Option<&[(i32, String)]>, known: &[Running]) -> Option<bool> {
+    let processes = processes?;
+    Some(processes.iter().any(|(pid, comm)| is_stock_emulator(comm) && !known.iter().any(|r| r.pid == *pid)))
+}
+
+/// The host's processes by `ps`. `None` where there is no `ps` (Windows), it is missing or fails,
+/// or its output can't be read: a probe that can't tell says so.
+pub fn host_processes() -> Option<Vec<(i32, String)>> {
     #[cfg(unix)]
     {
-        std::process::Command::new("ps")
-            .args(["-axo", "comm="])
-            .output()
-            .is_ok_and(|o| any_stock_emulator(&String::from_utf8_lossy(&o.stdout)))
+        let out = std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_processes(&String::from_utf8_lossy(&out.stdout))
     }
     #[cfg(not(unix))]
     {
-        false
+        None
     }
 }
 
@@ -239,6 +258,7 @@ fn running_only_images(sdk: Option<&Path>, running: &[Running], known: &[PathBuf
 pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let running: Vec<Running> = scan.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default();
     let size = |p: &Path| scan.sizes.then(|| allocated(p));
+    let stock_emulators = stock_emulator_among(scan.processes.as_deref(), &running);
     let mut avds: Vec<AvdRow> = Vec::new();
     // Every AVD directory any known home's pointer resolves to, so a `.avd` that another home's
     // `.ini` points at isn't called an orphan.
@@ -283,7 +303,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let mut items: Vec<Item> = Vec::new();
     let renderer_lib64 = scan.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64);
     if let Some(sdk) = scan.sdk_root.as_deref() {
-        items.extend(system_images(sdk, &avds, &running_avds, &goldens, scan.stock_emulators, &size));
+        items.extend(system_images(sdk, &avds, &running_avds, &goldens, stock_emulators, &size));
         items.extend(renderers(sdk, renderer_lib64.as_deref(), &running, &size));
         items.extend(sdk_emulator(sdk, &running, &size));
         items.extend(platform_tools(sdk, &size));
@@ -316,7 +336,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "running": running_out,
         "items": items,
         "totals": by_kind,
-        "stock_emulators_running": scan.stock_emulators,
+        "stock_emulators_running": stock_emulators,
     });
     if scan.sizes {
         out["bytes"] = json!(items.iter().filter_map(|i| i.bytes).sum::<u64>());
@@ -399,7 +419,7 @@ fn system_images(
     avds: &[AvdRow],
     running_avds: &[RunningAvd],
     goldens: &[(Item, PathBuf)],
-    stock_emulators: bool,
+    stock_emulators: Option<bool>,
     size: &dyn Fn(&Path) -> Option<u64>,
 ) -> Vec<Item> {
     let mut dirs = Vec::new();
@@ -443,10 +463,14 @@ fn system_images(
             if item.referenced_by.is_empty() {
                 item.note = Some("no AVD or golden in the scanned homes uses it".into());
             }
-            if stock_emulators && item.in_use == Some(false) {
+            if let (None | Some(true), Some(false)) = (stock_emulators, item.in_use) {
                 // A stock emulator 36.x leaves no pid file: one in an unscanned home can't be seen.
                 item.in_use = None;
-                let why = "a stock emulator (qemu-system-* or emulator) is running and may use it from a home simee doesn't scan";
+                let why = if stock_emulators.is_some() {
+                    "a stock emulator (qemu-system-* or emulator) is running and may use it from a home simee doesn't scan"
+                } else {
+                    "can't list processes on this host, so a stock emulator that may use it from a home simee doesn't scan can't be ruled out"
+                };
                 item.note = Some(item.note.take().map_or_else(|| why.to_owned(), |n| format!("{n}; {why}")));
             }
             item

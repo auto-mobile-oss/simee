@@ -1130,15 +1130,26 @@ fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
     let Some(state) = crate::state_dir() else { return };
     match made.get("platform").and_then(Value::as_str) {
         Some("android") => {
-            let _ = remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home);
+            note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
         }
         Some("ios") => {
             if let Ok(Some(set)) = device_set(s, p) {
-                let _ = remember(&state, Kind::DeviceSet, std::path::Path::new(&set));
+                note_unrecorded(remember(&state, Kind::DeviceSet, std::path::Path::new(&set)));
             }
         }
         _ => {}
     }
+}
+
+/// Says on stderr that a home could not be recorded, so the inventory's missing home has a cause.
+fn note_unrecorded(r: std::io::Result<()>) {
+    if let Some(m) = unrecorded_message(&r) {
+        eprintln!("{m}");
+    }
+}
+
+fn unrecorded_message(r: &std::io::Result<()>) -> Option<String> {
+    r.as_ref().err().map(|e| format!("simee: could not record the device's home in the tooling registry: {e}"))
 }
 
 /// `p` without [`crate::PASSIVE`], and whether it asked for a passive call (one that never unparks
@@ -2134,6 +2145,14 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn a_failed_home_record_is_reported_not_dropped() {
+        assert_eq!(unrecorded_message(&Ok(())), None);
+        let e = std::io::Error::other("too many open files");
+        let m = unrecorded_message(&Err(e)).expect("message");
+        assert!(m.contains("could not record") && m.contains("too many open files"), "{m}");
+    }
 
     /// `call` boards a call that needs its device running for as long as it runs, on its main
     /// path (an Android `apps` here, held in a fake adb until released), and leaves once it ends:

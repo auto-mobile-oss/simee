@@ -89,7 +89,7 @@ impl Fixture {
             ],
             running_dir: Some(self.running.clone()),
             sizes,
-            stock_emulators: false,
+            processes: Some(vec![(1, "launchd".into())]),
         }
     }
 }
@@ -310,7 +310,7 @@ fn a_same_named_idle_avd_in_another_home_is_not_running() {
 fn a_running_stock_emulator_makes_idle_images_unknown() {
     let fx = Fixture::new("stock");
     let mut scan = fx.scan(false);
-    scan.stock_emulators = true;
+    scan.processes = Some(vec![(1, "launchd".into()), (4242, "/sdk/emulator/emulator".into())]);
     let r = inventory(&scan, Some("system_image")).expect("inventory");
     assert_eq!(r["stock_emulators_running"], true);
     let items = r["items"].as_array().expect("items");
@@ -330,8 +330,6 @@ fn stock_emulator_processes_are_recognised() {
     assert!(is_stock_emulator("qemu-system-x86_64"));
     assert!(!is_stock_emulator("/usr/bin/emu"));
     assert!(!is_stock_emulator("emulator-helper"));
-    assert!(any_stock_emulator("launchd\n/sdk/emulator/emulator\n"));
-    assert!(!any_stock_emulator("launchd\nzsh\n"));
 }
 
 #[test]
@@ -339,4 +337,43 @@ fn a_registry_note_names_the_error_and_the_kept_files() {
     assert_eq!(registry_note(None, &[]), None);
     let n = registry_note(Some("bad".into()), &["/s/registry.json.corrupt-5".into()]).expect("note");
     assert!(n.starts_with("bad; ") && n.contains("registry.json.corrupt-5"), "{n}");
+}
+
+fn running_at(pid: i32) -> Running {
+    Running { pid, avd_name: "pixel".into(), console_port: 5554, adb_port: 5555, avd_dir: None, simee: true }
+}
+
+#[test]
+fn ps_listings_parse_or_say_they_cant_be_read() {
+    let ps = parse_processes("    1 /sbin/launchd\n  812 /sdk/emulator/emulator\n").expect("rows");
+    assert_eq!(ps, vec![(1, "/sbin/launchd".to_owned()), (812, "/sdk/emulator/emulator".to_owned())]);
+    assert_eq!(parse_processes(""), None);
+    assert_eq!(parse_processes("ps: unrecognized option: x\nBusyBox v1.36\n"), None);
+}
+
+#[test]
+fn an_unlistable_host_makes_idle_images_unknown_with_its_own_note() {
+    assert_eq!(stock_emulator_among(None, &[]), None);
+    let fx = Fixture::new("noproc");
+    let mut scan = fx.scan(false);
+    scan.processes = None;
+    let r = inventory(&scan, Some("system_image")).expect("inventory");
+    assert_eq!(r["stock_emulators_running"], Value::Null);
+    let items = r["items"].as_array().expect("items");
+    let unknown = items.iter().filter(|i| i["in_use"] == Value::Null).collect::<Vec<_>>();
+    assert!(!unknown.is_empty(), "{r:#}");
+    for i in unknown {
+        assert!(i["note"].as_str().expect("note").contains("can't list processes"), "{i:#}");
+    }
+    assert!(items.iter().all(|i| i["in_use"] != false));
+    assert!(items.iter().any(|i| i["in_use"] == true), "claimed images stay in use");
+}
+
+#[test]
+fn simees_own_emulator_named_emulator_is_not_a_stock_one() {
+    let procs = vec![(1, "launchd".to_owned()), (812, "/shim/emulator/emulator".to_owned())];
+    assert_eq!(stock_emulator_among(Some(&procs), &[]), Some(true));
+    assert_eq!(stock_emulator_among(Some(&procs), &[running_at(812)]), Some(false));
+    assert_eq!(stock_emulator_among(Some(&procs), &[running_at(900)]), Some(true), "another pid's file excuses nothing");
+    assert_eq!(stock_emulator_among(Some(&procs[..1]), &[]), Some(false));
 }
