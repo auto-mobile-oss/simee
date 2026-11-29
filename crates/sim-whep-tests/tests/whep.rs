@@ -219,8 +219,9 @@ fn a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_
     stream.publishing.set_stalled(true);
     let frozen =
         viewer.wait_frozen(stalled_at, FREEZE, Duration::from_secs(15)).unwrap_or_else(|e| panic!("{e}\n{:?}", stream.publishing.marks()));
+    // Ten is a floor, not the rate: a shared runner paces the fake display well under 30 fps.
     assert!(
-        stream.display.frames_sent() > device_frames + 30,
+        stream.display.frames_sent() > device_frames + 10,
         "the device animated all along: {} frames sent",
         stream.display.frames_sent()
     );
