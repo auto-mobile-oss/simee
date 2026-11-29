@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sim_android::dhu::{self, Command, Config, InputMode, Options, Resolution};
 use sim_android::{Android, Device};
 
-use crate::params::{opt_bool, shaped_png_result, shot_shape, str_param};
+use crate::params::{opt_bool, shaped_png_result, shot_path_ready, shot_shape, str_param};
 
 /// The methods this module answers.
 pub(crate) const METHODS: &[&str] = &["car_start", "car_stop"];
@@ -81,9 +81,9 @@ pub(crate) fn display(d: &Device, method: &str, p: &Value) -> Result<Value, Stri
         "screenshot" => {
             projection()?;
             match str_param(p, "path") {
-                Some(path) if shot_shape(p)?.is_default() => {
+                Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path).and_then(|()| {
                     d.car_screenshot_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
-                }
+                }),
                 _ => d.car_screenshot().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
             }
         }

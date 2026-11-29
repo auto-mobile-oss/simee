@@ -1029,7 +1029,7 @@ pub fn network_body(w: &Window, t: Theme) -> El {
     if let Some(why) = why_empty(w) {
         return no_device(PaneId::Network, &why, t);
     }
-    crate::debug::network_pane::<Window>(&w.debug, t)
+    crate::debug::network_pane::<Window>(&w.debug, PANEL_W - 2.0 * crate::sidebar::PAD, t)
 }
 
 /// The pop-out's Storage pane.
