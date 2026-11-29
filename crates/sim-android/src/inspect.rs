@@ -217,6 +217,12 @@ impl Adb {
         }
         let cert = Cert::parse(pem.as_bytes())?;
         let l = self.ca_listing()?;
+        if l.root && manual {
+            return Err(
+                "this image has a root shell; simee installs the CA itself; omit trust (trust: \"manual\" is for an image without root)"
+                    .into(),
+            );
+        }
         if !l.root {
             if !manual {
                 return Err(no_root_refusal());
@@ -279,17 +285,20 @@ impl Adb {
         };
         let mut removed = false;
         for name in system {
-            // A tmpfs over the store with no list is simee's too: an install from before the list
-            // existed (what `distrust_ca` also assumes).
-            let added = l.added.contains(name) || (l.overlay && l.added.is_empty());
+            let listed = l.added.contains(name);
+            // A tmpfs over the store with no list holding the file that is still simee's CA is
+            // simee's too: an install from before the list existed (what `distrust_ca` also
+            // assumes). Without the file, nothing proves whose mount it is.
+            let pre_list = l.overlay && l.added.is_empty();
             match ours(Store::System, name) {
                 // Still the simee CA, in simee's tmpfs.
-                Some(true) if added => {
+                Some(true) if listed || pre_list => {
                     self.distrust_ca(name)?;
                     removed = true;
                 }
-                // Gone already (cert_remove): only simee's list may still name it.
-                None if added => self.distrust_ca(name)?,
+                // Gone already (cert_remove): only simee's list may still name it. Never a
+                // tmpfs or APEX bind simee can't prove is its own.
+                None if listed => self.distrust_ca(name)?,
                 // Replaced, the image's own, or gone with the tmpfs (a reboot).
                 _ => {}
             }
@@ -435,6 +444,25 @@ mod tests {
         assert!(rig.fake.ca_names("ca.ovl").contains(&NAME.to_owned()));
     }
 
+    /// Inspection on, `cert_remove` takes the files, then another tool mounts its own tmpfs over
+    /// the store (no list): off leaves that mount alone, and so does `inspect_on`'s undo.
+    #[test]
+    fn off_never_unmounts_a_tmpfs_simee_cannot_prove_its_own() {
+        let rig = AdbRig::new("inspect-foreign");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca(NAME, ROOT).expect("trust");
+        // cert_remove: the file and the last list entry go (and with them simee's mount).
+        adb.distrust_ca(NAME).expect("cert_remove");
+        // A foreign tool's tmpfs, holding its own CA, no simee list.
+        rig.fake.ca_file("ca.ovl", "aaaaaaaa.0", PEM.as_bytes());
+        let sys = vec![NAME.to_owned()];
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"));
+        assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"], "the foreign mount stays");
+        // inspect_on's undo is the same call.
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("undo"));
+        assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"]);
+    }
+
     /// A CA `cert_install` put in both stores (or a person put in the user store) is inspection's
     /// already: inspection writes nothing, and off removes nothing. A different CA holding the
     /// name inspection would take keeps it: inspection takes the next, and off removes only that.
@@ -458,6 +486,17 @@ mod tests {
         assert!(adb.distrust_inspection_ca(&[], &["0297e8ef.0".into(), "0297e8ef.1".into()], &[sha()], false).expect("off"));
         assert_eq!(rig.fake.ca_names("ca.user"), [NAME], "only inspection's file went");
         assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME], "cert_install's system CA stays");
+    }
+
+    /// `trust: "manual"` on an image with a root shell is refused: simee would install the CA
+    /// itself, which is not what the caller (or the person confirming) was told.
+    #[test]
+    fn manual_trust_is_refused_on_a_root_image() {
+        let rig = AdbRig::new("inspect-manual-root");
+        let adb = rig.adb("emulator-5584");
+        let err = adb.plan_inspection_ca(ROOT, true).expect_err("refused");
+        assert!(err.contains("has a root shell") && err.contains("omit trust"), "{err}");
+        assert!(adb.plan_inspection_ca(ROOT, false).is_ok());
     }
 
     /// Without root inspection is refused with what to do, unless the caller asks for the manual

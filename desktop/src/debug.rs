@@ -159,9 +159,9 @@ pub struct Debug {
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
     /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
-    /// shown beside a chip that retries with `trust: "manual"`. Cleared when it works or the
-    /// device changes.
-    pub inspect_refusal: Option<String>,
+    /// shown beside a chip that retries with `trust: "manual"`. Kept with the device id it came
+    /// from; cleared when inspection turns on or off from here or the device changes.
+    pub inspect_refusal: Option<(String, String)>,
     pub flows: Vec<sim_netshape::proxy::Flow>,
     pub busy: usize,
     /// Each device's contrast, keyboard and mute switches as last set from here, for the devices
@@ -770,8 +770,13 @@ impl Debug {
                     continue;
                 }
                 Err(e) => {
-                    if tag == Tag::Done(INSPECT_LABEL) && e.contains("trust: \"manual\"") {
-                        self.inspect_refusal = Some(e.clone());
+                    // Only an `on` request's refusal (a failed off carries the same words), and only
+                    // for the device on screen.
+                    if tag == Tag::Done(INSPECT_LABEL)
+                        && e.contains("trust: \"manual\"")
+                        && self.for_udid.as_deref().is_none_or(|u| u == device)
+                    {
+                        self.inspect_refusal = Some((device.clone(), e.clone()));
                     }
                     status = Some(format!("{tag:?}: {e}"));
                     continue;
@@ -858,7 +863,9 @@ impl Debug {
                     status = Some(line);
                 }
                 Tag::Done(label) => {
-                    if label == INSPECT_LABEL {
+                    if (label == INSPECT_LABEL || label == INSPECT_OFF_LABEL)
+                        && self.inspect_refusal.as_ref().is_some_and(|(u, _)| *u == device)
+                    {
                         self.inspect_refusal = None;
                     }
                     status = Some(format!("{label}: done"));
@@ -1037,6 +1044,9 @@ fn net_summary(v: &Value) -> String {
 
 /// The label of the action that turns HTTPS inspection on or off.
 const INSPECT_LABEL: &str = "HTTPS inspection";
+/// The label of the action that turns it off (or cleans up a leftover): its failures aren't the
+/// refusal of turning it on.
+const INSPECT_OFF_LABEL: &str = "HTTPS inspection off";
 
 /// One line for HTTPS inspection's state in `network_state`.
 pub fn inspect_summary(v: &Value) -> String {
@@ -1081,7 +1091,9 @@ fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
         (false, false) => ("Inspect HTTPS", "Inspect HTTPS", true),
     };
     let summary = inspect_summary(&d.net_state);
-    let action = DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
+    let label_for_action = if on { INSPECT_LABEL } else { INSPECT_OFF_LABEL };
+    let action =
+        DebugAction::Api { label: label_for_action, method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
     let chip = row()
         .key("net-inspect")
         .role("button")
@@ -1100,7 +1112,8 @@ fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
     let mut line = (inspecting || stale || d.net_state["inspected_by"].is_number())
         .then(|| text(summary).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate().w_full());
     // No root shell: the refusal, and the way forward the API offers, as a control.
-    if let (Some(why), false) = (&d.inspect_refusal, inspecting) {
+    let refusal = d.inspect_refusal.as_ref().filter(|(u, _)| d.for_udid.as_deref() == Some(u.as_str())).map(|(_, why)| why);
+    if let (Some(why), false) = (refusal, inspecting) {
         let manual = DebugAction::Api {
             label: INSPECT_LABEL,
             method: "network_inspect",
@@ -1362,13 +1375,70 @@ mod tests {
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert!(d.inspect_refusal.as_deref().is_some_and(|e| e.contains("no root shell")));
+        assert!(d.inspect_refusal.as_ref().is_some_and(|(u, e)| u == "A1" && e.contains("no root shell")));
         d.perform("A1", on(Some("manual")));
         while d.busy > 0 {
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert!(d.inspect_refusal.is_none(), "turning it on by hand clears the refusal");
+    }
+
+    /// The refusal belongs to the device that was refused and to an `on` request: a result for
+    /// another device, or a failed off (whose error holds the same words), sets nothing, and a
+    /// success for the device it belongs to clears it.
+    #[test]
+    fn the_refusal_is_tied_to_its_device_and_to_turning_it_on() {
+        fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+            match (method, params.get("trust"), params["on"].as_bool()) {
+                ("network_inspect", None, _) => Err("this image has no root shell; pass trust: \"manual\" to install it yourself".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        fn settle(d: &mut Debug) {
+            drain_until(d, "the request settles", |d| d.busy == 0);
+        }
+        let api =
+            |label: &'static str, on: bool| DebugAction::Api { label, method: "network_inspect", params: json!({"on": on}), then: None };
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.for_udid = Some("B".into());
+        // A's refusal arrives while B is selected: dropped.
+        d.perform("A", api(INSPECT_LABEL, true));
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "another device's refusal");
+        // A failed off on the selected device is not a refusal of turning it on.
+        d.perform("B", api(INSPECT_OFF_LABEL, false));
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "a failed off");
+        // B's own refusal is kept, keyed by B.
+        d.perform("B", api(INSPECT_LABEL, true));
+        settle(&mut d);
+        assert_eq!(d.inspect_refusal.as_ref().map(|(u, _)| u.as_str()), Some("B"));
+        // A late success for A leaves B's refusal alone.
+        d.perform(
+            "A",
+            DebugAction::Api {
+                label: INSPECT_LABEL,
+                method: "network_inspect",
+                params: json!({"on": true, "trust": "manual"}),
+                then: None,
+            },
+        );
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_some(), "A's success doesn't clear B's refusal");
+        // Turning it off from here (after it was turned on elsewhere) clears it.
+        d.perform(
+            "B",
+            DebugAction::Api {
+                label: INSPECT_OFF_LABEL,
+                method: "network_inspect",
+                params: json!({"on": false, "trust": "manual"}),
+                then: None,
+            },
+        );
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "a successful off clears the stale refusal");
     }
 
     #[test]

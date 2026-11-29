@@ -473,6 +473,17 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// `trust: "manual"` on an image with a root shell is refused, and nothing changes (#873).
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn network_inspect_manual_trust_is_refused_on_a_root_image() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-manual-root", Emu::Simee, "rooted");
+        let err = run_on(&mut s, "rooted", "network_inspect", json!({"on": true, "trust": "manual"})).expect_err("refused");
+        assert!(err.contains("has a root shell") && err.contains("omit trust"), "{err}");
+        assert!(adb.http_proxy().is_none() && !adb.ca_trusted() && !adb.ca_offered());
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// A CA `cert_install` put on the device (the simee CA itself, in both stores) is the
     /// person's: inspection on finds it there and writes nothing, and inspection off leaves it.
     #[cfg(feature = "inspect")]
@@ -507,8 +518,13 @@ mod tests {
         assert_eq!(adb.ca_names("ca.user").len(), 1, "cert_install's now");
         assert!(adb.ca_names("ca.ovl").is_empty(), "the system copy was inspection's");
         // cert_remove takes both files, the record still names them, and cert_install puts the
-        // CA back under the same names: it is the person's, and off leaves it.
+        // CA back under the same names: it is the person's, and off leaves it. Both stores start
+        // empty, so inspection writes (and records) a name in each, the user store's too.
+        run(&mut s, "cert_remove", json!({"fingerprint": sha})).expect("clear");
+        assert!(adb.ca_names("ca.user").is_empty() && adb.ca_names("ca.ovl").is_empty());
         run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        let rec = crate::inspect::read_record("android:certinstalled").expect("record");
+        assert_eq!((rec.android_names.len(), rec.android_user_names.len()), (1, 1), "{rec:?}");
         run(&mut s, "cert_remove", json!({"fingerprint": sha})).expect("remove");
         for scope in ["system", "user"] {
             let out = run(&mut s, "cert_install", json!({"pem": ca.pem(), "scope": scope})).expect("cert_install");

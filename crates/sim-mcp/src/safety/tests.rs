@@ -232,9 +232,8 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
 }
 
-/// A root CA changes what the device trusts as much as inspection does (#685): installing and
-/// removing one are confirmed for every client, whatever its arguments say, and a read-only
-/// client is refused both; listing is a read.
+/// `trust: "manual"` is for an image without root (the API refuses it elsewhere), so its confirmation
+/// says the person installs the CA.
 #[test]
 fn inspection_on_the_manual_path_says_the_person_installs_the_ca() {
     let safety = Arc::new(Safety::default());
@@ -248,6 +247,9 @@ fn inspection_on_the_manual_path_says_the_person_installs_the_ca() {
     assert!(ask(json!({"device": "phone", "on": true})).contains("trust this host's simee root CA"));
 }
 
+/// A root CA changes what the device trusts as much as inspection does (#685): installing and
+/// removing one are confirmed for every client, whatever its arguments say, and a read-only
+/// client is refused both; listing is a read.
 #[test]
 fn installing_or_removing_a_ca_is_confirmed() {
     let safety = Arc::new(Safety::default());
