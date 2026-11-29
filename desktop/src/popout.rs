@@ -253,6 +253,8 @@ pub struct Window {
     split_live: crate::split::Live,
     pub debug: crate::debug::Debug,
     synced: Option<crate::split::Prefs>,
+    /// Hidden or minimised: its Network requests stream asks for nothing.
+    hidden: bool,
 }
 
 impl crate::debug::Queue for Window {
@@ -279,19 +281,28 @@ impl crate::split::Host for Window {
         w.max(1) as f32 / h.max(1) as f32
     }
 
-    /// A pop-out has no resource view: that's the main window's.
+    /// Both streams, as the main window.
     fn offers(&self) -> &'static [crate::split::View] {
-        &crate::split::View::DEVICE
+        &crate::split::View::ALL
     }
 
     fn showing(&mut self, view: Option<crate::split::View>) {
-        let tab = view.and_then(crate::split::View::tab).unwrap_or_default();
-        match self.device.as_ref().map(|d| d.info.udid.clone()) {
+        match self.device.as_ref().filter(|d| !d.offline()).map(|d| d.info.udid.clone()) {
             Some(udid) => {
-                self.debug.perform(&udid, crate::debug::DebugAction::Tab(tab));
+                self.debug.perform(&udid, crate::debug::DebugAction::Stream(view));
             }
-            None => self.debug.tab = tab,
+            None => self.debug.stream = view,
         }
+    }
+}
+
+impl crate::requests::Streams for Window {
+    fn requests(&mut self) -> &mut crate::requests::Stream {
+        &mut self.debug.requests
+    }
+
+    fn stream(&self) -> &crate::requests::Stream {
+        &self.debug.requests
     }
 }
 
@@ -406,7 +417,7 @@ fn move_out(s: &mut State) -> bool {
     let frame = s.prefs.current.popouts.get(&udid).copied().filter(|f| f.width > 0.0 && f.height > 0.0);
     // Its own split, as it was the last time this device was out (#603).
     let mut split = s.prefs.current.popout_splits.get(&udid).cloned().unwrap_or_default();
-    split.sanitize(&crate::split::View::DEVICE);
+    split.sanitize(&crate::split::View::ALL);
     let mut w = Window {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
@@ -418,7 +429,7 @@ fn move_out(s: &mut State) -> bool {
     w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
     // Storage's "Reveal in Finder" opens the iOS device's data folder.
     w.debug.data_path = device.live.as_ref().map(Live::data_path);
-    w.debug.tab = w.split.shown().and_then(crate::split::View::tab).unwrap_or_default();
+    w.debug.stream = w.split.shown();
     w.fitted_split = w.split.is_open();
     let fitted = fit_split(device.screen_size(), w.fitted_split);
     w.device = Some(device);
@@ -731,6 +742,7 @@ fn on_quit(_: &mut Window, _: &mut Tx) {}
 
 /// A hidden or minimised pop-out's Android screen reads no frames, as the main window's doesn't.
 fn on_visibility(w: &mut Window, visible: bool, _: &mut Tx) {
+    w.hidden = !visible;
     if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
         sc.set_visible(visible);
     }
@@ -862,14 +874,13 @@ fn split_view(w: &Window, d: &Popped, t: Theme) -> (Vec<El>, El) {
     if d.stopped() {
         return (Vec::new(), crate::split::no_device(view, "The device stopped", t));
     }
-    match view.tab() {
+    match view {
         // The guest's console and logcat are read by the main window's scan, for its device.
-        Some(crate::debug::Tab::Logs) if d.info.platform == sim_core::platform::Platform::Android => (
+        View::Logs if d.info.platform == sim_core::platform::Platform::Android => (
             Vec::new(),
             crate::split::no_device(View::Logs, "An Android device's log shows in the main window: pop it back in (⌘⇧O) to read it", t),
         ),
-        Some(tab) => (crate::debug::view_trailing::<Window>(&w.debug, t), crate::debug::view_body::<Window>(&w.debug, tab, t)),
-        None => (Vec::new(), el()),
+        view => (crate::debug::view_trailing::<Window>(&w.debug, t), crate::debug::stream_body::<Window>(&w.debug, view, t)),
     }
 }
 
@@ -964,6 +975,13 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     changed |= debug_changed;
     if let Some(msg) = debug_status {
         w.status = Some(msg);
+    }
+    // Its Network requests stream, every few seconds while in front in a window on screen.
+    if !w.hidden
+        && let Some(udid) = w.udid().map(str::to_owned)
+        && let Some(secs) = w.debug.stream_due(&udid, t)
+    {
+        tx.wake_after(std::time::Duration::from_secs_f64(secs.max(0.05)));
     }
     // Its split goes to the settings, by device, through the main window.
     if w.synced.as_ref() != Some(&w.split)
@@ -1279,10 +1297,10 @@ mod tests {
         assert!(main.find("device-screen").is_some());
     }
 
-    /// #603: a pop-out has a split of its own. Its keys and Logs button open its device's views
-    /// there and leave the main window's split alone (and the other way round); Resources stays
-    /// the main window's. Its split is saved by device and comes back when the device pops out
-    /// again.
+    /// #603, #641: a pop-out has a split of its own, empty until its user opens a stream. Its keys
+    /// and Logs button open its device's streams there and leave the main window's split alone
+    /// (and the other way round); Resources stays the main window's. Its split is saved by device
+    /// and comes back when the device pops out again.
     #[test]
     fn a_pop_out_has_its_own_split() {
         use crate::split::{Orientation, View};
@@ -1293,16 +1311,19 @@ mod tests {
         act(&mut main, Action::PopOut("A1".into()));
         let mut win = take_window(&mut main, "A1");
         assert!(!win.state.split.is_open() && win.find("split").is_none(), "a new pop-out starts with the device alone");
+        assert_eq!(main.state.prefs.current.split.tabs, [View::Logs], "popping out opens nothing in the main window");
         win.key(cmd_alt('n'));
+        // ⌘⌥P was #603's Processes: the panel's now, nothing here.
         win.key(cmd_alt('p'));
         win.frame(1.0 / 60.0);
-        assert_eq!(win.state.split.tabs, [View::Network, View::Processes]);
-        assert!(win.find("split-pane").is_some() && win.find("popout-screen").is_some(), "the device beside its views");
-        assert_eq!(win.state.debug.tab, crate::debug::Tab::Processes, "its own listing");
+        assert_eq!(win.state.split.tabs, [View::Network]);
+        assert!(win.find("split-pane").is_some() && win.find("popout-screen").is_some(), "the device beside its stream");
+        assert!(win.find("requests").is_some(), "the Network requests stream");
+        assert_eq!(win.state.debug.stream, Some(View::Network), "its own listing");
         // Resources is the main window's.
         win.key(cmd_alt('r'));
         win.frame(1.0 / 60.0);
-        assert!(!win.state.split.tabs.contains(&View::Resources) && win.find("popout-status").is_some());
+        assert!(win.state.split.tabs == [View::Network] && win.find("popout-status").is_some());
         // Its Logs button and closes.
         let press = |win: &mut Runtime<Window>, key: &str| {
             let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
@@ -1320,7 +1341,6 @@ mod tests {
         assert_eq!(fit_split(size, true).0, fit(size).0 + SPLIT_VIEW_W + crate::split::DIVIDER);
         assert_eq!(fit_split(size, false), fit(size));
         assert!(win.state.fitted_split);
-        press(&mut win, "split-close-processes");
         press(&mut win, "split-orientation");
         settle(&mut main);
         assert_eq!(main.state.prefs.current.split.tabs, [View::Logs], "the main window's split is its own");

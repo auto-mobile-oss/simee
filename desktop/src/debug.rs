@@ -1,7 +1,11 @@
-//! The debug panel and the data views: the iOS panel's device toggles, and the network, storage,
-//! processes and logs views that open in the stage split beside the device ([`crate::split`],
-//! #603), for iOS and Android devices alike. Every operation goes through the same API methods the
-//! unix socket serves, run on a worker thread so the UI never waits on the device or host tools.
+//! The right panel and the canvas's streams (#641). The panel, on iOS and Android alike, has the
+//! device's summary, the toggles for the two streams the canvas can show beside the device
+//! ([`crate::split`]: Logs and Network requests), and its sections: Device (iOS's controls,
+//! Android's tools), Network (shaping, traffic totals and sockets), Storage and Processes. The
+//! streams' data loads here too: the log, and the sockets and proxied connections the Network
+//! requests stream ([`crate::requests`]) is built from. Every operation goes through the same API
+//! methods the unix socket serves, run on a worker thread so the UI never waits on the device or
+//! host tools.
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -16,21 +20,52 @@ use sim_debug::process::Process;
 use sim_debug::storage::App;
 
 use crate::icons;
+use crate::split::View;
 use crate::{Action, State};
 
-/// Panel tabs.
+/// The panel's sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tab {
+    /// iOS's controls; Android's tools and the log's last lines.
     #[default]
     Device,
+    /// Shaping, traffic totals and the socket list.
     Network,
+    /// App containers.
     Storage,
     Processes,
-    Logs,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Device, Tab::Network, Tab::Storage, Tab::Processes, Tab::Logs];
+    pub const ALL: [Tab; 4] = [Tab::Device, Tab::Network, Tab::Storage, Tab::Processes];
+
+    /// Its name in the settings (`last_tab`) and in element keys.
+    pub fn id(self) -> &'static str {
+        match self {
+            Tab::Device => "device",
+            Tab::Network => "network",
+            Tab::Storage => "storage",
+            Tab::Processes => "processes",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Device => "Device",
+            Tab::Network => "Network",
+            Tab::Storage => "Storage",
+            Tab::Processes => "Processes",
+        }
+    }
+
+    fn icon(self) -> &'static Icon {
+        match self {
+            Tab::Device => &icons::ISLAND,
+            Tab::Network => &icons::GLOBE,
+            Tab::Storage => &icons::FOLDER,
+            Tab::Processes => &icons::CPU,
+        }
+    }
 }
 
 /// What a finished job updates.
@@ -54,7 +89,10 @@ pub enum Tag {
 /// A panel interaction, queued by handlers and performed in `poll`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugAction {
+    /// The panel's section.
     Tab(Tab),
+    /// The stream in front of the canvas's split, or none: its listing loads.
+    Stream(Option<View>),
     Reload,
     /// Calls an API method for the selected device, then reloads `then` if given.
     Api {
@@ -77,9 +115,16 @@ pub enum DebugAction {
 /// Everything the panel shows.
 #[derive(Default)]
 pub struct Debug {
-    /// What the listings are loaded for: the split's view in front, or `Device` (the panel's
-    /// toggles only) with none.
+    /// The panel's section, whose listing loads with it.
     pub tab: Tab,
+    /// The stream in front of the canvas's split, whose listing loads too.
+    pub stream: Option<View>,
+    /// The Network requests stream's rows ([`crate::requests`]).
+    pub requests: crate::requests::Stream,
+    /// When the Network requests stream next lists, in the window's clock.
+    next_stream: f64,
+    /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
+    sockets_pending: usize,
     /// The device the listings are for, and whether it's an Android device: Android has no
     /// overlays and no `logs` (its log is the guest's console and logcat), and its shaping and
     /// storage rows have no proxy, push or Finder.
@@ -176,6 +221,7 @@ impl Debug {
         if let (Some(quick), Some(slow)) = (quick, slow) {
             self.worker = Some(Worker { quick, slow, results });
             self.text_size = 3;
+            self.requests.utc_offset = crate::requests::host_utc_offset();
         }
     }
 
@@ -190,6 +236,9 @@ impl Debug {
         self.seq += 1;
         if jobs.send((tag, self.seq, method, params)).is_ok() {
             self.busy += 1;
+            if tag == Tag::Connections {
+                self.sockets_pending += 1;
+            }
         }
     }
 
@@ -231,35 +280,79 @@ impl Debug {
             self.containers.clear();
             self.logs.clear();
             self.flows.clear();
+            self.requests.clear();
             self.net_state = Value::Null;
         }
         self.android = android;
     }
 
-    /// Loads what the panel and the view in front show: the overlays' state (iOS), and the
-    /// current tab's listing.
+    /// Loads what the panel and the canvas show: the panel's switches and section, and the
+    /// stream in front.
     pub fn reload(&mut self, udid: &str) {
+        let sockets = self.reload_panel(udid);
+        self.reload_stream(udid, sockets);
+    }
+
+    /// The panel's switches (iOS's overlays, Android's mute) and its section's listing; returns
+    /// whether that asked for the sockets.
+    fn reload_panel(&mut self, udid: &str) -> bool {
         if !self.android {
             self.submit(udid, Tag::CaState, "ca_debug_state", json!({}));
         } else {
             self.submit(udid, Tag::Audio, "audio_state", json!({}));
         }
         match self.tab {
-            Tab::Device => {}
+            Tab::Device => false,
             Tab::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
+                self.submit(udid, Tag::Connections, "connections", json!({}));
+                self.submit(udid, Tag::Traffic, "traffic", json!({}));
+                true
+            }
+            Tab::Storage => {
+                self.submit(udid, Tag::Containers, "containers", json!({"sizes": true}));
+                false
+            }
+            Tab::Processes => {
+                self.submit(udid, Tag::Processes, "processes", json!({}));
+                false
+            }
+        }
+    }
+
+    /// The stream in front's listing: iOS's log (Android's is the guest's console and logcat,
+    /// which the scan reads), or the Network requests stream's sockets and, on iOS, the shaping
+    /// proxy's log. `sockets`: already asked for.
+    fn reload_stream(&mut self, udid: &str, sockets: bool) {
+        match self.stream {
+            None => {}
+            Some(View::Logs) if self.android => {}
+            Some(View::Logs) => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
+            Some(View::Network) => {
                 if !self.android {
                     self.submit(udid, Tag::Flows, "network_flows", json!({}));
                 }
-                self.submit(udid, Tag::Connections, "connections", json!({}));
-                self.submit(udid, Tag::Traffic, "traffic", json!({}));
+                if !sockets {
+                    self.submit(udid, Tag::Connections, "connections", json!({}));
+                }
             }
-            Tab::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
-            Tab::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
-            // Android's log is the guest's console and logcat, which the scan reads.
-            Tab::Logs if self.android => {}
-            Tab::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
         }
+    }
+
+    /// While the Network requests stream is in front: whether its next listing is due at `now`
+    /// (and, if so, asks for it); returns the seconds until the next one, for the window's wake.
+    /// A listing still running holds the next one back. `None`: nothing streams.
+    pub fn stream_due(&mut self, udid: &str, now: f64) -> Option<f64> {
+        if self.stream != Some(View::Network) || self.worker.is_none() {
+            return None;
+        }
+        if now >= self.next_stream {
+            if self.sockets_pending == 0 {
+                self.reload_stream(udid, false);
+            }
+            self.next_stream = now + crate::requests::INTERVAL;
+        }
+        Some((self.next_stream - now).max(0.0))
     }
 
     /// Performs one panel action; returns a status line for actions that finish immediately.
@@ -267,7 +360,11 @@ impl Debug {
         match action {
             DebugAction::Tab(tab) => {
                 self.tab = tab;
-                self.reload(udid);
+                self.reload_panel(udid);
+            }
+            DebugAction::Stream(view) => {
+                self.stream = view;
+                self.reload_stream(udid, false);
             }
             DebugAction::Reload => self.reload(udid),
             DebugAction::Api { label, method, params, then } => {
@@ -346,6 +443,9 @@ impl Debug {
         let changed = !done.is_empty();
         for (tag, seq, device, result) in done {
             self.busy = self.busy.saturating_sub(1);
+            if tag == Tag::Connections {
+                self.sockets_pending = self.sockets_pending.saturating_sub(1);
+            }
             // A listing asked for another device (the selection moved while it ran) would show
             // its rows, and put their pids and paths behind this device's buttons.
             if !matches!(tag, Tag::Done(_)) && self.for_udid.as_deref().is_some_and(|u| u != device) {
@@ -359,6 +459,11 @@ impl Debug {
                 // No proxy running just means no flows to show.
                 Err(_) if tag == Tag::Flows => {
                     self.flows.clear();
+                    continue;
+                }
+                // The Network requests stream says so itself, with Retry.
+                Err(e) if tag == Tag::Connections && self.stream == Some(View::Network) => {
+                    self.requests.error = Some(e);
                     continue;
                 }
                 Err(e) => {
@@ -379,8 +484,12 @@ impl Debug {
                     }
                 }
                 Tag::Processes => self.processes = parse(value),
-                Tag::Connections => self.connections = parse(value),
-                Tag::Traffic => self.traffic = parse(value),
+                Tag::Connections => {
+                    self.connections = crate::requests::lenient_rows(value);
+                    self.requests.error = None;
+                    self.requests.merge_sockets(&self.connections, crate::requests::now_ms());
+                }
+                Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),
                 Tag::Logs => {
                     let lines: Vec<String> = parse(value);
@@ -393,7 +502,10 @@ impl Debug {
                         status = Some(format!("recording to {path}"));
                     }
                 }
-                Tag::Flows => self.flows = parse(value),
+                Tag::Flows => {
+                    self.flows = parse(value);
+                    self.requests.merge_flows(&self.flows);
+                }
                 Tag::Done(label) => status = Some(format!("{label}: done")),
             }
         }
@@ -647,7 +759,7 @@ fn mono_row(key: String, cells: Vec<(String, f32)>, t: Theme, trailing: Option<E
     r
 }
 
-fn bytes(n: u64) -> String {
+pub fn bytes(n: u64) -> String {
     match n {
         n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / f64::from(1u32 << 30)),
         n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / f64::from(1u32 << 20)),
@@ -689,7 +801,8 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
-/// The Network view: shaping presets and state, proxied hosts (iOS), traffic and sockets.
+/// The panel's Network section: shaping presets and state, traffic totals and sockets. Each
+/// request is in the canvas's Network requests stream.
 fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let boot = d.net_state["boot_injected"] == true;
     let android = d.android;
@@ -699,22 +812,19 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
         act::<S>(DebugAction::Api { label: "network", method: "network_shape", params, then: Some(Tag::NetState) })
     };
     let mut c = col()
+        .key("panel-network")
         .w_full()
         .gap(2.0)
         .child(section("SHAPING", t))
         .child(text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate())
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .flex_wrap()
-                .child(icon_button("net-none", &icons::GLOBE, "None", true, t, shape("none")))
-                .child(icon_button("net-offline", &icons::WIFI_OFF, "Offline", true, t, shape("offline")))
-                .child(icon_button("net-lossy", &icons::ALERT, "Lossy", true, t, shape("lossy")))
-                .child(icon_button("net-3g", &icons::SIGNAL, "3G", true, t, shape("3g")))
-                .child(icon_button("net-edge", &icons::GAUGE, "Edge", true, t, shape("edge")))
-                .child(icon_button("net-lte", &icons::SIGNAL, "LTE", true, t, shape("lte"))),
-        );
+        .child(wrap_row(vec![
+            icon_button("net-none", &icons::GLOBE, "None", true, t, shape("none")),
+            icon_button("net-offline", &icons::WIFI_OFF, "Offline", true, t, shape("offline")),
+            icon_button("net-lossy", &icons::ALERT, "Lossy", true, t, shape("lossy")),
+            icon_button("net-3g", &icons::SIGNAL, "3G", true, t, shape("3g")),
+            icon_button("net-edge", &icons::GAUGE, "Edge", true, t, shape("edge")),
+            icon_button("net-lte", &icons::SIGNAL, "LTE", true, t, shape("lte")),
+        ]));
     if !boot && !android {
         c = c.child(
             icon_button(
@@ -733,17 +843,6 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
             .self_start(),
         );
     }
-    if !d.flows.is_empty() {
-        c = c.child(section(&format!("PROXIED HOSTS ({})", d.flows.len()), t));
-        for (i, f) in d.flows.iter().rev().take(40).enumerate() {
-            c = c.child(mono_row(
-                format!("flow-{i}"),
-                vec![(format!("{}:{}", f.host, f.port), 0.0), (f.outcome.clone(), 64.0), (format!("↓{}", bytes(f.bytes_down)), 70.0)],
-                t,
-                None,
-            ));
-        }
-    }
     c = c.child(section(&format!("TRAFFIC ({})", d.traffic.len()), t));
     for (i, tr) in d.traffic.iter().take(60).enumerate() {
         c = c.child(mono_row(
@@ -758,7 +857,7 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
         let peer = if cn.remote.is_empty() { cn.local.clone() } else { cn.remote.clone() };
         c = c.child(mono_row(
             format!("socket-{i}"),
-            vec![(cn.process.clone(), 140.0), (format!("{} {peer}", cn.protocol), 0.0), (cn.state.clone(), 90.0)],
+            vec![(cn.process.clone(), 100.0), (format!("{} {peer}", cn.protocol), 0.0), (cn.state.clone(), 84.0)],
             t,
             None,
         ));
@@ -771,7 +870,7 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
 fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut apps: Vec<&App> = d.containers.iter().filter(|a| a.data.is_some()).collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.data_bytes + a.bundle_bytes));
-    let mut c = col().w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
+    let mut c = col().key("panel-storage").w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
     for (i, a) in apps.into_iter().take(200).enumerate() {
         let data = a.data.clone().unwrap_or_default();
         let name = a.bundle_id.strip_prefix("com.apple.").map_or_else(|| a.bundle_id.clone(), |n| format!("·{n}"));
@@ -807,7 +906,7 @@ fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
 
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
 fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let mut c = col().w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
+    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
     for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
             format!("kill-{i}"),
@@ -820,7 +919,7 @@ fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
         c = c.child(
             mono_row(
                 format!("process-{i}"),
-                vec![(p.name.clone(), 0.0), (p.pid.to_string(), 56.0), (format!("{:.1}%", p.cpu), 52.0), (bytes(p.rss_kb * 1024), 70.0)],
+                vec![(p.name.clone(), 0.0), (p.pid.to_string(), 48.0), (format!("{:.1}%", p.cpu), 44.0), (bytes(p.rss_kb * 1024), 60.0)],
                 t,
                 Some(kill),
             )
@@ -830,7 +929,7 @@ fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// The Logs view on iOS: the unified log's last 30 seconds or 2 minutes.
+/// The Logs stream on iOS: the unified log's last 30 seconds or 2 minutes.
 fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut c = col().w_full().gap(2.0).child(
         row()
@@ -844,18 +943,16 @@ fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// A data view's body in the split (`tab` is the view's listing): for Android, Logs is the
-/// caller's (the guest's console and logcat).
-pub fn view_body<S: Queue>(d: &Debug, tab: Tab, t: Theme) -> El {
-    match tab {
-        Tab::Network => network_view::<S>(d, t),
-        Tab::Storage => storage_view::<S>(d, t),
-        Tab::Processes => processes_view::<S>(d, t),
-        Tab::Logs | Tab::Device => logs_view::<S>(d, t),
+/// A stream's body in the canvas's split, for the device the window shows: iOS's log, or the
+/// Network requests stream. Android's log is the caller's (the guest's console and logcat).
+pub fn stream_body<S: crate::requests::Streams>(d: &Debug, view: View, t: Theme) -> El {
+    match view {
+        View::Logs => logs_view::<S>(d, t),
+        View::Network => crate::requests::view::<S>(&d.requests, d.android, t),
     }
 }
 
-/// The split pane's reload button and busy mark for a data view.
+/// The split pane's reload button and busy mark for a stream.
 pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
     let mut out = Vec::new();
     if d.busy > 0 {
@@ -865,40 +962,79 @@ pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
     out
 }
 
-/// The views the panel opens beside the device (#603): a button for each, pressed while it is in
-/// front in the split, with its shortcut in the tooltip.
-pub fn view_buttons(s: &State, t: Theme) -> El {
+/// The panel's toggles for the canvas's two streams (#641): each pressed while it is in front of
+/// the split, with its shortcut in the tooltip.
+fn stream_toggles(s: &State, t: Theme) -> El {
     let shown = s.prefs.current.split.shown();
-    let mut r = row().key("debug-tabs").w_full().gap(4.0).center_y();
-    for view in crate::split::View::DEVICE {
-        let key = format!("tab-{}", view.id());
+    let mut r = row().key("stream-toggles").w_full().gap(6.0).center_y();
+    for view in View::ALL {
+        let on = shown == Some(view);
         r = r.child(
-            crate::view::toggle_button(&key, view.icon(), &view.help(), shown == Some(view), None, t)
-                .on_press(move |s: &mut State| crate::split::toggle(s, view)),
+            row()
+                .key(format!("stream-{}", view.id()))
+                .role("button")
+                .label(view.label())
+                .help(view.help())
+                .checked(on)
+                .h(28.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if on { tok::accent(0, true) } else { t.control_off })
+                .on_press(move |s: &mut State| crate::split::toggle(s, view))
+                .child(icon(view.icon(), 15.0).color(t.text))
+                .child(text(view.label()).font(type_::LABEL).color(t.text)),
         );
     }
     r
 }
 
-/// The iOS panel (#603): the compact device summary, the buttons that open the data views beside
-/// the device, and the device's controls. The views themselves are in the stage split.
-pub fn panel(s: &State, t: Theme) -> El {
-    let mut bar = col().w_full().gap(4.0);
-    if let Some(d) = s.selected_info() {
-        let (w, h) = s.screen_size();
-        for (key, line) in
-            [("ios-kind", d.label()), ("ios-runtime", crate::view::runtime_label(&d.runtime_id)), ("ios-screen", format!("{w}×{h} px"))]
-        {
-            bar = bar.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+/// The panel's section tabs, then its busy mark and reload.
+fn section_tabs(s: &State, t: Theme) -> El {
+    let mut r = row().key("debug-tabs").w_full().gap(4.0).center_y();
+    for tab in Tab::ALL {
+        let on = s.debug.tab == tab;
+        let mut b = row()
+            .key(format!("section-{}", tab.id()))
+            .role("tab")
+            .label(tab.label())
+            .help(tab.label())
+            .checked(on)
+            .h(28.0)
+            .px(7.0)
+            .gap(5.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(if on { tok::accent(0, true) } else { t.control_off })
+            .on_press(act::<State>(DebugAction::Tab(tab)))
+            .child(icon(tab.icon(), 15.0).color(t.text));
+        // The section shown says its name; the others are their icons.
+        if on {
+            b = b.child(text(tab.label()).font(type_::LABEL).color(t.text));
         }
+        r = r.child(b);
     }
-    let mut views = row().w_full().gap(4.0).center_y().child(view_buttons(s, t).grow(1.0));
+    r = r.child(el().grow(1.0));
     if s.debug.busy > 0 {
-        views = views.child(text("…").font(type_::BODY).color(t.text_secondary));
+        r = r.child(text("…").font(type_::BODY).color(t.text_secondary));
     }
-    views = views.child(icon_button("debug-reload", &icons::REFRESH, "Reload", false, t, act::<State>(DebugAction::Reload)));
+    r.child(icon_button("debug-reload", &icons::REFRESH, "Reload", false, t, act::<State>(DebugAction::Reload)))
+}
+
+/// The right panel, the same on iOS and Android (#641): `key`, the device summary (`facts`), the
+/// toggles for the canvas's streams, the section tabs, and the section: `device` (iOS's controls,
+/// Android's tools) for Device, else Network (shaping, traffic, sockets), Storage or Processes;
+/// then `footer` (Android's log tail) under every section.
+pub fn panel_with(s: &State, t: Theme, key: &str, facts: El, device: El, footer: Option<El>) -> El {
+    let body = match s.debug.tab {
+        Tab::Device => device,
+        Tab::Network => network_view::<State>(&s.debug, t),
+        Tab::Storage => storage_view::<State>(&s.debug, t),
+        Tab::Processes => processes_view::<State>(&s.debug, t),
+    };
     col()
-        .key("debug-panel")
+        .key(key.to_owned())
         .w(340.0)
         .min_w(340.0)
         .h_full()
@@ -906,9 +1042,25 @@ pub fn panel(s: &State, t: Theme) -> El {
         .gap(10.0)
         .fill(crate::panes::pane_fill(t))
         .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
-        .child(bar)
-        .child(views)
-        .child(col().w_full().child(device_tab(s, t)).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+        .child(facts)
+        .child(stream_toggles(s, t))
+        .child(section_tabs(s, t))
+        .child(col().key("panel-section").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+        .children(footer)
+}
+
+/// The iOS panel: the summary, the streams' toggles, and the sections, Device being the controls.
+pub fn panel(s: &State, t: Theme) -> El {
+    let mut facts = col().w_full().gap(4.0);
+    if let Some(d) = s.selected_info() {
+        let (w, h) = s.screen_size();
+        for (key, line) in
+            [("ios-kind", d.label()), ("ios-runtime", crate::view::runtime_label(&d.runtime_id)), ("ios-screen", format!("{w}×{h} px"))]
+        {
+            facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+        }
+    }
+    panel_with(s, t, "debug-panel", facts, device_tab(s, t), None)
 }
 
 #[cfg(test)]
