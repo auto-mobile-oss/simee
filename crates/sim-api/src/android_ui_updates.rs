@@ -1,7 +1,7 @@
 //! `ui_updates` on Android: which composables of a running app were re-run over a window, how
 //! often, and how often they skipped (docs/research/ui-updates.md has the shape every platform
 //! answers in). Source `inspector`: simee's own agent attached to the app's ART runtime
-//! (`sim_android::inspector`, docs/research/compose-inspector.md).
+//! (`sim_android::compose_inspector`, docs/research/compose-inspector.md).
 //!
 //! The result is built as JSON in the shared shape; the shared `sim_core::ui_updates` types, the
 //! method's row in `METHODS` and the record in the performance store come with the foundation
@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_android::inspector::Capture;
+use sim_android::compose_inspector::Capture;
 use sim_android::{Android, Device};
 use sim_core::compose_inspector::Node;
 
@@ -63,7 +63,7 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
         "inspector" => {
             let adb = d.adb(android)?;
             let sdk = android.env.sdk_root.clone();
-            let capture = adb.compose_inspect(app, window, &mut |abi| sim_android::inspector::agent(sdk.as_deref(), abi))?;
+            let capture = adb.compose_inspect(app, window, &mut |abi| sim_android::compose_inspector::agent(sdk.as_deref(), abi))?;
             Ok(inspector_result(app, &capture, top))
         }
         "instruments" => {
@@ -131,7 +131,7 @@ fn inspector_result(app: &str, capture: &Capture, top: usize) -> Value {
 #[cfg(all(test, unix))]
 mod tests {
     use serde_json::{Value, json};
-    use sim_android::inspector::Capture;
+    use sim_android::compose_inspector::Capture;
     use sim_android::testing::{compose_guest, fake_emulator};
     use sim_core::compose_inspector::{self, Report};
 

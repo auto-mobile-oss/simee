@@ -197,6 +197,16 @@ pub fn read_only(tool: &str) -> bool {
     effect(tool).is_some_and(Effect::read_only)
 }
 
+/// Whether this call to `tool` changes nothing and reveals no secret: its method is read-only
+/// and its arguments don't raise it (`network_flows {reveal: true}` returns decrypted bodies and
+/// credential headers: [`catalog::call_effect`]).
+pub fn read_only_call(tool: &str, args: &Value) -> bool {
+    if tool == VIEW_TOOL {
+        return read_only(tool);
+    }
+    catalog::call_effect(tool, args).is_some_and(Effect::read_only)
+}
+
 /// Whether `name` is a tool (served or not).
 pub fn exists(name: &str) -> bool {
     name == VIEW_TOOL || METHODS.iter().any(|(m, ..)| *m == name)

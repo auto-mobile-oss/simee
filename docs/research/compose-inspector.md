@@ -62,7 +62,7 @@ and it writes its report with `java.io.FileOutputStream` through JNI. So it need
 simee builds it on the host on first use with any clang that can emit Android ELF objects
 (Xcode's does) and any `ld.lld` (the Android SDK's build-tools ship one as `lld`), for
 `arm64-v8a` or `x86_64`, and caches it by source hash under `~/Library/Caches/simee/compose-inspector`
-(`sim_android::inspector`, the way `sim-netshape` builds its shaper). `SIMEE_ANDROID_CLANG` and
+(`sim_android::compose_inspector`, the way `sim-netshape` builds its shaper). `SIMEE_ANDROID_CLANG` and
 `SIMEE_ANDROID_LLD` override the tools; an NDK's are used when the SDK has one. The built agent is
 35 KB.
 

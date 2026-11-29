@@ -11,6 +11,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod compose_inspector;
 pub mod console;
 pub mod controls;
 pub mod dhu;
@@ -18,7 +19,7 @@ pub mod display;
 pub mod files;
 pub mod forward;
 pub mod host;
-pub mod inspector;
+pub mod inspect;
 pub mod listing;
 pub mod net;
 pub mod notify;

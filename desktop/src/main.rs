@@ -24,6 +24,7 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
+//! network-inspected,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
@@ -951,6 +952,30 @@ fn network_android_scene(s: &mut State) {
     sidebar::scene(s, sidebar::PaneId::Network, true, true);
 }
 
+/// `network-inspected` (#182): the Network pane with HTTPS inspection on, a decrypted HTTPS
+/// request selected, its JSON response body loaded and pretty-printed in the Response tab.
+fn network_inspected_scene(s: &mut State) {
+    network_scene(s);
+    let st = &mut s.debug.requests;
+    let feed = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).map(|r| (r.id, r.seq()));
+    if let Some((id, Some(seq))) = feed {
+        st.selected = None;
+        st.select(id);
+        let _ = st.take_body_request();
+        let body = sim_netshape::capture::Body {
+            content_type: Some("application/json".into()),
+            size: 9_412,
+            encoding: "utf8".into(),
+            data: r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":42,"title":"Tide tables"}],"next":3}"#.into(),
+            ..Default::default()
+        };
+        let flow = sim_netshape::proxy::Flow { seq, response_body: Some(body), ..Default::default() };
+        st.attach_bodies(seq, Ok(Some(&flow)));
+        st.detail = requests::Detail::Response;
+    }
+    s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -1787,6 +1812,7 @@ static SCENES: &[Scene] = &[
     ("network", network_scene),
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
+    ("network-inspected", network_inspected_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),

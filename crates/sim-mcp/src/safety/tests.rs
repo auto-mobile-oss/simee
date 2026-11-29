@@ -171,3 +171,42 @@ fn the_policy_judges_a_named_device_in_the_set_the_call_acts_in() {
     let refused = guarded.call("tap", &json!({"device": "phone", "set": "B", "x": 1, "y": 1})).expect_err("set B");
     assert!(refused.starts_with(REFUSED), "{refused}");
 }
+
+/// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
+/// client may list flows but not ask for their secrets, and any other client confirms that.
+#[test]
+fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
+    let safety = Arc::new(Safety::default());
+    let on = safety.check(&TwoSets, "agent", "network_inspect", &json!({"device": "phone", "on": true}));
+    let Verdict::Confirm(c, _) = on else { panic!("network_inspect must be confirmed") };
+    assert!(c.message.contains("trust this host's simee root CA") && c.message.contains("`phone`"), "{}", c.message);
+    let off = safety.check(&TwoSets, "agent", "network_inspect", &json!({"device": "phone", "on": false}));
+    assert!(matches!(off, Verdict::Confirm(..)), "off changes the device's trust too");
+    // An agent's own `confirm: true` doesn't skip the question.
+    assert!(matches!(
+        safety.check(&TwoSets, "agent", "network_inspect", &json!({"device": "phone", "on": true, "confirm": true})),
+        Verdict::Confirm(..)
+    ));
+    // Listing is a read; revealing is not, and is confirmed.
+    assert!(matches!(safety.check(&TwoSets, "agent", "network_flows", &json!({"device": "phone"})), Verdict::Go(..)));
+    assert!(matches!(safety.check(&TwoSets, "agent", "network_flows", &json!({"device": "phone", "reveal": false})), Verdict::Go(..)));
+    let reveal = safety.check(&TwoSets, "agent", "network_flows", &json!({"device": "phone", "reveal": true, "seq": 4}));
+    let Verdict::Confirm(c, _) = reveal else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("unredacted"), "{}", c.message);
+    assert!(may_confirm("network_flows") && may_confirm("network_inspect"));
+    assert!(tools::read_only("network_flows") && !tools::read_only_call("network_flows", &json!({"reveal": true})));
+    // A read-only client: listing goes, revealing and turning inspection on are refused.
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "network_flows", &json!({"device": "phone"})), Verdict::Go(..)));
+    for (tool, args) in
+        [("network_flows", json!({"device": "phone", "reveal": true})), ("network_inspect", json!({"device": "phone", "on": true}))]
+    {
+        let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", tool, &args) else { panic!("{tool} must be refused") };
+        assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    }
+    // The guard under every call refuses it too, whatever reaches it.
+    let guarded = ro.guard(Arc::new(TwoSets), "bot");
+    assert!(guarded.call("network_flows", &json!({"device": "phone", "reveal": true})).expect_err("guard").contains("read-only"));
+    assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
+    assert!(confirm_sentence("network_flows").contains("reveal: true"));
+}

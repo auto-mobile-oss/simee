@@ -21,6 +21,8 @@ extend-ignore-re = [
   "Teh quick, Brown FOX",
   # docs/research/container-backend.md quotes SurfaceFlinger's abort message as the log printed it.
   "output buffer not gpu writeable",
+  # Base64 lines of a PEM certificate (sim-netshape's inspect tests): not words.
+  "(?m)^[A-Za-z0-9+/]{64}$",
 ]
 
 [default.extend-words]

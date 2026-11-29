@@ -145,6 +145,10 @@ jobs:
       # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
       - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
       - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
+      # HTTPS inspection, `simee-api`'s (and `simee-netshape`'s) `inspect` feature (#182): off by
+      # default for the same reason as `tls` (ring's C), so only these steps build and test it.
+      - run: cargo clippy --locked -p simee-netshape -p simee-api --all-targets --features simee-api/inspect --profile ci -- -D warnings
+      - run: cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar
       # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
       # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
       # to get green.
@@ -249,6 +253,9 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
+      # HTTPS inspection (#182), off by default: macOS is where the desktop ships it.
+      - run: cargo clippy --locked -p simee-netshape -p simee-api --all-targets --features simee-api/inspect --profile ci -- -D warnings
+      - run: cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar
       - name: Wait for the simulator service
         timeout-minutes: 5
         run: time xcrun simctl list devices > /dev/null

@@ -193,7 +193,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
   and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge),
-  `inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
+  `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md).
   No FFI.
