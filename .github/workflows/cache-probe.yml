@@ -1,0 +1,245 @@
+name: Cache probe
+
+# Temporary: measurements for the cache research (removed before the pull request opens). Runs on
+# pushes to the research branch only, so it restores main's entries read-only and saves its own
+# experiment entries (`exp-*`) into this branch's scope, where no other run can restore them.
+
+on:
+  push:
+    branches: [goal-1795955931011-e7e29c]
+
+concurrency:
+  group: cache-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # What each of main's Linux entries holds: restored one after another with the env the saving
+  # job has (rust-cache hashes CARGO*/RUST* variables into the key), measured, then removed.
+  anatomy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Script
+        run: |
+          cat > "$RUNNER_TEMP/anatomy.py" <<'EOF'
+          import os, re, sys, collections
+          label, targets = sys.argv[1], sys.argv[2:]
+          OWN = re.compile(r"^(lib)?(simee|xtask|emu)([_-]|$|\.)")
+          def walk(p):
+              for d, _, fs in os.walk(p):
+                  for f in fs:
+                      fp = os.path.join(d, f)
+                      if not os.path.islink(fp):
+                          yield fp, os.lstat(fp).st_size
+          def row(what, n, s):
+              print("ANATOMY\t%s\t%s\t%d\t%.1f" % (label, what, n, s / 1e6))
+          total_n = total_s = 0
+          cargo = os.path.expanduser("~/.cargo")
+          for sub in ("registry/index", "registry/cache", "registry/src", "git/db", "git/checkouts", "bin"):
+              n = s = 0
+              for _, size in walk(os.path.join(cargo, sub)):
+                  n += 1; s += size
+              row("~/.cargo/" + sub, n, s); total_n += n; total_s += s
+          big = []
+          for target in targets:
+              groups = collections.Counter(); counts = collections.Counter()
+              for fp, size in walk(target):
+                  rel = os.path.relpath(fp, target).split(os.sep)
+                  # <profile...>/<deps|build|.fingerprint>/...
+                  kind = next((i for i, part in enumerate(rel) if part in ("deps", "build", ".fingerprint")), None)
+                  if kind is None:
+                      key = ("/".join(rel[:-1]) or ".", "other", "")
+                  else:
+                      name = rel[kind + 1] if kind + 1 < len(rel) else ""
+                      own = "own" if OWN.match(name) else "dep"
+                      ext = os.path.splitext(rel[-1])[1] if rel[kind] == "deps" else ""
+                      key = ("/".join(rel[:kind + 1]), own, ext or "-")
+                  groups[key] += size; counts[key] += 1
+                  big.append((size, fp))
+              for key in sorted(groups):
+                  row("%s:%s [%s %s]" % (target, key[0], key[1], key[2]), counts[key], groups[key])
+                  total_n += counts[key]; total_s += groups[key]
+          row("TOTAL", total_n, total_s)
+          for size, fp in sorted(big, reverse=True)[:15]:
+              print("ANATOMY\t%s\tbig %s\t1\t%.1f" % (label, fp, size / 1e6))
+          EOF
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env: &ci-env
+          CARGO_TERM_COLOR: always
+          CARGO_INCREMENTAL: 0
+          CARGO_NET_RETRY: 10
+          RUST_BACKTRACE: short
+          RUSTUP_MAX_RETRIES: 10
+        with:
+          shared-key: linux
+          save-if: false
+      - run: python3 "$RUNNER_TEMP/anatomy.py" linux target && rm -rf target ~/.cargo/registry ~/.cargo/git
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env: *ci-env
+        with:
+          shared-key: kvm-x86
+          save-if: false
+      - run: python3 "$RUNNER_TEMP/anatomy.py" kvm-x86 target && rm -rf target ~/.cargo/registry ~/.cargo/git
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_TERM_COLOR: always
+          CARGO_INCREMENTAL: 0
+          CARGO_NET_RETRY: 10
+        with:
+          shared-key: software-mode
+          save-if: false
+      - run: python3 "$RUNNER_TEMP/anatomy.py" software-mode target && rm -rf target ~/.cargo/registry ~/.cargo/git
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env: *ci-env
+        with:
+          workspaces: desktop
+          shared-key: desktop-linux
+          save-if: false
+      - run: python3 "$RUNNER_TEMP/anatomy.py" desktop-linux desktop/target && rm -rf desktop/target ~/.cargo/registry ~/.cargo/git
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_TERM_COLOR: always
+          CARGO_INCREMENTAL: 0
+          CARGO_NET_RETRY: 10
+          RUSTUP_MAX_RETRIES: 10
+        with:
+          workspaces: website
+          shared-key: website
+          save-if: false
+      - run: python3 "$RUNNER_TEMP/anatomy.py" website website/target
+
+  # The cached jobs' cargo commands with no cache at all: what a restore saves.
+  cold-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: *ci-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: llvm-tools-preview
+      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
+      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
+      - run: cargo clippy --locked -p simee-encode -p simee-camera -p simee-emu-vmm -p simee-emu -p simee-api -p simee --all-targets --features openh264 --profile ci -- -D warnings
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-api -p simee --features openh264 --cargo-profile ci --hide-progress-bar
+      - run: cargo clippy --locked -p simee-mcp --all-targets --features tls --profile ci -- -D warnings
+      - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
+      - run: cargo clippy --locked -p simee-netshape -p simee-api --all-targets --features simee-api/inspect --profile ci -- -D warnings
+      - run: cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar
+      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar
+
+  cold-kvm-x86:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: *ci-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo test --locked --release -p simee-emu-kvm notify_cost --no-run
+
+  cold-software-mode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo build --locked --release -p simee-emu -p simee
+
+  cold-desktop-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env: *ci-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev)
+      - uses: ./.github/actions/rust-toolchain
+      - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
+      - run: cd desktop && cargo test --locked --profile ci
+
+  cold-website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev)
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add wasm32-unknown-unknown
+      - id: bindgen
+        run: |
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("website/Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - run: cd website && cargo clippy --locked --all-targets -- -D warnings
+      - run: cd website && cargo test --locked
+      - run: website/scripts/build.sh
+
+  # The `mediamtx` job's builds with an entry of their own (it restores the `linux` job's today
+  # and compiles what that lacks): cold on the first push, warm on the second.
+  exp-mediamtx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: *ci-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: exp-mediamtx
+      - run: cargo test --locked --profile ci -p simee-rtc --features rust-crypto --no-run
+      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --features openh264 --no-run
+
+  # windows.yml's steps with an entry: cold and its save on the first push, warm on the second.
+  exp-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env: *ci-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: exp-windows
+      - run: cargo build --workspace --locked
+      - run: cargo xtask check
