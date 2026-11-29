@@ -1478,8 +1478,19 @@ fn remember_orientation(udid: &str, o: Orientation) {
     guard.get_or_insert_with(Default::default).insert(udid.to_owned(), o);
 }
 
+/// One lock per device (UDID) that `rotate` holds while it reads, turns and records: two `rotate`s
+/// of one device at once turn it twice, one after the other, while other devices turn freely.
+fn turn_lock(udid: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> =
+        std::sync::Mutex::new(None);
+    let mut locks = LOCKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.get_or_insert_with(Default::default).entry(udid.to_owned()).or_default().clone()
+}
+
 fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
     let info = device.info();
+    let lock = turn_lock(&info.udid);
+    let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let next = wanted.unwrap_or_else(|| known_orientation(&info.udid).unwrap_or(Orientation::Portrait).clockwise());
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
@@ -3040,6 +3051,17 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn two_rotates_of_one_device_take_turns_and_other_devices_don_t_wait() {
+        let (a, b) = (super::turn_lock("duo-a"), super::turn_lock("duo-a"));
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "one lock per device");
+        let held = a.lock().expect("lock");
+        assert!(b.try_lock().is_err(), "a second bare rotate waits for the first, then turns from its result");
+        assert!(super::turn_lock("duo-b").try_lock().is_ok(), "another device turns meanwhile");
+        drop(held);
+        assert!(b.try_lock().is_ok());
+    }
 
     #[test]
     fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {

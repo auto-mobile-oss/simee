@@ -747,14 +747,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS)",
+        "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, SpringBoard is told the orientation with a \
+         sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too: where simee last left the hinge \
+         (about 1.5 s), else the last pose the running SpringBoard logged (about 3.5 s), else the lit screen; refused when none says. \
+         A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once); the 32 most recent are kept",
     ),
     (
         "fold",
         "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop); iOS: motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
         "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, \
          the outer screen). iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book \
-         turned hinge-level, tent 70° hinge-level with the cover screen in use, opened), which SpringBoard moves to, moving the \
+         turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the \
          content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: \
          duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant \
          swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade \
@@ -762,7 +765,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard \
          is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
          when it says, named in angle_source, else the target), target, posture, folded, the size the guest lays out for (iOS: of \
-         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time)",
+         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
+         before the hinge moves and not in seconds; the 32 most recent sets are kept",
     ),
     (
         "xr",
