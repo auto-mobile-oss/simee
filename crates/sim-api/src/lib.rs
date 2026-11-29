@@ -43,6 +43,9 @@ mod memtools;
 mod methods;
 mod outputs;
 mod params;
+// The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod park;
 pub mod prefs;
 mod progress;
 mod schema;
@@ -68,6 +71,31 @@ pub use camera::source_device;
 pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
 pub use ios::{flush_input, track_input};
 pub use params::use_device_set;
+pub use park::sweep_parked;
+
+/// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
+/// answers still answers, with `parked: true`, and a method that needs a parked device running
+/// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
+/// server's resource reads and subscriptions send it: they run without the agent asking.
+pub const PASSIVE: &str = "_passive";
+
+/// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
+/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices'
+/// ledgers live here (`parked/`), and the MCP server's token, certificate and audit log.
+pub fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|h| h.join("Library/Application Support/simee"));
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".local/state")))
+        .map(|d| d.join("simee"))
+}
 
 /// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
 /// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
@@ -446,6 +474,9 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
     // Fix this server's identity now, before its executable can be rebuilt under it.
     identity();
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Devices parked before this server started (by a CLI command, or a server before it) are
+    // swept from now on.
+    park::start_sweeper();
     // The host sampler is not started here: it starts at the first read (`host`, `devices_usage`,
     // an admission check) and parks again a minute after the last (`sim_host::LINGER`).
     // A socket file nobody listens on is stale. A pipe has no file: it goes with its server.
