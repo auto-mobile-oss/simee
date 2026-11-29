@@ -1277,6 +1277,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
     list::note_focus(s);
+    // A dev overlays' snapshot nothing can read any more goes (#190).
+    overlays::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;

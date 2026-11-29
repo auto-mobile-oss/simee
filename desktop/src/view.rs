@@ -661,6 +661,10 @@ fn screen(s: &State) -> El {
         })
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
             crate::overlays::on_pointer(s, &p);
+            // In ruler or magnifier mode the pen doesn't hover over the device (#190).
+            if crate::overlays::takes_pointer(s) {
+                return;
+            }
             if s.stylus && !p.pressing {
                 let (w, h) = s.screen_size();
                 let (vw, vh) = s.screen_view;
@@ -671,7 +675,7 @@ fn screen(s: &State) -> El {
             if !inside {
                 crate::overlays::on_leave(s);
             }
-            if s.stylus && !inside {
+            if s.stylus && !inside && !crate::overlays::takes_pointer(s) {
                 s.inputs.push(Input::Leave);
             }
         })
@@ -685,10 +689,15 @@ fn screen(s: &State) -> El {
     let inset = if bezel { crate::bezel::BAND } else { 0.0 };
     // A drag from just outside the screen comes in from its edge (`crate::bezel`).
     let stage = match bezel {
-        true => stage
-            .key("device-bezel")
-            .on_layout(|s: &mut State, r: [f32; 4]| s.bezel.stage = r)
-            .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| crate::bezel::on_drag(s, d)),
+        true => stage.key("device-bezel").on_layout(|s: &mut State, r: [f32; 4]| s.bezel.stage = r).on_drag(
+            |s: &mut State, d: &mut Drag, _: &mut Tx| {
+                // In ruler or magnifier mode a press in the band measures nothing and swipes
+                // nothing in from the edge (#190).
+                if !crate::overlays::takes_pointer(s) {
+                    crate::bezel::on_drag(s, d);
+                }
+            },
+        ),
         false => stage,
     };
     if !scene {
@@ -746,9 +755,16 @@ fn right_margin(s: &State, margin: El) -> El {
 /// so it fills the box from the first frame and follows it as the window resizes. It takes no
 /// input: `device` keeps its upright box, so pointer positions in it are the upright screen's.
 pub fn turned(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, corners: f32) -> El {
+    turned_as(device, pixels, turn, ratio, corners, "device-pixels", rune::ImageFilter::Linear)
+}
+
+/// [`turned`], with the picture's `key` and how it samples the pixels (`filter`): the
+/// magnifier's loupe draws the screen again, point-sampled, under its own key.
+pub fn turned_as(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, corners: f32, key: &str, filter: rune::ImageFilter) -> El {
     let (w, h) = if turn.is_sideways() { (1.0 / ratio.max(f32::EPSILON), ratio) } else { (1.0, 1.0) };
     let picture = el()
-        .key("device-pixels")
+        .key(key.to_owned())
+        .image_filter(filter)
         .w_frac(w)
         .h_frac(h)
         .radius(corners)

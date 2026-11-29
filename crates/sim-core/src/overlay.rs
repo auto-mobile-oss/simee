@@ -30,6 +30,21 @@ pub const SNAP_CONTRAST: f64 = 1.6;
 /// A rectangle in screen pixels: left, top, width, height.
 pub type Rect = [f32; 4];
 
+/// RGBA pixels, row-major and unpadded, borrowed: a [`Frame`]'s, or an image the caller holds
+/// elsewhere (the desktop keeps its snapshot as Rune pixels), read without copying.
+#[derive(Clone, Copy, Debug)]
+pub struct Image<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: &'a [u8],
+}
+
+impl<'a> From<&'a Frame> for Image<'a> {
+    fn from(f: &'a Frame) -> Image<'a> {
+        Image { width: f.width, height: f.height, rgba: &f.rgba }
+    }
+}
+
 /// What a grid step counts in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Unit {
@@ -229,15 +244,16 @@ pub fn measure(a: (f32, f32), b: (f32, f32), px_per_pt: f32) -> Measure {
 /// `p` moved, along each axis on its own, onto the strongest edge within [`SNAP_RADIUS`] whose
 /// two sides differ by at least [`SNAP_CONTRAST`]; an axis with no such edge keeps its value. An
 /// edge lies between two pixels, so a snapped coordinate is a whole number.
-pub fn snap(frame: &Frame, (x, y): (f32, f32)) -> (f32, f32) {
+pub fn snap<'a>(frame: impl Into<Image<'a>>, (x, y): (f32, f32)) -> (f32, f32) {
+    let frame = frame.into();
     let (w, h) = (frame.width, frame.height);
     if w < 2 || h < 2 || !x.is_finite() || !y.is_finite() {
         return (x, y);
     }
     let row = (y.floor().max(0.0) as u32).min(h - 1);
     let col = (x.floor().max(0.0) as u32).min(w - 1);
-    let sx = edge_near(x, w, |b| (rgb_at(frame, b - 1, row), rgb_at(frame, b, row)));
-    let sy = edge_near(y, h, |b| (rgb_at(frame, col, b - 1), rgb_at(frame, col, b)));
+    let sx = edge_near(x, w, |b| (rgb_at(&frame, b - 1, row), rgb_at(&frame, b, row)));
+    let sy = edge_near(y, h, |b| (rgb_at(&frame, col, b - 1), rgb_at(&frame, col, b)));
     (sx.unwrap_or(x), sy.unwrap_or(y))
 }
 
@@ -266,7 +282,7 @@ fn edge_near(at: f32, len: u32, pair: impl Fn(u32) -> (Rgb, Rgb)) -> Option<f32>
     best.map(|(_, _, b)| b as f32)
 }
 
-fn rgb_at(frame: &Frame, x: u32, y: u32) -> Rgb {
+fn rgb_at(frame: &Image<'_>, x: u32, y: u32) -> Rgb {
     let i = (y as usize * frame.width as usize + x as usize) * 4;
     match frame.rgba.get(i..i + 3) {
         Some(&[r, g, b]) => [r, g, b],
@@ -277,12 +293,13 @@ fn rgb_at(frame: &Frame, x: u32, y: u32) -> Rgb {
 // ----- colour -----------------------------------------------------------------------------------
 
 /// The colour of the pixel under `(x, y)` (screen pixels); `None` off the frame.
-pub fn pixel(frame: &Frame, (x, y): (f32, f32)) -> Option<Rgb> {
+pub fn pixel<'a>(frame: impl Into<Image<'a>>, (x, y): (f32, f32)) -> Option<Rgb> {
+    let frame = frame.into();
     if !(x >= 0.0 && y >= 0.0) {
         return None;
     }
     let (px, py) = (x.floor() as u32, y.floor() as u32);
-    (px < frame.width && py < frame.height).then(|| rgb_at(frame, px, py))
+    (px < frame.width && py < frame.height).then(|| rgb_at(&frame, px, py))
 }
 
 /// `#rrggbb`.
@@ -489,6 +506,9 @@ mod tests {
         assert_eq!(pixel(&f, (4.0, 0.0)), None);
         assert_eq!(pixel(&f, (-0.1, 0.0)), None);
         assert_eq!(pixel(&f, (f32::NAN, 0.0)), None);
+        // A borrowed image reads the same as its frame.
+        let view = Image { width: f.width, height: f.height, rgba: &f.rgba };
+        assert_eq!(pixel(view, (1.9, 2.0)), Some([60, 120, 204]));
         let c = [51, 102, 204];
         assert_eq!((hex(c), rgb_label(c), hsl_label(c)), ("#3366cc".into(), "rgb(51, 102, 204)".into(), "hsl(220, 60%, 50%)".into()));
         assert_eq!(hsl_label([255, 0, 0]), "hsl(0, 100%, 50%)");

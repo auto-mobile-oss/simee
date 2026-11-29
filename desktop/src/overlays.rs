@@ -13,14 +13,16 @@
 //!
 //! All of it is drawn by Rune over the screen, never into the device's frames (screenshots,
 //! streams and recordings don't have it), and the layers over the screen are inert. The loupe
-//! draws the same zero-copy surface (iOS) or pixels (Android) again, larger and point-sampled:
-//! no frame is copied to draw it. Pixels are read only for a press in ruler or magnifier mode:
-//! one capture (iOS) or one read of the shown frame (Android), kept until the next press. Off,
-//! none of it is built, sampled or polled. It is the main window's: pop-outs and the 3D view
-//! don't show it.
+//! draws the screen again, larger and point-sampled: Android's shown pixels, upright or turned,
+//! and on iOS the last capture (Rune samples a zero-copy native surface bilinearly whatever its
+//! `image_filter`, so the loupe can't reuse it). Pixels are read for a press in ruler or
+//! magnifier mode, and on iOS when the magnifier first comes over the screen: one capture (iOS)
+//! or one read of the shown frame (Android), kept until the next press and dropped by Clear, a
+//! device switch, or the overlays hiding. Off, none of it is built, sampled or polled. It is the
+//! main window's: pop-outs and the 3D view don't show it.
 
 use rune::tok::{radius, type_};
-use rune::{Color, Drag, El, Icon, ImageFilter, Phase, PointerEvent, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, Drag, El, Icon, ImageFilter, Phase, Pixels, PointerEvent, SurfaceFit, Tx, col, el, row, text};
 use sim_core::contrast::Rgb;
 use sim_core::frame::Frame;
 use sim_core::overlay::{self as geo, Keepout, Rect, Unit};
@@ -66,8 +68,16 @@ pub enum Command {
     Clear,
 }
 
+/// The frame a press read, upright, and the device it was read from. Kept as Rune pixels, so the
+/// iOS loupe draws it and a pick or a snap reads it in place.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    udid: String,
+    pixels: Pixels,
+}
+
 /// The overlays' state, the main window's.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Overlays {
     pub grid: bool,
     pub unit: Unit,
@@ -83,8 +93,8 @@ pub struct Overlays {
     pub zoom: u32,
     /// The picked colours: none, one, or a pair to compare.
     pub picks: Vec<Rgb>,
-    /// The frame the last press read, upright, and the device it was read from.
-    snapshot: Option<(String, Frame)>,
+    /// The frame the last press read.
+    snapshot: Option<Snapshot>,
 }
 
 impl Default for Overlays {
@@ -146,7 +156,7 @@ pub fn apply(s: &mut State, c: Command) {
         Command::Loupe => mode(o, Mode::Loupe),
         Command::Zoom => o.zoom = ZOOMS[(ZOOMS.iter().position(|&z| z == o.zoom).unwrap_or(0) + 1) % ZOOMS.len()],
         Command::Clear => {
-            (o.ruler, o.picks) = (None, Vec::new());
+            (o.ruler, o.picks, o.snapshot) = (None, Vec::new(), None);
         }
     }
 }
@@ -155,6 +165,36 @@ pub fn apply(s: &mut State, c: Command) {
 pub fn shown(s: &State) -> bool {
     let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
     s.overlays.any() && s.showing_screen() && !popped && crate::scene::active(s).is_none()
+}
+
+/// Whether a press or the pointer over the screen is the overlays' (ruler or magnifier mode)
+/// rather than the device's: then no touch, edge swipe or stylus hover reaches it.
+pub fn takes_pointer(s: &State) -> bool {
+    s.overlays.mode != Mode::Touch && shown(s)
+}
+
+/// Each poll: drops the snapshot once nothing can read it (the overlays hidden or back to
+/// touch) or it is another device's.
+pub fn tidy(s: &mut State) {
+    if s.overlays.snapshot.is_some() && (!takes_pointer(s) || snapshot_of(s).is_none()) {
+        s.overlays.snapshot = None;
+    }
+}
+
+/// The snapshot, if it is the selected device's.
+fn snapshot_of(s: &State) -> Option<&Snapshot> {
+    s.overlays.snapshot.as_ref().filter(|sn| s.selected.as_deref() == Some(sn.udid.as_str()))
+}
+
+/// `f` on the selected device's snapshot, with screen pixel `p` scaled to the snapshot's own
+/// size and that scale (snapshot pixels per screen pixel): emu streams a large screen downscaled,
+/// and just after a rotation the shown frame is still the old one.
+fn read<R>(s: &State, p: (f32, f32), f: impl FnOnce(geo::Image<'_>, (f32, f32), (f32, f32)) -> R) -> Option<R> {
+    let (w, h) = s.screen_size();
+    snapshot_of(s)?.pixels.with_rgba(|width, height, rgba| {
+        let k = (width as f32 / w.max(1) as f32, height as f32 / h.max(1) as f32);
+        f(geo::Image { width, height, rgba }, (p.0 * k.0, p.1 * k.1), k)
+    })
 }
 
 // ----- the tools --------------------------------------------------------------------------------
@@ -216,7 +256,7 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
 /// A drag on the screen in ruler or magnifier mode: measures or picks, and the device gets no
 /// touch. False when the drag is the device's.
 pub fn on_drag(s: &mut State, d: &Drag) -> bool {
-    if !shown(s) || s.overlays.mode == Mode::Touch {
+    if !takes_pointer(s) {
         return false;
     }
     let (w, h) = s.screen_size();
@@ -224,10 +264,13 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
     if d.phase == Phase::Down {
         s.overlays.snapshot = snapshot(s);
     }
-    let frame = s.overlays.snapshot.as_ref().map(|(_, f)| f);
     match s.overlays.mode {
         Mode::Ruler => {
-            let at = frame.map_or(p, |f| geo::snap(f, p));
+            let at = read(s, p, |img, q, k| {
+                let (x, y) = geo::snap(img, q);
+                (x / k.0.max(f32::EPSILON), y / k.1.max(f32::EPSILON))
+            })
+            .unwrap_or(p);
             let o = &mut s.overlays;
             o.ruler = match (d.phase, o.ruler) {
                 (Phase::Down, _) | (_, None) => Some([at, at]),
@@ -237,7 +280,7 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
         Mode::Loupe => {
             s.overlays.pointer = Some(p);
             if d.phase == Phase::Down {
-                match frame.and_then(|f| geo::pixel(f, p)) {
+                match read(s, p, |img, q, _| geo::pixel(img, q)).flatten() {
                     Some(c) => pick(&mut s.overlays.picks, c),
                     None => s.status = Some("The screen's pixels can't be read yet".into()),
                 }
@@ -256,11 +299,15 @@ fn pick(picks: &mut Vec<Rgb>, c: Rgb) {
     picks.push(c);
 }
 
-/// The pointer over the screen: the loupe follows it in magnifier mode.
+/// The pointer over the screen: the loupe follows it in magnifier mode. On iOS the loupe draws
+/// a capture, so one is taken when the loupe first comes over the screen.
 pub fn on_pointer(s: &mut State, p: &PointerEvent) {
     if s.overlays.mode == Mode::Loupe && shown(s) {
         let (w, h) = s.screen_size();
         s.overlays.pointer = Some((p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
+        if s.live.is_some() && snapshot_of(s).is_none() {
+            s.overlays.snapshot = snapshot(s);
+        }
     }
 }
 
@@ -271,14 +318,19 @@ pub fn on_leave(s: &mut State) {
 
 /// The frame on screen, upright: a capture of the iOS framebuffer, or the Android (or headless)
 /// frame the view shows. Read once per press, never per frame.
-fn snapshot(s: &State) -> Option<(String, Frame)> {
+fn snapshot(s: &State) -> Option<Snapshot> {
     let udid = s.selected.clone()?;
-    if let Some(live) = &s.live {
-        return live.capture().ok().map(|f| (udid, f));
-    }
-    let pixels = s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels);
-    let frame = pixels.with_rgba(|width, height, rgba| Frame { width, height, rgba: rgba.to_vec() })?;
-    Some((udid, geo::upright(frame, s.screen_rotation())))
+    let frame = match &s.live {
+        Some(live) => live.capture().ok()?,
+        None => {
+            let pixels = s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels);
+            let frame = pixels.with_rgba(|width, height, rgba| Frame { width, height, rgba: rgba.to_vec() })?;
+            geo::upright(frame, s.screen_rotation())
+        }
+    };
+    let pixels = Pixels::new();
+    pixels.set(frame.width, frame.height, frame.rgba);
+    Some(Snapshot { udid, pixels })
 }
 
 // ----- geometry ---------------------------------------------------------------------------------
@@ -436,6 +488,18 @@ pub fn layer(device: El, s: &State) -> El {
     device.children(out)
 }
 
+/// The pixels the loupe draws and how they lie: on iOS (`live`) the capture, upright (a native
+/// surface can't be point-sampled); otherwise the shown frame as the panel lies.
+fn loupe_source(s: &State, live: bool) -> Option<(&Pixels, Rotation)> {
+    if live {
+        return snapshot_of(s).map(|sn| (&sn.pixels, Rotation::Deg0));
+    }
+    Some((s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels), s.screen_rotation()))
+}
+
+/// The key of the loupe's turned picture: not the screen's `device-pixels`.
+pub const LOUPE_PIXELS: &str = "overlay-loupe-pixels";
+
 /// The loupe at screen pixel `p` (`at` in the element's points): the screen again, `zoom` points
 /// a pixel, point-sampled, with the pixel under the pointer outlined.
 fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
@@ -443,13 +507,12 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
     let zoom = s.overlays.zoom as f32;
     let [cl, ct, cw, ch] = loupe_content(p, (w, h), zoom);
     let content = el().key("overlay-loupe-screen").absolute(cl, ct).size(cw, ch).image_filter(ImageFilter::Nearest).inert();
-    let turn = s.screen_rotation();
-    let content = match (&s.live, &s.screen) {
-        (Some(_), _) => content.native_surface(&s.native, SurfaceFit::Fill),
-        (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(content, &sc.pixels, turn, cw / ch.max(1.0), 0.0),
-        (None, Some(sc)) => content.pixels_fit(&sc.pixels, SurfaceFit::Fill),
-        (None, None) if turn != Rotation::Deg0 => crate::view::turned(content, &s.pixels, turn, cw / ch.max(1.0), 0.0),
-        (None, None) => content.pixels_fit(&s.pixels, SurfaceFit::Fill),
+    let content = match loupe_source(s, s.live.is_some()) {
+        Some((pixels, turn)) if turn != Rotation::Deg0 => {
+            crate::view::turned_as(content, pixels, turn, cw / ch.max(1.0), 0.0, LOUPE_PIXELS, ImageFilter::Nearest)
+        }
+        Some((pixels, _)) => content.pixels_fit(pixels, SurfaceFit::Fill),
+        None => content,
     };
     // The pixel under the pointer.
     let (px, py) = (cl + p.0.floor() * zoom, ct + p.1.floor() * zoom);
@@ -769,6 +832,169 @@ mod tests {
         assert_eq!(rt.state.overlays.picks, [[(px * 255 / 360) as u8, (py * 255 / 800) as u8, 200]]);
         run(&mut rt, Command::SafeArea);
         assert!(info(&rt, "overlay-safe-area").is_some(), "the Pixel's model, turned");
+    }
+
+    #[test]
+    fn a_press_in_the_bezel_band_swipes_nothing_in_ruler_or_magnifier_mode() {
+        use sim_core::gesture::ScreenEdge;
+        for c in [Command::Ruler, Command::Loupe] {
+            let mut rt = window(crate::ipad_scene);
+            run(&mut rt, c);
+            rt.poll = None;
+            assert!(info(&rt, "device-bezel").is_some(), "the iPad has a bezel band");
+            let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
+            rt.state.inputs.clear();
+            rt.pointer_down(x + w * 0.5, y + h + crate::bezel::BAND * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.inputs.is_empty(), "{c:?}: {:?}", rt.state.inputs);
+            assert_eq!(rt.state.bezel.edge, None::<ScreenEdge>);
+            // Back to touch, the same drag comes in from the bottom edge.
+            rt.poll = Some(crate::poll);
+            run(&mut rt, c);
+            rt.poll = None;
+            rt.pointer_down(x + w * 0.5, y + h + crate::bezel::BAND * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.inputs.iter().any(|i| matches!(i, crate::Input::Edge(..))), "{c:?}: {:?}", rt.state.inputs);
+        }
+    }
+
+    #[test]
+    fn the_pen_doesnt_hover_over_the_device_in_ruler_or_magnifier_mode() {
+        let hovers =
+            |rt: &Runtime<State>| rt.state.inputs.iter().filter(|i| matches!(i, crate::Input::Hover(..) | crate::Input::Leave)).count();
+        for c in [Command::Ruler, Command::Loupe] {
+            let mut rt = window(crate::android_scene);
+            run(&mut rt, c);
+            rt.poll = None;
+            rt.state.stylus = true;
+            let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
+            rt.state.inputs.clear();
+            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move(x + w * 0.5 + 1.0, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_leave();
+            rt.frame(1.0 / 60.0);
+            assert_eq!(hovers(&rt), 0, "{c:?}: {:?}", rt.state.inputs);
+            // In touch mode the pen hovers and leaves.
+            rt.poll = Some(crate::poll);
+            run(&mut rt, c);
+            rt.poll = None;
+            rt.state.inputs.clear();
+            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move(x + w * 0.5 + 1.0, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_leave();
+            rt.frame(1.0 / 60.0);
+            assert!(hovers(&rt) >= 2, "{c:?}: {:?}", rt.state.inputs);
+        }
+    }
+
+    #[test]
+    fn picks_and_snaps_read_a_downscaled_stream_at_its_own_size() {
+        // emu streams the 360x800 screen at half size: 180x400.
+        fn halved(s: &mut State) {
+            crate::android_scene(s);
+            crate::gradient(s, 180, 400);
+            s.offline_size = (360, 800);
+        }
+        let mut rt = window(halved);
+        run(&mut rt, Command::Loupe);
+        rt.poll = None;
+        let screen = info(&rt, "device-screen").expect("the screen").rect;
+        let k = screen[2] / 360.0;
+        let at = |px: f32, py: f32| (screen[0] + (px + 0.5) * k, screen[1] + (py + 0.5) * k);
+        // Screen pixel (300, 700) is stream pixel (150, 350).
+        let (x, y) = at(300.0, 700.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.overlays.picks, [[(150 * 255 / 180) as u8, (350 * 255 / 400) as u8, 200]]);
+        // The ruler snaps on the stream and answers in screen pixels: a hard edge at stream
+        // column 100 is screen column 200.
+        rt.state.overlays.snapshot.as_ref().expect("the snapshot").pixels.set(
+            180,
+            400,
+            (0..180 * 400).flat_map(|i| if i % 180 < 100 { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect(),
+        );
+        let (w, h) = rt.state.screen_size();
+        let p = read(&rt.state, (197.0, 400.0), |img, q, k| {
+            let (sx, sy) = geo::snap(img, q);
+            (sx / k.0, sy / k.1)
+        });
+        assert_eq!((w, h), (360, 800));
+        assert_eq!(p, Some((200.0, 400.0)));
+    }
+
+    #[test]
+    fn the_snapshot_goes_with_clear_a_device_switch_and_hiding() {
+        let press = |rt: &mut Runtime<State>| {
+            let [x, y, w, h] = info(rt, "device-screen").expect("the screen").rect;
+            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.pointer_down(x + w * 0.5, y + h * 0.5);
+            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.frame(1.0 / 60.0);
+        };
+        let mut rt = window(crate::android_scene);
+        run(&mut rt, Command::Loupe);
+        press(&mut rt);
+        assert!(rt.state.overlays.snapshot.is_some(), "a press reads the screen");
+        run(&mut rt, Command::Clear);
+        assert!(rt.state.overlays.snapshot.is_none(), "Clear drops it");
+        press(&mut rt);
+        assert!(rt.state.overlays.snapshot.is_some());
+        // Another device selected: the old device's snapshot is never read, and goes.
+        rt.state.selected = Some("pixel_tablet".into());
+        assert!(snapshot_of(&rt.state).is_none() && read(&rt.state, (1.0, 1.0), |_, _, _| ()).is_none());
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.overlays.snapshot.is_none(), "a device switch drops it");
+        rt.state.selected = Some("pixel_9".into());
+        rt.frame(1.0 / 60.0);
+        press(&mut rt);
+        assert!(rt.state.overlays.snapshot.is_some());
+        // Hidden under the 3D view.
+        rt.state.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.overlays.snapshot.is_none(), "hiding drops it");
+    }
+
+    #[test]
+    fn the_ios_loupe_draws_the_capture_point_sampled_and_a_turned_one_its_own_picture() {
+        // On iOS the loupe draws the capture, never the native surface: nothing before one.
+        let mut rt = window(crate::demo);
+        run(&mut rt, Command::Loupe);
+        assert!(loupe_source(&rt.state, true).is_none(), "no capture yet");
+        let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
+        rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.pointer_down(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        let (pixels, turn) = loupe_source(&rt.state, true).expect("the capture");
+        assert_eq!((pixels.size(), turn), ((402, 874), Rotation::Deg0), "the capture, upright");
+        // A turned Android screen: the loupe's turned picture has its own key, beside the
+        // screen's one `device-pixels`.
+        fn turned(s: &mut State) {
+            crate::android_scene(s);
+            (s.offline_size, s.offline_turn) = ((800, 360), Rotation::Deg90);
+        }
+        let mut rt = window(turned);
+        run(&mut rt, Command::Loupe);
+        let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
+        rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(keys(&rt, "device-pixels"), 1, "the screen's picture only");
+        assert!(info(&rt, LOUPE_PIXELS).is_some(), "the loupe's own turned picture");
     }
 
     #[test]
