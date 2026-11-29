@@ -17,6 +17,7 @@
 use rune::tok::{self, Theme, radius, type_};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
+use sim_core::platform::Platform;
 
 use crate::State;
 use crate::debug::{Debug, DebugAction, act, bytes};
@@ -535,48 +536,65 @@ pub fn memory(d: &Debug, t: Theme) -> El {
     c
 }
 
+/// A pane simee can't fill yet on a platform: what it will show, why it's empty and the issue.
+pub struct Placeholder {
+    pub what: &'static str,
+    pub why: &'static str,
+    pub issue: u32,
+}
+
+/// What `pane` is on `platform` while it has no data to show, or `None` once it has some. The
+/// pane's empty state and the palette's line under its name both read this, so they agree.
+pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
+    let android = platform == Platform::Android;
+    match pane {
+        PaneId::Preferences if android => Some(Placeholder {
+            what: "An app's shared preferences and DataStore, live, with edits in place, as iOS has",
+            why: "simee can't read or write Android app preferences yet: the API's Android backend for them isn't built.",
+            issue: ANDROID_PREFS_ISSUE,
+        }),
+        PaneId::Memory if android => Some(Placeholder {
+            what: "Leaks, heap and memory regions for an app, as iOS has",
+            why: "Android's memory tools aren't built yet: dumpsys meminfo, heap dumps and their artifacts come with them.",
+            issue: ANDROID_MEMORY_ISSUE,
+        }),
+        PaneId::Database => Some(Placeholder {
+            what: "Browse an app's SQLite databases: tables, rows and read-only queries, live",
+            why: "simee can't list or open app databases yet, on iOS (app containers) or Android (/data/data/<package>/databases).",
+            issue: DATABASE_ISSUE,
+        }),
+        PaneId::Certificates => Some(Placeholder {
+            what: "The device's trusted CAs and simee's inspection CA, with Install and Remove",
+            why: "simee can't read or change a device's trust store yet, on iOS or Android.",
+            issue: CERTIFICATES_ISSUE,
+        }),
+        _ => None,
+    }
+}
+
+fn placeholder_state(pane: PaneId, platform: Platform, t: Theme) -> El {
+    let p = placeholder(pane, platform).expect("a placeholder pane");
+    empty_state(pane, p.what, p.why, p.issue, t)
+}
+
 /// The Preferences pane on Android: the API's Android backend is #179.
 pub fn preferences_android(t: Theme) -> El {
-    empty_state(
-        PaneId::Preferences,
-        "An app's shared preferences and DataStore, live, with edits in place, as iOS has",
-        "simee can't read or write Android app preferences yet: the API's Android backend for them isn't built.",
-        ANDROID_PREFS_ISSUE,
-        t,
-    )
+    placeholder_state(PaneId::Preferences, Platform::Android, t)
 }
 
 /// The Memory pane on Android: its tools are #415.
 pub fn memory_android(t: Theme) -> El {
-    empty_state(
-        PaneId::Memory,
-        "Leaks, heap and memory regions for an app, as iOS has",
-        "Android's memory tools aren't built yet: dumpsys meminfo, heap dumps and their artifacts come with them.",
-        ANDROID_MEMORY_ISSUE,
-        t,
-    )
+    placeholder_state(PaneId::Memory, Platform::Android, t)
 }
 
 /// The Database pane: #185, on both platforms.
 pub fn database(t: Theme) -> El {
-    empty_state(
-        PaneId::Database,
-        "Browse an app's SQLite databases: tables, rows and read-only queries, live",
-        "simee can't list or open app databases yet, on iOS (app containers) or Android (/data/data/<package>/databases).",
-        DATABASE_ISSUE,
-        t,
-    )
+    placeholder_state(PaneId::Database, Platform::Ios, t)
 }
 
 /// The Certificates pane: #685, on both platforms.
 pub fn certificates(t: Theme) -> El {
-    empty_state(
-        PaneId::Certificates,
-        "The device's trusted CAs and simee's inspection CA, with Install and Remove",
-        "simee can't read or change a device's trust store yet, on iOS or Android.",
-        CERTIFICATES_ISSUE,
-        t,
-    )
+    placeholder_state(PaneId::Certificates, Platform::Ios, t)
 }
 
 // ----- scenes -----------------------------------------------------------------------------------

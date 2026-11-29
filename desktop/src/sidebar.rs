@@ -180,7 +180,14 @@ pub static PANES: [Pane; 9] = [
         body: processes_body,
         popout: Some(crate::popout::processes_body),
     },
-    Pane { pane: PaneId::Preferences, id: "preferences", name: "Preferences", icon: &icons::SLIDERS, body: preferences_body, popout: None },
+    Pane {
+        pane: PaneId::Preferences,
+        id: "preferences",
+        name: "Preferences",
+        icon: &icons::PREFERENCES,
+        body: preferences_body,
+        popout: None,
+    },
     Pane { pane: PaneId::Database, id: "database", name: "Database", icon: &icons::DATABASE, body: database_body, popout: None },
     Pane {
         pane: PaneId::Certificates,

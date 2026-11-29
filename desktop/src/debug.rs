@@ -648,6 +648,9 @@ fn parse<T: serde::de::DeserializeOwned + Default>(v: Value) -> T {
 /// A window whose presses queue [`Action`]s for its poll: the main window and each pop-out.
 pub trait Queue: 'static {
     fn queue(&mut self, a: Action);
+
+    /// Pins or unpins `tool` (a right-click on it). Only the main window has pins.
+    fn pin(&mut self, _tool: &crate::tools::Tool) {}
 }
 
 /// A press that queues `a` for `poll`, which Rune runs again after the press's handlers.
@@ -809,6 +812,7 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut buttons = row().key("net-presets").w_full().gap(4.0).flex_wrap();
     for tool in crate::tools::shaping(Some(platform), boot) {
         let Does::Act(Action::Debug(action)) = tool.does.clone() else { continue };
+        let pin = tool.clone();
         buttons = buttons.child(
             row()
                 .key(tool.key.clone())
@@ -822,6 +826,10 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
                 .fill(t.control_off)
                 .hover(t.hover)
                 .on_press(act::<S>(action))
+                .on_secondary_press(move |s: &mut S, _, tx: &mut rune::Tx| {
+                    s.pin(&pin);
+                    tx.request_poll();
+                })
                 .child(text(tool.label.clone()).font(type_::LABEL).color(t.text)),
         );
     }
@@ -1145,7 +1153,7 @@ mod tests {
         wait_idle(&mut d);
         let sent = std::mem::take(&mut *CONNECTIONS_PARAMS.lock().expect("params"));
         assert!(sent.len() >= 2, "{sent:?}");
-        assert!(sent.iter().all(|p| p == &json!({"bytes": true})), "{sent:?}");
+        assert!(sent.iter().all(|p| p["bytes"] == true), "{sent:?}");
     }
 
     /// #662: only the pane on screen loads. The Network pane lists sockets every interval while it

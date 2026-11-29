@@ -1171,6 +1171,20 @@ mod tests {
         }
     }
 
+    /// A right-click on a Network preset pins it, as on any tool; a press runs it.
+    #[test]
+    fn a_network_preset_pins_on_a_right_click() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Network));
+        settle(&mut rt);
+        assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"));
+        crate::registry::testing::right_click(&mut rt, "net-lte");
+        assert!(rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "pinned");
+        assert!(rt.state.actions.is_empty(), "and not run");
+        crate::registry::testing::right_click(&mut rt, "net-lte");
+        assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "unpinned");
+    }
+
     /// #580: the count of other devices' boots has a line of its own under the title and
     /// Refresh, so "1 device booting" is whole at the default sidebar width, and at the minimum.
     #[test]

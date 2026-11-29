@@ -72,6 +72,15 @@ pub struct Item {
     pub pinned: bool,
 }
 
+/// The line under a pane's name: what it is for, or, while it has no data on this platform, why
+/// it's empty (the pane's own empty state, with its issue).
+fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
+    match platform.and_then(|p| crate::data::placeholder(pane, p)) {
+        Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
+        None => registry::about(pane).to_owned(),
+    }
+}
+
 /// Every row the palette could list now, in the order an empty query shows them.
 pub fn candidates(s: &State) -> Vec<Item> {
     let ctx = Context::of_state(s);
@@ -87,7 +96,7 @@ pub fn candidates(s: &State) -> Vec<Item> {
                 target: Pick::Pane(pane),
                 key: format!("palette-pane:{}", pane.id()),
                 label: pane.name().to_owned(),
-                detail: registry::about(pane).to_owned(),
+                detail: pane_detail(pane, ctx.platform),
                 hint: format!("Pane · {}", pane.shortcuts()),
                 icon: pane.icon(),
                 pinned: false,
@@ -555,6 +564,49 @@ mod tests {
         typed(&mut rt, "logs");
         key(&mut rt, Key::Enter);
         assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
+    }
+
+    /// A pane with no data yet says why in its row, from the pane's own empty state, and one with
+    /// data says what it is for (#662).
+    #[test]
+    fn a_pane_says_why_it_has_nothing_yet() {
+        let detail = |s: &State, pane: PaneId| {
+            candidates(s).into_iter().find(|i| i.key == format!("palette-pane:{}", pane.id())).expect("the pane's row").detail
+        };
+        let mut android = crate::init();
+        crate::android_scene(&mut android);
+        let why = detail(&android, PaneId::Preferences);
+        assert!(why.starts_with("Empty for now:") && why.contains("(#179)") && why.contains("Android"), "{why}");
+        assert!(detail(&android, PaneId::Memory).contains("(#415)"));
+        assert!(detail(&android, PaneId::Database).contains("(#185)"));
+        assert!(detail(&android, PaneId::Certificates).contains("(#685)"));
+        assert_eq!(detail(&android, PaneId::Logs), registry::about(PaneId::Logs));
+        let mut ios = crate::init();
+        crate::demo(&mut ios);
+        assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
+        assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
+        assert!(detail(&ios, PaneId::Database).starts_with("Empty for now:"), "empty on both");
+    }
+
+    /// Picking a section while another pane is showing selects the Tools pane, then shows the
+    /// section there (the reveal waits for the pane on the next poll).
+    #[test]
+    fn a_section_is_picked_while_another_pane_shows() {
+        let mut rt = window(crate::demo);
+        rt.update(|s, _| {
+            registry::toggle_hidden(s, "audio");
+            crate::sidebar::select(s, PaneId::Processes, Cause::Key);
+        });
+        settle(&mut rt);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Processes);
+        assert!(info(&rt, "tools-header-audio").is_none());
+        open_with(&mut rt);
+        typed(&mut rt, "audio section");
+        assert_eq!(first(&rt), "palette-section:audio");
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Tools, "the Tools pane comes up");
+        assert!(info(&rt, "tools-header-audio").is_some(), "with the section shown");
     }
 
     #[test]

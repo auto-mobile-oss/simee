@@ -602,6 +602,10 @@ impl debug::Queue for State {
     fn queue(&mut self, a: Action) {
         self.actions.push(a);
     }
+
+    fn pin(&mut self, tool: &tools::Tool) {
+        registry::toggle_favorite(self, tool);
+    }
 }
 
 impl requests::Streams for State {
@@ -3498,6 +3502,28 @@ mod tests {
         assert!(held.0 <= MAX_WINDOW_W + 1.0, "{held:?}");
         assert!(held.1 < unheld.1, "the screen is shown shorter instead");
         assert!(fit_window((402, 874), phone, true, [0.02; 2], true).0 < MAX_WINDOW_W, "a small margin needs no holding");
+    }
+
+    /// #655 and #662 together: a pair's window is held to the laptop width with the sidebar open
+    /// too, the panes' width counted inside the cap, so the screen gives up what the panes take.
+    #[test]
+    fn a_pairs_fit_counts_the_open_sidebar_inside_the_cap() {
+        let mut s = init();
+        scene::carplay_pair_scene(&mut s);
+        s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
+        assert!(scene::paired(&s), "the scene is a pair");
+        let open = panes::chrome_delta(&s.prefs.current, true);
+        s.prefs.current.inspector.visible = false;
+        let hidden = panes::chrome_delta(&s.prefs.current, true);
+        assert!(hidden < open, "hiding the sidebar narrows the panes: {hidden} < {open}");
+        let (size, bleed) = ((402, 874), [2.4, 0.18]);
+        let phone = Some(FormFactor::Phone);
+        let with = fit_window_for(size, phone, true, bleed, open, true);
+        let without = fit_window_for(size, phone, true, bleed, hidden, true);
+        assert!(with.0 <= MAX_WINDOW_W + 1.0 && without.0 <= MAX_WINDOW_W + 1.0, "{with:?} {without:?}");
+        assert!(with.1 < without.1, "the screen is shown shorter for the sidebar: {with:?} {without:?}");
+        let unheld = fit_window_for(size, phone, true, bleed, open, false);
+        assert!(unheld.0 > 1.5 * MAX_WINDOW_W, "without the pair the fit is {} wide", unheld.0);
     }
 
     #[test]

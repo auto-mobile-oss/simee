@@ -555,16 +555,12 @@ mod tests {
     /// mistake a new section would make).
     #[test]
     fn the_standard_registry_is_complete() {
-        let mut s = crate::init();
-        crate::demo(&mut s);
-        let t = rune::tok::theme(true);
         let mut seen = Vec::new();
         for pane in PaneId::ALL {
             assert!(!seen.contains(&pane.id()), "{} twice", pane.id());
             seen.push(pane.id());
             assert!(!about(pane).is_empty(), "{} says what it is for", pane.id());
         }
-        let _ = (&s, t);
         let mut sections = Vec::new();
         for spec in SECTIONS {
             for p in spec.platforms {
