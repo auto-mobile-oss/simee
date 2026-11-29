@@ -54,6 +54,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // prefs_*
         "store" | "cursor" => Str,
         "wait_ms" => Int,
+        "stop" if method == "prefs_watch" => Bool,
         "ops" => Objects,
         // mem_* (and launch's stack logging for them)
         "address" => Str,

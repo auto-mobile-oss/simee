@@ -1,13 +1,10 @@
 //! The panel's registries (#279): its panes, the sections of the Tools pane, and the tools in
 //! them, as data, so adding one is a registration and not a change to the panel's code.
 //!
-//! - **Panes** ([`PaneSpec`], [`PANES`]): what the right panel can show, one registration each: its
-//!   id, name, icon, the platforms that have it, how it builds its view, and its empty state (a
-//!   pane whose data a platform can't supply yet still shows, with a reason, [`pane_state`]).
-//!   Today's four tabs and the two streams (Logs, Network requests) are registered. The panel
-//!   draws its body from here ([`crate::debug::panel_with`]), the command palette lists them
-//!   ([`crate::palette`]), and `Show` says how the window brings one to the front for now (a tab,
-//!   a stream in the stage split): the tabbed pane host (#662) replaces it with the pane's id.
+//! - **Panes**: what the right sidebar can show are [`PaneId::ALL`] ([`crate::sidebar::PANES`] has
+//!   each one's name, icon and body, #662); the command palette lists them ([`crate::palette`])
+//!   with what each is for ([`about`]). A pane whose data a platform can't supply yet still shows,
+//!   with an empty state that says why.
 //! - **Sections** ([`SectionSpec`], [`SECTIONS`]): the collapsible, reorderable, hideable groups
 //!   of the Tools pane. iOS's controls and Android's tools are in them alike.
 //! - **Tools** ([`crate::tools::Tool`]): what the sections list, from providers that take the
@@ -19,22 +16,18 @@
 //!
 //! Adding a section (a camera section, #324): a [`SectionSpec`] in [`SECTIONS`] and its tools from
 //! a provider in [`PROVIDERS`] (each [`crate::tools::Tool`] names the section). Adding a pane: a
-//! [`PaneSpec`] in [`PANES`]. A test names a tool whose section isn't registered.
+//! pane is a row in [`crate::sidebar::PANES`]. A test names a tool whose section isn't registered.
 
-use rune::tok::Theme;
-use rune::{Drag, El, Icon, Phase};
+use rune::{Drag, Icon, Phase};
 use serde::{Deserialize, Serialize};
 use sim_core::device::DeviceInfo;
 use sim_core::platform::Platform;
 
 use crate::State;
-use crate::debug::{Debug as Data, Tab};
+use crate::debug::Debug as Data;
 use crate::icons;
-use crate::split::View;
+use crate::sidebar::PaneId;
 use crate::tools::{Facts, Tool};
-
-/// A pane's stable id: what the settings and the palette name it by.
-pub type PaneId = &'static str;
 
 /// A Tools pane section's stable id.
 pub type SectionId = &'static str;
@@ -65,135 +58,22 @@ impl Context {
 
 // ----- panes ------------------------------------------------------------------------------------
 
-/// How the window brings a pane to the front today.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Show {
-    /// One of the panel's tabs.
-    Tab(Tab),
-    /// A stream in the stage split.
-    Stream(View),
-}
-
-/// One pane of the right panel.
-#[derive(Clone, Copy)]
-pub struct PaneSpec {
-    pub id: PaneId,
-    pub label: &'static str,
-    pub icon: &'static Icon,
-    /// A tooltip: what the pane is for.
-    pub help: &'static str,
-    /// The platforms that supply its data. On another it still shows, with the reason.
-    pub platforms: &'static [Platform],
-    /// Its shortcut, for the palette to show.
-    pub shortcut: Option<&'static str>,
-    pub show: Show,
-    /// Builds its view for the device in `Context`.
-    pub view: fn(&State, Theme, &Context) -> El,
-    /// Why it has nothing to show for this device yet, when it can't (an API level, no root).
-    pub empty: fn(&Context) -> Option<String>,
+/// What a pane is for: the palette's line under its name.
+pub fn about(pane: PaneId) -> &'static str {
+    match pane {
+        PaneId::Tools => "The device's tools: sections you can collapse, reorder, hide and pin from",
+        PaneId::Logs => "The device's log",
+        PaneId::Network => "Shaping, then one row per request or connection simee can see",
+        PaneId::Storage => "App containers",
+        PaneId::Processes => "Processes, with CPU and memory",
+        PaneId::Preferences => "Shared preferences and user defaults, live",
+        PaneId::Database => "Apps' SQLite databases",
+        PaneId::Certificates => "Trusted CAs and simee's inspection CA",
+        PaneId::Memory => "The memory tools",
+    }
 }
 
 const BOTH: &[Platform] = &[Platform::Ios, Platform::Android];
-
-fn never_empty(_: &Context) -> Option<String> {
-    None
-}
-
-/// Every pane, in the panel's order. One registration each.
-pub static PANES: &[PaneSpec] = &[
-    PaneSpec {
-        id: "device",
-        label: "Device",
-        icon: &icons::ISLAND,
-        help: "The device's tools: sections you can collapse, reorder, hide and pin from",
-        platforms: BOTH,
-        shortcut: None,
-        show: Show::Tab(Tab::Device),
-        view: |s, t, _| crate::tools::pane(s, t),
-        empty: never_empty,
-    },
-    PaneSpec {
-        id: "network",
-        label: "Network",
-        icon: &icons::GLOBE,
-        help: "Shaping, traffic totals and the socket list",
-        platforms: BOTH,
-        shortcut: None,
-        show: Show::Tab(Tab::Network),
-        view: |s, t, _| crate::debug::network_view(s, t),
-        empty: never_empty,
-    },
-    PaneSpec {
-        id: "storage",
-        label: "Storage",
-        icon: &icons::FOLDER,
-        help: "App containers",
-        platforms: BOTH,
-        shortcut: None,
-        show: Show::Tab(Tab::Storage),
-        view: |s, t, _| crate::debug::storage_view::<State>(&s.debug, t),
-        empty: never_empty,
-    },
-    PaneSpec {
-        id: "processes",
-        label: "Processes",
-        icon: &icons::CPU,
-        help: "Processes, with CPU and memory",
-        platforms: BOTH,
-        shortcut: None,
-        show: Show::Tab(Tab::Processes),
-        view: |s, t, _| crate::debug::processes_view::<State>(&s.debug, t),
-        empty: never_empty,
-    },
-    PaneSpec {
-        id: "logs",
-        label: "Logs",
-        icon: &icons::TERMINAL,
-        help: "The device's log",
-        platforms: BOTH,
-        shortcut: Some("⌘⌥L"),
-        show: Show::Stream(View::Logs),
-        view: |s, t, ctx| {
-            if ctx.is(Platform::Android) {
-                crate::view::android_log(&s.console_log, "pane-log", None, t)
-            } else {
-                crate::debug::stream_body::<State>(&s.debug, View::Logs, t)
-            }
-        },
-        empty: never_empty,
-    },
-    PaneSpec {
-        id: "requests",
-        label: "Network requests",
-        icon: &icons::GLOBE,
-        help: "One row per request or connection simee can see",
-        platforms: BOTH,
-        shortcut: Some("⌘⌥N"),
-        show: Show::Stream(View::Network),
-        view: |s, t, _| crate::debug::stream_body::<State>(&s.debug, View::Network, t),
-        empty: never_empty,
-    },
-];
-
-/// The pane with `id`.
-pub fn pane(id: &str) -> Option<&'static PaneSpec> {
-    PANES.iter().find(|p| p.id == id)
-}
-
-/// The built-in pane that is `tab`.
-pub fn tab_pane(tab: Tab) -> &'static PaneSpec {
-    PANES.iter().find(|p| p.show == Show::Tab(tab)).expect("every tab is a registered pane")
-}
-
-/// Why `spec` shows its empty state for this device, or `None` when it has its data.
-pub fn pane_state(spec: &PaneSpec, ctx: &Context) -> Option<String> {
-    if let Some(p) = ctx.platform
-        && !spec.platforms.contains(&p)
-    {
-        return Some(format!("{} isn't available on {} yet", spec.label, p.label()));
-    }
-    (spec.empty)(ctx)
-}
 
 // ----- sections and tools -----------------------------------------------------------------------
 
@@ -203,7 +83,7 @@ pub struct SectionSpec {
     pub id: SectionId,
     pub label: &'static str,
     pub icon: &'static Icon,
-    /// The pane that lists it: only the Tools pane (`device`) has movable sections today.
+    /// The pane that lists it: only the Tools pane has movable sections today.
     pub pane: PaneId,
     pub platforms: &'static [Platform],
 }
@@ -216,28 +96,28 @@ const ANDROID: &[Platform] = &[Platform::Android];
 /// itself, so not movable).
 pub static SECTIONS: &[SectionSpec] = &[
     // iOS's controls.
-    SectionSpec { id: "overlays", label: "Render overlays", icon: &icons::LAYERS, pane: "device", platforms: IOS },
-    SectionSpec { id: "accessibility", label: "Accessibility", icon: &icons::CONTRAST, pane: "device", platforms: IOS },
-    SectionSpec { id: "hardware", label: "Hardware", icon: &icons::KEYBOARD, pane: "device", platforms: IOS },
-    SectionSpec { id: "audio", label: "Audio", icon: &icons::SPEAKER_OFF, pane: "device", platforms: IOS },
-    SectionSpec { id: "biometrics", label: "Biometrics", icon: &icons::FINGERPRINT, pane: "device", platforms: IOS },
-    SectionSpec { id: "status-bar", label: "Status bar", icon: &icons::SIGNAL, pane: "device", platforms: IOS },
-    SectionSpec { id: "location", label: "Location", icon: &icons::PIN, pane: "device", platforms: IOS },
+    SectionSpec { id: "overlays", label: "Render overlays", icon: &icons::LAYERS, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: "accessibility", label: "Accessibility", icon: &icons::CONTRAST, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: "hardware", label: "Hardware", icon: &icons::KEYBOARD, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: "audio", label: "Audio", icon: &icons::SPEAKER_OFF, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: "biometrics", label: "Biometrics", icon: &icons::FINGERPRINT, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: "status-bar", label: "Status bar", icon: &icons::SIGNAL, pane: PaneId::Tools, platforms: IOS },
+    SectionSpec { id: "location", label: "Location", icon: &icons::PIN, pane: PaneId::Tools, platforms: IOS },
     // Android's tools, grouped by name ([`crate::tools::Group`]).
-    SectionSpec { id: "state", label: "State", icon: &icons::ISLAND, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "network", label: "Network", icon: &icons::GLOBE, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "files", label: "Files", icon: &icons::FOLDER, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "apps", label: "Apps and processes", icon: &icons::CPU, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "audio", label: "Audio", icon: &icons::SPEAKER_OFF, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "notifications", label: "Notifications", icon: &icons::BELL, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "camera", label: "Camera", icon: &icons::CAMERA, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "pairing", label: "Pairing", icon: &icons::KEY, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "car", label: "Car", icon: &icons::CAR, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "capture", label: "Screen, streaming and logs", icon: &icons::TERMINAL, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "input", label: "Input", icon: &icons::SELECT, pane: "device", platforms: ANDROID },
-    SectionSpec { id: "more", label: "More", icon: &icons::PLUS, pane: "device", platforms: ANDROID },
+    SectionSpec { id: "state", label: "State", icon: &icons::ISLAND, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "network", label: "Network", icon: &icons::GLOBE, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "files", label: "Files", icon: &icons::FOLDER, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "apps", label: "Apps and processes", icon: &icons::CPU, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "audio", label: "Audio", icon: &icons::SPEAKER_OFF, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "notifications", label: "Notifications", icon: &icons::BELL, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "camera", label: "Camera", icon: &icons::CAMERA, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "pairing", label: "Pairing", icon: &icons::KEY, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "car", label: "Car", icon: &icons::CAR, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "capture", label: "Screen, streaming and logs", icon: &icons::TERMINAL, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "input", label: "Input", icon: &icons::SELECT, pane: PaneId::Tools, platforms: ANDROID },
+    SectionSpec { id: "more", label: "More", icon: &icons::PLUS, pane: PaneId::Tools, platforms: ANDROID },
     // The Network pane's shaping presets.
-    SectionSpec { id: "shaping", label: "Shaping", icon: &icons::GAUGE, pane: "network", platforms: BOTH },
+    SectionSpec { id: "shaping", label: "Shaping", icon: &icons::GAUGE, pane: PaneId::Network, platforms: BOTH },
 ];
 
 /// Where tools come from: each gives the tools it has for a device. A tool listed twice (same id)
@@ -256,14 +136,14 @@ pub struct Slot {
 
 /// The registries. [`Registry::standard`] is the app's; tests build their own from fakes.
 pub struct Registry {
-    pub panes: Vec<PaneSpec>,
+    pub panes: Vec<PaneId>,
     pub sections: Vec<SectionSpec>,
     pub providers: Vec<fn(&Context) -> Vec<Tool>>,
 }
 
 impl Registry {
     pub fn standard() -> Registry {
-        Registry { panes: PANES.to_vec(), sections: SECTIONS.to_vec(), providers: PROVIDERS.to_vec() }
+        Registry { panes: PaneId::ALL.to_vec(), sections: SECTIONS.to_vec(), providers: PROVIDERS.to_vec() }
     }
 
     /// Every tool this device has, from every provider, each id once.
@@ -440,7 +320,7 @@ pub const SLOP: f32 = 4.0;
 /// The Tools pane's sections for the device on screen, in the user's order.
 pub fn layout(s: &State) -> Vec<Slot> {
     match Context::of_state(s) {
-        Some(ctx) => Registry::standard().layout(&ctx, &s.prefs.current.tool_layout, "device"),
+        Some(ctx) => Registry::standard().layout(&ctx, &s.prefs.current.tool_layout, PaneId::Tools),
         None => Vec::new(),
     }
 }
@@ -611,19 +491,9 @@ mod tests {
     }
 
     fn fake() -> Registry {
-        let spec = |id, platforms| SectionSpec { id, label: id, icon: &icons::PLUS, pane: "device", platforms };
+        let spec = |id, platforms| SectionSpec { id, label: id, icon: &icons::PLUS, pane: PaneId::Tools, platforms };
         Registry {
-            panes: vec![PaneSpec {
-                id: "fake",
-                label: "Fake",
-                icon: &icons::PLUS,
-                help: "",
-                platforms: IOS,
-                shortcut: None,
-                show: Show::Stream(View::Logs),
-                view: |_, _, _| rune::el(),
-                empty: |ctx| ctx.facts.api.map(|api| format!("Needs API 40; this is {api}")),
-            }],
+            panes: Vec::new(),
             sections: vec![spec("s-both", BOTH), spec("s-ios", IOS), spec("s-android", ANDROID), spec("s-empty", BOTH)],
             providers: vec![fake_tools],
         }
@@ -639,7 +509,7 @@ mod tests {
     fn one_registry_builds_the_same_sections_for_both_platforms() {
         let reg = fake();
         let (ios, android) = (on(Platform::Ios), on(Platform::Android));
-        let layout = |ctx: &Context, p: &Prefs| reg.layout(ctx, p, "device").iter().map(|s| s.spec.id).collect::<Vec<_>>();
+        let layout = |ctx: &Context, p: &Prefs| reg.layout(ctx, p, PaneId::Tools).iter().map(|s| s.spec.id).collect::<Vec<_>>();
         let none = Prefs::default();
         assert_eq!(layout(&ios, &none), ["s-both", "s-ios"], "an empty section has no header");
         assert_eq!(layout(&android, &none), ["s-both", "s-android"]);
@@ -649,7 +519,7 @@ mod tests {
         assert_eq!(layout(&android, &moved), ["s-both", "s-android"], "the other platform's section only had its place kept");
         assert_eq!(layout(&Context::default(), &none), Vec::<&str>::new(), "no device: nothing");
         // Each tool once, the palette-only one not listed, an id from two providers once.
-        let slots = reg.layout(&android, &none, "device");
+        let slots = reg.layout(&android, &none, PaneId::Tools);
         let both: Vec<&str> = slots[0].tools.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(both, ["both-1", "both-2", "extra"]);
         assert_eq!(reg.tools(&android).iter().filter(|t| t.id == "both-1").count(), 1);
@@ -668,7 +538,7 @@ mod tests {
         p.toggle_favorite("ios-1");
         p.toggle_favorite("gone");
         p.toggle_favorite("android-1");
-        let slots = reg.layout(&ctx, &p, "device");
+        let slots = reg.layout(&ctx, &p, PaneId::Tools);
         assert_eq!(
             slots.iter().map(|s| (s.spec.id, s.collapsed, s.hidden)).collect::<Vec<_>>(),
             [("s-both", true, false), ("s-android", false, true)]
@@ -680,37 +550,16 @@ mod tests {
         assert_eq!(shown.iter().map(|s| s.spec.id).collect::<Vec<_>>(), ["s-both"], "hidden ones aren't drawn");
     }
 
-    #[test]
-    fn a_pane_says_why_it_has_nothing_yet() {
-        let reg = fake();
-        let spec = &reg.panes[0];
-        assert_eq!(pane_state(spec, &on(Platform::Ios)), None);
-        assert_eq!(pane_state(spec, &on(Platform::Android)).as_deref(), Some("Fake isn't available on Android yet"));
-        let mut old = on(Platform::Ios);
-        old.facts.api = Some(30);
-        assert_eq!(pane_state(spec, &old).as_deref(), Some("Needs API 40; this is 30"));
-    }
-
-    /// The app's own registrations: every pane builds a view for both platforms, tabs are panes, ids
+    /// The app's own registrations: every pane says what it is for, ids
     /// are unique, and every tool a section lists has its section registered for that platform (the
     /// mistake a new section would make).
     #[test]
     fn the_standard_registry_is_complete() {
-        let mut s = crate::init();
-        crate::demo(&mut s);
-        let t = rune::tok::theme(true);
         let mut seen = Vec::new();
-        for spec in PANES {
-            assert!(!seen.contains(&spec.id), "{} twice", spec.id);
-            seen.push(spec.id);
-            for platform in [Platform::Ios, Platform::Android] {
-                let ctx = on(platform);
-                assert_eq!(pane_state(spec, &ctx), None, "{} has its data on {platform:?}", spec.id);
-                let _ = (spec.view)(&s, t, &ctx);
-            }
-        }
-        for tab in Tab::ALL {
-            assert_eq!(tab_pane(tab).id, tab.id(), "a tab's pane id is its settings name");
+        for pane in PaneId::ALL {
+            assert!(!seen.contains(&pane.id()), "{} twice", pane.id());
+            seen.push(pane.id());
+            assert!(!about(pane).is_empty(), "{} says what it is for", pane.id());
         }
         let mut sections = Vec::new();
         for spec in SECTIONS {
@@ -718,7 +567,6 @@ mod tests {
                 assert!(!sections.contains(&(spec.id, spec.pane, *p)), "{} twice on {p:?}", spec.id);
                 sections.push((spec.id, spec.pane, *p));
             }
-            assert!(pane(spec.pane).is_some(), "{}'s pane", spec.id);
         }
         for platform in [Platform::Ios, Platform::Android] {
             let ctx = on(platform);
@@ -726,7 +574,6 @@ mod tests {
             for tool in Registry::standard().tools(&ctx) {
                 assert!(!ids.contains(&tool.id), "{} twice on {platform:?}", tool.id);
                 ids.push(tool.id.clone());
-                assert!(pane(tool.pane).is_some(), "{}'s pane", tool.id);
                 if tool.listed {
                     let has =
                         SECTIONS.iter().any(|sec| sec.id == tool.section && sec.pane == tool.pane && sec.platforms.contains(&platform));
