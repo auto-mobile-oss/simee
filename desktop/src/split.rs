@@ -1,9 +1,13 @@
-//! The stage split (#603): a data view opened beside the live device. Logs, Network, Storage,
-//! Processes and Resources are too dense for the panel's 340 points, so opening one (from its
-//! button in the panel, the View menu, its ⌘⌥ shortcut, or the stage toolbar's Logs button)
-//! splits the stage: the device keeps streaming in its part, the view takes the rest, and a
-//! draggable divider sits between them.
+//! The stage split (#603, #641): a stream opened beside the live device. Only two streams ever
+//! share the canvas with the device: the device's Logs and its Network requests
+//! ([`crate::requests`]). Everything else (shaping, storage, processes, resources) is in the
+//! right panel. Opening a stream (from its toggle in the panel, the View menu, ⌘⌥L or ⌘⌥N, or
+//! the stage toolbar's Logs button) splits the stage: the device keeps streaming in its part, the
+//! stream takes the rest, and a draggable divider sits between them.
 //!
+//! - **Default:** the device alone. Nothing opens a stream but the user's own toggle: not a
+//!   selection, a boot, a pop-out or a settings file from an older build. A stream the user left
+//!   open in a window comes back when that window reopens.
 //! - **Tabs:** several views can be open at once, as tabs over the view's part. Closing the last
 //!   one gives the stage back to the device alone.
 //! - **Ratio:** the device takes [`DEFAULT_RATIO`] of the stage at first; dragging the divider
@@ -27,37 +31,32 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Cursor, Drag, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::debug::Tab;
 use crate::icons;
 
-/// A view the split can show.
+/// A stream the split can show: the only two views that ever share the canvas (#641).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum View {
+    /// The device's log, streaming.
     Logs,
+    /// The device's network requests, one row per request ([`crate::requests`]), streaming.
     Network,
-    Storage,
-    Processes,
-    /// Host and device resources ([`crate::resources`]): the main window's only.
-    Resources,
 }
 
 impl View {
-    pub const ALL: [View; 5] = [View::Logs, View::Network, View::Storage, View::Processes, View::Resources];
-
-    /// The views about one device, which a pop-out offers too.
-    pub const DEVICE: [View; 4] = [View::Logs, View::Network, View::Storage, View::Processes];
+    /// Every stream, which the main window and each pop-out offer.
+    pub const ALL: [View; 2] = [View::Logs, View::Network];
 
     /// Its name in the settings and in element keys.
     pub fn id(self) -> &'static str {
         match self {
             View::Logs => "logs",
             View::Network => "network",
-            View::Storage => "storage",
-            View::Processes => "processes",
-            View::Resources => "resources",
         }
     }
 
+    /// The stream named `name` in a settings file. The views #603 opened here that are no longer
+    /// streams (`storage`, `processes`, `resources`) are none: they are dropped, and nothing
+    /// opens in their place.
     pub fn named(name: &str) -> Option<View> {
         View::ALL.into_iter().find(|v| v.id() == name)
     }
@@ -65,10 +64,7 @@ impl View {
     pub fn label(self) -> &'static str {
         match self {
             View::Logs => "Logs",
-            View::Network => "Network",
-            View::Storage => "Storage",
-            View::Processes => "Processes",
-            View::Resources => "Resources",
+            View::Network => "Network requests",
         }
     }
 
@@ -76,37 +72,20 @@ impl View {
         match self {
             View::Logs => &icons::TERMINAL,
             View::Network => &icons::GLOBE,
-            View::Storage => &icons::FOLDER,
-            View::Processes => &icons::CPU,
-            View::Resources => &icons::GAUGE,
         }
     }
 
-    /// The key of its ⌘⌥ chord: L, N, D (data), P and R.
+    /// The key of its ⌘⌥ chord: L and N.
     pub fn key(self) -> char {
         match self {
             View::Logs => 'l',
             View::Network => 'n',
-            View::Storage => 'd',
-            View::Processes => 'p',
-            View::Resources => 'r',
         }
     }
 
     /// `⌘⌥L`.
     pub fn shortcut(self) -> String {
         format!("⌘⌥{}", self.key().to_ascii_uppercase())
-    }
-
-    /// The debug panel's listing it shows ([`crate::debug::Debug::reload`]); Resources has its own.
-    pub fn tab(self) -> Option<Tab> {
-        match self {
-            View::Logs => Some(Tab::Logs),
-            View::Network => Some(Tab::Network),
-            View::Storage => Some(Tab::Storage),
-            View::Processes => Some(Tab::Processes),
-            View::Resources => None,
-        }
     }
 
     /// What its buttons and menu items say: "Logs beside the device (⌘⌥L)".
@@ -449,8 +428,11 @@ fn divider<S: Host>(axis: Axis, t: Theme) -> El {
 }
 
 /// The split's own pane: its tab bar (`trailing` before the orientation button: a reload, a busy
-/// mark) over `body`, the view in front, which scrolls.
+/// mark) over `body`, the view in front. The log scrolls here; the Network requests view scrolls
+/// its own table (both ways, under its search and filters).
 pub fn pane<S: Host>(p: &Prefs, axis: Axis, trailing: Vec<El>, body: El, t: Theme) -> El {
+    let area = col().key("split-body").w_full().child(body).shrink().grow(1.0).min_h(0.0);
+    let area = if p.shown() == Some(View::Network) { area } else { area.scroll(ScrollSpec { stick_bottom: false }) };
     col()
         .key("split-pane")
         .h_full()
@@ -459,7 +441,7 @@ pub fn pane<S: Host>(p: &Prefs, axis: Axis, trailing: Vec<El>, body: El, t: Them
         .radius(radius::MD)
         .fill(crate::panes::pane_fill(t))
         .child(tabs::<S>(p, axis, trailing, t))
-        .child(col().key("split-body").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+        .child(area)
 }
 
 /// The tab bar: a tab per open view (its icon, name and close button), then `trailing`, then the
@@ -529,30 +511,40 @@ mod tests {
     #[test]
     fn tabs_open_close_and_the_last_close_ends_the_split() {
         let mut p = Prefs::default();
-        assert!(!p.is_open() && p.shown().is_none());
+        assert!(!p.is_open() && p.shown().is_none(), "the default: the device alone");
         p.open(View::Logs);
         p.open(View::Network);
-        p.open(View::Storage);
-        assert_eq!(p.tabs, [View::Logs, View::Network, View::Storage]);
-        assert_eq!(p.shown(), Some(View::Storage), "the last opened is in front");
+        assert_eq!(p.tabs, [View::Logs, View::Network]);
+        assert_eq!(p.shown(), Some(View::Network), "the last opened is in front");
         p.open(View::Logs);
-        assert_eq!(p.tabs.len(), 3, "opening an open view brings it to the front, no second tab");
+        assert_eq!(p.tabs.len(), 2, "opening an open view brings it to the front, no second tab");
         assert_eq!(p.shown(), Some(View::Logs));
         // Closing the front tab brings the next one forward (or the one before, at the end).
         p.close(View::Logs);
         assert_eq!(p.shown(), Some(View::Network));
-        p.close(View::Storage);
-        assert_eq!(p.shown(), Some(View::Network), "closing a tab behind leaves the front alone");
+        p.open(View::Logs);
         p.close(View::Network);
+        assert_eq!(p.shown(), Some(View::Logs), "closing a tab behind leaves the front alone");
+        p.close(View::Logs);
         assert!(!p.is_open() && p.active.is_none(), "the last close ends the split");
         // Toggle: in front closes, behind comes forward, closed opens.
-        p.toggle(View::Processes);
+        p.toggle(View::Network);
         p.toggle(View::Logs);
-        assert_eq!((p.tabs.clone(), p.shown()), (vec![View::Processes, View::Logs], Some(View::Logs)));
-        p.toggle(View::Processes);
-        assert_eq!(p.shown(), Some(View::Processes));
-        p.toggle(View::Processes);
+        assert_eq!((p.tabs.clone(), p.shown()), (vec![View::Network, View::Logs], Some(View::Logs)));
+        p.toggle(View::Network);
+        assert_eq!(p.shown(), Some(View::Network));
+        p.toggle(View::Network);
         assert_eq!((p.tabs.clone(), p.shown()), (vec![View::Logs], Some(View::Logs)));
+    }
+
+    /// #641: only the two streams can be in the canvas.
+    #[test]
+    fn only_logs_and_network_requests_share_the_canvas() {
+        assert_eq!(View::ALL, [View::Logs, View::Network]);
+        assert_eq!(View::ALL.map(View::label), ["Logs", "Network requests"]);
+        for gone in ["storage", "processes", "resources", "device"] {
+            assert_eq!(View::named(gone), None, "{gone} is the panel's");
+        }
     }
 
     #[test]
@@ -589,14 +581,10 @@ mod tests {
 
     #[test]
     fn prefs_persist_and_unknown_names_are_dropped() {
-        let p = Prefs {
-            tabs: vec![View::Logs, View::Resources],
-            active: Some(View::Resources),
-            ratio: 0.55,
-            orientation: Orientation::Stacked,
-        };
+        let p =
+            Prefs { tabs: vec![View::Logs, View::Network], active: Some(View::Network), ratio: 0.55, orientation: Orientation::Stacked };
         let json = serde_json::to_string(&p).expect("json");
-        assert_eq!(json, r#"{"tabs":["logs","resources"],"active":"resources","ratio":0.55,"orientation":"stacked"}"#);
+        assert_eq!(json, r#"{"tabs":["logs","network"],"active":"network","ratio":0.55,"orientation":"stacked"}"#);
         assert_eq!(serde_json::from_str::<Prefs>(&json).expect("round trip"), p);
         let odd: Prefs = serde_json::from_str(
             r#"{"tabs":["logs","later-view",3,"logs"],"active":"later-view","ratio":"wide","orientation":"diagonal"}"#,
@@ -607,18 +595,30 @@ mod tests {
             (vec![View::Logs, View::Logs], None, 0.0, Orientation::Auto)
         );
         let mut odd = odd;
-        odd.sanitize(&View::DEVICE);
+        odd.sanitize(&View::ALL);
         assert_eq!((odd.tabs, odd.active), (vec![View::Logs], Some(View::Logs)), "no repeats, the front is open");
-        let mut popout = Prefs { tabs: vec![View::Resources, View::Network], ..Prefs::default() };
-        popout.sanitize(&View::DEVICE);
-        assert_eq!(popout.tabs, [View::Network], "a pop-out has no Resources");
         assert_eq!(serde_json::from_str::<Prefs>("{}").expect("empty"), Prefs::default());
+    }
+
+    /// #641: a split saved by #603's build, with views that are the panel's now, keeps only the
+    /// streams the user left open; with none left, the stage is the device's alone.
+    #[test]
+    fn views_that_left_the_canvas_are_dropped_from_saved_splits() {
+        let mut p: Prefs =
+            serde_json::from_str(r#"{"tabs":["resources","storage","processes"],"active":"storage","ratio":0.5}"#).expect("old");
+        p.sanitize(&View::ALL);
+        assert!(!p.is_open() && p.shown().is_none(), "nothing opens in their place: {p:?}");
+        assert_eq!(p.ratio, 0.5, "the ratio the user chose stays");
+        let mut p: Prefs = serde_json::from_str(r#"{"tabs":["processes","logs","network"],"active":"processes"}"#).expect("old");
+        p.sanitize(&View::ALL);
+        assert_eq!((p.tabs.clone(), p.shown()), (vec![View::Logs, View::Network], Some(View::Logs)), "the streams left open stay");
     }
 
     /// The main window with the split: laid out, pressed, dragged, as the app runs it.
     mod window {
         use super::super::*;
         use crate::State;
+        use crate::debug::Tab;
         use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
         fn runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
@@ -760,25 +760,49 @@ mod tests {
             assert!(rt.find("split").is_none());
             rt.key(cmd_alt('l'));
             rt.key(cmd_alt('n'));
-            rt.key(cmd_alt('d'));
             settle(&mut rt);
-            assert_eq!(rt.state.prefs.current.split.tabs, [View::Logs, View::Network, View::Storage]);
-            assert_eq!(rt.state.prefs.current.split.shown(), Some(View::Storage));
-            assert_eq!(rt.state.debug.tab, Tab::Storage, "the listing for the view in front");
-            assert!(rt.find("container-0").is_some(), "Storage's rows");
+            assert_eq!(rt.state.prefs.current.split.tabs, [View::Logs, View::Network]);
+            assert_eq!(rt.state.prefs.current.split.shown(), Some(View::Network));
+            assert_eq!(rt.state.debug.stream, Some(View::Network), "the listing for the stream in front");
+            assert!(rt.find("requests").is_some(), "the Network requests view");
             assert!(at(&rt, "device-screen")[2] < alone[2], "the device is smaller beside it");
+            assert_eq!(rt.state.debug.tab, Tab::Device, "the panel's section is its own");
             press(&mut rt, "split-tab-logs");
             assert_eq!(rt.state.prefs.current.split.shown(), Some(View::Logs));
-            assert!(rt.find("log-0").is_some() && rt.find("container-0").is_none());
+            assert!(rt.find("log-0").is_some() && rt.find("requests").is_none());
             // ⌘⌥L again closes it while it's in front; the next tab comes forward.
             rt.key(cmd_alt('l'));
             settle(&mut rt);
             assert_eq!(rt.state.prefs.current.split.shown(), Some(View::Network));
             press(&mut rt, "split-close-network");
-            press(&mut rt, "split-close-storage");
             assert!(rt.find("split").is_none() && !rt.state.prefs.current.split.is_open(), "the last close ends the split");
             assert_eq!(at(&rt, "device-screen"), alone, "the device has the stage again");
-            assert_eq!(rt.state.debug.tab, Tab::Device);
+            assert_eq!(rt.state.debug.stream, None);
+            // The panel's old chords open nothing in the canvas.
+            for c in ['d', 'p'] {
+                rt.key(cmd_alt(c));
+            }
+            settle(&mut rt);
+            assert!(!rt.state.prefs.current.split.is_open());
+        }
+
+        /// #641: a fresh window, selecting another device, booting one or popping one out shows
+        /// the device alone: nothing opens a stream but the user.
+        #[test]
+        fn the_canvas_is_the_devices_alone_until_a_stream_is_toggled() {
+            fn fresh(_: &mut State) {}
+            let mut rt = runtime(fresh, (1240.0, 870.0));
+            assert!(!rt.state.prefs.current.split.is_open() && rt.find("split").is_none(), "a fresh window");
+            let mut rt2 = runtime(crate::demo, (1240.0, 870.0));
+            assert!(rt2.find("split").is_none() && rt2.find("device-screen").is_some(), "a running device, alone");
+            for udid in ["pixel_9", "B2", "A1"] {
+                rt2.update(move |s, _| s.actions.push(crate::Action::Select(udid.into())));
+                settle(&mut rt2);
+                assert!(!rt2.state.prefs.current.split.is_open() && rt2.find("split").is_none(), "selecting {udid}");
+            }
+            rt.update(|s, _| crate::demo(s));
+            settle(&mut rt);
+            assert!(rt.find("split").is_none());
         }
 
         /// The stage toolbar's Logs button opens the log beside the device and closes it.
@@ -793,25 +817,27 @@ mod tests {
             assert!(rt.state.actions.is_empty(), "{:?}", rt.state.actions);
         }
 
-        /// A data view with no running device on the stage says why; Resources needs none.
+        /// A stream with no running device on the stage says why; ⌘⌥R opens Resources in the
+        /// panel, not here.
         #[test]
         fn a_view_with_no_device_says_why() {
             fn shut_down(s: &mut State) {
                 crate::panes::panel_empty_scene(s);
-                s.prefs.current.split.open(View::Processes);
+                s.prefs.current.split.open(View::Network);
             }
             let mut rt = runtime(shut_down, (1240.0, 870.0));
-            assert!(rt.find("split-no-device").is_some() && rt.find("process-0").is_none());
+            assert!(rt.find("split-no-device").is_some() && rt.find("requests").is_none());
             rt.key(cmd_alt('r'));
             settle(&mut rt);
-            assert!(rt.find("resources-panel").is_some() && rt.find("split-no-device").is_none());
+            assert!(rt.find("resources-panel").is_some() && rt.find("split-no-device").is_some());
+            assert_eq!(rt.state.prefs.current.split.tabs, [View::Network], "Resources isn't a tab");
         }
 
         /// The split is the window's: saved with its settings, and back from them as it was.
         #[test]
         fn the_split_persists_with_the_window() {
             let mut rt = runtime(crate::demo, (1240.0, 870.0));
-            rt.key(cmd_alt('p'));
+            rt.key(cmd_alt('n'));
             rt.key(cmd_alt('l'));
             settle(&mut rt);
             press(&mut rt, "split-orientation");
@@ -820,12 +846,12 @@ mod tests {
             let text = serde_json::to_string(&saved).expect("json");
             let read = crate::settings::parse(&text).expect("parses");
             assert_eq!(read.split, saved.split);
-            assert_eq!(read.split.tabs, [View::Processes, View::Logs]);
+            assert_eq!(read.split.tabs, [View::Network, View::Logs]);
             assert_eq!(read.split.orientation, Orientation::Stacked);
             let mut s = crate::init();
             crate::panes::restore(&mut s, crate::settings::Store::memory(read));
             assert_eq!(s.prefs.current.split, saved.split);
-            assert_eq!(s.debug.tab, Tab::Logs, "the view in front loads first");
+            assert_eq!(s.debug.stream, Some(View::Logs), "the stream in front loads first");
         }
     }
 }

@@ -5,9 +5,9 @@
 //! booting, the host), so a new method shows up here on its own. Each is put in a group by its
 //! name ([`group_of`]); one that no group names goes under More, never nowhere.
 //!
-//! A tool does one of three things when pressed ([`Does`]): it opens the data view that shows it
-//! in the stage split ([`crate::split`]: `processes` opens Processes, `connections` Network,
-//! `containers` Storage, `console` Logs); it runs at once where that takes no parameters worth
+//! A tool does one of four things when pressed ([`Does`]): it opens the panel's section that shows
+//! it (`processes` opens Processes, `connections` and the shaping methods Network, `containers`
+//! Storage); it opens the Logs stream beside the device (`console`, [`crate::split`]); it runs at once where that takes no parameters worth
 //! choosing (`screenshot`, `rotate`, `memory_warning`, `shake`, the demo `status_bar`, the
 //! contrast, keyboard and mute switches); or it only says what it is and how to reach it
 //! (`simee <method>`), for methods that need a target. A tool this device can't use (an API level
@@ -20,7 +20,7 @@ use sim_core::device::DeviceInfo;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
-use crate::debug::{DebugAction, Tag, api};
+use crate::debug::{DebugAction, Tab, Tag, api};
 use crate::split::View;
 use crate::{Action, State};
 
@@ -132,7 +132,9 @@ pub fn group_of(method: &str) -> Group {
 /// What a press on a tool does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Does {
-    /// Opens (or brings forward) a data view in the stage split.
+    /// Shows the panel's section.
+    Section(Tab),
+    /// Opens (or brings forward) a stream in the stage split.
     Open(View),
     /// Runs at once.
     Act(Action),
@@ -144,9 +146,9 @@ pub enum Does {
 pub fn does(method: &str) -> Does {
     let debug = |a: DebugAction| Does::Act(Action::Debug(a));
     match method {
-        "processes" | "kill" => Does::Open(View::Processes),
-        "connections" | "traffic" | "network_state" | "network_shape" => Does::Open(View::Network),
-        "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Open(View::Storage),
+        "processes" | "kill" => Does::Section(Tab::Processes),
+        "connections" | "traffic" | "network_state" | "network_shape" => Does::Section(Tab::Network),
+        "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Section(Tab::Storage),
         "console" => Does::Open(View::Logs),
         "screenshot" => Does::Act(Action::Screenshot),
         "rotate" => Does::Act(Action::Rotate),
@@ -249,6 +251,7 @@ fn chip(tool: &Tool, t: Theme) -> El {
     let (hint, can) = match (&tool.why_not, &tool.does) {
         (Some(why), _) => (why.clone(), false),
         (None, Does::Open(v)) => (format!("{}: opens {}", tool.about, v.help()), true),
+        (None, Does::Section(tab)) => (format!("{}: shows the panel's {} section", tool.about, tab.label()), true),
         (None, Does::Act(Action::Debug(DebugAction::ToggleContrast | DebugAction::ToggleHardwareKeyboard))) => {
             (format!("{}: press to flip it (the device's state isn't read: it flips what was last set from here)", tool.about), true)
         }
@@ -272,6 +275,7 @@ fn chip(tool: &Tool, t: Theme) -> El {
     }
     match tool.does.clone() {
         Does::Open(view) => c = c.hover(t.hover).on_press(move |s: &mut State| crate::split::open(s, view)),
+        Does::Section(tab) => c = c.hover(t.hover).on_press(move |s: &mut State| s.actions.push(Action::Debug(DebugAction::Tab(tab)))),
         Does::Act(action) => c = c.hover(t.hover).on_press(move |s: &mut State| s.actions.push(action.clone())),
         Does::Nothing => {}
     }
@@ -356,9 +360,11 @@ mod tests {
 
     #[test]
     fn tools_open_their_view_or_act() {
-        assert_eq!(does("processes"), Does::Open(View::Processes));
-        assert_eq!(does("connections"), Does::Open(View::Network));
-        assert_eq!(does("containers"), Does::Open(View::Storage));
+        // #641: the data's chips show the panel's sections; only the log opens in the canvas.
+        assert_eq!(does("processes"), Does::Section(Tab::Processes));
+        assert_eq!(does("connections"), Does::Section(Tab::Network));
+        assert_eq!(does("network_shape"), Does::Section(Tab::Network));
+        assert_eq!(does("containers"), Does::Section(Tab::Storage));
         assert_eq!(does("console"), Does::Open(View::Logs));
         assert_eq!(does("screenshot"), Does::Act(Action::Screenshot));
         assert_eq!(does("audio_mute"), Does::Act(Action::Debug(DebugAction::ToggleMute)));

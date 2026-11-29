@@ -260,8 +260,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_state", "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string]}"),
     (
         "network_flows",
-        "[{started: number, method: string, host: string, port: number, outcome: string, bytes_up: number, bytes_down: number,
-            millis: number}]",
+        "[{started: number, started_ms: number, seq: number, method: string, host: string, port: number, outcome: string,
+            bytes_up: number, bytes_down: number, millis: number}]",
     ),
     ("network_clear", "null"),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),

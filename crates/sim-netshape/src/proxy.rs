@@ -19,6 +19,14 @@ use crate::Profile;
 pub struct Flow {
     /// Unix seconds when it started.
     pub started: u64,
+    /// Unix milliseconds when it started, at full precision (0 from a proxy that predates it).
+    #[serde(default)]
+    pub started_ms: u64,
+    /// This proxy's running count of the flows it has logged, from 1: with `started_ms`, a flow's
+    /// identity, so identical retries within a second stay distinct (0 from a proxy that
+    /// predates it).
+    #[serde(default)]
+    pub seq: u64,
     pub method: String,
     pub host: String,
     pub port: u16,
@@ -37,6 +45,7 @@ struct Shared {
     log: Mutex<VecDeque<Flow>>,
     stop: AtomicBool,
     connections: AtomicU64,
+    flow_seq: AtomicU64,
 }
 
 impl Shared {
@@ -74,7 +83,8 @@ impl Shared {
         std::thread::sleep(wait);
     }
 
-    fn record(&self, flow: Flow) {
+    fn record(&self, mut flow: Flow) {
+        flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut log) = self.log.lock() {
             if log.len() >= 500 {
                 log.pop_front();
@@ -104,6 +114,7 @@ impl Proxy {
             log: Mutex::new(VecDeque::new()),
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
+            flow_seq: AtomicU64::new(0),
         });
         let accept = shared.clone();
         std::thread::Builder::new().name("simee-proxy".into()).spawn(move || {
@@ -278,6 +289,8 @@ fn connect_and_tunnel(
     let socks = method == "SOCKS";
     let mut flow = Flow {
         started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        started_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+        seq: 0,
         method: method.clone(),
         host: host.clone(),
         port,

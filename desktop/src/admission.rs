@@ -350,11 +350,12 @@ pub fn choose(s: &mut State, choice: Choice) {
     s.actions.push(Action::BootNow(sheet.request.ids(n)));
 }
 
-/// The sheet's "why": the resource view, beside the device in the stage split (#603). Only opens
-/// it: the check itself (asking, landing, the sheet closing) never changes it.
+/// The sheet's "why": the resource panel, with the inspector it lives in (#641: never the canvas).
+/// Only opens it: the check itself (asking, landing, the sheet closing) never changes the panel.
 fn show_resources(s: &mut State) {
-    use crate::panes::{Cause, Target};
+    use crate::panes::{Cause, Side, Target};
     crate::panes::set(s, Target::Resources, true, Cause::Admission);
+    crate::panes::show(s, Side::Inspector, Cause::Admission);
 }
 
 // ----- view -------------------------------------------------------------------------------------
@@ -790,11 +791,13 @@ mod tests {
         #[test]
         fn why_shows_the_resource_panel_beside_the_sheet() {
             let mut rt = runtime(scene);
+            rt.state.prefs.current.resources.visible = false;
             rt.state.prefs.current.inspector.visible = false;
             rt.frame(1.0 / 60.0);
             press(&mut rt, "admission-why");
-            // Beside the device in the stage split (#603); the panel stays as it was.
-            assert!(crate::panes::ViewItem::Resources.on(&rt.state) && !rt.state.prefs.current.inspector.visible);
+            // In the panel, which shows with it (#641); the canvas stays the device's.
+            assert!(rt.state.prefs.current.resources.visible && rt.state.prefs.current.inspector.visible);
+            assert!(!rt.state.prefs.current.split.is_open());
             assert!(rt.find("resources-verdict").is_some(), "the host's verdict now is in sight");
             assert!(rt.state.admission.sheet.is_some(), "the sheet stays");
         }
