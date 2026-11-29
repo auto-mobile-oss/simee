@@ -207,7 +207,8 @@ impl Popped {
     }
 
     /// How far to turn the screen's pixels clockwise to show them upright: a live iOS device's
-    /// turn (the Duo's inner screen), a turned Android panel's, or a headless scene's.
+    /// turn (the Duo's inner screen, then the device's orientation), a turned Android panel's, or
+    /// a headless scene's.
     fn rotation(&self) -> Rotation {
         if self.live.is_some() {
             return self.live_turn();
@@ -217,18 +218,20 @@ impl Popped {
 
     /// The live iOS framebuffer's size as stored.
     fn raw(&self) -> Option<(u32, u32)> {
-        self.live.as_ref().and_then(|l| l.shared.size())
+        self.live.as_ref().and_then(|l| l.shared.panel_size())
     }
 
-    /// The live iOS device's turn: the main window's rule ([`crate::live_turn_of`]); a pop-out
-    /// never shows CarPlay.
+    /// The live iOS device's whole turn: the main window's rule ([`crate::live_turn_of`]), then
+    /// the device's orientation (#800); a pop-out never shows CarPlay.
     fn live_turn(&self) -> Rotation {
         self.turn_for(self.raw())
     }
 
-    /// The turn a live frame stored at `raw` takes on this device.
+    /// The turn a live frame stored at `raw` takes on this device: its stored turn (the Duo's
+    /// inner screen), then the orientation the device is in.
     fn turn_for(&self, raw: Option<(u32, u32)>) -> Rotation {
-        crate::live_turn_of(Some(&self.info.device_type_id), raw, false)
+        let oriented = self.live.as_ref().map_or(Rotation::Deg0, |l| l.shared.rotation());
+        crate::live_turn_of(Some(&self.info.device_type_id), raw, false).then(oriented)
     }
 
     /// Where a touch at `p` on the upright screen lands on a live frame stored at `raw`.
@@ -272,6 +275,8 @@ pub struct Window {
     /// The screen size the window was last fitted to; a window opened at its saved frame starts
     /// with its size, so its first fit keeps it.
     sized_for: Option<(u32, u32)>,
+    /// The screen's turn the view was last built with ([`crate::State`]'s `drawn_turn`).
+    drawn_turn: Rotation,
     keep_size: bool,
     /// Whether the last fit made room for the sidebar.
     fitted_panel: bool,
@@ -473,6 +478,7 @@ fn move_out(s: &mut State) -> bool {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
+        drawn_turn: Rotation::Deg0,
         synced: Some(panel),
         panel,
         frame_rate,
@@ -1104,13 +1110,8 @@ fn screen(d: &Popped) -> El {
     let device = el().key("popout-screen").aspect_fit(ratio).radius(corners);
     let turn = d.rotation();
     let device = match (&d.live, &d.screen) {
-        // An iPhone Duo's inner screen is stored on its side: turned upright as the main window does.
-        (Some(_), _) if turn != Rotation::Deg0 => {
-            crate::view::turned_with(device, turn, ratio, corners, "popout-pixels", rune::ImageFilter::Linear, |e| {
-                e.native_surface(&d.native, SurfaceFit::Fill)
-            })
-        }
-        (Some(_), _) => device.native_surface(&d.native, SurfaceFit::Fill),
+        // Turned upright as the main window does: the Duo's inner screen, a turned iPhone (#800).
+        (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners, "popout-pixels"),
         (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, &d.pixels, turn, ratio, corners),
@@ -1233,6 +1234,13 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         }
         w.sized_for = Some(size);
         w.fitted_panel = open;
+        changed = true;
+    }
+    // A turn the size doesn't show redraws the screen turned (#800).
+    if let Some(turn) = w.device.as_ref().map(Popped::rotation)
+        && w.drawn_turn != turn
+    {
+        w.drawn_turn = turn;
         changed = true;
     }
     changed
@@ -1360,7 +1368,7 @@ fn screenshot(w: &mut Window) {
         });
         return;
     }
-    match d.live.as_ref().map(Live::capture) {
+    match d.live.as_ref().map(|l| l.capture().map(|f| sim_core::overlay::upright(f, d.rotation()))) {
         Some(Ok(frame)) if frame.width > 0 && frame.height > 0 => work::save_png(frame, path, w.outbox.clone(), |_, _| {}),
         Some(Ok(_)) => w.status = Some("no frame to save".into()),
         Some(Err(e)) => w.status = Some(format!("screenshot failed: {e}")),

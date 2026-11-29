@@ -64,6 +64,15 @@ impl Cert {
         Err("not a certificate: give a PEM block (-----BEGIN CERTIFICATE-----) or DER".into())
     }
 
+    /// What `cert_install` is given: PEM text, DER, or base64 DER with any whitespace.
+    pub fn parse_text(text: &str) -> Result<Cert, String> {
+        Cert::parse(text.as_bytes()).or_else(|e| {
+            let der =
+                base64::engine::general_purpose::STANDARD.decode(text.split_whitespace().collect::<String>()).map_err(|_| e.clone())?;
+            Cert::from_der(&der).map_err(|_| e)
+        })
+    }
+
     /// The certificate `der` (exactly one element, nothing after it).
     pub fn from_der(der: &[u8]) -> Result<Cert, String> {
         let bad = |what: &str| format!("not a certificate: {what}");
@@ -152,14 +161,35 @@ pub fn pem_blocks(text: &str) -> Vec<Vec<u8>> {
     out
 }
 
-/// A SHA-256 fingerprint as given (any case, with or without `:` or spaces between bytes),
-/// lowercase hex; or why it isn't one.
+/// How many hex digits of a SHA-256 `certs` prints, and so the fewest `cert_remove` takes.
+pub const FINGERPRINT_MIN: usize = 16;
+
+/// A SHA-256 fingerprint, or its start, as given (any case, with or without `:`, `-` or spaces
+/// between bytes), lowercase hex; or why it isn't one. At least [`FINGERPRINT_MIN`] digits: what
+/// `certs` prints is enough.
 pub fn fingerprint(given: &str) -> Result<String, String> {
     let hex: String = given.chars().filter(|c| !matches!(c, ':' | ' ' | '-')).collect();
-    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if (FINGERPRINT_MIN..=64).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(hex.to_ascii_lowercase())
     } else {
-        Err(format!("`{given}` isn't a SHA-256 fingerprint: 64 hex digits, as `certs` lists them"))
+        Err(format!(
+            "`{given}` isn't a SHA-256 fingerprint: {FINGERPRINT_MIN} to 64 hex digits (`certs` prints the first {FINGERPRINT_MIN}; \
+             `certs --json` has all 64)"
+        ))
+    }
+}
+
+/// The one fingerprint among `all` that starts with `prefix` (from [`fingerprint`]): `None` when
+/// none does, an error naming the candidates when several distinct ones do.
+pub fn resolve<'a>(prefix: &str, all: impl IntoIterator<Item = &'a str>) -> Result<Option<String>, String> {
+    let mut found: Vec<String> =
+        all.into_iter().filter(|s| s.to_ascii_lowercase().starts_with(prefix)).map(str::to_ascii_lowercase).collect();
+    found.sort();
+    found.dedup();
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        n => Err(format!("`{prefix}` starts {n} CAs: give more digits to pick one of {}", found.join(", "))),
     }
 }
 
@@ -532,8 +562,25 @@ wpI3ow==
         let colons = "F1:7C:96:5E:96:13:2E:56:9F:89:73:DA:92:9C:0C:14:38:0C:63:75:3A:5C:57:9D:C1:F9:D0:B0:3C:61:4B:F0";
         assert_eq!(fingerprint(colons).as_deref(), Ok(ROOT_SHA256));
         assert_eq!(fingerprint(&ROOT_SHA256.to_uppercase()).as_deref(), Ok(ROOT_SHA256));
-        assert!(fingerprint("abc").expect_err("short").contains("64 hex digits"));
+        assert!(fingerprint("abc").expect_err("short").contains("16 to 64 hex digits"));
+        assert_eq!(fingerprint("F17C965E96132E56").as_deref(), Ok("f17c965e96132e56"), "what certs prints");
+        assert!(fingerprint(&ROOT_SHA256.repeat(2)).is_err(), "too long");
         assert!(fingerprint(&"g".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn a_prefix_picks_one_fingerprint_or_names_the_candidates() {
+        let all = ["f17c965e96132e56aa", "f17c965e96132e56bb", "0123456789abcdef00"];
+        assert_eq!(resolve("0123456789abcdef", all), Ok(Some("0123456789abcdef00".to_owned())));
+        assert_eq!(resolve("ffffffffffffffff", all), Ok(None));
+        let err = resolve("f17c965e96132e56", all).expect_err("ambiguous");
+        assert!(err.contains("f17c965e96132e56aa") && err.contains("f17c965e96132e56bb"), "{err}");
+        assert_eq!(resolve("f17c965e96132e56bb", all), Ok(Some("f17c965e96132e56bb".to_owned())));
+        assert_eq!(
+            resolve("f17c965e96132e56", ["f17c965e96132e56aa", "F17C965E96132E56AA"]),
+            Ok(Some("f17c965e96132e56aa".to_owned())),
+            "one CA in two stores"
+        );
     }
 
     /// Certificates between unknown headers are found, and nothing else is.

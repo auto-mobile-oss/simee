@@ -86,6 +86,9 @@ pub mod slots {
     /// Below `NET`, so the board describes it after the others (`BoardInfo::late_slot`): the guest
     /// then names the NAT's NIC `eth0` (the radio HAL configures that name) and this one `eth1`.
     pub const SEGMENT: u32 = 15;
+    /// virtio mac80211_hwsim, the Wi-Fi radio (#836); stock puts it on PCI (`virtio-wifi-pci`)
+    /// and the guest driver binds on either transport.
+    pub const WIFI: u32 = 13;
     /// virtio-console with named ports (`modem`); stock puts its consoles on PCI.
     pub const VPORTS: u32 = 19;
     /// virtio-snd (images that enable `VirtioSndCard`, and Automotive); stock puts it on PCI, and the guest driver
@@ -137,7 +140,7 @@ mod tests {
     fn every_slot_is_taken_once() {
         use slots::*;
         let mut all = [
-            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, VSOCK, RNG, NET, SEGMENT, VPORTS, SOUND, BALLOON, SYSTEM, CACHE, USERDATA,
+            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, VSOCK, RNG, NET, SEGMENT, WIFI, VPORTS, SOUND, BALLOON, SYSTEM, CACHE, USERDATA,
             METADATA, VENDOR,
         ];
         all.sort_unstable();

@@ -437,10 +437,14 @@ pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: E
     });
     let motion = |e: El, edge: Edge| {
         if reduce_motion {
-            // Rune's default exit is a fade; an instant one unmounts the pane at once.
-            e.transition(Transition::opacity()).transition_motion(Anim::INSTANT, Anim::INSTANT)
+            // No motion, and Reduce Motion doesn't stretch it into a fade: the pane unmounts at once.
+            e.transition(Transition::none())
         } else {
-            e.transition(Transition::move_edge(edge)).transition_motion(slide(true), slide(false))
+            let mut slide_out = Transition::move_edge(edge);
+            // Rune's exits always fade (anomalyco/rune#2836): keep the pane opaque until it is
+            // almost off screen, so it slides out whole, as Finder's does.
+            slide_out.removal.opacity_window = (0.0, 0.01);
+            e.transition(slide_out).transition_motion(slide(true), slide(false))
         }
     };
     if shown(s, Side::Sidebar) {
@@ -1866,6 +1870,41 @@ mod tests {
         let list = info(&rt, "sidebar");
         assert_eq!((list.rect[0], list.rect[2], list.opacity), (0.0, list_w, 1.0), "the list is back whole, not fading in");
         assert_eq!(info(&rt, "stage").rect[0], list_w);
+    }
+
+    /// #858: a pane slides out whole: it stays opaque until it is almost off screen (Rune's exits
+    /// always fade, rune#2836), rather than going see-through as it moves.
+    #[test]
+    fn a_pane_slides_out_opaque() {
+        let mut rt = runtime(crate::demo);
+        settle(&mut rt);
+        let w = info(&rt, "sidebar").rect[2];
+        rt.key(cmd_alt('s'));
+        let mut moving = 0;
+        for _ in 0..90 {
+            rt.frame(1.0 / 120.0);
+            let Some(e) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar")) else { break };
+            if e.rect[0] < -1.0 && e.rect[0] > -0.9 * w {
+                moving += 1;
+                assert!(e.opacity > 0.99, "opaque while sliding at x {}: {}", e.rect[0], e.opacity);
+            }
+        }
+        assert!(moving > 0, "the pane was seen sliding");
+    }
+
+    /// #858: tooltips are Rune's own, in the window, after 320 ms rather than Rune's default.
+    #[test]
+    fn tooltips_show_in_the_window_after_320_ms() {
+        let mut rt = runtime(crate::demo);
+        settle(&mut rt);
+        let r = target(&rt, "sidebar-toggle").expect("the toggle is on screen");
+        rt.pointer_move(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.frame(0.0);
+        rt.frame(0.28);
+        assert!(rt.help_tooltip().is_none(), "no tooltip before 320 ms");
+        rt.frame(0.1);
+        let tip = rt.help_tooltip().map(|(t, _)| t.to_owned());
+        assert!(tip.as_deref().is_some_and(|t| t.starts_with("Hide Device List")), "{tip:?}: the tooltip is drawn by Rune after 320 ms");
     }
 
     /// #846: a toggle pressed again mid-slide turns the pane back from where it is: the stage

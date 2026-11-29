@@ -407,6 +407,17 @@ fn flow_caps_leave_the_rest_of_emu_its_descriptors() {
 }
 
 #[test]
+fn two_nats_share_what_one_would_take() {
+    // eth0's and Wi-Fi's together leave emu its reserve, at the default soft limit and at emu's.
+    for fds in [256, 10240] {
+        let each = Limits::for_fds_shared(fds, 2);
+        assert!(2 * (each.tcp + each.udp + each.ping) as u64 + RESERVED_FDS <= fds, "{fds}: {each:?}");
+    }
+    assert_eq!(Limits::for_fds_shared(10240, 1), Limits::for_fds(10240));
+    assert_eq!(Limits::for_fds_shared(10240, 0), Limits::for_fds(10240), "zero ways is one");
+}
+
+#[test]
 fn a_syn_past_the_tcp_cap_is_reset() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();

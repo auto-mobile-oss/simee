@@ -26,6 +26,8 @@ png.workspace = true
 serde.workspace = true
 # `perf`: record manifests, their index and the retention file.
 serde_json.workspace = true
+# `xctrace`: an exported table is a small read-only XML tree.
+roxmltree.workspace = true
 # `perf::budget`: budget documents written in TOML.
 toml_edit.workspace = true
 

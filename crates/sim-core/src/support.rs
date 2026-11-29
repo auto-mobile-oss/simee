@@ -281,12 +281,35 @@ pub fn xcode_version(plist: &str) -> Option<(Version, Option<String>)> {
             _ => None,
         })
     };
-    Some((Version::parse(&get("CFBundleShortVersionString")?)?, get("ProductBuildVersion")))
+    Some((xcode_short_version(&get("CFBundleShortVersionString")?)?, get("ProductBuildVersion")))
+}
+
+/// An Xcode's version spelling, normalized as `scripts/xcode-env.sh` does: three parts, a missing
+/// one is zero (`27.2` is `27.2.0`) and a fourth is dropped (`27.2.0.1` is `27.2.0`).
+fn xcode_short_version(text: &str) -> Option<Version> {
+    let text = text.trim();
+    Version::parse(text.splitn(4, '.').take(3).collect::<Vec<_>>().join(".").as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xcode_versions_normalize_like_the_shell_helper() {
+        let plist = |v: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>"
+            )
+        };
+        let got = |v: &str| xcode_version(&plist(v)).map(|(v, _)| v);
+        assert_eq!(got("27.2"), Some(Version::new(27, 2, 0)));
+        assert_eq!(got("27.2.0"), got("27.2"));
+        assert_eq!(got("27.2.0.1"), got("27.2"), "a fourth part is dropped");
+        assert_eq!(got("27.2.1.9"), Some(Version::new(27, 2, 1)));
+        assert_eq!(got("27"), Some(Version::new(27, 0, 0)));
+        assert_eq!(got("27.2b3"), None);
+    }
 
     #[test]
     fn versions_parse_and_order_numerically() {

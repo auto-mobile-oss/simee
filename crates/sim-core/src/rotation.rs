@@ -61,6 +61,12 @@ impl Rotation {
         Self::from_quarters(self.quarters() + 1)
     }
 
+    /// This turn, then `next` on top of it: an iPhone Duo's inner screen, stored a quarter from
+    /// upright, on a device turned to landscape shows its frames turned by both.
+    pub fn then(self, next: Rotation) -> Rotation {
+        Self::from_quarters(self.quarters() + next.quarters())
+    }
+
     /// The turn that undoes this one.
     pub fn inverse(self) -> Rotation {
         Self::from_quarters(4 - self.quarters())
@@ -204,6 +210,32 @@ pub fn rotate_rgba_into(src: &[u8], width: u32, height: u32, rotation: Rotation,
 mod tests {
     use super::*;
 
+    /// Each screen edge maps to the panel edge whose middle shows there ([`Rotation::panel_to_screen`]).
+    #[test]
+    fn screen_edges_map_to_the_panel_edge_shown_there() {
+        let (w, h) = (10, 20);
+        let middle = |e: ScreenEdge, (w, h): (u32, u32)| match e {
+            ScreenEdge::Top => (w / 2, 0),
+            ScreenEdge::Bottom => (w / 2, h - 1),
+            ScreenEdge::Left => (0, h / 2),
+            ScreenEdge::Right => (w - 1, h / 2),
+        };
+        let on_edge = |e: ScreenEdge, (x, y): (u32, u32), (sw, sh): (u32, u32)| match e {
+            ScreenEdge::Top => y == 0,
+            ScreenEdge::Bottom => y == sh - 1,
+            ScreenEdge::Left => x == 0,
+            ScreenEdge::Right => x == sw - 1,
+        };
+        for turn in Rotation::ALL {
+            for edge in [ScreenEdge::Top, ScreenEdge::Right, ScreenEdge::Bottom, ScreenEdge::Left] {
+                let panel = turn.panel_edge(edge);
+                let shown = turn.panel_to_screen(middle(panel, (w, h)), (w, h));
+                assert!(on_edge(edge, shown, turn.turned((w, h))), "{turn:?}: panel {panel:?} shows at {shown:?}, not on {edge:?}");
+            }
+        }
+        assert_eq!(Rotation::Deg90.panel_edge(ScreenEdge::Top), ScreenEdge::Left);
+    }
+
     /// A frame whose every pixel is its own index, so a turned frame says where each came from.
     fn indexed(w: u32, h: u32) -> Vec<u8> {
         (0..w * h).flat_map(|i| i.to_le_bytes()).collect()
@@ -224,6 +256,24 @@ mod tests {
         for r in Rotation::ALL {
             assert_eq!(Rotation::from_degrees(r.degrees()), Some(r));
             assert_eq!(Rotation::from_quarters(r.quarters() + r.inverse().quarters()), Rotation::Deg0);
+            assert_eq!(r.then(r.inverse()), Rotation::Deg0);
+            assert_eq!((r.then(Rotation::Deg0), Rotation::Deg0.then(r)), (r, r));
+        }
+        assert_eq!(Rotation::Deg90.then(Rotation::Deg270), Rotation::Deg0);
+        assert_eq!(Rotation::Deg90.then(Rotation::Deg90), Rotation::Deg180);
+        // A turned frame turned again is the frame turned by both.
+        let (w, h) = (3, 2);
+        let src = indexed(w, h);
+        for a in Rotation::ALL {
+            for b in Rotation::ALL {
+                let mut once = vec![0; src.len()];
+                let (w1, h1) = rotate_rgba_into(&src, w, h, a, &mut once);
+                let mut twice = vec![0; src.len()];
+                let (w2, h2) = rotate_rgba_into(&once, w1, h1, b, &mut twice);
+                let mut both = vec![0; src.len()];
+                assert_eq!(rotate_rgba_into(&src, w, h, a.then(b), &mut both), (w2, h2));
+                assert_eq!(both, twice, "{a:?} then {b:?}");
+            }
         }
         // Android's ROTATION_270 (a phone turned with its top to the right, as after stock's
         // first `rotate`) is the panel turned a quarter clockwise.
