@@ -18,6 +18,7 @@ pub mod display;
 pub mod files;
 pub mod forward;
 pub mod host;
+pub mod inspect;
 pub mod listing;
 pub mod logcat;
 pub mod net;
@@ -888,6 +889,20 @@ impl Device {
     /// Sends console commands in one session; returns the reply lines.
     pub fn console(&self, commands: &[String]) -> Result<Vec<String>, String> {
         console::send(self.running()?.console_port, commands)
+    }
+
+    /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
+    /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
+    /// adb and nothing in the guest. The stock emulator keeps no such counters.
+    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_core::frames::Rollup, String> {
+        let port = self.running_simee("the frame monitor")?.console_port;
+        let lines = console::send(port, &[format!("frames stats {window_s}")])?;
+        let line = lines.first().ok_or("emu's `frames stats` answered nothing")?;
+        // An emu from before the monitor answers `frames stats` with the bare frame count.
+        if line.trim().parse::<u64>().is_ok() {
+            return Err(format!("{}'s emu predates the frame monitor: boot it with this build's emu", self.info.name));
+        }
+        sim_core::frames::Rollup::parse_line(line)
     }
 
     /// Screen size in pixels (the AVD's LCD).

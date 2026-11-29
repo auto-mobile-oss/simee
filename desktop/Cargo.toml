@@ -33,6 +33,12 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
 
+# HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
+# builds ring's C. macOS only, so the Linux-target clippy from macOS has no C to cross-compile; a
+# Linux desktop shows the toggle and says its build has no inspection.
+[target.'cfg(target_os = "macos")'.dependencies]
+sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
+
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).
 hot = ["rune/hot"]

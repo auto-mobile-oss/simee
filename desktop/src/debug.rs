@@ -43,6 +43,8 @@ pub enum Tag {
     Tail,
     NetState,
     Flows,
+    /// One proxied request's bodies (`network_flows {seq}`), for the row selected.
+    Bodies(u64),
     /// `apps`, for the Preferences pane's picker.
     Apps,
     /// `prefs_read` of the chosen app.
@@ -185,7 +187,9 @@ impl Tag {
     /// lane of their own.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) | Tag::PrefsWatch | Tag::PrefsStop => Lane::Quick,
+            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) | Tag::PrefsWatch | Tag::PrefsStop | Tag::Bodies(_) => {
+                Lane::Quick
+            }
             Tag::Mem => Lane::Tools,
             Tag::Processes
             | Tag::Connections
@@ -227,6 +231,7 @@ impl Debug {
     }
 
     pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
+        self.requests.connect_images(waker.clone());
         let results: Results = Arc::default();
         let quick = spawn_lane("simee-debug", call, results.clone(), waker.clone());
         let slow = spawn_lane("simee-debug-lists", call, results.clone(), waker.clone());
@@ -349,12 +354,14 @@ impl Debug {
         self.submit(udid, Tag::Tail, "logs", json!({"stream": true, "last": "1d", "lines": TAIL_LINES}));
     }
 
-    /// The Network pane's request rows: the sockets (with their bytes, the Size column) and, on
-    /// iOS, the shaping proxy's log.
+    /// The Network pane's request rows: the sockets (with their bytes, the Size column) and the
+    /// device's proxy log.
     fn list_requests(&mut self, udid: &str) {
-        if !self.android {
-            self.submit(udid, Tag::Flows, "network_flows", json!({}));
-        }
+        // Both platforms: the device's proxy (iOS's shaping proxy; on Android the one Inspect HTTPS
+        // starts). With none, the listing fails and lists nothing. `reveal`: the person at the
+        // desktop sees their own app's headers as sent (an MCP agent's listing has credentials
+        // redacted unless confirmed).
+        self.submit(udid, Tag::Flows, "network_flows", json!({"reveal": true}));
         self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
     }
 
@@ -413,6 +420,10 @@ impl Debug {
                 Some((self.next_stream - now).max(0.0))
             }
             Some(PaneId::Network) => {
+                // A selected request's bodies, as soon as it is selected.
+                if let Some(seq) = self.requests.take_body_request() {
+                    self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq, "reveal": true}));
+                }
                 if now >= self.next_stream {
                     if self.sockets_pending == 0 {
                         self.list_requests(udid);
@@ -600,6 +611,12 @@ impl Debug {
                 }
                 // The next read tries again.
                 Err(_) if tag == Tag::Tail => continue,
+                Err(e) if matches!(tag, Tag::Bodies(_)) => {
+                    if let Tag::Bodies(seq) = tag {
+                        self.requests.attach_bodies(seq, Err(e));
+                    }
+                    continue;
+                }
                 // The Network pane says so itself, with Retry.
                 Err(e) if tag == Tag::Connections && self.pane == Some(PaneId::Network) => {
                     self.requests.error = Some(e);
@@ -658,6 +675,10 @@ impl Debug {
                 Tag::Flows => {
                     self.flows = parse(value);
                     self.requests.merge_flows(&self.flows);
+                }
+                Tag::Bodies(seq) => {
+                    let flows: Vec<sim_netshape::proxy::Flow> = parse(value);
+                    self.requests.attach_bodies(seq, Ok(flows.first()));
                 }
                 Tag::Apps => self.prefs.apps = parse(value),
                 Tag::Prefs => {
@@ -847,6 +868,66 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
+/// One line for HTTPS inspection's state in `network_state`.
+pub fn inspect_summary(v: &Value) -> String {
+    if let Some(stale) = v.get("stale").filter(|s| s.is_object()) {
+        let what = match (stale["trusted"] == true, stale["guest_proxy"].is_string() || stale["proxy_port"].is_number()) {
+            (true, true) => "still trusts its simee CA and points at its proxy",
+            (true, false) => "still trusts its simee CA",
+            (false, _) => "may still trust its simee CA or point at its proxy",
+        };
+        return format!("left on by a simee that exited: the device {what}. Clean up removes them");
+    }
+    if let Some(pid) = v["inspected_by"].as_u64() {
+        return format!("on in another simee process (pid {pid}): stop it there, or here");
+    }
+    if v["inspecting"] != true {
+        return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
+    }
+    match v["pinned"].as_array().map_or(0, Vec::len) {
+        0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
+        1 => "on: decrypting · 1 pinned host tunnelled".into(),
+        n => format!("on: decrypting · {n} pinned hosts tunnelled"),
+    }
+}
+
+/// HTTPS inspection (#182), beside the shaping controls: the same toggle on both platforms; the
+/// device trusts the host's simee CA only while it is on. What a simee that exited left on (its CA
+/// still trusted, the device pointed at its dead proxy) is offered for cleanup rather than shown
+/// as off. The chip joins the presets' row; a line under them says what is on or left over (off
+/// takes no room: the chip's help says it, so a short window keeps its table).
+fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
+    let inspecting = d.net_state["inspecting"] == true;
+    let stale = d.net_state.get("stale").is_some_and(Value::is_object);
+    // The label is whole for a screen reader; the chip's text is short, for the narrowest sidebar.
+    let (label, shown, on) = match (stale, inspecting) {
+        (true, _) => ("Clean up HTTPS inspection", "Clean up", false),
+        (false, true) => ("Stop inspecting HTTPS", "Stop HTTPS", false),
+        (false, false) => ("Inspect HTTPS", "Inspect HTTPS", true),
+    };
+    let summary = inspect_summary(&d.net_state);
+    let action =
+        DebugAction::Api { label: "HTTPS inspection", method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
+    let chip = row()
+        .key("net-inspect")
+        .role("button")
+        .label(label)
+        .help(summary.clone())
+        .h(18.0)
+        .px(6.0)
+        .gap(5.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .hover(t.hover)
+        .on_press(act::<S>(action))
+        .child(icon(&icons::LOCK, 13.0).color(t.text))
+        .child(text(shown).font(type_::LABEL).color(t.text));
+    let line = (inspecting || stale || d.net_state["inspected_by"].is_number())
+        .then(|| text(summary).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate().w_full());
+    (chip, line)
+}
+
 /// The top of the Network pane: shaping presets and state, and the traffic totals of the busiest
 /// processes or apps. Each request and socket is a row of the requests table under it.
 fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
@@ -878,14 +959,33 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
                 .child(text(tool.label.clone()).font(type_::LABEL).color(t.text)),
         );
     }
+    let (chip, inspect_line) = inspection::<S>(d, t);
     let c = col()
         .key("panel-network")
         .w_full()
         .gap(4.0)
-        .child(row().w_full().gap(6.0).center_y().child(section("SHAPING", t)).child(
-            text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate().grow(1.0).min_w(0.0),
-        ))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(section("SHAPING", t))
+                .child(
+                    text(net_summary(&d.net_state))
+                        .key("net-summary")
+                        .font(type_::MONO_CAPTION)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(chip),
+        )
         .child(buttons);
+    let c = match inspect_line {
+        Some(line) => c.child(line),
+        None => c,
+    };
     let mut busiest: Vec<&Traffic> = d.traffic.iter().collect();
     busiest.sort_by_key(|tr| std::cmp::Reverse(tr.bytes_in + tr.bytes_out));
     let line = busiest

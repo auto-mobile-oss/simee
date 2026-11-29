@@ -260,6 +260,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          changes seen), and with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),
     (
+        "frames",
+        "device, window_s?(5); iOS: set?",
+        "The always-on frame monitor (host-side, nothing runs in the device): frames presented per second over the last second \
+         (fps), and over the last window_s (at most 10) the frame count, interval percentiles within animations \
+         (interval_p50/p95/p99_ms), long frames (over 1.5 vsyncs while the screen kept changing), idle_s and jank (none, some: \
+         1 or more long frames, bad: 5 or more); idle is true when nothing was presented in the last second. Android: every \
+         frame the guest posts, stamped by emu (simee's emu only); iOS: the framebuffer's frame callback, monitored from the \
+         first call for the device (which waits 1 s) while it stays booted. On iOS 26.5 the callback ticks 10 times a second on \
+         a still screen",
+    ),
+    (
+        "frame_stats",
+        "device, bundle_id?; iOS: set?",
+        "An app's own frame report, read only when asked (at most every 5 s per app; repeated reads share it, age_ms says how \
+         old): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
+         vsyncs, slow UI thread, deadline missed, since the app's stats were last reset). iOS: unavailable until #676",
+    ),
+    (
         "stream_start",
         "device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false); iOS: set?",
         "Stream the screen as H.264 over WebRTC to a WHIP endpoint (plaintext http to a loopback host only, e.g. MediaMTX's \
@@ -536,21 +554,35 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_state",
         "device; iOS: set?",
-        "Current profile, proxy port and injection state (Android: the console's `network status`, as network_status, and airplane \
-         mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port \
-         null, injected false)",
+        "Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, \
+         and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each \
+         way; proxy_port is the inspection proxy's, null while not inspecting; injected false). stale: a simee process that \
+         exited left the device inspected (its CA trusted, or its proxy set): network_inspect {on: false} cleans it up; \
+         inspected_by: another live simee process's pid",
     ),
     (
         "network_flows",
-        "device, set?",
-        "Connections through the device's shaping proxy: host, bytes, duration, outcome (not on Android: the emulator's NAT keeps \
-         only its live flows, with no history or byte counts per flow; connections lists the open sockets)",
+        "device, since?, seq?, bodies?, reveal?; iOS: set?",
+        "Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with \
+         status, url, headers, protocol and body sizes. Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
+         tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
+         read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them \
+         (needs reveal; Android: only while inspecting)",
+    ),
+    (
+        "network_inspect",
+        "device, on, body_limit?(bytes, default 1048576); iOS: set?",
+        "Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on \
+         (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. \
+         Off closes decrypted connections and removes every simee CA the device's record lists and its proxy setting, from any \
+         simee process (after one that crashed too). Needs the `inspect` build feature to turn on, not to turn off",
     ),
     (
         "network_clear",
         "device; iOS: set?",
-        "Remove shaping: clear the device proxy, stop the proxy, remove injection (Android: `network speed full`, `network delay none`, \
-         `network loss none` under simee's emu, and airplane mode off)",
+        "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
+         simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
+         emu, and airplane mode off)",
     ),
     (
         "audio_state",
@@ -810,6 +842,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "memory_warning",
     "screen",
     "screenshot",
+    // The frame monitor (#665): Android from emu's console, iOS from the frame callback.
+    "frames",
+    "frame_stats",
     "stream_start",
     "stream_status",
     "stream_stop",
@@ -838,6 +873,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_shape",
     "network_state",
     "network_clear",
+    // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
+    "network_flows",
+    "network_inspect",
     // Android: the guest's /proc and package manager over adb; emu's hardware definitions (#420).
     "settle",
     "profile",
@@ -3481,6 +3519,10 @@ pub(crate) mod tests {
         ("kill", "the probe's pid is 1, init, which kill refuses without force (its own tests read its parameters)"),
         ("link", "takes `devices`, not `device`, and a headset-phone pair: links.rs runs it on its fakes"),
         ("link_status", "refuses a device in no link before it reads more: links.rs runs it on its fakes"),
+        (
+            "network_flows",
+            "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
+        ),
     ];
 
     /// The parameters an iOS dispatcher arm reads with `need_*` or reports missing, found in its

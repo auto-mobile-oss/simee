@@ -99,6 +99,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "settle_ms" | "lines" => Int,
         // wait_idle (#114)
         "quiet_ms" | "timeout_ms" => Int,
+        // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
+        "body_limit" | "since" | "seq" => Int,
+        "bodies" | "reveal" => Bool,
         "screenshot" => Bool,
         "booted" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes" | "offline"
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
@@ -553,6 +556,7 @@ mod tests {
             })),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
+            (_, "frames") => text(crate::frames::window(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

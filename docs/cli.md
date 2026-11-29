@@ -81,6 +81,7 @@ simee device-types                           # Android's too: phone, tablet, pix
 simee boot Pixel                             # starts emu; waits for sys.boot_completed
 simee settle Pixel                           # then until the guest's processes are quiet
 simee profile Pixel slim                     # packages a farm doesn't need, off for good (--undo)
+simee frames Pixel --watch                   # fps, long frames and p95 each second, counted by emu
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
 simee rotary Wear 3                          # the rotary input (watches only)
