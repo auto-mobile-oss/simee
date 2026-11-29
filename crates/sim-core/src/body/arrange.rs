@@ -10,13 +10,14 @@
 /// A box: its centre and half extents, mm.
 pub type Bounds = ([f32; 3], [f32; 3]);
 
-/// The room between a body and the one beside it, mm. An estimate: a phone on a dash mount stands
-/// a hand's width from the head unit's housing.
+/// The room between a body and the one beside it, mm, measured between their boxes. An estimate.
+/// A head unit's box includes its dash, which reaches 40 mm past its housing, so the housing
+/// itself stands about 70 mm from the phone.
 pub const GAP: f32 = 30.0;
 
 /// Where the centre of a body whose box has half extents `half` goes to stand beside `anchor`: to
-/// its right, [`GAP`] away, level with it (centres on one height), and with its front face in the
-/// anchor's front plane, so one camera looking at the anchor's screen face on looks at both.
+/// its right, [`GAP`] away, level with it (centres on one height), and with the front of its box
+/// (a head unit's knob tip) in the anchor's front plane, so one camera looking at the anchor's screen face on looks at both.
 pub fn beside((center, anchor): Bounds, half: [f32; 3]) -> [f32; 3] {
     [center[0] + anchor[0] + GAP + half[0], center[1], center[2] + anchor[2] - half[2]]
 }

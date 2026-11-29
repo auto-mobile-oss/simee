@@ -215,26 +215,41 @@ impl Job {
 /// the layout's margin and the camera's fit never backs face on off by a hair.
 const BLEED_SLACK: f32 = 0.001;
 
-/// How far `body`, placed by `placement` and not turned, reaches past its live screen on the
-/// widest side, across and up, face on at 1:1, as shares of the screen's width and height
-/// (`super::bleed`). The box's face nearest the eye can stand in front of the screen's plane,
-/// and perspective draws it larger: by as much as it can at 1:1, where the eye is nearest (the
-/// screen filling the slot's height), so the margin made from this always holds the body.
-/// With a `mate`, the box both bodies fill: the second body stands beside the first.
-pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32; 2] {
+/// How far `body`, placed by `placement` and not turned, reaches past its live screen, face on
+/// at 1:1, as shares of the screen's width (left and right) and height (up): `[left, right, up]`
+/// (`super::bleed`). A body alone reaches the same on both sides, the widest (a margin of one
+/// size each side, as it always has); with a `mate` standing beside it, each side reaches as far
+/// as the box both fill does there, so the pair's margins fit it. The box's face nearest the eye
+/// can stand in front of the screen's plane, and perspective draws it larger: by as much as it
+/// can at 1:1, where the eye is nearest (the screen filling the slot's height), so the margin
+/// made from this always holds the body.
+pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32; 3] {
     let mesh = sim_core::body::cached_mesh(&body);
-    let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default(), mate };
-    let root = job.root();
-    let (center, half) = job.scene_box(&camera::IDENTITY, job.shift());
-    let (screen, face) = job.screen_box(&root);
-    let toward = if job.back { -1.0 } else { 1.0 };
-    let ahead = (toward * (center[2] - screen[2]) + half[2]).max(0.0);
-    let nearest = face[1] / (camera::FOVY / 2.0).tan();
-    let grow = nearest / (nearest - ahead).max(1e-3);
-    std::array::from_fn(|k| {
-        let reach = (screen[k] - (center[k] - half[k])).max(center[k] + half[k] - screen[k]) * grow;
-        ((reach - face[k]) / (2.0 * face[k].max(1e-3))).max(0.0) + BLEED_SLACK
-    })
+    Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default(), mate }.bleed()
+}
+
+impl Job {
+    /// [`bleed`] of this job's bodies.
+    pub fn bleed(&self) -> [f32; 3] {
+        let root = self.root();
+        let (center, half) = self.scene_box(&camera::IDENTITY, self.shift());
+        let (screen, face) = self.screen_box(&root);
+        let toward = if self.back { -1.0 } else { 1.0 };
+        let ahead = (toward * (center[2] - screen[2]) + half[2]).max(0.0);
+        let nearest = face[1] / (camera::FOVY / 2.0).tan();
+        let grow = nearest / (nearest - ahead).max(1e-3);
+        // How far past the screen's edge the box reaches, as a share of the screen's size.
+        let past = |k: usize, reach: f32| ((reach * grow - face[k]) / (2.0 * face[k].max(1e-3))).max(0.0) + BLEED_SLACK;
+        let (left, right) = (screen[0] - (center[0] - half[0]), center[0] + half[0] - screen[0]);
+        let up = past(1, (screen[1] - (center[1] - half[1])).max(center[1] + half[1] - screen[1]));
+        match self.mate {
+            Some(_) => [past(0, left), past(0, right), up],
+            None => {
+                let across = past(0, left.max(right));
+                [across, across, up]
+            }
+        }
+    }
 }
 
 /// Whether the screen `placement` shows faces -z with the hinge where it puts it: its face's
@@ -620,7 +635,9 @@ impl Gpu {
         let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return None };
 
         let root = job.root();
-        let [x, y, w, h] = super::screen_rect(r, site.scale, site.data);
+        // The stage's right margin: the one `data` carries for a body alone, a pair's own.
+        let right = if job.mate.is_some() { job.bleed()[1] } else { site.data[2] };
+        let [x, y, w, h] = super::screen_rect_sides(r, site.scale, site.data, right);
         let flat_screen = [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h];
         let Solved { view_proj, eye, turn, shift, screen, body: (center, half) } = job.solve(size, flat_screen);
         // The studio is fixed to the camera: its axes in the world.
@@ -648,7 +665,7 @@ impl Gpu {
         };
         queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
         if let Some(m) = &job.mate {
-            let [mx, my, mw, mh] = super::companion_rect(r, site.scale, site.data, m.aspect);
+            let [mx, my, mw, mh] = super::companion_rect(r, site.scale, site.data, right, m.aspect);
             queue.write_buffer(&self.mate_frame_u, 0, &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters));
         }
         let mut draws = vec![0u8; (parts + mate_parts + 1) * self.draw_stride as usize];
@@ -683,7 +700,7 @@ impl Gpu {
                 ],
             })
         };
-        let (frame_group, mate_group) = (frame_group(&self.frame_u), frame_group(&self.mate_frame_u));
+        let (frame_group, mate_group) = (frame_group(&self.frame_u), job.mate.as_ref().map(|_| frame_group(&self.mate_frame_u)));
         let [cr, cg, cb] = [bg.r, bg.g, bg.b].map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
@@ -720,8 +737,8 @@ impl Gpu {
             }
         };
         draw_body(&mut pass, mesh, &frame_group, 0..parts, &job.mesh);
-        if let (Some(m), Some(buffers)) = (&job.mate, &self.mate_mesh) {
-            draw_body(&mut pass, buffers, &mate_group, parts..parts + mate_parts, &m.mesh);
+        if let (Some(m), Some(buffers), Some(mate_group)) = (&job.mate, &self.mate_mesh, &mate_group) {
+            draw_body(&mut pass, buffers, mate_group, parts..parts + mate_parts, &m.mesh);
             // Back to the first body's buffers, where the floor's quad is.
             pass.set_bind_group(0, &frame_group, &[]);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -881,7 +898,7 @@ mod tests {
     /// (centre offset and height, device pixels at 2x): its margin the band or, with `margin`
     /// (the 3D view's stage), the body's bleed where that is wider.
     fn laid_out(job: &Job, shown: (u32, u32), slot: (u32, u32), margin: bool) -> [f32; 3] {
-        let [kx, ky] = if margin { bleed(job.body.clone(), job.placement, None) } else { [0.0; 2] };
+        let [kx, _, ky] = if margin { bleed(job.body.clone(), job.placement, None) } else { [0.0; 3] };
         let aspect = shown.0 as f32 / shown.1 as f32;
         let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [crate::bezel::BAND, aspect, kx, ky]);
         [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h]
@@ -1138,9 +1155,9 @@ mod tests {
         let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32);
         let (mut job, _) = shown("iPhone-17", (402, 874), Rotation::Deg0, slot);
         job.mate = Some(mate.clone());
-        let [kx, ky] = bleed(job.body.clone(), job.placement, Some(mate));
-        let [x, y, w, h] =
-            super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [crate::bezel::BAND, 402.0 / 874.0, kx, ky]);
+        let [kl, kr, ky] = bleed(job.body.clone(), job.placement, Some(mate));
+        let data = [crate::bezel::BAND, 402.0 / 874.0, kl, ky];
+        let [x, y, w, h] = super::super::screen_rect_sides([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, data, kr);
         (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
     }
 
@@ -1232,13 +1249,42 @@ mod tests {
 
     #[test]
     fn a_single_body_is_what_it_was_with_no_mate() {
-        // The pair's changes leave one body's layout alone: its margin is its own.
+        // The pair's changes leave one body's layout alone: one margin each side, its own.
         let (mut job, _) = shown("iPhone-17", (402, 874), sim_core::rotation::Rotation::Deg0, DEFAULT_SLOT);
         let alone = bleed(job.body.clone(), job.placement, None);
+        assert_eq!(alone[0], alone[1], "the same each side");
         assert_eq!(job.shift(), [0.0; 3]);
+        assert_eq!(super::super::shares(alone), alone.map(super::super::margin), "the margin of one size each side");
         job.mate = pair(DEFAULT_SLOT).0.mate;
         let both = bleed(job.body.clone(), job.placement, job.mate.clone());
-        assert!(both[0] > 4.0 * alone[0], "{both:?} against {alone:?}: the pair's side margin makes room for the head unit");
-        assert_eq!(both[1], alone[1].max(both[1]), "never shorter than the phone's own");
+        // The head unit is on the right: the phone's left reaches no farther than its own body,
+        // the right makes room for the head unit, and it is as tall as the dash needs.
+        assert!(both[0] <= alone[0] + 1e-4, "{both:?} against {alone:?}: the left side is the phone's own");
+        assert!(both[1] > 4.0 * alone[1], "{both:?} against {alone:?}: the right makes room for the head unit");
+        assert!(both[2] >= alone[2], "never shorter than the phone's own");
+    }
+
+    #[test]
+    fn a_pair_fills_the_slot_with_small_margins_and_a_phone_you_can_read() {
+        // Face on, the box both bodies fill spans the slot: neither side leaves more than a tenth
+        // empty (the margins are per side, not the farther reach twice), and the phone's screen is
+        // as wide as the stage lets it be, not a tenth of the slot.
+        for slot in [DEFAULT_SLOT, (1700, 1500), WIDE_SLOT] {
+            let (job, flat) = pair(slot);
+            let solved = job.solve(slot, flat);
+            let (center, half) = solved.body;
+            let xs = (0..8).map(|i| {
+                let c = [0, 1, 2].map(|k| center[k] + if i >> k & 1 == 1 { half[k] } else { -half[k] });
+                (camera::apply(&solved.view_proj, c)[0] + 1.0) / 2.0 * slot.0 as f32
+            });
+            let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            let what = format!("in {slot:?}: the pair spans {lo}..{hi}");
+            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.12, "{what}");
+            let phone = projected(&solved.view_proj, job.screen_box(&camera::mul(&solved.turn, &job.root())), slot);
+            let wide = phone[1] - phone[0];
+            // Height-limited slots show a bigger phone; the default slot's is at least this wide.
+            let least = if slot == DEFAULT_SLOT { 220.0 } else { 150.0 };
+            assert!(wide >= least, "{what}: the phone's screen is {wide} px wide");
+        }
     }
 }

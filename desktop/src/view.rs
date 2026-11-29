@@ -726,13 +726,25 @@ fn screen(s: &State) -> El {
     // in a fitted window, so its screen keeps the flat view's size; a landscape phone, a tablet
     // or a foldable shows its screen a little smaller while 3D is on, never resampled.
     let bleed = crate::scene::bleed(s);
-    let [mx, my] = bleed.map(crate::scene::margin);
-    let across = |key| el().key(key).w_frac(mx).min_w(inset);
+    let reach = crate::scene::reach(s);
+    let [ml, mr, my] = crate::scene::shares(reach);
+    let across = |key, share| el().key(key).w_frac(share).min_w(inset);
     let down = |key| el().key(key).h_frac(my).min_h(inset);
     let room = row().key("device-room").w_full().grow(1.0).min_h(0.0).center();
     let stage = stage
         .child(down("margin-top"))
-        .child(room.child(across("margin-left")).child(device).child(right_margin(s, across("margin-right"))))
+        .child(match crate::scene::paired(s) {
+            // A pair's right margin is a share of what the left leaves, so a left held to the
+            // padding doesn't leave it wider than the head unit needs (`scene::margins`).
+            true => {
+                let inner = row().key("device-pair").h_full().grow(1.0).min_w(0.0);
+                // The screen is centred in what the margin leaves, as it is with no head unit.
+                let device = row().key("device-box").h_full().grow(1.0).min_w(0.0).center().child(device);
+                let right = across("margin-right", crate::scene::inner_right(reach[1]));
+                room.child(across("margin-left", ml)).child(inner.child(device).child(right_margin(s, right)))
+            }
+            false => room.child(across("margin-left", ml)).child(device).child(across("margin-right", mr)),
+        })
         .child(down("margin-bottom"));
     // The slot takes the pointer, so it takes focus too (a click on the 3D view must not
     // blur the screen) and the screen's keys.
@@ -1098,12 +1110,12 @@ mod tests {
             let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{what}: the 3D slot"));
             let (phone, _) = rt.presented("device-screen").unwrap_or_else(|| panic!("{what}: the phone's screen"));
             let (head, _) = rt.presented("companion-screen").unwrap_or_else(|| panic!("{what}: the head unit's screen"));
-            let bleed = crate::scene::bleed(&rt.state);
-            let data = [crate::bezel::BAND, 402.0 / 874.0, bleed[0], bleed[1]];
+            let [left, right, up] = crate::scene::reach(&rt.state);
+            let data = [crate::bezel::BAND, 402.0 / 874.0, left, up];
             let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
-            let want = crate::scene::screen_rect(slot, 1.0, data);
+            let want = crate::scene::screen_rect_sides(slot, 1.0, data, right);
             assert!(near(phone, want), "{what}: the phone's screen is laid out {phone:?}, the compositor's {want:?}");
-            let want = crate::scene::companion_rect(slot, 1.0, data, 800.0 / 480.0);
+            let want = crate::scene::companion_rect(slot, 1.0, data, right, 800.0 / 480.0);
             assert!(near(head, want), "{what}: the head unit's screen is laid out {head:?}, the compositor's {want:?}");
             // Side by side: the head unit's screen right of the phone's, inside the slot, and in
             // the same 800:480 shape as the display.
@@ -1115,7 +1127,8 @@ mod tests {
                 rt.update(|s, _| s.companion = None);
                 crate::scene::bleed(&rt.state)
             };
-            assert!(bleed[0] > 4.0 * alone[0], "{what}: {bleed:?} against {alone:?}");
+            assert!(right > 4.0 * alone[0], "{what}: {right} against {alone:?}");
+            assert!(crate::scene::shares([left, right, up])[0] < 0.1, "{what}: the left margin holds only the phone's own bezel");
             settle(&mut rt);
             assert!(rt.find("companion-screen").is_none(), "{what}: no head unit, no second screen");
         }

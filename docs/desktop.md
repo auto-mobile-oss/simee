@@ -128,16 +128,25 @@ showing its own live screen. CarPlay is a projection on the phone, not a second 
 (`sim_core::body`, source note there: Apple's 800×480 minimum display at a nominal 7.5 inch panel,
 housing, keys, knob and dash estimated).
 
-- **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, a
-  `PAIR_GAP` (30 mm, an estimate) from it, level with it, with both front faces in one plane, so
-  one camera looks at both face on. Bodies are drawn at their real size and are never scaled to
-  match each other: the head unit's screen is 163 mm wide beside the phone's 68 mm.
+- **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, level with
+  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's dash, the widest part of
+  its box (the dash extends 40 mm past the housing each side), so the housing itself stands about
+  70 mm from the phone. "Front faces in one plane" is the plane of the head unit's knob tip, the
+  front of its box, which is level with the phone's glass: the head unit's screen is about 12 mm
+  behind it. Bodies are drawn at their real size and are never scaled to match each other.
 - **Camera.** The camera fits the box both fill. Face on is anchored on the phone: its screen is
-  1:1 with the flat view's, as for any single body. The head unit then lands at the real size
-  ratio, which is about 1.2x its 800 px, not 1:1: two bodies at real size can't both be 1:1 on
-  one camera (the phone is 5.6 px per mm, the head unit 4.9). The stage's margin is made for the
-  box both fill, so the phone's screen is smaller in a pair than alone, and still 1:1 with its own flat
-  element.
+  1:1 with its own flat element, as for any single body. The head unit is not scaled to match it:
+  its screen is drawn at the real-size ratio to the phone's, 163 mm against 68 mm, so about 2.4
+  times the phone's width (within 3%: its glass is a little behind the phone's). Its pixels land at
+  whatever that makes them, not 1:1: two bodies at real size can't both be 1:1 on one camera.
+- **Margins.** A body alone has the same margin on both sides, its widest reach. A pair has one
+  per side (`scene::reach`, `scene::shares`): the left is the phone's own bezel, and the right
+  holds the head unit, as a share of what the left leaves (`scene::inner_right`), so a left held
+  to the 24-point band doesn't leave the right wider than the head unit needs. The box both fill
+  then spans the slot with at most about a tenth empty each side, and the phone's screen is as
+  wide as that lets it be (the pair is about 365 mm across, so it is under a fifth of the stage's
+  width). The window's fit is held to the laptop width for a pair, as a tablet's is
+  (`fit_window`, `scene::fit_bleed`).
 - **Flat screens.** The scene samples a flat element per screen from the backdrop copy: the phone's
   `device-screen`, and the head unit's `companion-screen` in the stage's right margin
   (`scene::companion_rect` is where it lies; a test holds it to the view's layout). With 3D off
