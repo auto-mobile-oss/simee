@@ -234,6 +234,15 @@ A link to a private item, or to one that exists only on another platform (the hy
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
 prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS jobs.
 
+## Coverage
+
+CI's `linux` job runs the tests once, instrumented, and fails under its `--fail-under-lines` floor
+(raise it with coverage, never lower it). Before the report, `scripts/coverage-prune.sh` drops any
+`.profraw` that `llvm-profdata` can't read (#758). A child killed while its profile runtime writes
+at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is named in
+the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
+the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
+
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.
