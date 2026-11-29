@@ -78,7 +78,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `shutdown`, and `console` with `kill`, `crash` or `avd stop` | Stops a device. Not asked for one this client booted |
 | `console` with `avd snapshot del` or `delete` | A snapshot's data. Always asked, also for a device this client booted |
 | `network_inspect` (on or off) | Adds this host's simee root CA to the device and decrypts its HTTPS (or takes both away) |
-| `cert_install`, `cert_remove` | Adds a root CA to the device (on Android, by default to the system store every app trusts, until reboot), so whoever holds its key can read and change the device's TLS; or takes one away |
+| `cert_install`, `cert_remove` | Adds a root CA to the device (on Android, by default to the system store every app trusts, until reboot), so whoever holds its key can read and change the device's TLS; or takes one away. The `cert_install` prompt names the CA: its subject, SHA-256 and target store, parsed from the PEM |
 | `perf_record_delete`, `perf_retention` | A performance record and its artifact (a trace, a heap dump), or whatever a shorter retention drops: `records_gb: 0` deletes every record. Asked on every call, a read of the retention too |
 | `network_flows` with `reveal: true` | Returns decrypted bodies and credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) as sent. Not a read: a read-only client is refused it. Without `reveal`, a listing has those headers as `[redacted]` and no bodies, and is a read |
 
