@@ -38,7 +38,7 @@ impl Scan {
 }
 
 /// Scans every iOS device and AVD; resolves `selected` when it's an AVD.
-fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &scope::Scope, selected: Option<&str>) -> Scan {
+fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut scope::Scope, selected: Option<&str>) -> Scan {
     let mut out = Scan { selected: selected.map(str::to_owned), ..Scan::default() };
     match ctx {
         Ok(ctx) => match device::list(ctx) {
@@ -84,9 +84,10 @@ impl Scanner {
         Scanner::start_with(every, waker, || {
             let ctx = device::open_context();
             let android = sim_android::Android::from_env();
-            // A scope that can't be read lists nothing: never the owner's devices instead.
-            let scope = scope::Scope::from_env();
-            move |selected: Option<&str>| match &scope {
+            // A scope that can't be read lists nothing: never the owner's devices instead. It
+            // remembers the AVDs it saw on its serials from one scan to the next (#659).
+            let mut scope = scope::Scope::from_env();
+            move |selected: Option<&str>| match &mut scope {
                 Ok(scope) => scan(ctx.as_ref().map_err(String::as_str), &android, scope, selected),
                 Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(e.clone()), ..Scan::default() },
             }
@@ -181,18 +182,19 @@ mod tests {
         let mut times: Vec<Duration> = (0..9)
             .map(|_| {
                 let start = Instant::now();
-                let found = scan(ctx.as_ref().map_err(String::as_str), &android, &scope::Scope::default(), None);
+                let found = scan(ctx.as_ref().map_err(String::as_str), &android, &mut scope::Scope::default(), None);
                 assert!(found.devices.len() < 100_000);
                 start.elapsed()
             })
             .collect();
         times.sort();
-        let n = scan(ctx.as_ref().map_err(String::as_str), &android, &scope::Scope::default(), None).devices.len();
+        let n = scan(ctx.as_ref().map_err(String::as_str), &android, &mut scope::Scope::default(), None).devices.len();
         println!("scan of {n} devices: median {:?} (min {:?}, max {:?})", times[4], times[0], times[8]);
     }
 
-    /// `SIMEE_ANDROID_SERIALS` lists only the running emulators with those serials, and a custom
-    /// AVD home lists only its AVDs; iOS comes from the set the service opened.
+    /// `SIMEE_ANDROID_SERIALS` lists only the AVDs running on those serials, `SIMEE_ANDROID_AVDS`
+    /// the AVDs it names, and a custom AVD home lists only its AVDs; iOS comes from the set the
+    /// service opened.
     #[test]
     fn the_scope_limits_the_android_list() {
         let root = std::env::temp_dir().join(format!("desktop-scan-scope-{}", std::process::id()));
@@ -210,13 +212,18 @@ mod tests {
         std::fs::create_dir_all(root.join("running")).expect("running dir");
         let ad = "port.serial=5700\navd.name=lane\nemulator=simee\n";
         std::fs::write(root.join(format!("running/pid_{}.ini", std::process::id())), ad).expect("advertisement");
-        let names = |scope: &scope::Scope| -> Vec<String> {
-            scan(Err("no simulator service"), &android, scope, None).devices.into_iter().map(|d| d.udid).collect()
+        let names = |mut scope: scope::Scope| -> Vec<String> {
+            scan(Err("no simulator service"), &android, &mut scope, None).devices.into_iter().map(|d| d.udid).collect()
         };
-        assert_eq!(names(&scope::Scope::default()), ["lane", "idle"], "no serials: the AVD home's AVDs, the running one first");
+        assert_eq!(names(scope::Scope::default()), ["lane", "idle"], "no serials: the AVD home's AVDs, the running one first");
         let only = |serials: &str| scope::Scope::parse(None, None, Some(serials)).expect("parses");
-        assert_eq!(names(&only("emulator-5700")), ["lane"]);
-        assert!(names(&only("emulator-5554")).is_empty(), "the owner's serial isn't listed, nor a shut-down AVD");
+        assert_eq!(names(only("emulator-5700")), ["lane"]);
+        assert!(names(only("emulator-5554")).is_empty(), "the owner's serial isn't listed, nor a shut-down AVD");
+        // #659: an AVD named by `SIMEE_ANDROID_AVDS` is listed running or not.
+        let named = |avds: &str| scope::Scope::parse(None, None, None).expect("parses").with_avds(Some(avds));
+        assert_eq!(names(named("idle")), ["idle"], "shut down, and named");
+        assert_eq!(names(named("idle,lane")), ["lane", "idle"]);
+        assert_eq!(names(only("emulator-5554").with_avds(Some("idle"))), ["idle"], "a serial or a name");
         let _ = std::fs::remove_dir_all(root);
     }
 
