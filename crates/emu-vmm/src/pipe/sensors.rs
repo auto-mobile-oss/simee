@@ -9,6 +9,15 @@
 //! every `set-delay` tick, as the stock emulator does; [`Feed::OnChange`] (`emu
 //! -sensors-on-change`, #204) sends a sensor once when it is enabled and then only when its value
 //! changes, never more often than `set-delay`, so an idle device's feed costs no wakeups.
+//!
+//! On-change needs API 31 or newer ([`ON_CHANGE_MIN_API`]). From API 31 the guest's multihal
+//! sensors HAL keeps each continuous sensor's last host value and replays it at the framework's
+//! sampling rate, so the accelerometer, gyroscope and magnetometer still stream; the HAL already
+//! drops repeated values of on-change sensors, so the feed is close to invisible to the guest.
+//! API 29's `sensors.ranchu` and API 30's multihal pass on only what the host sends: there,
+//! continuous sensors would deliver one event on enable and one per change, so emu keeps the
+//! stock feed below API 31. (Only on API 29 does stock's feed show on-change sensors repeated
+//! values; API 30's HAL drops them too.)
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -28,8 +37,30 @@ pub enum Feed {
     #[default]
     Stock,
     /// A sensor once when enabled, then only when its value changes, at most once per
-    /// `set-delay`. A guest-visible difference from stock, so opt-in (#204).
+    /// `set-delay`. Opt-in (#204), and only for images at [`ON_CHANGE_MIN_API`] or newer,
+    /// whose HAL replays continuous sensors from the last value.
     OnChange,
+}
+
+/// The first API level whose sensors HAL replays continuous sensors at the sampling rate
+/// (multihal's batch thread), which [`Feed::OnChange`] relies on.
+pub const ON_CHANGE_MIN_API: u32 = 31;
+
+impl Feed {
+    /// The feed for an image of `api` (`None`: unknown, taken as new) when on-change was
+    /// `asked` for: on-change from API 31, else stock with the reason why.
+    pub fn for_image(asked: bool, api: Option<u32>) -> (Feed, Option<String>) {
+        match api {
+            _ if !asked => (Feed::Stock, None),
+            Some(api) if api < ON_CHANGE_MIN_API => (
+                Feed::Stock,
+                Some(format!(
+                    "emu: -sensors-on-change needs API {ON_CHANGE_MIN_API}+ (this image is API {api}, whose sensors HAL doesn't replay continuous sensors); using stock's every-tick sensor feed"
+                )),
+            ),
+            _ => (Feed::OnChange, None),
+        }
+    }
 }
 
 /// Shared, live sensor values.
@@ -326,6 +357,10 @@ struct SensorPipe {
 impl PipeHandler for SensorPipe {
     fn guest_data(&mut self, data: &[u8], to_guest: &mut Vec<u8>) -> bool {
         self.buf.extend_from_slice(data);
+        // One lock for the whole write: an on-change stream sees every `set:` in it at once, so
+        // sensors enabled together go out in one batch.
+        let stream = self.stream.clone();
+        let mut en = stream.lock();
         for msg in take_frames(&mut self.buf) {
             let msg = String::from_utf8_lossy(&msg).into_owned();
             if msg == "list-sensors" {
@@ -337,12 +372,11 @@ impl PipeHandler for SensorPipe {
             } else if let Some(rest) = msg.strip_prefix("set:")
                 && let Some((name, on)) = rest.rsplit_once(':')
             {
-                let mut en = self.stream.lock();
                 if on == "1" {
                     en.names.insert(name.to_string());
                     en.fresh.insert(name.to_string());
                     en.dirty = true;
-                    self.stream.changed.notify_all();
+                    stream.changed.notify_all();
                 } else {
                     en.names.remove(name);
                     en.fresh.remove(name);
@@ -592,6 +626,89 @@ mod tests {
         assert!(first.elapsed() >= Duration::from_millis(500), "rate cap: {:?}", first.elapsed());
         assert_eq!(batch(&rx, Duration::from_millis(150)), None, "one batch for the burst");
         pipe.closed();
+    }
+
+    #[test]
+    fn on_change_falls_back_to_stock_below_api_31() {
+        // API 29's and 30's HALs pass on only what the host sends: continuous sensors would stop.
+        for api in [29, 30] {
+            let (feed, notice) = Feed::for_image(true, Some(api));
+            assert_eq!(feed, Feed::Stock, "API {api}");
+            let notice = notice.expect("a notice");
+            assert!(notice.contains("-sensors-on-change") && notice.contains(&format!("API {api}")), "{notice}");
+            assert_eq!(notice.lines().count(), 1, "one line: {notice}");
+        }
+        // API 31+ replays continuous sensors; an unknown level is taken as a new image.
+        for api in [Some(31), Some(36), None] {
+            assert_eq!(Feed::for_image(true, api), (Feed::OnChange, None), "{api:?}");
+        }
+        // Not asked: stock, silently, whatever the level.
+        for api in [Some(29), Some(36), None] {
+            assert_eq!(Feed::for_image(false, api), (Feed::Stock, None), "{api:?}");
+        }
+    }
+
+    #[test]
+    fn the_on_change_feed_follows_a_set_delay_change_mid_stream() {
+        let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pipe = SensorService { sensors: sensors.clone() }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let send = |pipe: &mut Box<dyn PipeHandler>, msgs: &[&str]| {
+            let mut req = Vec::new();
+            for m in msgs {
+                frame(&mut req, m.as_bytes());
+            }
+            assert!(pipe.guest_data(&req, &mut Vec::new()));
+        };
+        send(&mut pipe, &["set-delay:1000", "set:light:1"]);
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["light:400"]);
+        // The guest speeds up: the next change no longer waits out the old 1 s.
+        send(&mut pipe, &["set-delay:10"]);
+        let changed = Instant::now();
+        assert!(sensors.set("light", vec![1.0]));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("change"), ["light:1"]);
+        assert!(changed.elapsed() < Duration::from_millis(500), "the new 10 ms cap: {:?}", changed.elapsed());
+        // The guest slows down again: a change right after a batch waits for the new delay.
+        send(&mut pipe, &["set-delay:1000"]);
+        let first = Instant::now();
+        assert!(sensors.set("light", vec![2.0]));
+        assert_eq!(batch(&rx, Duration::from_secs(3)).expect("capped change"), ["light:2"]);
+        // `first` was read after the last batch went out, so a slow host only shortens this gap.
+        assert!(first.elapsed() >= Duration::from_millis(500), "the new 1 s cap: {:?}", first.elapsed());
+        pipe.closed();
+    }
+
+    #[test]
+    fn a_second_pipe_gets_the_full_batch_and_the_dead_one_nothing() {
+        // A guest reboot or a HAL restart opens `qemud:sensors` again on the same `Sensors`.
+        let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
+        let (mut old, old_rx) = open_enabled(&sensors, &["proximity", "light"]);
+        assert_eq!(batch(&old_rx, Duration::from_secs(2)).expect("enable"), ["light:400", "proximity:1"]);
+        assert!(sensors.set("proximity", vec![0.0]));
+        assert_eq!(batch(&old_rx, Duration::from_secs(2)).expect("change"), ["proximity:0"]);
+        old.closed();
+        drop(old);
+        // The new stream starts from nothing: every enabled sensor at once, current values.
+        let (mut new, new_rx) = open_enabled(&sensors, &["proximity", "light"]);
+        assert_eq!(batch(&new_rx, Duration::from_secs(2)).expect("enable again"), ["light:400", "proximity:0"]);
+        // The dead stream's thread exits and lets go of it; only the live one is watching.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let live = || sensors.watchers.lock().expect("watchers").iter().filter(|w| w.strong_count() > 0).count();
+        while live() > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(live(), 1, "only the new stream");
+        // A change reaches the new stream only.
+        assert!(sensors.set("light", vec![10.0]));
+        assert_eq!(batch(&new_rx, Duration::from_secs(2)).expect("change"), ["light:10"]);
+        assert_eq!(batch(&old_rx, Duration::from_millis(100)), None, "the closed pipe gets nothing");
+        // A third open prunes the dead watcher instead of keeping it forever.
+        new.closed();
+        drop(new);
+        let (mut third, third_rx) = open_enabled(&sensors, &["light"]);
+        assert_eq!(batch(&third_rx, Duration::from_secs(2)).expect("enable"), ["light:10"]);
+        assert!(sensors.watchers.lock().expect("watchers").len() <= 2, "dead watchers pruned on open");
+        third.closed();
     }
 
     /// The ticks of the one stream watching `sensors`.

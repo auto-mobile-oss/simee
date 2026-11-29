@@ -93,8 +93,11 @@ options:
                     send a sensor's value once when the guest enables it and then only when it
                     changes (console `sensor set`, rotation, the hinge), at most once per the
                     guest's set-delay, instead of every enabled sensor every tick as stock does:
-                    an idle device's sensor feed then costs no host wakeups (#204). Guest-visible:
-                    on-change sensors no longer see repeated values
+                    an idle device's sensor feed then costs no host wakeups (#204). Needs API 31+,
+                    whose sensors HAL replays continuous sensors (accelerometer, gyroscope,
+                    magnetometer) at the app's rate from the last value and already drops
+                    repeated on-change values, so apps see little difference; on older images
+                    emu prints a notice and keeps stock's feed
 Other SDK emulator flags are accepted.
 ";
 
