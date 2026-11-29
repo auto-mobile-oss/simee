@@ -16,17 +16,134 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  # What coverage costs against a plain run of the same tests, what more test threads do, which
-  # slow tests burn CPU and which sleep, what optimizing sim-core's tests does, and what a nextest
-  # archive costs.
-  coverage:
+  # What the cargo runner (scripts/sign-run.sh) costs each test process on macOS: the script as it
+  # was, the script with its one-process already-signed path, and no script at all, over the
+  # tests lint-test runs, on one runner.
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: (xcrun simctl list devices > /dev/null 2>&1 &)
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos
+          save-if: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - name: helpers
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/t" <<'EOF'
+          #!/bin/bash
+          # t <label> <command...>: run it, print and record wall, user and system seconds.
+          label=$1; shift
+          TIMEFORMAT="TIME $label wall=%R user=%U sys=%S"
+          { time "$@" 2>&3; } 3>&2 2> "$RUNNER_TEMP/time.txt"
+          rc=$?
+          tail -1 "$RUNNER_TEMP/time.txt" | sed "s/\$/ rc=$rc/" | tee -a "$RUNNER_TEMP/times.txt"
+          exit 0
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/t"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          # The runner as it was before this branch changed it.
+          curl -fsSL -o scripts/sign-run-old.sh "https://raw.githubusercontent.com/kaeawc/simee/795f83a90a5085dc2087f61dcfa04541ac690a09/scripts/sign-run.sh"
+          chmod +x scripts/sign-run-old.sh
+          packages=()
+          while read -r name; do
+            [[ $name == simee-whep-tests ]] || packages+=(-p "$name")
+          done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .config/macos-tests.txt)
+          echo "${packages[@]}" > "$RUNNER_TEMP/packages"
+          sysctl -n hw.ncpu hw.memsize; sw_vers
+      - name: MediaMTX
+        run: |
+          bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
+          echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
+      - name: build the tests
+        run: |
+          # shellcheck disable=SC2046
+          t build cargo nextest run --locked --cargo-profile ci --no-run $(cat "$RUNNER_TEMP/packages")
+      - name: "one launch: no runner, env, the old script, the new script"
+        continue-on-error: true
+        run: |
+          src=$(find target/ci/deps -maxdepth 1 -type f -perm +111 -name 'simee_host-*' | head -1)
+          cp "$src" "$RUNNER_TEMP/probe"
+          bin="$RUNNER_TEMP/probe"
+          launches() { i=0; while [ "$i" -lt 500 ]; do "$@" --exact no_such_test > /dev/null; i=$((i + 1)); done; }
+          export -f launches
+          for round in 1 2; do
+            scripts/sign-run-old.sh "$bin" --exact no_such_test > /dev/null
+            t "launch-x500 old-$round" bash -c 'launches "$@"' _ "$PWD/scripts/sign-run-old.sh" "$bin"
+            scripts/sign-run.sh "$bin" --exact no_such_test > /dev/null
+            t "launch-x500 new-$round" bash -c 'launches "$@"' _ "$PWD/scripts/sign-run.sh" "$bin"
+            t "launch-x500 env-$round" bash -c 'launches "$@"' _ /usr/bin/env "$bin"
+            t "launch-x500 direct-$round" bash -c 'launches "$@"' _ "$bin"
+          done
+      - name: "the tests: old script"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$PWD/scripts/sign-run-old.sh"
+          # shellcheck disable=SC2046
+          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
+          # shellcheck disable=SC2046
+          t tests-old-1 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
+      - name: "the tests: new script"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          # shellcheck disable=SC2046
+          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
+          # shellcheck disable=SC2046
+          t tests-new-1 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
+      - name: "the tests: new script, 6 test threads on 3 CPUs"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          # shellcheck disable=SC2046
+          t tests-new-threads-6 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 6 $(cat "$RUNNER_TEMP/packages")
+      - name: "the tests: new script, 9 test threads on 3 CPUs"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          # shellcheck disable=SC2046
+          t tests-new-threads-9 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 9 $(cat "$RUNNER_TEMP/packages")
+      - name: "the tests: old script, again"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$PWD/scripts/sign-run-old.sh"
+          # shellcheck disable=SC2046
+          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
+          # shellcheck disable=SC2046
+          t tests-old-2 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
+      - name: "the tests: new script, again"
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+        run: |
+          # shellcheck disable=SC2046
+          cargo nextest list --locked --cargo-profile ci $(cat "$RUNNER_TEMP/packages") > /dev/null 2>&1
+          # shellcheck disable=SC2046
+          t tests-new-2 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast $(cat "$RUNNER_TEMP/packages")
+      - name: times
+        if: ${{ !cancelled() }}
+        run: |
+          { echo '### macos job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # The linux job's test steps as proposed (the three feature runs as one, 8 test threads on 4
+  # CPUs), each several times: how long they take and whether any test fails under the load.
+  linux:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -57,195 +174,35 @@ jobs:
           tail -1 "$RUNNER_TEMP/time.txt" | sed "s/\$/ rc=$rc/" | tee -a "$RUNNER_TEMP/times.txt"
           exit 0
           EOF
-          cat > "$RUNNER_TEMP/bin/clean-members" <<'EOF'
-          #!/bin/bash
-          # What rust-cache leaves out of a saved target: the workspace's own crates.
-          args=()
-          for p in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name'); do args+=(-p "$p"); done
-          cargo clean --profile ci "${args[@]}"
-          EOF
-          chmod +x "$RUNNER_TEMP/bin/t" "$RUNNER_TEMP/bin/clean-members"
+          chmod +x "$RUNNER_TEMP/bin/t"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          nproc; free -g
-      - name: "A: coverage run, as CI does it"
-        run: t cov cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast
-      - name: "A2: coverage report"
-        run: |
-          t cov-report-summary cargo llvm-cov report --profile ci --summary-only
-          t cov-report-lcov cargo llvm-cov report --profile ci --lcov --output-path lcov.info
-          du -sh target/llvm-cov-target || true
-      - name: "B: plain build, dependencies warmed first"
-        run: |
-          t plain-warmup cargo nextest run --locked --workspace --cargo-profile ci --no-run
-          clean-members
-          t plain-build cargo nextest run --locked --workspace --cargo-profile ci --no-run
-      - name: "B2: plain run"
-        run: t plain-run cargo nextest run --locked --workspace --cargo-profile ci --hide-progress-bar --no-fail-fast
-      - name: "C: test threads 8"
-        run: t threads-8 cargo nextest run --locked --workspace --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 8
-      - name: "C: test threads 12"
-        run: t threads-12 cargo nextest run --locked --workspace --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 12
-      - name: "C: test threads 16"
-        run: t threads-16 cargo nextest run --locked --workspace --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 16
-      - name: "C: test threads 2"
-        run: t threads-2 cargo nextest run --locked --workspace --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 2
-      - name: "C: test threads 8, again"
-        run: t threads-8b cargo nextest run --locked --workspace --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 8
-      - name: "D: which slow tests burn CPU and which wait"
-        run: |
-          while read -r pkg name; do
-            t "slow $pkg $name" cargo nextest run --locked -p "$pkg" --cargo-profile ci --hide-progress-bar --status-level none --final-status-level none -E "test(=$name)" 2> /dev/null
-          done <<'EOF'
-          simee-core body::tests::meshes_are_well_formed
-          simee-core contrast::tests::what_a_border_shadow_and_text_sweep_finds_is_what_the_text_says
-          simee-core contrast::tests::noise_and_photos_are_not_text
-          simee-core contrast::tests::a_labelled_screen_has_every_failing_label_found_and_no_false_positives
-          simee-api methods::tests::the_schema_requires_what_the_dispatchers_require
-          simee-api methods::tests::a_watched_boot_cancelled_while_another_call_boots_its_device_leaves_it_up
-          simee-api stream::tests::stop_sends_the_delete_without_waiting_out_a_long_device_call
-          simee-api android::tests::settle_waits_for_a_quiet_guest_and_answers_in_the_ios_shape
-          simee-emu-vmm net::tests::control_frames_past_a_full_queue_hold_a_bounded_reserve_and_bulk_is_still_refused
-          simee-emu-vmm pipe::camera::tests::a_feed_that_goes_silent_mid_stream_shows_the_test_card_then_the_frames_again
-          simee-emu-vmm net::tests::tcp_handshake_transfer_both_ways_and_teardown
-          simee-android compose_inspector::tests::the_agent_builds_for_both_abis_where_the_host_has_the_tools
-          simee-android compose_inspector::tests::a_process_that_never_answers_is_named_and_the_rest_is_counted
-          simee-android tests::rotate_from_upright_says_a_slow_guest_may_only_be_late
-          simee-camera feed::tests::a_source_that_keeps_failing_is_retried_with_a_doubling_wait
-          simee-mcp http::tests::concurrent_sessions_are_isolated
-          EOF
-      - name: "E: sim-core's tests, unoptimized and at opt-level 1"
-        run: |
-          t core-o0-warm cargo nextest run --locked -p simee-core --cargo-profile ci --no-run
-          cargo clean --profile ci -p simee-core
-          t core-o0-build cargo nextest run --locked -p simee-core --cargo-profile ci --no-run
-          t core-o0-run cargo nextest run --locked -p simee-core --cargo-profile ci --hide-progress-bar --no-fail-fast
-          cargo clean --profile ci -p simee-core
-          t core-o1-build cargo nextest run --locked -p simee-core --cargo-profile ci --no-run --config 'profile.ci.package.simee-core.opt-level=1'
-          t core-o1-run cargo nextest run --locked -p simee-core --cargo-profile ci --hide-progress-bar --no-fail-fast --config 'profile.ci.package.simee-core.opt-level=1'
-      - name: "F: a nextest archive of the workspace, and a run from it in two shards"
-        run: |
-          t archive-warm cargo nextest run --locked --workspace --cargo-profile ci --no-run
-          t archive cargo nextest archive --locked --workspace --cargo-profile ci --archive-file "$RUNNER_TEMP/ws.tar.zst"
-          ls -l "$RUNNER_TEMP/ws.tar.zst"
-          t archive-shard-1 cargo nextest run --archive-file "$RUNNER_TEMP/ws.tar.zst" --hide-progress-bar --no-fail-fast --partition hash:1/2
-          t archive-shard-2 cargo nextest run --archive-file "$RUNNER_TEMP/ws.tar.zst" --hide-progress-bar --no-fail-fast --partition hash:2/2
-      - name: times
-        if: ${{ !cancelled() }}
-        run: |
-          { echo '### coverage job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-  # The three feature runs the `linux` job does today, then one run with all three feature sets.
-  features:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
-      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest
-      - name: helpers
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          cat > "$RUNNER_TEMP/bin/t" <<'EOF'
-          #!/bin/bash
-          label=$1; shift
-          /usr/bin/time -f "TIME $label wall=%e user=%U sys=%S" -o "$RUNNER_TEMP/time.txt" "$@"
-          rc=$?
-          tail -1 "$RUNNER_TEMP/time.txt" | sed "s/\$/ rc=$rc/" | tee -a "$RUNNER_TEMP/times.txt"
-          exit 0
-          EOF
-          cat > "$RUNNER_TEMP/bin/clean-members" <<'EOF'
-          #!/bin/bash
-          args=()
-          for p in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name'); do args+=(-p "$p"); done
-          cargo clean --profile ci "${args[@]}"
-          EOF
-          chmod +x "$RUNNER_TEMP/bin/t" "$RUNNER_TEMP/bin/clean-members"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: "today: openh264"
-        run: t f-openh264 cargo nextest run --locked -p simee-encode -p simee-camera -p simee-api -p simee --features openh264 --cargo-profile ci --hide-progress-bar --no-fail-fast
-      - name: "today: tls"
-        run: t f-tls cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar --no-fail-fast
-      - name: "today: inspect"
-        run: t f-inspect cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar --no-fail-fast
-      - name: "one run: warm its dependencies, drop the workspace's crates"
+      - name: "the feature runs as one: 4 threads, then 8 three times"
         env:
           MERGED: -p simee-encode -p simee-camera -p simee-api -p simee -p simee-mcp -p simee-netshape --features simee-encode/openh264,simee-camera/openh264,simee-api/openh264,simee/openh264,simee-mcp/tls,simee-api/inspect
         run: |
           # shellcheck disable=SC2086
-          t merged-warm cargo nextest run --locked $MERGED --cargo-profile ci --no-run
-          clean-members
-      - name: "one run"
-        env:
-          MERGED: -p simee-encode -p simee-camera -p simee-api -p simee -p simee-mcp -p simee-netshape --features simee-encode/openh264,simee-camera/openh264,simee-api/openh264,simee/openh264,simee-mcp/tls,simee-api/inspect
-        run: |
+          t merged-build cargo nextest run --locked $MERGED --cargo-profile ci --no-run
           # shellcheck disable=SC2086
-          t merged cargo nextest run --locked $MERGED --cargo-profile ci --hide-progress-bar --no-fail-fast
-      - name: "today's three again, from the same state (dependencies warm, workspace crates dropped)"
+          t merged-threads-4 cargo nextest run --locked $MERGED --cargo-profile ci --hide-progress-bar --no-fail-fast
+          for n in 1 2 3; do
+            # shellcheck disable=SC2086
+            t "merged-threads-8 $n" cargo nextest run --locked $MERGED --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 8
+          done
+      - name: "coverage: 4 threads (with the build)"
+        run: t cov-threads-4 cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast
+      - name: "coverage: 8 threads, four times"
         run: |
-          clean-members
-          t again-openh264 cargo nextest run --locked -p simee-encode -p simee-camera -p simee-api -p simee --features openh264 --cargo-profile ci --hide-progress-bar --no-fail-fast
-          t again-tls cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar --no-fail-fast
-          t again-inspect cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar --no-fail-fast
+          for n in 1 2 3 4; do
+            t "cov-threads-8 $n" cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast --test-threads 8
+          done
+      - name: "coverage: 12 threads, twice"
+        run: |
+          for n in 1 2; do
+            t "cov-threads-12 $n" cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast --test-threads 12
+          done
+      - name: "coverage: 4 threads again"
+        run: t cov-threads-4b cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast
       - name: times
         if: ${{ !cancelled() }}
         run: |
-          { echo '### features job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-  # The workspace's tests on Windows through `cargo test` (today) and through nextest.
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows
-          save-if: false
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest
-      - name: build the tests
-        shell: bash
-        run: |
-          set +e
-          s=$(date +%s); cargo test --workspace --locked --no-run; rc=$?; e=$(date +%s)
-          echo "TIME test-build wall=$((e - s)) rc=$rc" | tee -a "$RUNNER_TEMP/times.txt"
-      - name: cargo test
-        shell: bash
-        run: |
-          set +e
-          s=$(date +%s); cargo test --workspace --locked --no-fail-fast --quiet; rc=$?; e=$(date +%s)
-          echo "TIME cargo-test wall=$((e - s)) rc=$rc" | tee -a "$RUNNER_TEMP/times.txt"
-      - name: nextest
-        shell: bash
-        run: |
-          set +e
-          s=$(date +%s); cargo nextest run --workspace --locked --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar; rc=$?; e=$(date +%s)
-          echo "TIME nextest wall=$((e - s)) rc=$rc" | tee -a "$RUNNER_TEMP/times.txt"
-      - name: nextest, all tests listed
-        shell: bash
-        run: |
-          set +e
-          s=$(date +%s); cargo nextest run --workspace --locked --no-fail-fast --hide-progress-bar > "$RUNNER_TEMP/nextest.txt" 2>&1; rc=$?; e=$(date +%s)
-          echo "TIME nextest-2 wall=$((e - s)) rc=$rc" | tee -a "$RUNNER_TEMP/times.txt"
-          grep -E 'Starting|Summary' "$RUNNER_TEMP/nextest.txt" || true
-          grep -E '^ +PASS' "$RUNNER_TEMP/nextest.txt" | sort -t'[' -k2 -r | head -40
-          grep -E '^ +PASS' "$RUNNER_TEMP/nextest.txt" | awk '{gsub(/[\[\]s]/, "", $3); n++; s += $3} END {print "tests", n, "sum of durations", s}'
-          exit 0
-      - name: times
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          { echo '### windows job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### linux job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

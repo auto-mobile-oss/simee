@@ -7,22 +7,47 @@
 # this for every test binary. Concurrent launches of one binary take a lock (mkdir is atomic) so
 # one signs while the others wait, never exec a binary that's being rewritten, and then find the
 # stamp fresh and skip signing.
+#
+# nextest runs this once per test, thousands of times a run, so the already-signed path starts
+# one process (`stat`) and does the rest with the shell's built-ins: everything else here (the
+# stamp directory, the entitlements' path, the lock) is the signing path's.
 set -e
 bin="$1"
 shift
-here="$(cd "$(dirname "$0")" && pwd)"
-ent="$here/hypervisor.entitlements"
-stamps="${SIGN_RUN_STAMPS:-${TMPDIR:-/tmp}/sign-run-stamps-$(id -u)}"
-mkdir -p "$stamps"
-key="$(printf %s "$bin" | cksum | cut -d' ' -f1)"
+stamps="${SIGN_RUN_STAMPS:-${TMPDIR:-/tmp}/sign-run-stamps-${UID:-$(id -u)}}"
+# The stamp is named for the binary's path, `/` written as `%`; a path too long for a file name
+# is named by its checksum.
+key=
+rest="$bin"
+while :; do
+  case "$rest" in
+    */*)
+      key="$key${rest%%/*}%"
+      rest="${rest#*/}"
+      ;;
+    *)
+      key="$key$rest"
+      break
+      ;;
+  esac
+done
+[ "${#key}" -le 200 ] || key="$(printf %s "$bin" | cksum | cut -d' ' -f1)"
 stamp="$stamps/$key"
 lock="$stamp.lock"
 
 # What the binary looks like now; the stamp holds what it looked like when signed.
 state() { stat -f '%i %z %Fm' "$bin" 2>/dev/null || echo missing; }
-fresh() { [ "$(cat "$stamp" 2>/dev/null)" = "$(state)" ]; }
+fresh() {
+  signed=
+  { IFS= read -r signed <"$stamp"; } 2>/dev/null || return 1
+  now="$(stat -f '%i %z %Fm' "$bin" 2>/dev/null)" || now=missing
+  [ "$signed" = "$now" ]
+}
 
 if ! fresh; then
+  here="$(cd "$(dirname "$0")" && pwd)"
+  ent="$here/hypervisor.entitlements"
+  mkdir -p "$stamps"
   held=
   tries=0
   while :; do
