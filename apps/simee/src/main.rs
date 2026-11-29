@@ -869,6 +869,7 @@ impl Transport {
         if let Some(socket) = self.socket.take() {
             match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
                 Ok(client) => self.server = Some(client),
+                Err(e) if e.starts_with(sim_api::NO_SERVER) => self.unused = Some(e),
                 Err(e) => self.unused = Some(format!("the server on {} can't be used: {e}", socket.display())),
             }
         }
@@ -2133,12 +2134,12 @@ mod tests {
         let (out, _, err) = outputs(&mut transport, &["form-factors"]);
         assert_eq!(out, "", "nothing ran here");
         let err = err.expect("fails instead of running here");
-        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: the server on "), "{err}");
-        assert!(err.contains("api.sock can't be used: "), "{err}");
+        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: no simee server at "), "{err}");
+        assert!(err.contains("api.sock ") && err.contains("simee serve"), "{err}");
         // Without the requirement the same command runs here, and the reason stays known.
         let mut transport = Transport::open(&socket);
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
-        assert!(transport.unused.as_deref().is_some_and(|u| u.contains("can't be used")), "{:?}", transport.unused);
+        assert!(transport.unused.as_deref().is_some_and(|u| u.starts_with(sim_api::NO_SERVER)), "{:?}", transport.unused);
         // A matching server satisfies it.
         let live = root.join("live.sock");
         sim_api::serve_in_background(live.clone()).expect("serve");

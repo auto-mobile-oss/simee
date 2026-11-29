@@ -139,6 +139,40 @@ pub fn default_socket() -> PathBuf {
     std::env::temp_dir().join("simee.sock")
 }
 
+/// What [`connect_error`] starts with when nothing serves the socket.
+pub const NO_SERVER: &str = "no simee server at";
+
+/// Where a socket path came from: `$SIMEE_SOCKET`, the default, or (given by `--socket`) neither.
+fn socket_origin(path: &Path, env: Option<&std::ffi::OsStr>, default: &Path) -> &'static str {
+    match (env, path) {
+        (Some(set), p) if set == p.as_os_str() => "from SIMEE_SOCKET",
+        (_, p) if p == default => "the default socket",
+        _ => "given on the command line",
+    }
+}
+
+/// The text for a failed connection to `path`. Nothing there (`NotFound`) or nothing listening
+/// (`ConnectionRefused`, a stale socket file) says which path was tried, where it came from, and
+/// how to start a server; any other error is `path: error`.
+pub fn connect_error(path: &Path, error: &std::io::Error) -> String {
+    let origin = socket_origin(path, std::env::var_os("SIMEE_SOCKET").as_deref(), &default_socket());
+    connect_message(path, error, origin)
+}
+
+fn connect_message(path: &Path, error: &std::io::Error, origin: &str) -> String {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let why = match error.kind() {
+        NotFound if cfg!(windows) => "no pipe of that name exists",
+        NotFound => "the socket file does not exist",
+        ConnectionRefused => "a socket file is there but nothing listens on it (a server that died leaves one)",
+        _ => return format!("{}: {error}", path.display()),
+    };
+    format!(
+        "{NO_SERVER} {} ({origin}): {why}. Start one with `simee serve`; commands other than `simee call` run in this process when no server answers",
+        path.display()
+    )
+}
+
 #[derive(Deserialize)]
 struct Request {
     #[serde(default)]
@@ -503,7 +537,7 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
 
 /// Sends one request and waits for its response.
 pub fn call(path: &Path, method: &str, params: Value) -> Result<Value, String> {
-    Client::connect(path).map_err(|e| format!("{}: {e}", path.display()))?.call(method, &params)
+    Client::connect(path).map_err(|e| connect_error(path, &e))?.call(method, &params)
 }
 
 /// A connection to a running server: one request at a time, each answered before the next.
@@ -727,6 +761,36 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_missing_server_says_where_and_how_to_start_one() {
+        use std::io::{Error, ErrorKind};
+        let path = Path::new("/tmp/nope.sock");
+        let gone = connect_message(path, &Error::from(ErrorKind::NotFound), "from SIMEE_SOCKET");
+        assert!(gone.starts_with("no simee server at /tmp/nope.sock (from SIMEE_SOCKET): "), "{gone}");
+        assert!(gone.contains("`simee serve`") && gone.contains("run in this process"), "{gone}");
+        let stale = connect_message(path, &Error::from(ErrorKind::ConnectionRefused), "the default socket");
+        assert!(stale.starts_with(NO_SERVER) && stale.contains("(the default socket)") && stale.contains("nothing listens"), "{stale}");
+        // Anything else keeps its own text.
+        let other = connect_message(path, &Error::new(ErrorKind::PermissionDenied, "denied"), "x");
+        assert_eq!(other, "/tmp/nope.sock: denied");
+    }
+
+    #[test]
+    fn a_socket_path_says_where_it_came_from() {
+        let (a, b) = (Path::new("/a.sock"), Path::new("/b.sock"));
+        let set = Some(std::ffi::OsStr::new("/a.sock"));
+        assert_eq!(socket_origin(a, set, b), "from SIMEE_SOCKET");
+        assert_eq!(socket_origin(b, None, b), "the default socket");
+        assert_eq!(socket_origin(Path::new("/c.sock"), set, b), "given on the command line");
+    }
+
+    #[test]
+    fn calling_a_missing_socket_explains_it() {
+        let path = transport::test_endpoint(&format!("simee-api-missing-{}.sock", std::process::id()));
+        let err = call(&path, "identity", Value::Null).expect_err("nothing listens");
+        assert!(err.starts_with(NO_SERVER) && err.contains(&path.display().to_string()) && err.contains("simee serve"), "{err}");
     }
 
     #[test]
