@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 pub use bootconfig::BootConfig;
 pub use ini::parse_ini;
+use sim_core::exe::{self, Os};
 use sim_core::form_factor::{ANDROID_GLASSES_SCREEN, Density, FormFactor, Profile, Shape, android_profile};
 
 #[derive(Debug, thiserror::Error)]
@@ -49,25 +50,68 @@ pub struct Env {
     pub avd_home: PathBuf,
 }
 
-/// Where Android Studio puts the SDK, relative to the home directory.
+/// Where Android Studio puts the SDK on unix, relative to the home directory (on Windows it is
+/// `%LOCALAPPDATA%\Android\Sdk`: [`default_sdk`]).
 pub const DEFAULT_SDK: &str = if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" };
+
+/// The user's home directory as the SDK tools find it: `HOME` on unix; on Windows
+/// `USERPROFILE`, then `HOME` (a shell like Git Bash sets it). `None` when neither is set.
+pub fn home_dir(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os) -> Option<PathBuf> {
+    match os {
+        Os::Unix => var("HOME"),
+        Os::Windows => var("USERPROFILE").or_else(|| var("HOME")),
+    }
+}
+
+/// Where Android Studio installs the SDK: `~/Library/Android/sdk` on macOS, `~/Android/Sdk` on
+/// Linux, `%LOCALAPPDATA%\Android\Sdk` on Windows (`<home>\AppData\Local\Android\Sdk` when
+/// `LOCALAPPDATA` isn't set).
+pub fn default_sdk(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os) -> PathBuf {
+    match os {
+        Os::Unix => home.join(DEFAULT_SDK),
+        Os::Windows => var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")).join("Android").join("Sdk"),
+    }
+}
 
 impl Env {
     /// `ANDROID_SDK_ROOT` / `ANDROID_HOME` (then the platform default) for the SDK;
     /// `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
-    /// then `~/.android/avd` for AVDs.
+    /// then `~/.android/avd` for AVDs. The home is [`home_dir`]'s, else the account's home as
+    /// the OS reports it; only a host that has neither falls back to the current directory.
     pub fn from_env() -> Env {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = var("HOME").unwrap_or_else(|| PathBuf::from("."));
+        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|p: &Path| p.is_dir())
+    }
+
+    /// [`Env::from_env`] over the variables `var` reads, for `os`'s rules: `fallback_home` is the
+    /// home when the variables name none, `is_dir` says whether the default SDK is installed.
+    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os, fallback_home: Option<PathBuf>, is_dir: &dyn Fn(&Path) -> bool) -> Env {
+        let home = home_dir(var, os).or(fallback_home).unwrap_or_else(|| PathBuf::from("."));
         let sdk_root = var("ANDROID_SDK_ROOT").or_else(|| var("ANDROID_HOME")).or_else(|| {
-            let p = home.join(DEFAULT_SDK);
-            p.is_dir().then_some(p)
+            let p = default_sdk(var, &home, os);
+            is_dir(&p).then_some(p)
         });
         let avd_home = var("ANDROID_AVD_HOME")
             .or_else(|| var("ANDROID_EMULATOR_HOME").map(|p| p.join("avd")))
             .or_else(|| var("ANDROID_USER_HOME").map(|p| p.join("avd")))
-            .unwrap_or_else(|| home.join(".android/avd"));
+            .unwrap_or_else(|| home.join(".android").join("avd"));
         Env { sdk_root, avd_home }
+    }
+
+    /// Where the SDK is, or where it would be installed: the resolved root, else the platform
+    /// default ([`default_sdk`]).
+    pub fn sdk_or_default(&self) -> PathBuf {
+        self.sdk_root.clone().unwrap_or_else(|| {
+            let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+            let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
+            default_sdk(&var, &home, Os::HOST)
+        })
+    }
+
+    /// The SDK's `adb` (`platform-tools/adb`, `adb.exe` on Windows), when it is installed.
+    pub fn sdk_adb(&self) -> Option<PathBuf> {
+        let adb = exe::in_dir(&self.sdk_root.as_ref()?.join("platform-tools"), "adb", Os::HOST);
+        adb.is_file().then_some(adb)
     }
 
     /// AVD names, sorted, as `emulator -list-avds` prints them.
@@ -1077,6 +1121,56 @@ pub fn is_car_build(props: &BTreeMap<String, String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A variable reader over `pairs`, as `from_env` reads the process's.
+    fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
+        let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
+        move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn windows_finds_the_sdk_and_avds_where_android_studio_puts_them() {
+        let installed = |p: &Path| p == Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk");
+        let v = vars(&[("USERPROFILE", r"C:\Users\u"), ("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]);
+        let env = Env::resolve(&v, Os::Windows, None, &installed);
+        assert_eq!(env.sdk_root, Some(Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk")));
+        assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
+
+        // No LOCALAPPDATA: under the profile's AppData\Local, where it points by default.
+        let v = vars(&[("USERPROFILE", r"C:\Users\u")]);
+        let want = Path::new(r"C:\Users\u").join("AppData").join("Local").join("Android").join("Sdk");
+        assert_eq!(default_sdk(&v, Path::new(r"C:\Users\u"), Os::Windows), want);
+        // Not installed: no SDK, and HOME (unset here) is not what Windows reads.
+        assert_eq!(Env::resolve(&v, Os::Windows, None, &|_| false).sdk_root, None);
+        let git_bash = vars(&[("HOME", "/c/Users/u")]);
+        assert_eq!(home_dir(&git_bash, Os::Windows), Some(PathBuf::from("/c/Users/u")), "HOME when USERPROFILE is unset");
+        assert_eq!(home_dir(&vars(&[("USERPROFILE", "p"), ("HOME", "h")]), Os::Windows), Some(PathBuf::from("p")));
+        assert_eq!(home_dir(&vars(&[("USERPROFILE", "p")]), Os::Unix), None, "unix reads HOME only");
+    }
+
+    #[test]
+    fn avd_home_variables_win_over_the_profile_in_stock_order() {
+        let base = [("USERPROFILE", r"C:\Users\u")];
+        let with = |extra: &[(&str, &str)]| {
+            let all: Vec<(&str, &str)> = base.iter().chain(extra).copied().collect();
+            Env::resolve(&vars(&all), Os::Windows, None, &|_| false).avd_home
+        };
+        assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android")]), Path::new(r"D:\android").join("avd"));
+        assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android"), ("ANDROID_EMULATOR_HOME", r"E:\emu")]), Path::new(r"E:\emu").join("avd"));
+        assert_eq!(with(&[("ANDROID_EMULATOR_HOME", r"E:\emu"), ("ANDROID_AVD_HOME", r"F:\avds")]), PathBuf::from(r"F:\avds"));
+        let env = Env::resolve(&vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]), Os::Windows, None, &|_| true);
+        assert_eq!(env.sdk_root, Some(PathBuf::from(r"S:\sdk")), "ANDROID_SDK_ROOT, then ANDROID_HOME");
+    }
+
+    #[test]
+    fn no_home_variable_falls_back_to_the_accounts_home_not_the_working_directory() {
+        let env = Env::resolve(&vars(&[]), Os::Windows, Some(PathBuf::from(r"C:\Users\u")), &|_| false);
+        assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
+        let env = Env::resolve(&vars(&[]), Os::Unix, Some(PathBuf::from("/home/u")), &|_| false);
+        assert_eq!(env.avd_home, Path::new("/home/u/.android/avd"));
+        let mac_or_linux = Env::resolve(&vars(&[("HOME", "/home/u")]), Os::Unix, None, &|p| p == Path::new("/home/u").join(DEFAULT_SDK));
+        assert_eq!(mac_or_linux.sdk_root, Some(Path::new("/home/u").join(DEFAULT_SDK)));
+    }
 
     #[test]
     fn stock_ports_come_from_args_then_listening_sockets() {

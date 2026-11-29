@@ -1,7 +1,7 @@
 //! The right panel and the canvas's streams (#641). The panel, on iOS and Android alike, has the
 //! device's summary, the toggles for the two streams the canvas can show beside the device
-//! ([`crate::split`]: Logs and Network requests), and its sections: Device (iOS's controls,
-//! Android's tools), Network (shaping, traffic totals and sockets), Storage and Processes. The
+//! ([`crate::split`]: Logs and Network requests), and its panes ([`crate::registry::PANES`]): Device (the
+//! Tools pane: iOS's controls, Android's tools), Network (shaping, traffic totals and sockets), Storage and Processes. The
 //! streams' data loads here too: the log, and the sockets and proxied connections the Network
 //! requests stream ([`crate::requests`]) is built from. Every operation goes through the same API
 //! methods the unix socket serves, run on a worker thread so the UI never waits on the device or
@@ -14,7 +14,8 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 use serde_json::{Value, json};
 use sim_api::{Session, call_method};
-use sim_core::debug::{CA_OPTIONS, CONTENT_SIZES};
+use sim_core::debug::CONTENT_SIZES;
+use sim_core::platform::Platform;
 use sim_debug::net::{Connection, Traffic};
 use sim_debug::process::Process;
 use sim_debug::storage::App;
@@ -49,22 +50,13 @@ impl Tab {
         }
     }
 
+    /// Its name and icon are its pane's registration ([`crate::registry::PANES`]).
     pub fn label(self) -> &'static str {
-        match self {
-            Tab::Device => "Device",
-            Tab::Network => "Network",
-            Tab::Storage => "Storage",
-            Tab::Processes => "Processes",
-        }
+        crate::registry::tab_pane(self).label
     }
 
     fn icon(self) -> &'static Icon {
-        match self {
-            Tab::Device => &icons::ISLAND,
-            Tab::Network => &icons::GLOBE,
-            Tab::Storage => &icons::FOLDER,
-            Tab::Processes => &icons::CPU,
-        }
+        crate::registry::tab_pane(self).icon
     }
 }
 
@@ -588,7 +580,7 @@ pub fn icon_button<S: 'static>(
     b
 }
 
-fn switch(on: bool, t: Theme) -> El {
+pub(crate) fn switch(on: bool, t: Theme) -> El {
     let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
     let mut track = row().w(30.0).h(18.0).padding(2.0).radius(9.0).fill(if on { tok::accent(0, true) } else { t.control_off });
     if on {
@@ -597,27 +589,12 @@ fn switch(on: bool, t: Theme) -> El {
     track.child(knob)
 }
 
-fn toggle_row(key: impl Into<String>, glyph: &'static Icon, label: &str, on: bool, t: Theme, a: DebugAction) -> El {
-    row()
-        .key(key.into())
-        .role("switch")
-        .label(label.to_string())
-        .w_full()
-        .h(30.0)
-        .gap(8.0)
-        .center_y()
-        .on_press(act::<State>(a))
-        .child(icon(glyph, 15.0).color(t.text_secondary))
-        .child(text(label.to_string()).font(type_::BODY).color(t.text).grow(1.0).truncate())
-        .child(switch(on, t))
-}
-
 fn section(title: &str, t: Theme) -> El {
     text(title.to_string()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
 }
 
 /// Buttons in rows of three, so a group never overflows the panel.
-fn wrap_row(children: Vec<El>) -> El {
+pub(crate) fn wrap_row(children: Vec<El>) -> El {
     let mut rows = col().w_full().gap(6.0);
     let mut it = children.into_iter().peekable();
     while it.peek().is_some() {
@@ -628,142 +605,6 @@ fn wrap_row(children: Vec<El>) -> El {
         rows = rows.child(r);
     }
     rows
-}
-
-/// The iOS panel's controls: overlays, accessibility, hardware, audio, biometrics, the status bar
-/// and location.
-fn device_tab(s: &State, t: Theme) -> El {
-    let d = &s.debug;
-    let mut c = col().w_full().gap(6.0).child(section("RENDER OVERLAYS", t));
-    for (id, key, label) in CA_OPTIONS {
-        let on = d.overlays.iter().any(|&(i, on)| i == *id && on);
-        c = c.child(toggle_row(format!("overlay-{key}"), &icons::LAYERS, label, on, t, DebugAction::ToggleOverlay(*id)));
-    }
-    let size_label = CONTENT_SIZES.get(d.text_size as usize).copied().unwrap_or("large").replace('-', " ");
-    c = c
-        .child(section("ACCESSIBILITY", t))
-        .child(toggle_row("toggle-contrast", &icons::CONTRAST, "Increase contrast", d.contrast, t, DebugAction::ToggleContrast))
-        .child(
-            row()
-                .w_full()
-                .h(30.0)
-                .gap(8.0)
-                .center_y()
-                .child(icon(&icons::TEXT_SIZE, 15.0).color(t.text_secondary))
-                .child(text(format!("Text size: {size_label}")).key("text-size-label").font(type_::BODY).color(t.text).grow(1.0).truncate())
-                .child(icon_button("text-smaller", &icons::MINUS, "Smaller text", false, t, act::<State>(DebugAction::TextSize(-1))))
-                .child(icon_button("text-larger", &icons::PLUS, "Larger text", false, t, act::<State>(DebugAction::TextSize(1)))),
-        )
-        .child(section("HARDWARE", t))
-        .child(toggle_row(
-            "toggle-keyboard",
-            &icons::KEYBOARD,
-            "Hardware keyboard",
-            d.hardware_keyboard,
-            t,
-            DebugAction::ToggleHardwareKeyboard,
-        ))
-        .child(toggle_row("toggle-island", &icons::ISLAND, "Hide Dynamic Island", d.island_hidden, t, DebugAction::ToggleIsland))
-        .child(wrap_row(vec![
-            icon_button(
-                "memory-warning",
-                &icons::ALERT,
-                "Memory warning",
-                true,
-                t,
-                act::<State>(api("memory warning", "memory_warning", json!({}))),
-            ),
-            icon_button(
-                "reset-keychain",
-                &icons::KEY,
-                "Reset keychain",
-                true,
-                t,
-                act::<State>(api("reset keychain", "reset_keychain", json!({}))),
-            ),
-        ]))
-        .child(section("AUDIO", t))
-        .child(toggle_row("toggle-mute", &icons::SPEAKER_OFF, "Mute this device on the host", d.muted, t, DebugAction::ToggleMute))
-        .child(toggle_row(
-            "toggle-record",
-            &icons::RECORD,
-            "Record device audio (WAV on Desktop)",
-            d.recording.is_some(),
-            t,
-            DebugAction::ToggleRecording,
-        ))
-        .child(section("BIOMETRICS", t))
-        .child(wrap_row(vec![
-            icon_button(
-                "bio-enroll",
-                &icons::FACE,
-                "Enroll",
-                true,
-                t,
-                act::<State>(api("enroll", "biometric", json!({"action": "enroll"}))),
-            ),
-            icon_button(
-                "bio-unenroll",
-                &icons::CLOSE,
-                "Unenroll",
-                true,
-                t,
-                act::<State>(api("unenroll", "biometric", json!({"action": "unenroll"}))),
-            ),
-            icon_button(
-                "bio-face-match",
-                &icons::FACE,
-                "Face match",
-                true,
-                t,
-                act::<State>(api("face match", "biometric", json!({"action": "match", "face": true}))),
-            ),
-            icon_button(
-                "bio-face-nomatch",
-                &icons::FACE,
-                "Face no match",
-                true,
-                t,
-                act::<State>(api("face no match", "biometric", json!({"action": "nomatch", "face": true}))),
-            ),
-            icon_button(
-                "bio-touch-match",
-                &icons::FINGERPRINT,
-                "Touch match",
-                true,
-                t,
-                act::<State>(api("touch match", "biometric", json!({"action": "match", "face": false}))),
-            ),
-        ]))
-        .child(section("STATUS BAR", t))
-        .child(wrap_row(vec![
-            icon_button("status-demo", &icons::SIGNAL, "Demo (9:41)", true, t, act::<State>(demo_status_bar())),
-            icon_button(
-                "status-clear",
-                &icons::CLOSE,
-                "Clear",
-                true,
-                t,
-                act::<State>(api("clear status bar", "clear_status_bar", json!({}))),
-            ),
-        ]))
-        .child(section("LOCATION", t))
-        .child(wrap_row(
-            [("Cupertino", 37.3349, -122.009), ("London", 51.5074, -0.1278), ("Tokyo", 35.6762, 139.6503)]
-                .into_iter()
-                .map(|(name, lat, lon)| {
-                    icon_button(
-                        format!("location-{}", name.to_lowercase()),
-                        &icons::PIN,
-                        name,
-                        true,
-                        t,
-                        act::<State>(api("location", "location", json!({"latitude": lat, "longitude": lon}))),
-                    )
-                })
-                .collect(),
-        ));
-    c
 }
 
 fn mono_row(key: String, cells: Vec<(String, f32)>, t: Theme, trailing: Option<El>) -> El {
@@ -844,46 +685,24 @@ pub fn inspect_summary(v: &Value) -> String {
 }
 
 /// The panel's Network section: shaping presets and state, traffic totals and sockets. Each
-/// request is in the canvas's Network requests stream.
-fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
+/// request is in the canvas's Network requests stream. The presets are tools
+/// ([`crate::tools::shaping`]): the palette runs the same ones.
+pub(crate) fn network_view(s: &State, t: Theme) -> El {
+    let d = &s.debug;
     let boot = d.net_state["boot_injected"] == true;
-    let android = d.android;
-    let shape = |preset: &'static str| {
-        // Android shapes through the emulator's console: no proxy to choose.
-        let params = if android { json!({"preset": preset}) } else { json!({"preset": preset, "proxy": !boot}) };
-        act::<S>(DebugAction::Api { label: "network", method: "network_shape", params, then: Some(Tag::NetState) })
-    };
+    let platform = if d.android { Platform::Android } else { Platform::Ios };
+    let presets = crate::tools::shaping(Some(platform), boot);
+    let (wide, small): (Vec<_>, Vec<_>) = presets.iter().partition(|t| matches!(t.look, crate::tools::Look::Wide));
     let mut c = col()
         .key("panel-network")
         .w_full()
         .gap(2.0)
         .child(section("SHAPING", t))
         .child(text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate())
-        .child(wrap_row(vec![
-            icon_button("net-none", &icons::GLOBE, "None", true, t, shape("none")),
-            icon_button("net-offline", &icons::WIFI_OFF, "Offline", true, t, shape("offline")),
-            icon_button("net-lossy", &icons::ALERT, "Lossy", true, t, shape("lossy")),
-            icon_button("net-3g", &icons::SIGNAL, "3G", true, t, shape("3g")),
-            icon_button("net-edge", &icons::GAUGE, "Edge", true, t, shape("edge")),
-            icon_button("net-lte", &icons::SIGNAL, "LTE", true, t, shape("lte")),
-        ]));
-    if !boot && !android {
-        c = c.child(
-            icon_button(
-                "net-boot",
-                &icons::POWER,
-                "Shape every process (reboots)",
-                true,
-                t,
-                act::<S>(DebugAction::Api {
-                    label: "reboot shaped",
-                    method: "network_shape",
-                    params: json!({"inject": "boot", "proxy": false}),
-                    then: Some(Tag::NetState),
-                }),
-            )
-            .self_start(),
-        );
+        .child(wrap_row(small.iter().map(|tool| crate::tools::button(tool, t)).collect()));
+    // iOS, with nothing injected at boot yet: the one that reboots.
+    for tool in wide {
+        c = c.child(crate::tools::button(tool, t).self_start());
     }
     // HTTPS inspection (#182): the same toggle on both platforms; the device trusts the host's
     // simee CA only while it is on. What a simee that exited left on (its CA still trusted, the
@@ -938,7 +757,7 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
 
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
 /// clearing an app's data.
-fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
+pub(crate) fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut apps: Vec<&App> = d.containers.iter().filter(|a| a.data.is_some()).collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.data_bytes + a.bundle_bytes));
     let mut c = col().key("panel-storage").w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
@@ -976,7 +795,7 @@ fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
 }
 
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
-fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
+pub(crate) fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
     for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
@@ -1094,15 +913,15 @@ fn section_tabs(s: &State, t: Theme) -> El {
 }
 
 /// The right panel, the same on iOS and Android (#641): `key`, the device summary (`facts`), the
-/// toggles for the canvas's streams, the section tabs, and the section: `device` (iOS's controls,
-/// Android's tools) for Device, else Network (shaping, traffic, sockets), Storage or Processes;
-/// then `footer` (Android's log tail) under every section.
-pub fn panel_with(s: &State, t: Theme, key: &str, facts: El, device: El, footer: Option<El>) -> El {
-    let body = match s.debug.tab {
-        Tab::Device => device,
-        Tab::Network => network_view::<State>(&s.debug, t),
-        Tab::Storage => storage_view::<State>(&s.debug, t),
-        Tab::Processes => processes_view::<State>(&s.debug, t),
+/// toggles for the canvas's streams, the pane tabs, and the pane shown, built by its registration
+/// ([`crate::registry::PANES`]; its reason instead when the device has nothing for it yet); then
+/// `footer` (Android's log tail) under every pane. Device is the Tools pane ([`crate::tools::pane`]).
+pub fn panel_with(s: &State, t: Theme, key: &str, facts: El, footer: Option<El>) -> El {
+    let spec = crate::registry::tab_pane(s.debug.tab);
+    let ctx = crate::registry::Context::of_state(s).unwrap_or_default();
+    let body = match crate::registry::pane_state(spec, &ctx) {
+        Some(why) => text(why).key(format!("pane-empty-{}", spec.id)).font(type_::BODY).color(t.text_secondary).wrap(),
+        None => (spec.view)(s, t, &ctx),
     };
     col()
         .key(key.to_owned())
@@ -1120,7 +939,7 @@ pub fn panel_with(s: &State, t: Theme, key: &str, facts: El, device: El, footer:
         .children(footer)
 }
 
-/// The iOS panel: the summary, the streams' toggles, and the sections, Device being the controls.
+/// The iOS panel: the summary, the streams' toggles, and the panes, Device being the Tools pane.
 pub fn panel(s: &State, t: Theme) -> El {
     let mut facts = col().w_full().gap(4.0);
     if let Some(d) = s.selected_info() {
@@ -1131,7 +950,7 @@ pub fn panel(s: &State, t: Theme) -> El {
             facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
         }
     }
-    panel_with(s, t, "debug-panel", facts, device_tab(s, t), None)
+    panel_with(s, t, "debug-panel", facts, None)
 }
 
 #[cfg(test)]

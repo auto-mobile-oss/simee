@@ -209,7 +209,7 @@ fn drive(
     let booted_at = booted_at.unwrap_or_else(Instant::now);
     let port = port.ok_or_else(|| Error::Config("emu booted without saying which console port it took".into()))?;
     say(&format!("boot completed after {:.0} s; waiting for the launcher and an idle guest", started.elapsed().as_secs_f64()));
-    let adb = env.sdk_root.as_ref().map(|r| r.join("platform-tools/adb")).filter(|p| p.is_file());
+    let adb = env.sdk_adb();
     match &adb {
         Some(adb) => settle(adb, port, booted_at, say).map_err(|why| Error::Config(format!("{why}; see {}", log_path.display())))?,
         None => {

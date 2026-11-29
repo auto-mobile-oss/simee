@@ -22,8 +22,9 @@ workspace = true
 [features]
 # `simee mcp --http` over TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`); see docs/mcp.md.
 tls = ["sim-mcp/tls"]
-# `stream_start` on Linux: OpenH264, built from its C++ source (needs a C++ compiler; `nasm` makes
-# it several times faster on x86_64). Off by default; macOS streams with VideoToolbox without it.
+# `stream_start` and H.264 `video:` camera sources on Linux: OpenH264, built from its C++ source
+# (needs a C++ compiler; `nasm` makes it several times faster on x86_64). Off by default; macOS
+# uses VideoToolbox and AVFoundation without it.
 openh264 = ["sim-api/openh264"]
 # HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
 # Off by default: it builds ring's C, which the cross-target clippy has no toolchain for.

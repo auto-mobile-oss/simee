@@ -42,7 +42,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(crate::device_menu::menu(s, t))
         .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
-    root.children(crate::new_device::sheet(s, t))
+    let root = root.children(crate::new_device::sheet(s, t));
+    // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
+    // question, over everything.
+    root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
 }
 
 /// A toolbar button: an icon (labelled for accessibility), with visible text only for the primary
@@ -726,17 +729,42 @@ fn screen(s: &State) -> El {
     // in a fitted window, so its screen keeps the flat view's size; a landscape phone, a tablet
     // or a foldable shows its screen a little smaller while 3D is on, never resampled.
     let bleed = crate::scene::bleed(s);
-    let [mx, my] = bleed.map(crate::scene::margin);
-    let across = |key| el().key(key).w_frac(mx).min_w(inset);
+    let reach = crate::scene::reach(s);
+    let [ml, mr, my] = crate::scene::shares(reach);
+    let across = |key, share| el().key(key).w_frac(share).min_w(inset);
     let down = |key| el().key(key).h_frac(my).min_h(inset);
     let room = row().key("device-room").w_full().grow(1.0).min_h(0.0).center();
     let stage = stage
         .child(down("margin-top"))
-        .child(room.child(across("margin-left")).child(device).child(across("margin-right")))
+        .child(match crate::scene::paired(s) {
+            // A pair's right margin is a share of what the left leaves, so a left held to the
+            // padding doesn't leave it wider than the head unit needs (`scene::margins`).
+            true => {
+                let inner = row().key("device-pair").h_full().grow(1.0).min_w(0.0);
+                // The screen is centred in what the margin leaves, as it is with no head unit.
+                let device = row().key("device-box").h_full().grow(1.0).min_w(0.0).center().child(device);
+                let right = across("margin-right", crate::scene::inner_right(reach[1]));
+                room.child(across("margin-left", ml)).child(inner.child(device).child(right_margin(s, right)))
+            }
+            false => room.child(across("margin-left", ml)).child(device).child(across("margin-right", mr)),
+        })
         .child(down("margin-bottom"));
     // The slot takes the pointer, so it takes focus too (a click on the 3D view must not
     // blur the screen) and the screen's keys.
     stage.child(crate::scene::slot(inset, ratio, bleed, &s.view3d.view).focusable(true).on_key(device_key))
+}
+
+/// The stage's right margin, which in a pair holds the second device's flat screen (#506): the
+/// scene samples it for the head unit's screen ([`crate::scene::companion_rect`] is where it
+/// lies), and the scene's slot hides it like the first.
+fn right_margin(s: &State, margin: El) -> El {
+    match (&s.companion, crate::scene::active(s)) {
+        (Some(c), Some(_)) => {
+            let ratio = c.size.0 as f32 / c.size.1.max(1) as f32;
+            margin.h_full().center().child(el().key("companion-screen").aspect_fit(ratio).pixels_fit(&c.pixels, SurfaceFit::Fill))
+        }
+        _ => margin,
+    }
 }
 
 /// `pixels` as a turned device's panel lies, drawn turned clockwise by `turn` to fill `device`,
@@ -800,12 +828,11 @@ fn empty_panel(s: &State, t: Theme) -> El {
 pub const LOG_TAIL: usize = 4;
 
 /// An Android device's panel (#562, #641): the same as iOS's ([`crate::debug::panel_with`]), its
-/// Device section being the tools simee has for it, from the API's method table
-/// ([`crate::tools`]), each opening its panel section or the Logs stream, or running where it can;
-/// and the last lines of its guest log, whose full view is the Logs stream beside the device.
+/// Device pane being the Tools pane ([`crate::tools::pane`]) with the tools simee has for it, from
+/// the API's method table, each opening its panel pane or the Logs stream, or running where it
+/// can; and the last lines of its guest log, whose full view is the Logs stream beside the device.
 fn android_panel(s: &State, t: Theme) -> El {
     let mut facts = col().w_full().gap(4.0);
-    let mut device = col().w_full().gap(10.0).child(text("TOOLS").font(type_::SECTION).color(t.text_secondary));
     if let Some(d) = s.selected_info() {
         let (w, h) = s.screen_size();
         for (key, line) in
@@ -813,7 +840,6 @@ fn android_panel(s: &State, t: Theme) -> El {
         {
             facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
         }
-        device = device.child(crate::tools::list(d, t));
     }
     let logs = crate::split::View::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
@@ -821,7 +847,7 @@ fn android_panel(s: &State, t: Theme) -> El {
             .on_press(move |s: &mut State| crate::split::toggle(s, logs)),
     );
     let log = col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t));
-    crate::debug::panel_with(s, t, "android-panel", facts, device, Some(log))
+    crate::debug::panel_with(s, t, "android-panel", facts, Some(log))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1070,6 +1096,49 @@ mod tests {
         }
     }
 
+    /// #506: the iPhone and the CarPlay head unit in one scene. The stage lays out the phone's
+    /// flat screen and the head unit's (in the right margin), side by side and apart, exactly
+    /// where the compositor samples them (`scene::screen_rect`, `scene::companion_rect`); the
+    /// margin is made for both bodies; with 3D off, or no head unit, there is no second screen.
+    #[test]
+    fn the_carplay_pair_lays_out_both_flat_screens_the_compositor_samples() {
+        for size in [(1240.0, 870.0), (2000.0, 760.0), (1000.0, 560.0)] {
+            let what = format!("at {size:?}");
+            let mut rt = runtime(crate::scene::carplay_pair_scene, size);
+            assert!(rt.find("companion-screen").is_none(), "{what}: flat, the window shows the iPhone alone");
+            rt.update(|s, _| s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
+            settle(&mut rt);
+            let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{what}: the 3D slot"));
+            let (phone, _) = rt.presented("device-screen").unwrap_or_else(|| panic!("{what}: the phone's screen"));
+            let (head, _) = rt.presented("companion-screen").unwrap_or_else(|| panic!("{what}: the head unit's screen"));
+            let [left, right, up] = crate::scene::reach(&rt.state);
+            let data = [crate::bezel::BAND, 402.0 / 874.0, left, up];
+            let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+            let want = crate::scene::screen_rect_sides(slot, 1.0, data, right);
+            assert!(near(phone, want), "{what}: the phone's screen is laid out {phone:?}, the compositor's {want:?}");
+            let want = crate::scene::companion_rect(slot, 1.0, data, right, 800.0 / 480.0);
+            assert!(near(head, want), "{what}: the head unit's screen is laid out {head:?}, the compositor's {want:?}");
+            // Side by side: the head unit's screen right of the phone's, inside the slot, and in
+            // the same 800:480 shape as the display.
+            assert!(head[0] >= phone[0] + phone[2], "{what}: {phone:?} then {head:?}");
+            assert!(head[0] + head[2] <= slot[0] + slot[2] + 0.01 && head[1] >= slot[1] && head[1] + head[3] <= slot[1] + slot[3] + 0.01);
+            assert!((head[2] / head[3] / (800.0 / 480.0) - 1.0).abs() < 0.01, "{what}: {head:?}");
+            // The margin holds both bodies: wider than a phone alone needs.
+            let alone = {
+                rt.update(|s, _| s.companion = None);
+                crate::scene::bleed(&rt.state)
+            };
+            assert!(right > 4.0 * alone[0], "{what}: {right} against {alone:?}");
+            assert!(crate::scene::shares([left, right, up])[0] < 0.1, "{what}: the left margin holds only the phone's own bezel");
+            settle(&mut rt);
+            assert!(rt.find("companion-screen").is_none(), "{what}: no head unit, no second screen");
+        }
+        let mut rt = runtime(crate::scene::carplay_pair_scene, (1240.0, 870.0));
+        rt.update(|s, _| s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() });
+        settle(&mut rt);
+        assert!(rt.find("companion-screen").is_none(), "with 3D off there is no second screen");
+    }
+
     /// #591: with no body for the device, or no compositor, the cube is there but dimmed, says
     /// why in its tooltip, and a press does nothing.
     #[test]
@@ -1105,13 +1174,13 @@ mod tests {
     #[test]
     fn the_android_panel_lists_the_devices_tools() {
         let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
-        let d = rt.state.selected_info().cloned().expect("the Pixel");
-        let sections = crate::tools::sections(&crate::tools::Facts::of(&d));
-        for (group, tools) in &sections {
-            let label = format!("tools-{group:?}").to_lowercase();
+        let ctx = crate::registry::Context::of_state(&rt.state).expect("the Pixel");
+        let sections = crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), "device");
+        for slot in &sections {
+            let label = format!("tools-{}", slot.spec.id);
             assert!(info(&rt, &label).is_some(), "{label}");
-            for tool in tools {
-                assert!(info(&rt, &crate::tools::key(tool.method)).is_some(), "{}", tool.method);
+            for tool in &slot.tools {
+                assert!(info(&rt, &tool.key).is_some(), "{}", tool.id);
             }
         }
         // Inside the panel, never past its edge.

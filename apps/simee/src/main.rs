@@ -536,7 +536,7 @@ enum CameraCmd {
         json: bool,
     },
     /// Feed a device camera from a source: an id (qr:hello, pattern:testcard, text:Hi,
-    /// image:PATH, video:PATH (macOS), solid:red, webcam:ID, none) or part of a host camera's name (`obs` finds "OBS
+    /// image:PATH, video:PATH (macOS, Linux), solid:red, webcam:ID, none) or part of a host camera's name (`obs` finds "OBS
     /// Virtual Camera"; a name that matches several fails, listing them). The back camera unless
     /// --front or --both.
     Link {

@@ -5,7 +5,8 @@
 //! [`generic`]. The keys (home, back, volume) are `Role::Button` [`super::Block`]s on the front
 //! face, the knob a round `Role::Knob`, and the dash a `Role::Trim` slab behind the unit with vent
 //! slots (more `Trim`), matching [`crate::form_factor::InputMethod::HeadUnit`]. The desktop's
-//! `carplay` scene shows the device type `CarPlay-800x480`.
+//! `carplay` scene shows the device type `CarPlay-800x480` in the iPhone's place, and the
+//! `carplay-pair` scene beside the iPhone.
 //!
 //! Nobody publishes a head unit's casing, so every body here is an estimate around a screen: the
 //! housing is the screen in even bezels over a control strip, the dash a generic surround.

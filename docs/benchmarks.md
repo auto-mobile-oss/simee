@@ -1373,6 +1373,9 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- CPU and time per frame of Linux `video:` playback (H.264 through OpenH264, Motion JPEG,
+  uncompressed) at 640x480, 720p and 1080p, with and without `nasm`, on a quiet host
+  (`crates/sim-camera/src/movie.rs`; docs/camera.md "Video files (Linux)").
 - Where a cold-cache boot's other 3.4 s over a warm one goes (renderer init is 1.2 s of its
   4.6 s): likely the guest's own pipelines compiling through MoltenVK, which
   `-provision-renderer`'s guest-less warm-up can't reach.

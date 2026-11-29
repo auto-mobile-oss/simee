@@ -18,6 +18,8 @@
 //! builds its rows and generic bodies, with parts a phone has no use for (straps, a stand, a
 //! knob, lenses) as [`Body::extras`].
 //!
+//! A scene of two bodies (#506) stands one beside the other at real size: [`beside`] and [`union`].
+//!
 //! A body also says what it is made of ([`Finish`]): the band round its sides, its back and how
 //! the cover glass meets the band. The mesh splits each panel's skin along those lines
 //! ([`Role::Glass`], [`Role::Shell`], [`Role::Back`]) so the scene shades glass as glass and
@@ -28,6 +30,7 @@
 //! [`fold::devices`]: crate::fold::devices
 //! [`duo`]: crate::duo
 
+mod arrange;
 mod car;
 mod headset;
 mod mesh;
@@ -40,6 +43,7 @@ mod watch;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
 pub use mesh::{CUTOUT_LIFT, MIN_RADIUS, Mesh, Part, Role, cached_mesh, mesh};
 
 use crate::device::DeviceTypeInfo;
