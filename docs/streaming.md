@@ -155,7 +155,7 @@ The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome
 The archive is not cached with `actions/cache`: the download, check and unpack take about 1.4 s,
 a cache restore costs about that, and the repository's Actions cache is full. The job's build
 (`rust-crypto` compiles aws-lc) is cached by `rust-cache` like the others, saved from `main`.
-The macOS `lint-test` job fetches the darwin arm64 pin the same way and runs the same MediaMTX tests (simee-rtc is one of the crates it tests), with `SIMEE_REQUIRE_MEDIAMTX` set; no extra macOS job. The `mediamtx` job's Rust build restores the `linux` job's cache and saves none of its own (the Actions cache is over its limit).
+The macOS `lint-test` job fetches the darwin arm64 pin the same way and runs the same MediaMTX tests (simee-rtc is one of the crates it tests; on a pull request, when the change can reach it), with `SIMEE_REQUIRE_MEDIAMTX` set; no extra macOS job. The `mediamtx` job's Rust build restores the `linux` job's cache and saves none of its own (the Actions cache is over its limit).
 
 What the first real run (v1.19.2, Linux amd64) settled:
 

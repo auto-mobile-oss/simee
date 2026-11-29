@@ -330,6 +330,18 @@ fn screenshot_does_not_take_a_host_path() {
     assert!(!shot["description"].as_str().expect("description").contains("path"));
     assert!(shot["inputSchema"]["properties"]["device"].is_object());
     assert_eq!(shot["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
+    // Agent-sized screenshots (#200): the parameters are typed, and the description recommends them.
+    let props = &shot["inputSchema"]["properties"];
+    assert_eq!(
+        (
+            props["scale"]["type"].clone(),
+            props["max_size"]["type"].clone(),
+            props["format"]["type"].clone(),
+            props["quality"]["type"].clone()
+        ),
+        (json!("number"), json!("integer"), json!("string"), json!("integer"))
+    );
+    assert!(shot["description"].as_str().expect("description").contains("max_size 1024 and format jpeg"));
     let fake = Fake::default();
     let err = run_plain(&fake, "screenshot", &json!({"device": "d", "path": "/home/me/.zshrc"})).expect_err("refused");
     assert!(err.contains("`path` isn't available through MCP"), "{err}");
@@ -498,6 +510,14 @@ fn results_are_content_and_structure() {
     let shot = result("screenshot", Ok(json!({"width": 2, "height": 1, "png": "iVBOR"})), Era::Modern);
     assert_eq!(shot["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(shot["structuredContent"], json!({"width": 2, "height": 1}));
+    // A scaled JPEG (#200) is an image/jpeg block; the structure keeps the screen's size and adds
+    // the image's, which fits the output schema.
+    let jpeg = json!({"width": 1206, "height": 2622, "jpeg": "/9j/", "format": "jpeg", "image_width": 471, "image_height": 1024});
+    let shot = result("screenshot", Ok(jpeg), Era::Modern);
+    assert_eq!(shot["content"][0], json!({"type": "image", "data": "/9j/", "mimeType": "image/jpeg"}));
+    let meta = json!({"width": 1206, "height": 2622, "format": "jpeg", "image_width": 471, "image_height": 1024});
+    assert_eq!(shot["structuredContent"], meta);
+    assert_eq!(misfit(&output_schema("screenshot", Era::Modern), &meta, "screenshot"), None);
     // A contrast check's PNGs become image blocks and leave the text a few lines of findings.
     let check = result(
         "contrast_check",

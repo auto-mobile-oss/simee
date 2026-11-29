@@ -16,6 +16,8 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
+# `screenshot`: JPEG screenshots.
+jpeg-encoder.workspace = true
 png.workspace = true
 serde.workspace = true
 # `perf`: record manifests, their index and the retention file.

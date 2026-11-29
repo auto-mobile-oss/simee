@@ -58,10 +58,9 @@ Where std has no Windows spelling of a unix call, `sim_core::hostfs` (positional
 once: std's own on unix, and on Windows a stand-in whose limits are written on it. Code that must
 compile on Windows imports those instead of `std::os::unix`.
 
-The Windows job restores `rust-cache` and never saves it: the repository's Actions cache is over
-its limit, so a Windows entry would evict the Linux and macOS ones, and each run builds its
-dependencies cold (about as long as the Linux job's cold build). Allow `main` to save it
-(`save-if` in `windows.yml`) when there is room.
+The Windows job's `rust-cache` entry is saved by `main` and restored by pull requests, like the
+Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
+with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
 
 ## Support matrix
 
