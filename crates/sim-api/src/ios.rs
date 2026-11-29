@@ -2402,6 +2402,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
         "fold" => {
             let device = s.device(p)?;
+            // The same per-device lock as `rotate`: a fold and a turn of one device don't interleave.
+            let lock = turn_lock(&device.info().udid);
+            let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             TURNS.fetch_add(1, Ordering::AcqRel);
             let folded = crate::duo::fold(&device, p);
             TURNS.fetch_add(1, Ordering::AcqRel);

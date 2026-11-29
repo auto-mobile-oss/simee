@@ -749,7 +749,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
         "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, SpringBoard is told the orientation with a \
          sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too: where simee last left the hinge \
-         (about 1.5 s), else the last pose the running SpringBoard logged (about 3.5 s), else the lit screen; refused when none says. \
+         (about 1.5 s; dropped when the lit screen contradicts it, as after another tool's fold), else the last pose the running SpringBoard logged in its last hour (about 3.5 s), else the lit screen; refused when none says. \
          A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once); the 32 most recent are kept",
     ),
     (

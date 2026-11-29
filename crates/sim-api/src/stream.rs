@@ -24,7 +24,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -58,6 +58,9 @@ const BUTTON_HOLD_MS: (u64, u64) = (10, 10_000);
 
 /// Device calls one stream may have waiting; more are refused with `device busy`.
 const INPUT_QUEUE: usize = 32;
+/// Rotations and folds one stream may have waiting on its turns thread (each takes seconds on an
+/// iPhone Duo); more are refused with `device busy`.
+const TURN_QUEUE: usize = 4;
 /// The most characters of `text` one device `type` call takes, so a message never holds the device
 /// for long (iOS paces a key report every 3 ms).
 const INPUT_CHUNK_CHARS: usize = 256;
@@ -1098,7 +1101,7 @@ fn spawn_input(
         .name("simee-stream-input".into())
         .spawn(move || {
             let mut input = make();
-            let mut turns: Option<(Sender<Call>, JoinHandle<()>)> = None;
+            let mut turns: Option<(SyncSender<Call>, JoinHandle<()>)> = None;
             while let Some((method, mut params)) = queue.pop(&shared.stopping) {
                 params["device"] = device["device"].clone();
                 params["platform"] = device["platform"].clone();
@@ -1108,9 +1111,14 @@ fn spawn_input(
                         turns = spawn_turns(make.clone(), map.clone(), shared.clone(), device.clone());
                     }
                     if let Some((tx, _)) = &turns {
-                        // In order, one at a time, on the turns thread.
-                        let _ = tx.send((method, params));
-                        continue;
+                        // In order, one at a time, on the turns thread; a few wait, like the input queue's bound.
+                        match tx.try_send((method, params)) {
+                            Err(TrySendError::Full(_)) => {
+                                shared.input_done(&Err(format!("device busy: {TURN_QUEUE} rotations or folds are already waiting")));
+                                continue;
+                            }
+                            Ok(()) | Err(TrySendError::Disconnected(_)) => continue,
+                        }
                     }
                 }
                 let result = input.call(method, &params);
@@ -1132,8 +1140,13 @@ fn spawn_input(
 /// The thread that runs a stream's rotations and folds, in order, on a [`DeviceInput`] of its own;
 /// after each, it reads the screen size again so later points map onto the new shape. Turns
 /// queued when the stream stops are dropped.
-fn spawn_turns(make: MakeInput, map: Arc<Mutex<DisplayMap>>, shared: Arc<Shared>, device: Value) -> Option<(Sender<Call>, JoinHandle<()>)> {
-    let (tx, rx) = std::sync::mpsc::channel::<Call>();
+fn spawn_turns(
+    make: MakeInput,
+    map: Arc<Mutex<DisplayMap>>,
+    shared: Arc<Shared>,
+    device: Value,
+) -> Option<(SyncSender<Call>, JoinHandle<()>)> {
+    let (tx, rx) = sync_channel::<Call>(TURN_QUEUE);
     let handle = std::thread::Builder::new()
         .name("simee-stream-turns".into())
         .spawn(move || {
@@ -2011,6 +2024,25 @@ pub(crate) mod tests {
         assert!(started.elapsed() < Duration::from_secs(2), "the key went while the rotate still ran: {:?}", started.elapsed());
         f.slow_turns.store(0, Ordering::Relaxed);
         f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+    }
+
+    #[test]
+    fn a_viewer_cannot_queue_more_turns_than_the_turns_thread_takes() {
+        let f = fixture();
+        f.slow_turns.store(1_500, Ordering::Relaxed);
+        f.start(json!({"whip_url": URL, "input": true})).expect("start");
+        let session = f.whip.session(0);
+        let t = Instant::now();
+        for i in 0..20u64 {
+            session.viewer(t + ms(i), r#"{"v":1,"kind":"rotate","orientation":"landscape_left"}"#);
+        }
+        let status = f.wait_for("stream-1", |s| s["stats"]["last_input_error"].is_string());
+        let error = status["stats"]["last_input_error"].as_str().unwrap_or_default();
+        assert!(error.contains("device busy"), "{status}");
+        f.slow_turns.store(0, Ordering::Relaxed);
+        let began = Instant::now();
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+        assert!(began.elapsed() < Duration::from_secs(10), "stop dropped the queued turns");
     }
 
     #[test]

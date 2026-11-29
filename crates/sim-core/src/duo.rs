@@ -547,12 +547,34 @@ pub const POSE_LOG_PREDICATE: &str = "process == \"SpringBoard\" AND (eventMessa
      OR eventMessage CONTAINS \"absoluteSweeping (\" OR eventMessage CONTAINS \"request from\")";
 
 /// How far back `rotate` reads SpringBoard's log for where the hinge rests (`log show --last`):
-/// the running SpringBoard's whole life, `now_s - started_s` seconds rounded up to whole minutes
-/// plus one (the log's own clock and the host's may differ by a moment), and never a day-long scan
-/// of earlier SpringBoards' lines. Reading takes about a second a few minutes back (iOS 27.2).
+/// the running SpringBoard's life, `now_s - started_s` seconds rounded up to whole minutes plus one
+/// (the log's own clock and the host's may differ by a moment), but at most [`REST_READ_MAX_S`]
+/// back: a SpringBoard that has been up for days isn't read for days (a day's read takes about six
+/// seconds). Past the cap with no pose in it, the lit screen decides. Reading takes about a second
+/// a few minutes back (iOS 27.2).
 pub fn rest_window(now_s: u64, started_s: u64) -> String {
-    format!("{}m", now_s.saturating_sub(started_s).div_ceil(60) + 1)
+    format!("{}m", now_s.saturating_sub(started_s).min(REST_READ_MAX_S).div_ceil(60) + 1)
 }
+
+/// The most of SpringBoard's life [`rest_window`] reads: one hour.
+pub const REST_READ_MAX_S: u64 = 3600;
+
+/// Whether the lit screen ([`lit_rest`]) rules out a kept rest angle: the outer screen alone lit
+/// can't be an angle past the opening boundary (85°), nor the inner one alone below the closing
+/// boundary (20°). Between them either screen may be in use, so nothing is contradicted. It means
+/// another tool moved the hinge since simee kept the angle.
+pub fn contradicts_lit(kept: f64, lit: Option<f64>) -> bool {
+    match lit {
+        Some(l) if l <= CLOSED => kept > SWAP_OPEN,
+        Some(_) => kept < SWAP_CLOSE,
+        None => false,
+    }
+}
+
+/// SpringBoard's swap boundaries: the hinge opening past one lands on the inner screen, closing
+/// below the other on the outer.
+const SWAP_OPEN: f64 = 85.0;
+const SWAP_CLOSE: f64 = 20.0;
 
 /// The SpringBoard process a compact log line came from (`SpringBoard[<pid>:<tid>]`).
 fn springboard_pid(line: &str) -> Option<i32> {
@@ -1190,10 +1212,19 @@ mod tests {
     }
 
     #[test]
+    fn the_lit_screen_contradicts_only_a_kept_angle_past_a_swap_boundary() {
+        assert!(contradicts_lit(100.0, Some(CLOSED)) && contradicts_lit(0.0, Some(OPEN)));
+        assert!(!contradicts_lit(70.0, Some(CLOSED)) && !contradicts_lit(70.0, Some(OPEN)));
+        assert!(!contradicts_lit(100.0, Some(OPEN)) && !contradicts_lit(0.0, Some(CLOSED)) && !contradicts_lit(100.0, None));
+    }
+
+    #[test]
     fn a_rest_read_covers_the_running_springboard_s_life_only() {
         assert_eq!(rest_window(1_000, 1_000), "1m");
         assert_eq!(rest_window(1_059, 1_000), "2m");
-        assert_eq!(rest_window(1_000 + 3 * 3600, 1_000), "181m", "a SpringBoard up three hours: three hours, not a day");
+        assert_eq!(rest_window(1_000 + 3 * 3600, 1_000), "61m", "a SpringBoard up three hours: the last hour, not a day");
+        assert_eq!(rest_window(1_000 + 5 * 86_400, 1_000), "61m");
+        assert_eq!(rest_window(1_000 + 1800, 1_000), "31m");
         assert_eq!(rest_window(900, 1_000), "1m", "a clock behind SpringBoard's start");
     }
 

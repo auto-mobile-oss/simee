@@ -219,9 +219,21 @@ fn kept_pose(sb: &Springboard) -> Option<f64> {
 
 /// Records where the hinge rests (`None`: forgets it, a fold is about to move it).
 fn remember_pose(sb: &Springboard, angle: Option<f64>) {
-    let path = poses_path();
-    let was = std::fs::read_to_string(&path).unwrap_or_default();
-    keep(&path, &was, &duo::poses_with(&was, &sb.key(), angle));
+    remember_pose_in(&poses_path(), &sb.key(), angle);
+}
+
+/// The read-modify-write of [`remember_pose`], under an advisory lock on a sibling `.lock` file, so
+/// two simee processes (a farm runs one per device) can't each write a file built from what they
+/// read before the other's write and lose its line, or bring back an angle it forgot. When the
+/// lock can't be taken (a read-only cache), it runs unlocked: the file is only a cache.
+fn remember_pose_in(path: &Path, key: &duo::KeptPose<'_>, angle: Option<f64>) {
+    let _guard =
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock")).ok().and_then(|f| {
+            f.lock().ok()?;
+            Some(f)
+        });
+    let was = std::fs::read_to_string(path).unwrap_or_default();
+    keep(path, &was, &duo::poses_with(&was, key, angle));
 }
 
 /// Sends SpringBoard `orientation` with a sweep to where the hinge rests ([`rest`]): the display
@@ -244,7 +256,8 @@ fn turn(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), St
 }
 
 /// Where the hinge rests, the cheapest answer first: where simee last left it under this
-/// SpringBoard (`kept`), else the last pose the running SpringBoard (`springboard`) logged over its
+/// SpringBoard (`kept`, unless the lit screen contradicts it: another tool folded the device since,
+/// so the entry is dropped and the log read), else the last pose the running SpringBoard (`springboard`) logged over its
 /// life (`show`, about a second; iOS 27.2 logs `fullyClosed` as SpringBoard starts), else the lit
 /// screen (`lit`: with no pose in the log, nothing has swept the hinge off either end). With none
 /// of them the turn is refused rather than guessed (a guess moves the hinge).
@@ -254,13 +267,14 @@ fn rest(
     springboard: i32,
     lit: impl FnOnce() -> Option<f64>,
 ) -> Result<f64, String> {
-    if let Some(angle) = kept {
+    let lit = lit();
+    if let Some(angle) = kept.filter(|&a| !duo::contradicts_lit(a, lit)) {
         return Ok(angle);
     }
     if let Some(angle) = duo::resting_angle(show()?.lines(), springboard) {
         return Ok(angle);
     }
-    lit().ok_or_else(|| {
+    lit.ok_or_else(|| {
         "SpringBoard hasn't logged where the hinge rests and neither screen alone is lit, and turning a Duo sweeps to where it rests; \
          try again once the device settles, or fold it to a posture first (`simee fold <device> half-opened`)"
             .to_owned()
@@ -456,13 +470,60 @@ mod tests {
     #[test]
     fn a_duo_rotate_rests_where_simee_left_the_hinge_then_where_springboard_logged_it() {
         // Kept by the last fold or turn under this SpringBoard: no log read at all.
-        assert_eq!(rest(Some(BOOK), no_log, 11248, || panic!("nor the screens")), Ok(BOOK));
+        assert_eq!(rest(Some(BOOK), no_log, 11248, || Some(OPEN)), Ok(BOOK));
+        assert_eq!(rest(Some(BOOK), no_log, 11248, || None), Ok(BOOK), "no lit verdict: the kept pose stands");
+        assert_eq!(rest(Some(TENT), no_log, 11248, || Some(CLOSED)), Ok(TENT), "the cover lit at a tent is no contradiction");
         // `simee fold duo half-opened`, then the kept file is gone: the log's last pose, 100°.
         assert_eq!(rest(None, || Ok(STALL_BOOK.to_owned()), 11248, || Some(OPEN)), Ok(BOOK), "the log before the lit screen");
         // After a tent (cover screen in use, 70°): still 70°, not closed.
         let tent = format!("{STALL_BOOK}\n{CANCEL_TENT}\n");
         assert_eq!(rest(None, || Ok(tent), 11248, || Some(CLOSED)), Ok(TENT));
         assert_eq!(Fold::turn(TENT, Orientation::Portrait).args()[1], "-position=0.3889");
+    }
+
+    #[test]
+    fn a_kept_pose_the_lit_screen_contradicts_is_dropped_and_the_log_read() {
+        // Kept 100° (inner), but another tool closed the hinge since: the outer screen is lit.
+        let closed_since = format!(
+            "{STALL_BOOK}\n15:20:00.000 Df SpringBoard[11248:1] [com.apple.SpringBoard:DevicePose] 0.0° (0.00 fold:0.00): fullyClosed\n"
+        );
+        let read = std::cell::Cell::new(false);
+        let show = || {
+            read.set(true);
+            Ok(closed_since)
+        };
+        let angle = rest(Some(BOOK), show, 11248, || Some(CLOSED));
+        assert!(read.get(), "the log was read");
+        assert_ne!(angle, Ok(BOOK), "the rotate doesn't sweep to the stale 100");
+        // Nothing in the log: the lit screen's own answer, closed.
+        assert_eq!(rest(Some(BOOK), || Ok(String::new()), 11248, || Some(CLOSED)), Ok(CLOSED));
+        // The other way: kept closed, inner lit.
+        assert_eq!(rest(Some(CLOSED), || Ok(String::new()), 11248, || Some(OPEN)), Ok(OPEN));
+    }
+
+    #[test]
+    fn concurrent_pose_writers_lose_no_line() {
+        let dir = std::env::temp_dir().join(format!("simee-poses-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("duo-poses");
+        let udids: Vec<String> = (0..8).map(|i| format!("UDID-{i}")).collect();
+        std::thread::scope(|s| {
+            for (i, udid) in udids.iter().enumerate() {
+                let path = &path;
+                s.spawn(move || {
+                    for round in 0..20 {
+                        let key = sim_core::duo::KeptPose { udid, springboard: 100 + i as i32, started_s: 5 };
+                        super::remember_pose_in(path, &key, Some(f64::from(round)));
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&path).expect("file");
+        for (i, udid) in udids.iter().enumerate() {
+            let key = sim_core::duo::KeptPose { udid, springboard: 100 + i as i32, started_s: 5 };
+            assert_eq!(sim_core::duo::kept_pose(&text, &key), Some(19.0), "{udid}'s last write survives");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
