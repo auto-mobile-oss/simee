@@ -1,9 +1,11 @@
 # Compose recomposition and skip counts through an injected agent
 
 How simee reads, from a running Android app and with no change to the app, how often each
-composable recomposed and how often it skipped: the `inspector` source of `ui_updates`
-([ui-updates.md](ui-updates.md)). Issue #722. This is what Android Studio's Layout Inspector
-shows as recomposition counts; simee gets it with its own agent and none of Studio's binaries.
+composable recomposed and how often it skipped: the `inspector` source of `ui_updates`, the one
+method and result shape every platform's sources answer in (it replaces the
+`compose_recompositions {device, package}` method issue #722 first asked for). This is what
+Android Studio's Layout Inspector shows as recomposition counts; simee gets it with its own agent
+and none of Studio's binaries.
 
 Measured 2026-11-28 on an M-series Mac, on simee's `emu` running the SDK's API 36 `google_apis`
 arm64 image (`BE2A.250530.026.F3`, a userdebug build). The host was busy the whole time (1-minute
@@ -118,6 +120,11 @@ composable.
 | `com.android.settings` (its app list is Compose) | Refused: a system-user app can load no code from its data directory (`avc: denied { execute } ... scontext=u:r:system_app`) |
 | Google's Play apps on the image (Contacts, Maps, Gmail, Drive, Photos, Dialer, Messages) | Obfuscated: `startRestartGroup` is in none of their dex files, as in the release build |
 
+**Images.** The debuggable build was also counted on API 30 and API 34 `google_apis` arm64
+guests, with the same counts and the same gate (the debuggable app has the `ADB-JDWP Connec`
+thread, the release build beside it has none). The agent also builds for `x86_64`; no x86_64
+guest was run (this host boots arm64 images).
+
 **Debuggability.** ART loads an agent only into a process that allows debugging
 (`Dbg::IsJdwpAllowed`): a debuggable app, or any app when the zygote was started with
 `persist.debug.dalvik.vm.jdwp.enabled=1` on a userdebug or eng image. The SDK's `google_apis`
@@ -186,18 +193,37 @@ process exits.
 | JDWP from the host (the debugger protocol, no agent) | Rejected: the same gate as an agent (ART's JDWP is a JVMTI agent), a round trip per event, and `adb jdwp` did not return on this guest |
 | ART method tracing | A separate source, `method_trace` (#723): it agrees on the counts and adds time per composable, at a much higher cost |
 
+## In simee
+
+`ui_updates {device, app, source: "inspector", duration_s?(5), top?(50)}` on a running Android
+device (`crates/sim-api/src/android_ui_updates.rs`): the window is one `start` and one `stop` of
+the agent, so every call counts from zero. The result is the shared shape: `nodes` are
+composables by recompositions, each with `skips`, `file` and `line`; `updates` and `skips` are
+the totals; `frames` is what `dumpsys gfxinfo` says the app drew in the window; `exact` is true
+unless the agent's table overflowed. `passes`, `update_ms`, `total_ms`, `per_frame` and `causes`
+are null or empty, with the reason in `limits`. A measured window of the sample app through the
+API took 12.46 s for a 12 s window.
+
+Not there yet: the method's row in the method table (so the CLI's `simee ui-updates` and the MCP
+tool) and the shared `sim_core::ui_updates` types arrive with the shared foundation the four
+sources are built against; until then `android::call` answers the method and builds the same
+JSON. `record` is null: the performance store has no `ui_updates` kind yet (#747). The desktop's
+Performance pane is not on main, so there is no "UI updates" section.
+
 ## Limits
 
 - Only restartable composables have a restart group: `inline` composables (`Column`, `Row`,
   `Box` with content), `@NonRestartableComposable` ones and those that return a value are not
   nodes. The Layout Inspector has the same blind spot for the same reason.
 - No time per composable and no per-frame timeline: the agent counts.
-- Minified apps need their mapping file, which `ui_updates` does not take yet.
+- Minified apps need their mapping file, which `ui_updates` does not take yet (#743).
 - System-user apps can't be read at all.
 - If a call is interrupted between `start` and `stop`, the breakpoints stay set until the next
   window's `stop` or the app's exit.
 - The table holds 12,288 distinct composables and 4,096 lambda classes per process; past that
   events are counted as `dropped` and the result says it is not exact.
+- The agent's file stays in the app's `code_cache/simee/` and in `/data/local/tmp` (35 KB each)
+  for the next window; a newer simee replaces it.
 
 ## What it relies on
 
@@ -228,6 +254,8 @@ cd tests/compose-sample && gradle :app:assembleDebug :app:assembleRelease :app:a
 adb -s emulator-5720 install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s emulator-5720 shell am start -n dev.simee.composesample.debug/dev.simee.composesample.MainActivity
 
-# A window, driven from a second shell (taps at 360,104 on a 720x1280 AVD).
-simee ui-updates emulator-5720 dev.simee.composesample.debug --source inspector --duration 10
+# A window through the API, driven from a second shell (the counter is at 360,104 and the
+# animation toggle at 360,216 on a 720x1280 AVD).
+SIMEE_E2E_AVD=<avd> SIMEE_UI_UPDATES_APP=dev.simee.composesample.debug SIMEE_UI_UPDATES_SECONDS=12 \
+  cargo test -p simee-api ui_updates_on_a_device -- --ignored --nocapture
 ```

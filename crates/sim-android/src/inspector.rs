@@ -105,7 +105,10 @@ impl Toolchain {
     /// `ld.lld`). The error names what is missing and where it was looked for.
     pub fn find(sdk_root: Option<&Path>) -> Result<Toolchain, String> {
         let env = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_file());
-        let ndk_bin = sdk_root.and_then(|sdk| newest(&sdk.join("ndk"))).and_then(|ndk| newest(&ndk.join("toolchains/llvm/prebuilt"))).map(|p| p.join("bin"));
+        let ndk_bin = sdk_root
+            .and_then(|sdk| newest(&sdk.join("ndk")))
+            .and_then(|ndk| newest(&ndk.join("toolchains/llvm/prebuilt")))
+            .map(|p| p.join("bin"));
         let in_ndk = |name: &str| ndk_bin.as_ref().map(|bin| bin.join(name)).filter(|p| p.is_file());
         let on_path = |name: &str, probe: &str| Some(PathBuf::from(name)).filter(|p| runs(p, probe));
         let clang = env("SIMEE_ANDROID_CLANG").or_else(|| in_ndk("clang")).or_else(|| on_path("clang", "--version")).ok_or(
@@ -219,8 +222,15 @@ fn plain_path(path: &str) -> Option<String> {
 }
 
 fn parse_probe(out: &str, processes: &[(u32, String)]) -> Probe {
-    let mut probe =
-        Probe { abi: String::new(), debuggable_image: false, open: Vec::new(), closed: Vec::new(), run_as: None, data_dir: None, pushed: Vec::new() };
+    let mut probe = Probe {
+        abi: String::new(),
+        debuggable_image: false,
+        open: Vec::new(),
+        closed: Vec::new(),
+        run_as: None,
+        data_dir: None,
+        pushed: Vec::new(),
+    };
     for line in out.lines() {
         let (key, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let rest = rest.trim();
@@ -230,7 +240,11 @@ fn parse_probe(out: &str, processes: &[(u32, String)]) -> Probe {
             "threads" => {
                 let Some((pid, count)) = rest.split_once(' ') else { continue };
                 let Some(process) = pid.parse().ok().and_then(|pid: u32| processes.iter().find(|(p, _)| *p == pid)) else { continue };
-                if count.trim().parse::<u32>().is_ok_and(|n| n > 0) { probe.open.push(process.clone()) } else { probe.closed.push(process.clone()) }
+                if count.trim().parse::<u32>().is_ok_and(|n| n > 0) {
+                    probe.open.push(process.clone())
+                } else {
+                    probe.closed.push(process.clone())
+                }
             }
             "runas" => probe.run_as = plain_path(rest),
             "data" => probe.data_dir = rest.split_once("dataDir=").and_then(|(_, dir)| plain_path(dir.trim())),
@@ -271,7 +285,12 @@ impl Adb {
     /// Counts `package`'s composables for `window`: attaches the agent to each of the app's
     /// processes that allows it, zeroes the counts, waits, reads them and removes the hooks.
     /// `agent` gives the agent's file on the host for the guest's ABI ([`agent`]).
-    pub fn compose_inspect(&self, package: &str, window: Duration, agent: &mut dyn FnMut(Abi) -> Result<PathBuf, String>) -> Result<Capture, String> {
+    pub fn compose_inspect(
+        &self,
+        package: &str,
+        window: Duration,
+        agent: &mut dyn FnMut(Abi) -> Result<PathBuf, String>,
+    ) -> Result<Capture, String> {
         let package = package_name(package)?;
         let query = self.deadlines.query;
         let (processes, system) = app_processes(&self.shell("ps -A -o PID,USER,NAME", query)?, package);
@@ -280,7 +299,9 @@ impl Adb {
         }
         if system {
             // Measured on API 36: `avc: denied { execute }` for system_app on system_app_data_file.
-            return Err(format!("{package} runs as the system user, and SELinux lets a system app load no code from its data directory, so no agent can be loaded into it"));
+            return Err(format!(
+                "{package} runs as the system user, and SELinux lets a system app load no code from its data directory, so no agent can be loaded into it"
+            ));
         }
         let pids = |list: &[(u32, String)]| list.iter().map(|(pid, _)| pid.to_string()).collect::<Vec<_>>().join(" ");
         let probe = parse_probe(
@@ -333,12 +354,16 @@ impl Adb {
             let option = shell_quote(&format!("{dir}/{name}={command},{dir}/{command}-"));
             format!("for p in {}; do cmd activity attach-agent $p {option}$p.txt; done", pids(to))
         };
-        let read =
-            |command: &str, from: &[(u32, String)]| in_app(&format!("cd {dir} && for p in {}; do echo == $p; cat {command}-$p.txt 2>/dev/null; done; true", pids(from)));
+        let read = |command: &str, from: &[(u32, String)]| {
+            in_app(&format!("cd {dir} && for p in {}; do echo == $p; cat {command}-$p.txt 2>/dev/null; done; true", pids(from)))
+        };
 
         let sent = Instant::now();
         let placed = self.shell(
-            &format!("{place} && {{ echo placed; {}; }}; dumpsys gfxinfo {package} reset >/dev/null 2>&1; true", attach("start", &probe.open)),
+            &format!(
+                "{place} && {{ echo placed; {}; }}; dumpsys gfxinfo {package} reset >/dev/null 2>&1; true",
+                attach("start", &probe.open)
+            ),
             self.deadlines.start,
         )?;
         if !placed.lines().any(|l| l.trim() == "placed") {
@@ -346,7 +371,8 @@ impl Adb {
         }
         let started = self.answers(&read("start", &probe.open), &probe.open)?;
         let attach_time = sent.elapsed();
-        let mut notes: Vec<String> = probe.closed.iter().map(|(_, process)| format!("{process} doesn't take an agent and was not counted")).collect();
+        let mut notes: Vec<String> =
+            probe.closed.iter().map(|(_, process)| format!("{process} doesn't take an agent and was not counted")).collect();
         let mut counted = Vec::new();
         let mut errors = Vec::new();
         for ((pid, process), answer) in probe.open.iter().zip(started) {
@@ -371,7 +397,10 @@ impl Adb {
 
         sleep(window);
 
-        let frames = self.shell(&format!("{}; dumpsys gfxinfo {package} | grep 'Total frames rendered'; true", attach("stop", &counted)), self.deadlines.start)?;
+        let frames = self.shell(
+            &format!("{}; dumpsys gfxinfo {package} | grep 'Total frames rendered'; true", attach("stop", &counted)),
+            self.deadlines.start,
+        )?;
         let stopped = self.answers(&read("stop", &counted), &counted)?;
         let _ = self.shell(&in_app(&format!("rm -f {dir}/*.txt {dir}/*.tmp")), query);
         let mut reports = Vec::new();
@@ -433,53 +462,7 @@ fn frames_rendered(out: &str) -> Option<u32> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::testing::{AdbRig, write_script};
-
-    const START_OK: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
-    const STOP_OK: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
-
-    /// A guest for the inspector: `ps`, the probe, `push`, and an app whose "agent" writes the
-    /// files beside the script that `start` and `stop` name. Flags beside the script change what
-    /// the guest is: `closed` (no JDWP thread), `norunas`, `user` (ro.debuggable 0), `pushed`
-    /// (the agent is already in /data/local/tmp), `nocompose` (start answers an error),
-    /// `silent` (the remote process never answers), `unplaced` (the copy into the app fails).
-    const GUEST: &str = r#"here="$(dirname "$0")"
-echo "$*" >> "$here/adb.log"
-[ "$1" = "-s" ] && shift 2
-flag() { [ -e "$here/$1" ]; }
-case "$1 $2" in
-  "push "*) echo "1 file pushed"; exit 0;;
-  "shell ps -A -o PID,USER,NAME")
-    printf '  PID USER NAME\n    1 root init\n 4321 u0_a190 com.example.app\n 4400 u0_a190 com.example.app:remote\n 4500 u0_a191 com.example.application\n  800 system com.android.settings\n'; exit 0;;
-  "shell echo abi "*)
-    echo "abi $(cat "$here/abi" 2>/dev/null || echo arm64-v8a)"
-    if flag user; then echo "debuggable 0"; else echo "debuggable 1"; fi
-    if flag closed; then echo "threads 4321 0"; echo "threads 4400 0"; else echo "threads 4321 1"; echo "threads 4400 1"; fi
-    flag norunas || echo "runas /data/user/0/com.example.app"
-    echo "data dataDir=/data/user/0/com.example.app"
-    if flag pushed; then echo "pushed /data/local/tmp/$(cat "$here/pushed")"; else echo "pushed /data/local/tmp/simee-compose-inspector-*.so"; fi
-    exit 0;;
-  "shell "*"attach-agent"*"=start,"*)
-    if flag nocompose; then
-      printf 'simee-compose-inspector 1\nstatus error no Compose runtime found\nend\n' > "$here/start-4321"
-    else
-      cp "$here/start.txt" "$here/start-4321"
-    fi
-    flag silent || cp "$here/start-4321" "$here/start-4400"
-    flag unplaced || echo placed
-    exit 0;;
-  "shell "*"attach-agent"*"=stop,"*)
-    cp "$here/stop.txt" "$here/stop-4321"
-    case "$2" in *"for p in 4321 4400;"*) cp "$here/stop.txt" "$here/stop-4400";; esac
-    echo "Total frames rendered: 120"; echo "Total frames rendered: 3"; exit 0;;
-  "shell "*"cat start-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/start-$p" 2>/dev/null;; esac; done; exit 0;;
-  "shell "*"cat stop-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/stop-$p" 2>/dev/null;; esac; done; exit 0;;
-  "shell rm -f /data/local/tmp/"*) exit 0;;
-  "shell "*"rm -f "*) exit 0;;
-esac
-echo "fake guest: unhandled: $*" >&2
-exit 2
-"#;
+    use crate::testing::{AdbRig, compose_guest};
 
     struct Guest {
         rig: AdbRig,
@@ -490,12 +473,7 @@ exit 2
     fn guest(tag: &str, flags: &[&str]) -> Guest {
         let rig = AdbRig::new(tag);
         let dir = rig.root.join("sdk/platform-tools");
-        write_script(&dir.join("adb"), GUEST);
-        std::fs::write(dir.join("start.txt"), START_OK).expect("start");
-        std::fs::write(dir.join("stop.txt"), STOP_OK).expect("stop");
-        for flag in flags {
-            std::fs::write(dir.join(flag), b"").expect("flag");
-        }
+        compose_guest(&dir, flags);
         let adb = rig.adb("emulator-5720");
         Guest { rig, dir, adb }
     }
@@ -538,10 +516,17 @@ exit 2
                  dumpsys gfxinfo com.example.app reset >/dev/null 2>&1; true"
             )
         );
-        assert_eq!(calls[5], format!("shell run-as com.example.app sh -c 'cd {dir} && for p in 4321 4400; do echo == $p; cat start-$p.txt 2>/dev/null; done; true'"));
+        assert_eq!(
+            calls[5],
+            format!(
+                "shell run-as com.example.app sh -c 'cd {dir} && for p in 4321 4400; do echo == $p; cat start-$p.txt 2>/dev/null; done; true'"
+            )
+        );
         assert_eq!(
             calls[6],
-            format!("shell for p in 4321 4400; do cmd activity attach-agent $p '{dir}/{name}=stop,{dir}/stop-'$p.txt; done; dumpsys gfxinfo com.example.app | grep 'Total frames rendered'; true")
+            format!(
+                "shell for p in 4321 4400; do cmd activity attach-agent $p '{dir}/{name}=stop,{dir}/stop-'$p.txt; done; dumpsys gfxinfo com.example.app | grep 'Total frames rendered'; true"
+            )
         );
         assert!(calls[7].contains("cat stop-$p.txt"), "{}", calls[7]);
         assert_eq!(calls[8], format!("shell run-as com.example.app sh -c 'rm -f {dir}/*.txt {dir}/*.tmp'"));
@@ -551,7 +536,6 @@ exit 2
     #[test]
     fn an_agent_already_on_the_device_is_not_pushed_again() {
         let g = guest("insp-pushed", &["pushed"]);
-        std::fs::write(g.dir.join("pushed"), agent_name(Abi::Arm64)).expect("pushed name");
         let mut built = 0;
         let mut agent = |abi| {
             built += 1;
@@ -572,7 +556,13 @@ exit 2
         let calls = &calls[1..];
         assert!(calls[3].starts_with("shell su 0 sh -c 'mkdir -p"), "{}", calls[3]);
         // Root's copy is handed to the app, with the app's SELinux label, or the app can't load it.
-        assert!(calls[3].contains(&format!("&& chown -R $(stat -c %u:%g /data/user/0/com.example.app) {dir} && restorecon -R {dir}' 2>/dev/null && {{ echo placed;")), "{}", calls[3]);
+        assert!(
+            calls[3].contains(&format!(
+                "&& chown -R $(stat -c %u:%g /data/user/0/com.example.app) {dir} && restorecon -R {dir}' 2>/dev/null && {{ echo placed;"
+            )),
+            "{}",
+            calls[3]
+        );
         assert!(calls[4].starts_with("shell su 0 sh -c 'cd "), "{}", calls[4]);
     }
 
@@ -625,7 +615,13 @@ exit 2
         assert_eq!(capture.notes.len(), 1);
         assert!(capture.notes[0].starts_with("not counted: com.example.app:remote: no answer in 5s"), "{:?}", capture.notes);
         // Only the process that started is stopped.
-        assert!(g.rig.fake.calls().iter().any(|c| c.starts_with("shell for p in 4321; do cmd activity attach-agent $p") && c.contains("=stop,")));
+        assert!(
+            g.rig
+                .fake
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("shell for p in 4321; do cmd activity attach-agent $p") && c.contains("=stop,"))
+        );
     }
 
     #[test]
@@ -645,7 +641,8 @@ exit 2
 
     #[test]
     fn probe_and_answers_parse() {
-        let (processes, system) = app_processes("  PID USER NAME\n 12 u0_a1 com.a.b\n 13 u0_a1 com.a.b:x\n 14 system com.a.bc\n junk\n", "com.a.b");
+        let (processes, system) =
+            app_processes("  PID USER NAME\n 12 u0_a1 com.a.b\n 13 u0_a1 com.a.b:x\n 14 system com.a.bc\n junk\n", "com.a.b");
         assert_eq!(processes, [(12, "com.a.b".to_owned()), (13, "com.a.b:x".to_owned())]);
         assert!(!system);
         assert!(app_processes(" 14 system com.a.bc\n", "com.a.bc").1);
@@ -704,7 +701,9 @@ exit 2
     /// without warnings and link with no imports.
     #[test]
     fn the_agent_builds_for_both_abis_where_the_host_has_the_tools() {
-        let sdk = std::env::var_os("ANDROID_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")));
+        let sdk = std::env::var_os("ANDROID_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")));
         if Toolchain::find(sdk.as_deref()).is_err() {
             println!("SKIPPED: no clang and lld on this host");
             return;

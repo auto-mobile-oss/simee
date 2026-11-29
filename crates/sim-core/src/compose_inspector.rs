@@ -224,10 +224,9 @@ pub fn display_name(class: &str, method: &str, lambda: bool) -> String {
     }
     // A lambda class: `MainKt$Screen$1$2`, `ComposableSingletons$MainKt$lambda-1$1`,
     // `Impl$$ExternalSyntheticLambda0`. The last segment that names something is where it is written.
-    let named = simple
-        .split('$')
-        .filter(|s| !s.is_empty() && !s.chars().all(|c| c.is_ascii_digit()))
-        .rfind(|s| !s.starts_with("lambda") && !s.starts_with("ExternalSyntheticLambda") && *s != "ComposableSingletons" && !s.starts_with("Lambda"));
+    let named = simple.split('$').filter(|s| !s.is_empty() && !s.chars().all(|c| c.is_ascii_digit())).rfind(|s| {
+        !s.starts_with("lambda") && !s.starts_with("ExternalSyntheticLambda") && *s != "ComposableSingletons" && !s.starts_with("Lambda")
+    });
     match named {
         Some(owner) => format!("{}.<lambda>", function_name(owner)),
         None => "<lambda>".into(),
@@ -322,7 +321,10 @@ mod tests {
             name("Landroidx/compose/animation/core/InfiniteTransition;", "run$animation_core_release", false),
             "InfiniteTransition.run"
         );
-        assert_eq!(name("Landroidx/compose/material3/BottomSheetScaffoldKt;", "access$StandardBottomSheet-w7I5h1o", false), "StandardBottomSheet");
+        assert_eq!(
+            name("Landroidx/compose/material3/BottomSheetScaffoldKt;", "access$StandardBottomSheet-w7I5h1o", false),
+            "StandardBottomSheet"
+        );
         assert_eq!(name("Lcom/example/Outer$Inner;", "Content", false), "Outer.Inner.Content");
         assert_eq!(name("Ldev/simee/composesample/MainActivityKt;", "Screen$lambda$3", true), "Screen.<lambda>");
         assert_eq!(
@@ -332,9 +334,18 @@ mod tests {
         // A snake_case function is not a hash.
         assert_eq!(name("Lcom/example/MainKt;", "my_content$lambda$0", true), "my_content.<lambda>");
         assert_eq!(name("Lcom/example/MainKt$Screen$1$2;", "invoke", true), "Screen.<lambda>");
-        assert_eq!(name("Landroidx/compose/material3/ComposableSingletons$BottomSheetScaffoldKt$lambda-1$1;", "invoke", true), "BottomSheetScaffoldKt.<lambda>");
-        assert_eq!(name("Landroidx/compose/foundation/lazy/LazyListItemProviderImpl$$ExternalSyntheticLambda0;", "", true), "LazyListItemProviderImpl.<lambda>");
-        assert_eq!(name("Ldev/simee/composesample/ComposableSingletons$MainActivityKt;", "$r8$lambda$p7HMX2l1L5SADz-yFJ7OvF3LHRI", true), "MainActivityKt.<lambda>");
+        assert_eq!(
+            name("Landroidx/compose/material3/ComposableSingletons$BottomSheetScaffoldKt$lambda-1$1;", "invoke", true),
+            "BottomSheetScaffoldKt.<lambda>"
+        );
+        assert_eq!(
+            name("Landroidx/compose/foundation/lazy/LazyListItemProviderImpl$$ExternalSyntheticLambda0;", "", true),
+            "LazyListItemProviderImpl.<lambda>"
+        );
+        assert_eq!(
+            name("Ldev/simee/composesample/ComposableSingletons$MainActivityKt;", "$r8$lambda$p7HMX2l1L5SADz-yFJ7OvF3LHRI", true),
+            "MainActivityKt.<lambda>"
+        );
         assert_eq!(name("", "", true), "<lambda>");
     }
 
@@ -366,7 +377,10 @@ mod tests {
     fn an_error_report_gives_the_agents_reason() {
         let text = "simee-compose-inspector 1\nstatus error no Compose runtime found: no loaded androidx.compose.runtime class has startRestartGroup\nend\n";
         assert_eq!(parse(text), Err("no Compose runtime found: no loaded androidx.compose.runtime class has startRestartGroup".into()));
-        assert_eq!(parse("simee-compose-inspector 1\nstatus error could not set a breakpoint (jvmti error 99)\nend\n"), Err("could not set a breakpoint (jvmti error 99)".into()));
+        assert_eq!(
+            parse("simee-compose-inspector 1\nstatus error could not set a breakpoint (jvmti error 99)\nend\n"),
+            Err("could not set a breakpoint (jvmti error 99)".into())
+        );
     }
 
     #[test]
