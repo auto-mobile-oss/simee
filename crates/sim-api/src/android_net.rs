@@ -46,9 +46,12 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             let (profile, lines, _) = current(android, d)?;
             let key = key(d);
             let port = crate::inspect::with_proxies(|m| m.get(&key).map(|px| px.port));
-            let (inspecting, pinned) = crate::inspect::state(&key);
-            Ok(json!({"profile": profile, "proxy_port": port, "injected": false, "boot_injected": false, "network_status": lines,
-                "inspecting": inspecting, "pinned": pinned}))
+            let mut out =
+                json!({"profile": profile, "proxy_port": port, "injected": false, "boot_injected": false, "network_status": lines});
+            if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(android, d, port)) {
+                o.extend(i);
+            }
+            Ok(out)
         }
         "network_flows" => crate::inspect::flows(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_inspect" => {
@@ -62,9 +65,15 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             // Every step runs even when one fails, so a failure never leaves airplane mode on;
             // the first failure is reported afterwards.
             let mut failures: Vec<String> = Vec::new();
-            // Inspection first: the guest's proxy setting and its trust of the CA go with it.
-            if crate::inspect::with_proxies(|m| m.contains_key(&key(d))) {
+            // Inspection first: the guest's proxy setting and its trust of the CA go with it,
+            // this process's or what a record left by one that exited says. With neither, a
+            // guest proxy still pointing at the host (an older simee's) is cleared too.
+            if crate::inspect::with_proxies(|m| m.contains_key(&key(d))) || crate::inspect::read_record(&key(d)).is_some() {
                 failures.extend(inspect_off(android, d).err());
+            } else if let Ok(adb) = d.adb(android)
+                && adb.http_proxy().ok().flatten().is_some_and(|v| v.starts_with(HOST_PREFIX))
+            {
+                failures.extend(adb.set_http_proxy(None).err());
             }
             // Loss only where the console reports any: the stock emulator and an emu built
             // before `network loss` print no loss lines and answer the command `KO`.
@@ -150,10 +159,14 @@ fn key(d: &Device) -> String {
 #[cfg(feature = "inspect")]
 const HOST_ALIAS: &str = "10.0.2.2";
 
+/// A guest proxy setting that points at the host's loopback: inspection's.
+const HOST_PREFIX: &str = "10.0.2.2:";
+
 /// `network_inspect {on: true}` on Android: a proxy for the AVD on the host's loopback (with an
 /// empty profile: the emulator's NAT still shapes), an inspector on it, the simee CA in the
 /// guest's system store (`sim_android::inspect`), then the guest's global HTTP proxy pointed at
-/// it. Anything that fails undoes what came before.
+/// it. The device's record is written before the guest changes; anything that fails undoes what
+/// came before.
 fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let limit = crate::inspect::body_limit(p)?;
     #[cfg(not(feature = "inspect"))]
@@ -165,6 +178,11 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
     {
         let adb = d.adb(android)?;
         let ca = crate::inspect::ca()?;
+        // What the guest is given, and the names it is recorded (and later removed) by, come
+        // from the same text.
+        let pem = ca.pem();
+        let name = sim_netshape::inspect::pem_android_name(pem).ok_or("the simee CA's certificate can't be read")?;
+        let sha = sim_netshape::inspect::pem_sha256(pem).ok_or("the simee CA's certificate can't be read")?;
         let key = key(d);
         let path = sim_netshape::write_profile(&format!("android-{}", d.info.udid), &Profile::default())?;
         let port = crate::inspect::with_proxies(|m| -> Result<u16, String> {
@@ -177,51 +195,114 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             Ok(port)
         })?;
         crate::inspect::set_owned(&key, true);
+        let guest = format!("{HOST_ALIAS}:{port}");
+        let mut rec = crate::inspect::Record::begin(&key, "android", &d.info.udid);
+        rec.add_sha(&sha);
+        rec.add_android_name(&name);
+        rec.proxy_port = Some(port);
+        rec.guest_proxy = Some(guest.clone());
         let undo = |trusted: bool| {
             if trusted {
-                let _ = adb.distrust_ca(&ca.android_name());
+                let _ = adb.distrust_ca(&name);
             }
             crate::inspect::with_proxies(|m| m.remove(&key));
             crate::inspect::set_owned(&key, false);
+            crate::inspect::remove_record(&key);
         };
         crate::inspect::start(&key, ca.clone(), limit)?;
-        if let Err(e) = adb.trust_ca(&ca.android_name(), ca.pem()) {
+        // Written before the guest changes, so a crash from here on leaves a record to undo.
+        if let Err(e) = crate::inspect::write_record(&key, &rec) {
             undo(false);
             return Err(e);
         }
-        if let Err(e) = adb.set_http_proxy(Some((HOST_ALIAS, port))) {
+        if let Err(e) = adb.trust_ca(&name, pem) {
+            // A partial install (a mount, then a failure) is undone as well.
             undo(true);
             return Err(e);
         }
-        Ok(json!({"inspecting": true, "proxy_port": port, "guest_proxy": format!("{HOST_ALIAS}:{port}"),
+        if let Err(e) = adb.set_http_proxy(Some((HOST_ALIAS, port))) {
+            let _ = adb.set_http_proxy(None);
+            undo(true);
+            return Err(e);
+        }
+        Ok(json!({"inspecting": true, "proxy_port": port, "guest_proxy": guest,
             "ca": crate::inspect::ca_info(&ca), "trust": "system store (until reboot)", "body_limit": limit}))
     }
 }
 
-/// `network_inspect {on: false}` on Android: the guest's proxy setting cleared, the CA out of its
-/// stores, the proxy stopped. Every step runs; the first failure is reported after.
+/// `network_inspect {on: false}` on Android: the guest's proxy setting cleared, every simee CA
+/// its record lists (and the one this host has now) out of its stores, the APEX bind mounts gone
+/// from every app's namespace, the proxy stopped. The record makes this work from any process:
+/// after one that inspected exited, the guest still trusted its CA and pointed at its dead proxy.
+/// Every step runs; the first failure is reported after, and the record stays until all of it
+/// is undone.
 fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
     let key = key(d);
     let was = crate::inspect::stop(&key);
+    let rec = crate::inspect::read_record(&key);
     let adb = d.adb(android)?;
     let mut failures: Vec<String> = Vec::new();
-    failures.extend(adb.set_http_proxy(None).err());
-    #[cfg(feature = "inspect")]
-    let removed = match crate::inspect::ca().and_then(|ca| adb.distrust_ca(&ca.android_name())) {
+    let cleared = match adb.set_http_proxy(None) {
         Ok(()) => true,
         Err(e) => {
             failures.push(e);
             false
         }
     };
-    #[cfg(not(feature = "inspect"))]
-    let removed = false;
+    let names = crate::inspect::known_android_names(rec.as_ref());
+    let mut removed = false;
+    let mut left: Vec<String> = Vec::new();
+    for name in &names {
+        match adb.distrust_ca(name) {
+            Ok(()) => removed = true,
+            Err(e) => {
+                failures.push(e);
+                left.push(name.clone());
+            }
+        }
+    }
     crate::inspect::with_proxies(|m| m.remove(&key));
     crate::inspect::set_owned(&key, false);
+    match (&rec, failures.is_empty()) {
+        (_, true) => crate::inspect::remove_record(&key),
+        (Some(r), false) => {
+            let _ = crate::inspect::write_record(&key, &crate::inspect::Record { android_names: left, ..r.clone() });
+        }
+        (None, false) => {}
+    }
     match failures.first() {
-        None => Ok(json!({"inspecting": false, "was_inspecting": was, "ca_removed": removed})),
+        None => Ok(json!({"inspecting": false, "was_inspecting": was, "ca_removed": removed, "proxy_cleared": cleared,
+            "recovered": rec.is_some() && !was})),
         Some(_) => Err(format!("network_inspect off: {}", failures.join("; "))),
     }
+}
+
+/// `network_state`'s inspection fields on Android: what [`crate::inspect::state_json`] says, and
+/// `stale` when the guest's proxy points at the host's loopback on a port nothing in this
+/// process serves and nothing listens on (a simee that exited set it), or a record says a simee
+/// that exited left it inspected; `stale.trusted` says whether its CA is still in the store.
+fn inspect_state(android: &Android, d: &Device, port: Option<u16>) -> Value {
+    let key = key(d);
+    let mut v = crate::inspect::state_json(&key);
+    if v["inspecting"] == true || v.get("inspected_by").is_some() {
+        return v;
+    }
+    let Ok(adb) = d.adb(android) else { return v };
+    let guest = adb.http_proxy().ok().flatten().filter(|g| g.starts_with(HOST_PREFIX));
+    let dead = guest.as_deref().and_then(|g| g[HOST_PREFIX.len()..].parse::<u16>().ok()).filter(|p| {
+        Some(*p) != port
+            && std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, *p).into(), std::time::Duration::from_millis(200))
+                .is_err()
+    });
+    if v.get("stale").is_none() && dead.is_some() {
+        v["stale"] = json!({"note": "the guest's HTTP proxy points at a simee proxy that is gone: call network_inspect {on: false} (or network_clear) to clear it"});
+    }
+    if v.get("stale").is_some() {
+        v["stale"]["guest_proxy"] = guest.into();
+        let names = crate::inspect::read_record(&key).map(|r| r.android_names).unwrap_or_default();
+        v["stale"]["trusted"] = names.iter().any(|n| adb.trusts_ca(n).unwrap_or(false)).into();
+    }
+    v
 }
 
 /// Whether a parameter asks for something: not absent, `null`, `false`, `0` or empty.
@@ -335,6 +416,61 @@ mod tests {
         assert!(adb.http_proxy().is_none() && !adb.ca_trusted());
         assert!(run(&mut s, "network_flows", json!({})).is_err(), "no proxy left running");
         assert!(run(&mut s, "network_inspect", json!({"body_limit": 1})).is_err(), "`on` is required");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// After the process that inspected dies (its proxy gone with it, nothing undone), another
+    /// process sees the leftover in `network_state` and `network_clear` undoes it from the
+    /// record: the CA leaves the guest's store and its proxy setting goes.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn a_crashed_inspection_is_seen_and_cleaned_up_from_its_record() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-crash", Emu::Simee, "crashed");
+        let run = |s: &mut Session, method: &str, p: Value| run_on(s, "crashed", method, p);
+        let on = run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        let port = on["proxy_port"].as_u64().expect("port");
+        let key = "android:crashed";
+        let rec = crate::inspect::read_record(key).expect("a record before the guest changed");
+        assert_eq!(rec.android_names.len(), 1);
+        assert_eq!(rec.ca_sha256, [on["ca"]["sha256"].as_str().expect("sha").to_owned()], "the fingerprint of what was installed");
+        assert_eq!(rec.guest_proxy, Some(format!("10.0.2.2:{port}")));
+        // The crash: this process's proxy vanishes with nothing undone, and the record names a
+        // process that has exited.
+        crate::inspect::with_proxies(|m| m.remove(key));
+        crate::inspect::set_owned(key, false);
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().expect("child");
+        let gone = child.id();
+        child.wait().expect("wait");
+        crate::inspect::write_record(key, &crate::inspect::Record { pid: gone, ..rec }).expect("record");
+        assert!(adb.ca_trusted() && adb.http_proxy().is_some(), "the guest is left as it was");
+        let state = run(&mut s, "network_state", json!({})).expect("state");
+        assert_eq!(state["inspecting"], json!(false));
+        assert_eq!((state["stale"]["pid"].clone(), state["stale"]["trusted"].clone()), (json!(gone), json!(true)), "{state}");
+        assert_eq!(state["stale"]["guest_proxy"], json!(format!("10.0.2.2:{port}")));
+        // A new process's network_clear (this one holds no proxy for it) cleans up.
+        assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
+        assert!(!adb.ca_trusted() && adb.http_proxy().is_none());
+        assert!(crate::inspect::read_record(key).is_none(), "the record goes once all of it is undone");
+        let state = run(&mut s, "network_state", json!({})).expect("state");
+        assert!(state.get("stale").is_none(), "{state}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A guest proxy pointing at a host port nothing serves (an older simee's, with no record)
+    /// is reported stale, and off clears it.
+    #[test]
+    fn a_dead_guest_proxy_is_stale_and_off_clears_it() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-dead", Emu::Simee, "deadproxy");
+        let run = |s: &mut Session, method: &str, p: Value| run_on(s, "deadproxy", method, p);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        let d = s.android.backend().device("deadproxy").expect("device");
+        d.adb(s.android.backend()).expect("adb").set_http_proxy(Some(("10.0.2.2", closed))).expect("proxy");
+        let state = run(&mut s, "network_state", json!({})).expect("state");
+        assert_eq!(state["stale"]["guest_proxy"], json!(format!("10.0.2.2:{closed}")), "{state}");
+        let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!(off["proxy_cleared"], json!(true));
+        assert!(adb.http_proxy().is_none());
+        assert!(run(&mut s, "network_state", json!({})).expect("state").get("stale").is_none());
         std::fs::remove_dir_all(root).ok();
     }
 

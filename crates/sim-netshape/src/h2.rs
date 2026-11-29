@@ -6,9 +6,10 @@
 //! relay.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::capture::{Exchange, Watcher};
+use crate::capture::{Budget, Exchange, Watcher};
 use crate::hpack::Decoder;
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -26,6 +27,12 @@ const PRIORITY: u8 = 0x20;
 
 /// The most a header block (with its CONTINUATIONs) may hold before the watcher gives up.
 const MAX_BLOCK: usize = 1 << 20;
+/// The largest frame the watcher buffers whole (the default most is 16 KiB; a peer may allow up
+/// to 16 MiB); past it the watcher gives up rather than hold it.
+const MAX_FRAME: usize = 1 << 20;
+/// Streams watched at once on one connection; a stream opened past it isn't logged (each is
+/// counted in `skipped`).
+pub const MAX_STREAMS: usize = 256;
 
 /// One direction's reader: what's buffered of its next frame, its HPACK decoder, and a header
 /// block waiting for CONTINUATION frames.
@@ -72,9 +79,12 @@ fn unpad(payload: &[u8], flags: u8, priority: bool) -> Result<&[u8], &'static st
 /// The HTTP/2 watcher for one connection.
 pub struct H2 {
     limit: usize,
+    budget: Option<Arc<Budget>>,
     client: Reader,
     server: Reader,
     streams: HashMap<u32, Exchange>,
+    /// Streams opened while [`MAX_STREAMS`] were open, not watched.
+    pub skipped: u64,
     stopped: Option<&'static str>,
 }
 
@@ -83,11 +93,19 @@ impl H2 {
     pub fn new(limit: usize) -> Self {
         H2 {
             limit,
+            budget: None,
             client: Reader { preface_left: PREFACE.len(), ..Reader::default() },
             server: Reader::default(),
             streams: HashMap::new(),
+            skipped: 0,
             stopped: None,
         }
+    }
+
+    /// The same, its bodies' bytes taken from the proxy's `budget`.
+    pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
+        self.budget = Some(budget);
+        self
     }
 
     fn stop(&mut self, why: &'static str) {
@@ -116,6 +134,10 @@ impl H2 {
                 return Ok(());
             }
             let len = (usize::from(reader.buf[0]) << 16) | (usize::from(reader.buf[1]) << 8) | usize::from(reader.buf[2]);
+            if len > MAX_FRAME {
+                reader.buf = Vec::new();
+                return Err("a frame larger than 1 MiB");
+            }
             if reader.buf.len() < 9 + len {
                 return Ok(());
             }
@@ -224,13 +246,15 @@ impl H2 {
             None => (stream, from_client),
         };
         if from_client {
+            let full = self.streams.len() >= MAX_STREAMS;
             match self.streams.get_mut(&stream) {
                 // Request trailers.
                 Some(x) => x.request_headers.extend(block.fields),
+                None if full => self.skipped += 1,
                 None => {
                     let scheme = pseudo(&block, ":scheme").unwrap_or("https");
                     let scheme = if scheme == "http" { "http" } else { "https" };
-                    let mut x = Exchange::new("h2", scheme, self.limit, now);
+                    let mut x = Exchange::budgeted("h2", scheme, self.limit, self.budget.as_ref(), now);
                     x.method = pseudo(&block, ":method").unwrap_or("GET").to_owned();
                     x.path = pseudo(&block, ":path").unwrap_or("/").to_owned();
                     x.authority = pseudo(&block, ":authority").map(|a| crate::proxy::split_host(a, 0).0).unwrap_or_default();
@@ -416,5 +440,33 @@ pub(crate) mod tests {
         c.extend(frame(DATA, 0, 1, b"x"));
         interleaved.client(&c, now);
         assert_eq!(interleaved.stopped, Some("a frame inside a header block"));
+    }
+
+    /// Many streams uploading at once are held to the proxy's budget, streams past the most
+    /// watched aren't kept, and a frame too large to buffer stops the watching.
+    #[test]
+    fn open_streams_count_against_the_budget_and_are_capped() {
+        let budget = Budget::new(64);
+        let mut w = H2::new(1024).with_budget(budget.clone());
+        let now = Instant::now();
+        let mut c = PREFACE.to_vec();
+        for i in 0..(MAX_STREAMS as u32 + 4) {
+            let id = 2 * i + 1;
+            c.extend(frame(HEADERS, END_HEADERS, id, &block(&[(":method", "POST"), (":path", "/up")])));
+            c.extend(frame(DATA, 0, id, &[b'x'; 16]));
+        }
+        w.client(&c, now);
+        assert_eq!((w.streams.len(), w.skipped), (MAX_STREAMS, 4));
+        assert_eq!(budget.used(), 64, "four streams' worth kept, the rest only counted");
+        let kept: usize = w.streams.values().map(|x| x.request_body.kept()).sum();
+        let counted: u64 = w.streams.values().map(|x| x.request_body.total()).sum();
+        assert_eq!((kept, counted), (64, 16 * MAX_STREAMS as u64));
+        drop(w.close(now));
+        assert_eq!(budget.used(), 0, "closed streams give their bytes back");
+        let mut big = H2::new(16);
+        let mut c = PREFACE.to_vec();
+        c.extend_from_slice(&[0x20, 0, 0, DATA, 0, 0, 0, 0, 1]);
+        big.client(&c, now);
+        assert_eq!(big.stopped, Some("a frame larger than 1 MiB"));
     }
 }

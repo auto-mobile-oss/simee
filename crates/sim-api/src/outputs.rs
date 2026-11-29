@@ -275,7 +275,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_state",
         "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
-            inspecting?: boolean, pinned?: [string]}",
+            inspecting?: boolean, pinned?: [string], inspected_by?: number, stale?: {pid?: number, since_ms?: number,
+            ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),
     (
         "network_flows",
@@ -288,7 +289,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
-            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean}"#,
+            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean,
+            proxy_cleared?: boolean, recovered?: boolean}"#,
     ),
     ("network_clear", "null"),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),

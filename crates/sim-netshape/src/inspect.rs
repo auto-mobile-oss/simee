@@ -33,8 +33,12 @@ pub const CA_CERT: &str = "ca.pem";
 /// The CA's private key file (mode 0600).
 pub const CA_KEY: &str = "ca.key";
 
-/// Days a new CA is valid; one with fewer than [`RENEW_DAYS`] left is replaced.
-const CA_DAYS: i64 = 730;
+/// The lock file every process takes while it reads or makes the CA, so none sees half a pair.
+pub const CA_LOCK: &str = "ca.lock";
+
+/// Days a new CA is valid (as long as a leaf may be, so a leaked key is good for no more than
+/// about 13 months); one with fewer than [`RENEW_DAYS`] left is replaced on its next use.
+const CA_DAYS: i64 = 397;
 const RENEW_DAYS: i64 = 30;
 /// Days a leaf certificate is valid: Apple's clients refuse a TLS server certificate valid
 /// for more than 398 days.
@@ -77,25 +81,41 @@ fn ca_params(key: &KeyPair) -> (CertificateParams, String) {
 impl Ca {
     /// The CA in `dir`, made there first if it has none (or only one about to expire). The
     /// directory is made 0700 and the key 0600; a key file others can read is refused.
+    ///
+    /// Every process reads and makes it under `ca.lock` (an exclusive file lock), and each file is
+    /// written to its own temporary name and renamed into place, so no process sees half a pair.
+    /// A pair whose key isn't the certificate's (a file replaced by hand) is replaced.
     pub fn load_or_create(dir: &Path) -> Result<Ca, String> {
         private_dir(dir)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(CA_LOCK))
+            .map_err(|e| format!("{}: {e}", dir.join(CA_LOCK).display()))?;
+        lock.lock().map_err(|e| format!("locking {}: {e}", dir.join(CA_LOCK).display()))?;
         let (cert_path, key_path) = (dir.join(CA_CERT), dir.join(CA_KEY));
         if cert_path.is_file() && key_path.is_file() {
             check_private(&key_path)?;
-            let ca = Self::load(dir, &cert_path, &key_path)?;
-            if ca.not_after - unix_now() > RENEW_DAYS * 86_400 {
-                return Ok(ca);
+            match Self::load(dir, &cert_path, &key_path) {
+                Ok(ca) if !ca.needs_renewal() => return Ok(ca),
+                Ok(_) | Err(Mismatch) => {}
             }
         }
+        // Dropping `lock` (at return) lets the next process in.
         Self::create(dir, &cert_path, &key_path)
     }
 
-    fn load(dir: &Path, cert_path: &Path, key_path: &Path) -> Result<Ca, String> {
-        let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    fn load(dir: &Path, cert_path: &Path, key_path: &Path) -> Result<Ca, Mismatch> {
+        let read = |p: &Path| std::fs::read_to_string(p).map_err(|_| Mismatch);
         let cert_pem = read(cert_path)?;
-        let key = KeyPair::from_pem(&read(key_path)?).map_err(|_| format!("{} isn't a private key", key_path.display()))?;
-        let der = pem_der(&cert_pem).ok_or_else(|| format!("{} isn't a certificate", cert_path.display()))?;
-        let not_after = der::not_after(&der).ok_or_else(|| format!("{} has no validity", cert_path.display()))?;
+        let key = KeyPair::from_pem(&read(key_path)?).map_err(|_| Mismatch)?;
+        let der = pem_der(&cert_pem).ok_or(Mismatch)?;
+        let not_after = der::not_after(&der).ok_or(Mismatch)?;
+        // The certificate must be the key's: its public key is the key's own.
+        if der::public_key(&der) != Some(key.public_key_raw()) {
+            return Err(Mismatch);
+        }
         let (params, subject) = ca_params(&key);
         Ok(Ca { cert_der: CertificateDer::from(der), cert_pem, issuer: Issuer::new(params, key), subject, not_after, dir: dir.to_owned() })
     }
@@ -108,11 +128,10 @@ impl Ca {
         validity(&mut params, now - 86_400, now + CA_DAYS * 86_400);
         params.serial_number = Some(SerialNumber::from(random_serial()));
         let cert = params.self_signed(&key).map_err(other)?;
+        // Each file through a temporary name of its own; the key first, so a certificate on
+        // disk always has its key there already.
         write_private(key_path, key.serialize_pem().as_bytes())?;
-        let tmp = cert_path.with_extension("tmp");
-        std::fs::write(&tmp, cert.pem())
-            .and_then(|()| std::fs::rename(&tmp, cert_path))
-            .map_err(|e| format!("{}: {e}", cert_path.display()))?;
+        write_private(cert_path, cert.pem().as_bytes())?;
         let not_after = der::not_after(cert.der()).unwrap_or(now + CA_DAYS * 86_400);
         Ok(Ca {
             cert_der: cert.der().clone(),
@@ -147,6 +166,11 @@ impl Ca {
     /// Unix seconds when it expires.
     pub fn not_after(&self) -> i64 {
         self.not_after
+    }
+
+    /// Whether it is in its last [`RENEW_DAYS`] (or past them): its next load makes a new one.
+    pub fn needs_renewal(&self) -> bool {
+        self.not_after - unix_now() <= RENEW_DAYS * 86_400
     }
 
     /// The certificate's SHA-256, lowercase hex: how a device's trust store names it.
@@ -370,17 +394,41 @@ fn check_private(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `data` to a new file only its owner can read, then moves it to `path`.
+/// Writes `data` to a new file only its owner can read, then moves it to `path`. The temporary
+/// file's name is the target's own with this process and a counter after it, so two files (or
+/// two processes) never share one.
 fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
-    let tmp = path.with_extension("tmp");
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{n}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
     let _ = std::fs::remove_file(&tmp);
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let done = o.open(&tmp).and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     done.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A CA pair that can't be used as it is (unreadable, or a key that isn't the certificate's):
+/// it is replaced.
+struct Mismatch;
+
+/// The SHA-256 (lowercase hex) of the first certificate in a PEM text: how a device's trust
+/// store names what it was given.
+pub fn pem_sha256(pem: &str) -> Option<String> {
+    pem_der(pem).map(|d| hex(&sha256(&d)))
+}
+
+/// A PEM certificate's file name in an Android CA store (`<subject_hash_old>.0`).
+pub fn pem_android_name(pem: &str) -> Option<String> {
+    pem_der(pem).filter(|d| der::subject(d).is_some()).map(|d| android_name(&d))
 }
 
 /// Just enough DER to read a certificate's subject and expiry.
@@ -433,6 +481,16 @@ mod der {
     /// The subject Name, DER (tag and length included).
     pub fn subject(cert: &[u8]) -> Option<&[u8]> {
         tbs_fields(cert)?.get(4).copied()
+    }
+
+    /// The subjectPublicKeyInfo's key bits (an EC key's uncompressed point), without the BIT
+    /// STRING's unused-bits byte.
+    pub fn public_key(cert: &[u8]) -> Option<&[u8]> {
+        let spki = tbs_fields(cert)?.get(5).copied()?;
+        let (_, seq, _, _) = element(spki)?;
+        let (_, _, rest, _) = element(seq)?;
+        let (tag, bits, _, _) = element(rest)?;
+        (tag == 0x03).then(|| bits.get(1..)).flatten()
     }
 
     /// notAfter, as Unix seconds.
@@ -589,6 +647,10 @@ w5NlGXw=
         assert_eq!(Some(issuer.as_slice()), der::subject(ca.der()));
         let ip = inspector.leaf("127.0.0.1").expect("an address");
         assert_eq!(ip.cert.len(), 2);
+        // What a device is given names it as the CA does.
+        assert_eq!(pem_sha256(ca.pem()), Some(ca.sha256()));
+        assert_eq!(pem_android_name(ca.pem()), Some(ca.android_name()));
+        assert!(!ca.needs_renewal());
         // A key others can read is refused.
         #[cfg(unix)]
         {
@@ -596,6 +658,32 @@ w5NlGXw=
             std::fs::set_permissions(dir.join(CA_KEY), std::fs::Permissions::from_mode(0o644)).expect("chmod");
             assert!(Ca::load_or_create(&dir).expect_err("readable key").contains("chmod 600"));
         }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Processes making the CA at once agree on one pair, its key the certificate's, and leave
+    /// no temporary files; a pair whose key isn't the certificate's is replaced.
+    #[test]
+    fn the_ca_is_made_under_a_lock_and_a_mismatched_pair_is_replaced() {
+        let dir = scratch("race");
+        let made: Vec<String> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8).map(|_| s.spawn(|| Ca::load_or_create(&dir).expect("ca").sha256())).collect();
+            handles.into_iter().map(|h| h.join().expect("thread")).collect()
+        });
+        assert!(made.iter().all(|m| *m == made[0]), "one CA: {made:?}");
+        let names: Vec<String> =
+            std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+        let pem = std::fs::read_to_string(dir.join(CA_CERT)).expect("pem");
+        let key = KeyPair::from_pem(&std::fs::read_to_string(dir.join(CA_KEY)).expect("key")).expect("key");
+        assert_eq!(der::public_key(&pem_der(&pem).expect("der")), Some(key.public_key_raw()));
+        // Another key under the same certificate: replaced, never used to sign as it.
+        let other = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+        write_private(&dir.join(CA_KEY), other.serialize_pem().as_bytes()).expect("swap");
+        let again = Ca::load_or_create(&dir).expect("replaced");
+        assert_ne!(again.sha256(), made[0]);
+        let key = KeyPair::from_pem(&std::fs::read_to_string(dir.join(CA_KEY)).expect("key")).expect("key");
+        assert_eq!(der::public_key(again.der()), Some(key.public_key_raw()));
         std::fs::remove_dir_all(dir).ok();
     }
 }

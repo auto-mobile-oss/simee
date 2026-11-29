@@ -4,12 +4,15 @@
 //! upgrade (`101 Switching Protocols`, a WebSocket) ends it too: what follows isn't HTTP.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::capture::{Exchange, Watcher, header};
+use crate::capture::{Budget, Exchange, Watcher, header};
 
 /// The longest head read; past it the watcher gives up.
 const MAX_HEAD: usize = 64 * 1024;
+/// The most requests waiting for their responses (pipelined) before the watcher gives up.
+pub const MAX_OPEN: usize = 64;
 
 #[derive(Debug)]
 enum Framing {
@@ -167,6 +170,7 @@ fn framing(headers: &[(String, String)], until_close: bool) -> Result<Framing, &
 pub struct H1 {
     scheme: &'static str,
     limit: usize,
+    budget: Option<Arc<Budget>>,
     req: Side,
     resp: Side,
     /// Requests sent whose responses haven't ended, oldest first.
@@ -181,7 +185,22 @@ impl H1 {
     /// A watcher for `scheme` (`https` for a decrypted tunnel, `http` for a plain request) that
     /// keeps at most `limit` bytes of each body.
     pub fn new(scheme: &'static str, limit: usize) -> Self {
-        H1 { scheme, limit, req: Side::default(), resp: Side::default(), open: VecDeque::new(), sending: false, stopped: None }
+        H1 {
+            scheme,
+            limit,
+            budget: None,
+            req: Side::default(),
+            resp: Side::default(),
+            open: VecDeque::new(),
+            sending: false,
+            stopped: None,
+        }
+    }
+
+    /// The same, its bodies' bytes taken from the proxy's `budget`.
+    pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
+        self.budget = Some(budget);
+        self
     }
 
     fn stop(&mut self, why: &'static str) {
@@ -200,7 +219,10 @@ impl H1 {
                     let Some(head) = take_head(buf)? else { break };
                     let rest = std::mem::take(buf);
                     let [method, target, ..] = head.first.as_slice() else { return Err("bad request line") };
-                    let mut x = Exchange::new("http/1.1", self.scheme, self.limit, now);
+                    if self.open.len() >= MAX_OPEN {
+                        return Err("too many requests waiting for responses");
+                    }
+                    let mut x = Exchange::budgeted("http/1.1", self.scheme, self.limit, self.budget.as_ref(), now);
                     x.method.clone_from(method);
                     x.bytes_up = head.len as u64;
                     // Absolute form (a plain request to the proxy) or origin form.

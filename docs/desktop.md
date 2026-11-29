@@ -334,7 +334,11 @@ Its rows and columns follow AutoMobile's desktop network table:
   saying whether it is on and how many hosts are pinned. It calls `network_inspect`: the device
   trusts this host's simee CA and its proxy decrypts HTTPS until it is turned off
   ([api.md](api.md#https-inspection-network_inspect)). The macOS desktop is built with inspection;
-  a Linux build says it has none when pressed.
+  a Linux build says it has none when pressed. When a simee that exited (a crashed desktop, a
+  one-shot `simee call`) left the device trusting its CA or pointed at its dead proxy, the line
+  says so and the button reads **Clean up HTTPS inspection**, which turns it off from its record.
+  The desktop lists requests with `reveal: true`: the person at it sees their app's headers and
+  bodies as sent, where an MCP agent's listing has credentials redacted.
 
 The layout, columns, tabs and controls are the same on both platforms, and so are the words for a
 field simee can't fill: "—", with a tooltip saying why. What fills each row:

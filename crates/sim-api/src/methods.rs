@@ -523,27 +523,33 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, \
          and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each \
-         way; proxy_port is the inspection proxy's, null while not inspecting; injected false)",
+         way; proxy_port is the inspection proxy's, null while not inspecting; injected false). stale: a simee process that \
+         exited left the device inspected (its CA trusted, or its proxy set): network_inspect {on: false} cleans it up; \
+         inspected_by: another live simee process's pid",
     ),
     (
         "network_flows",
-        "device, since?, seq?, bodies?; iOS: set?",
+        "device, since?, seq?, bodies?, reveal?; iOS: set?",
         "Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with \
-         status, url, headers, protocol and body sizes. since: only flows after that seq. seq: that flow, with its bodies. \
-         bodies: include them (Android: only while inspecting)",
+         status, url, headers, protocol and body sizes. Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
+         tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
+         read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them \
+         (needs reveal; Android: only while inspecting)",
     ),
     (
         "network_inspect",
         "device, on, body_limit?(bytes, default 1048576); iOS: set?",
         "Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on \
          (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. \
-         Off removes the CA. Needs the `inspect` build feature",
+         Off closes decrypted connections and removes every simee CA the device's record lists and its proxy setting, from any \
+         simee process (after one that crashed too). Needs the `inspect` build feature to turn on, not to turn off",
     ),
     (
         "network_clear",
         "device; iOS: set?",
-        "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA (Android: \
-         `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off)",
+        "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
+         simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
+         emu, and airplane mode off)",
     ),
     (
         "audio_state",

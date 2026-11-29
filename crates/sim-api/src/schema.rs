@@ -94,7 +94,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "quiet_ms" | "timeout_ms" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" => Int,
-        "bodies" => Bool,
+        "bodies" | "reveal" => Bool,
         "screenshot" => Bool,
         "booted" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes" | "offline"
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" => Bool,

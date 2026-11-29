@@ -38,9 +38,13 @@ const PIN_CLOSE: Duration = Duration::from_secs(2);
 const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
 /// Decrypts, relays and logs one tunnel; `rest` is what the device sent past its `CONNECT` head.
+/// `generation` is the inspector's: when inspection goes off (or changes) the connection is
+/// closed and nothing more of it is logged.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn intercept(
     s: &Shared,
     ins: &Inspector,
+    generation: u64,
     mut client: TcpStream,
     upstream: TcpStream,
     started: Instant,
@@ -155,16 +159,20 @@ pub(crate) fn intercept(
     let shook = Instant::now();
     let _ = client.set_read_timeout(None);
     let _ = up_tcp.set_read_timeout(None);
-    // 4. The relay.
+    // 4. The relay, ended (both sockets shut) when inspection goes off.
+    let Some(_live) = s.live(generation, &[&client, &up_tcp]) else {
+        let _ = client.shutdown(Shutdown::Both);
+        return;
+    };
     let limit = ins.body_limit;
     let watcher: Box<dyn Watcher> = match chosen.as_deref() {
-        Some(b"h2") => Box::new(crate::h2::H2::new(limit)),
-        _ => Box::new(crate::h1::H1::new("https", limit)),
+        Some(b"h2") => Box::new(crate::h2::H2::new(limit).with_budget(s.budget.clone())),
+        _ => Box::new(crate::h1::H1::new("https", limit).with_budget(s.budget.clone())),
     };
-    let watch = Watch::new(watcher, &host, flow.port, "decrypted");
+    let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation);
     let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch);
     let now = Instant::now();
-    if watch.finish(s, now) > 0 {
+    if watch.finish(s, now) > 0 || watch.stale(s) {
         return;
     }
     let mut flow = flow;
@@ -647,6 +655,53 @@ mod tests {
         assert_eq!((f.method.as_str(), f.path.as_deref(), f.status, f.protocol.as_deref()), ("GET", Some("/feed"), Some(200), Some("h2")));
         assert_eq!(f.request_headers, [("user-agent".to_owned(), "test".to_owned())]);
         assert_eq!(f.response_body.as_ref().map(|b| b.data.as_str()), Some(r#"{"h2":true}"#));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// Turning inspection off ends a long-lived decrypted h2 session at once (the app sees it
+    /// close), logs nothing more of it, drops the bodies kept, and the next tunnel isn't
+    /// decrypted. Credential headers are redacted in a listing that doesn't reveal them.
+    #[test]
+    fn turning_inspection_off_ends_live_decrypted_sessions() {
+        let r = rig("off", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        let req = block(&[(":method", "GET"), (":path", "/a"), (":authority", "localhost"), ("authorization", "Bearer s3cret")]);
+        out.extend(frame(1, 0x5, 1, &req));
+        tls.write_all(&out).expect("request");
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.windows(11).any(|w| w == br#"{"h2":true}"#) {
+            let n = tls.read(&mut b).expect("response");
+            got.extend_from_slice(&b[..n]);
+        }
+        let flows = settle(&r.proxy, 1);
+        assert!(flows[0].request_headers.contains(&("authorization".to_owned(), "Bearer s3cret".to_owned())));
+        let shown = flows[0].redacted();
+        assert!(shown.request_headers.contains(&("authorization".to_owned(), crate::capture::REDACTED.to_owned())));
+        assert!(shown.response_body.is_none() && !format!("{shown:?}").contains("s3cret"));
+        assert_eq!(r.proxy.live_connections(), 2, "the session's two sockets");
+        assert!(r.proxy.held_bytes() > 0);
+        // Off, with the session still open: it ends, and its bodies go.
+        r.proxy.set_inspector(None);
+        let _ = tls.sock.set_read_timeout(Some(Duration::from_secs(5)));
+        let t = Instant::now();
+        let ended = loop {
+            match tls.read(&mut b) {
+                Ok(0) | Err(_) => break true,
+                Ok(_) if t.elapsed() > Duration::from_secs(5) => break false,
+                Ok(_) => {}
+            }
+        };
+        assert!(ended && t.elapsed() < Duration::from_secs(4), "closed at once: {:?}", t.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.proxy.live_connections(), 0);
+        let after = r.proxy.flows_since(0, true);
+        assert_eq!(after.len(), 1, "nothing more logged: {after:?}");
+        assert!(after[0].response_body.is_none() && r.proxy.held_bytes() == 0, "bodies dropped");
+        assert!(!r.proxy.inspecting() && r.proxy.pinned().is_empty(), "and the host isn't taken for pinned");
         std::fs::remove_dir_all(&r.dir).ok();
     }
 

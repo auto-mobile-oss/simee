@@ -1,6 +1,7 @@
 //! HTTPS inspection (#182), the part both platforms share: the shaping proxies (one per device,
 //! owned by this long-running process, which `network_shape` on iOS and `network_inspect` on both
-//! platforms start), the host's simee CA, and `network_flows`' listing.
+//! platforms start), the host's simee CA, the record of what each device was made to trust, and
+//! `network_flows`' listing.
 //!
 //! Inspection is off by default and per device. Turning it on gives the device's proxy an
 //! inspector and makes the device trust the CA (each platform's own way, in `ios.rs` and
@@ -8,12 +9,27 @@
 //! simee's state directory (`inspect/`), its key readable only by its owner, and never leaves the
 //! host: devices get only the certificate. Bodies stay in the proxy's memory, never on disk.
 //!
+//! **The record.** Before a device is changed, what is about to change is written to
+//! `inspect/devices/<device>.json` ([`Record`]): the fingerprint of the CA certificate it is given
+//! (from the very file or text installed), its Android store name, the proxy setting, and this
+//! process. Off and `network_clear` undo what the record says, so they clean up after a process
+//! that died while inspecting (a crash, a one-shot `simee call`) even though this one never held
+//! that proxy, and `network_state` reports such a leftover as `stale`.
+//!
+//! **Listings redact.** `network_flows` replaces every credential header's value
+//! (`Authorization`, `Cookie`, `Set-Cookie`, API keys and tokens: [`sim_netshape::capture::secret_header`])
+//! with `[redacted]` and leaves bodies out, unless the call passes `reveal: true` (which the MCP
+//! server classes as more than a read and confirms).
+//!
 //! Decrypting needs sim-netshape's `inspect` feature (this crate's `inspect`); a build without it
-//! answers `network_inspect {on: true}` with [`unavailable`].
+//! answers `network_inspect {on: true}` with [`unavailable`], and still cleans up what a record
+//! says.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim_netshape::proxy::Proxy;
 
@@ -68,24 +84,39 @@ pub(crate) fn state(key: &str) -> (bool, Vec<String>) {
     with_proxies(|m| m.get(key).map(|px| (px.inspecting(), px.pinned()))).unwrap_or_default()
 }
 
-/// `network_flows` for the proxy at `key`: every flow without bodies, or those after `since`,
-/// or the one `seq` names with its bodies; `bodies: true` keeps them in a listing. `missing` is
-/// the error when the device has no proxy.
+/// Whether a `network_flows` call asks for secrets: decrypted bodies and credential headers as
+/// they were sent (`reveal: true`). The MCP server classes such a call as more than a read.
+pub(crate) fn reveals_secrets(method: &str, p: &Value) -> bool {
+    method == "network_flows" && p.get("reveal").is_some_and(|v| v != &Value::Bool(false) && !v.is_null())
+}
+
+/// `network_flows` for the proxy at `key`: every flow, or those after `since`, or the one `seq`
+/// names. Credential headers are redacted and bodies left out unless `reveal: true`; with it,
+/// `seq` (one flow) and `bodies: true` (a listing) carry the bodies. `missing` is the error when
+/// the device has no proxy.
 pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
     let since = crate::params::opt_u64(p, "since").unwrap_or(0);
     let bodies = crate::params::opt_bool(p, "bodies")?.unwrap_or(false);
+    let reveal = crate::params::opt_bool(p, "reveal")?.unwrap_or(false);
     let seq = crate::params::opt_u64(p, "seq");
+    if bodies && !reveal {
+        return Err("`bodies: true` returns decrypted bodies, which may hold secrets: pass `reveal: true` with it (an MCP client \
+                    confirms that)"
+            .into());
+    }
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
-        let flows = match seq {
+        let flows: Vec<sim_netshape::proxy::Flow> = match seq {
             Some(n) => px.flow(n).into_iter().collect(),
             None => px.flows_since(since, bodies),
         };
+        let flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
         serde_json::to_value(flows).map_err(|e| e.to_string())
     })
 }
 
-/// Stops inspecting on `key`'s proxy; whether it was.
+/// Stops inspecting on `key`'s proxy (its decrypted connections close and its bodies go);
+/// whether it was.
 pub(crate) fn stop(key: &str) -> bool {
     with_proxies(|m| {
         let Some(px) = m.get(key) else { return false };
@@ -96,8 +127,158 @@ pub(crate) fn stop(key: &str) -> bool {
     })
 }
 
+/// Where the CA and the records live: simee's state directory's `inspect/` (a test's own
+/// directory under test).
+pub(crate) fn dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(d) = tests::ca_dir() {
+        return Ok(d);
+    }
+    crate::state_dir().map(|d| d.join("inspect")).ok_or_else(|| "no state directory for the simee CA: set HOME or SIMEE_STATE_DIR".into())
+}
+
+/// What a device was made to trust and point at while inspecting, so any simee process can undo
+/// it: written before each change, removed once off has undone all of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Record {
+    /// `ios` or `android`.
+    pub platform: String,
+    /// The device's UDID (iOS) or AVD name (Android).
+    pub device: String,
+    /// The process that turned inspection on (its proxy lives and dies with it).
+    pub pid: u32,
+    /// Unix milliseconds when it did.
+    pub since_ms: u64,
+    /// SHA-256 (hex) of each CA certificate the device was given and not yet shown to be removed:
+    /// more than one when the CA was renewed (or replaced) in between.
+    #[serde(default)]
+    pub ca_sha256: Vec<String>,
+    /// Android: each CA's file name in the guest's stores.
+    #[serde(default)]
+    pub android_names: Vec<String>,
+    /// The host port of the proxy it pointed the device at.
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
+    /// iOS: inspection (not shaping) set the device's proxy, so off clears it.
+    #[serde(default)]
+    pub device_proxy: bool,
+    /// Android: the guest's global HTTP proxy as set (`10.0.2.2:<port>`).
+    #[serde(default)]
+    pub guest_proxy: Option<String>,
+}
+
+impl Record {
+    /// A record of this process for `device` on `platform`, keeping what an older one says
+    /// the device still trusts.
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub(crate) fn begin(key: &str, platform: &str, device: &str) -> Record {
+        let old = read_record(key).unwrap_or_default();
+        Record {
+            platform: platform.to_owned(),
+            device: device.to_owned(),
+            pid: std::process::id(),
+            since_ms: sim_netshape::capture::now_ms(),
+            ca_sha256: old.ca_sha256,
+            android_names: old.android_names,
+            device_proxy: old.device_proxy,
+            ..Record::default()
+        }
+    }
+
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub(crate) fn add_sha(&mut self, sha: &str) {
+        if !self.ca_sha256.iter().any(|s| s.eq_ignore_ascii_case(sha)) {
+            self.ca_sha256.push(sha.to_ascii_lowercase());
+        }
+    }
+
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub(crate) fn add_android_name(&mut self, name: &str) {
+        if !self.android_names.iter().any(|n| n == name) {
+            self.android_names.push(name.to_owned());
+        }
+    }
+}
+
+/// A record's file: the device key with anything but `[A-Za-z0-9._-]` as `_`.
+fn record_path(key: &str) -> Result<PathBuf, String> {
+    let name: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    Ok(dir()?.join("devices").join(format!("{name}.json")))
+}
+
+/// The record for `key`, if there is one (a file that doesn't parse counts as none).
+pub(crate) fn read_record(key: &str) -> Option<Record> {
+    let text = std::fs::read_to_string(record_path(key).ok()?).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Writes `key`'s record (to a temporary file of this process, then renamed into place).
+pub(crate) fn write_record(key: &str, r: &Record) -> Result<(), String> {
+    let path = record_path(key)?;
+    let parent = path.parent().ok_or("no record directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let text = serde_json::to_string_pretty(r).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("recording inspection in {}: {e}", path.display())
+    })
+}
+
+/// Removes `key`'s record: off undid all of it.
+pub(crate) fn remove_record(key: &str) {
+    if let Ok(p) = record_path(key) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Whether process `pid` exists (signal 0). Where that can't be asked, it is taken to.
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // Another user's process answers EPERM: it exists.
+        i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_some_and(|p| match rustix::process::test_kill_process(p) {
+            Ok(()) => true,
+            Err(e) => e == rustix::io::Errno::PERM,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// The SHA-256s of the simee CAs a device may still trust: the record's, the CA this process
+/// loaded, and the one on disk. None is made here.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn known_shas(rec: Option<&Record>) -> Vec<String> {
+    #[cfg_attr(not(feature = "inspect"), allow(unused_mut))]
+    let mut v: Vec<String> = rec.map(|r| r.ca_sha256.clone()).unwrap_or_default();
+    #[cfg(feature = "inspect")]
+    for sha in on::existing_shas() {
+        if !v.iter().any(|s| s.eq_ignore_ascii_case(&sha)) {
+            v.push(sha);
+        }
+    }
+    v
+}
+
+/// The Android store names of the simee CAs a guest may still hold, as [`known_shas`].
+pub(crate) fn known_android_names(rec: Option<&Record>) -> Vec<String> {
+    #[cfg_attr(not(feature = "inspect"), allow(unused_mut))]
+    let mut v: Vec<String> = rec.map(|r| r.android_names.clone()).unwrap_or_default();
+    #[cfg(feature = "inspect")]
+    for name in on::existing_android_names() {
+        if !v.contains(&name) {
+            v.push(name);
+        }
+    }
+    v
+}
+
 #[cfg(feature = "inspect")]
-pub(crate) use on::{ca, ca_info, start};
+pub(crate) use on::{ca, ca_info, stage_cert, start};
 
 #[cfg(feature = "inspect")]
 mod on {
@@ -105,35 +286,65 @@ mod on {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use serde_json::{Value, json};
-    use sim_netshape::inspect::{Ca, Inspector};
+    use sim_netshape::inspect::{CA_CERT, Ca, Inspector, pem_android_name, pem_sha256};
 
     /// The CA loaded, and the directory it came from.
     static CA: Mutex<Option<(PathBuf, Arc<Ca>)>> = Mutex::new(None);
 
-    /// Where the CA lives: simee's state directory's `inspect/` (a test's own directory under
-    /// test).
-    fn dir() -> Result<PathBuf, String> {
-        #[cfg(test)]
-        if let Some(d) = super::tests::ca_dir() {
-            return Ok(d);
-        }
-        crate::state_dir()
-            .map(|d| d.join("inspect"))
-            .ok_or_else(|| "no state directory for the simee CA: set HOME or SIMEE_STATE_DIR".into())
-    }
-
-    /// The host's simee CA, made on first use.
+    /// The host's simee CA, made on first use, and made again when it nears its expiry.
     pub(crate) fn ca() -> Result<Arc<Ca>, String> {
-        let dir = dir()?;
+        let dir = super::dir()?;
         let mut guard = CA.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((d, ca)) = guard.as_ref()
             && *d == dir
+            && !ca.needs_renewal()
         {
             return Ok(ca.clone());
         }
         let ca = Arc::new(Ca::load_or_create(&dir)?);
         *guard = Some((dir, ca.clone()));
         Ok(ca)
+    }
+
+    /// The SHA-256s of the CA this process holds and the one on disk, without making one.
+    pub(crate) fn existing_shas() -> Vec<String> {
+        let mut v: Vec<String> = CA.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, c)| c.sha256()).into_iter().collect();
+        if let Some(sha) = disk_pem().as_deref().and_then(pem_sha256)
+            && !v.contains(&sha)
+        {
+            v.push(sha);
+        }
+        v
+    }
+
+    /// The Android store names of the same.
+    pub(crate) fn existing_android_names() -> Vec<String> {
+        let mut v: Vec<String> =
+            CA.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, c)| c.android_name()).into_iter().collect();
+        if let Some(name) = disk_pem().as_deref().and_then(pem_android_name)
+            && !v.contains(&name)
+        {
+            v.push(name);
+        }
+        v
+    }
+
+    fn disk_pem() -> Option<String> {
+        std::fs::read_to_string(super::dir().ok()?.join(CA_CERT)).ok()
+    }
+
+    /// Writes the certificate `pem` (the CA this process signs with) to a file of its own for a
+    /// device to be given, and reads its SHA-256 back from that file: what is installed and what
+    /// is recorded (and later removed) are the same certificate.
+    pub(crate) fn stage_cert(key: &str, pem: &str) -> Result<(PathBuf, String), String> {
+        let devices = super::dir()?.join("devices");
+        std::fs::create_dir_all(&devices).map_err(|e| format!("{}: {e}", devices.display()))?;
+        let name: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+        let file = devices.join(format!("{name}.{}.pem", std::process::id()));
+        std::fs::write(&file, pem).map_err(|e| format!("{}: {e}", file.display()))?;
+        let written = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let sha = pem_sha256(&written).ok_or_else(|| format!("{} isn't a certificate", file.display()))?;
+        Ok((file, sha))
     }
 
     /// What a result says of the CA: never its key.
@@ -152,11 +363,29 @@ mod on {
     }
 }
 
-/// What a device's network state says of inspection.
+/// What a device's network state says of inspection: `inspecting` and `pinned`, plus
+/// `inspected_by` (a pid) when another live simee process is inspecting it, and `stale` (what
+/// its record says) when a simee that exited left it trusting the CA or pointed at its proxy.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn state_json(key: &str) -> Value {
     let (inspecting, pinned) = state(key);
-    json!({"inspecting": inspecting, "pinned": pinned})
+    let mut v = json!({"inspecting": inspecting, "pinned": pinned});
+    if !inspecting && let Some(r) = read_record(key) {
+        if r.pid != std::process::id() && alive(r.pid) {
+            v["inspected_by"] = r.pid.into();
+        } else {
+            v["stale"] = stale_json(&r);
+        }
+    }
+    v
+}
+
+/// A leftover record as `network_state`'s `stale`.
+pub(crate) fn stale_json(r: &Record) -> Value {
+    json!({
+        "pid": r.pid, "since_ms": r.since_ms, "ca_sha256": r.ca_sha256, "proxy_port": r.proxy_port,
+        "note": "a simee process that has exited left this device inspected: call network_inspect {on: false} (or network_clear) to remove its CA and proxy setting",
+    })
 }
 
 #[cfg(test)]
@@ -164,11 +393,9 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
     /// The CA directory tests use: one per test process, under the system's temp directory.
-    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     pub(crate) fn ca_dir() -> Option<PathBuf> {
         let mut d = DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(d.get_or_insert_with(|| std::env::temp_dir().join(format!("sa-inspect-ca-{}", std::process::id()))).clone())
@@ -182,11 +409,81 @@ pub(crate) mod tests {
         assert!(super::body_limit(&json!({"body_limit": 10})).is_err());
         assert!(super::body_limit(&json!({"body_limit": "big"})).is_err());
         assert_eq!(super::flows("none-such", &json!({}), "no proxy"), Err("no proxy".into()));
+        assert!(super::flows("none-such", &json!({"bodies": true}), "no proxy").expect_err("bodies").contains("reveal: true"));
         assert_eq!(super::state("none-such"), (false, Vec::new()));
         assert!(!super::stop("none-such"));
         super::set_owned("k", true);
         assert!(super::owned("k"));
         super::set_owned("k", false);
         assert!(!super::owned("k"));
+        assert!(super::reveals_secrets("network_flows", &json!({"reveal": true})));
+        assert!(!super::reveals_secrets("network_flows", &json!({"reveal": false, "seq": 3})));
+        assert!(!super::reveals_secrets("network_state", &json!({"reveal": true})));
+    }
+
+    /// A listing redacts credential headers and leaves bodies out; `reveal: true` returns them.
+    #[test]
+    fn listings_redact_secrets_unless_revealed() {
+        use serde_json::json;
+        use sim_netshape::capture::Body;
+        use sim_netshape::proxy::{Flow, Proxy};
+        let dir = std::env::temp_dir().join(format!("sa-inspect-redact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut f = Flow::connection("GET", "api.test", 443);
+        f.request_headers = vec![("Authorization".into(), "Bearer s3cret".into()), ("Accept".into(), "*/*".into())];
+        f.response_headers = vec![("Set-Cookie".into(), "sid=abc".into())];
+        f.response_body = Some(Body { size: 9, encoding: "utf8".into(), data: r#"{"t":"x"}"#.into(), ..Body::default() });
+        px.record_flow(f);
+        super::with_proxies(|m| m.insert("redact".into(), px));
+        let listed = super::flows("redact", &json!({}), "none").expect("list");
+        let text = listed.to_string();
+        assert!(!text.contains("s3cret") && !text.contains("sid=abc") && !text.contains(r#"\"t\""#), "{text}");
+        assert_eq!(listed[0]["request_headers"][0], json!(["Authorization", "[redacted]"]));
+        assert_eq!(listed[0]["request_headers"][1], json!(["Accept", "*/*"]));
+        let one = super::flows("redact", &json!({"seq": 1}), "none").expect("one");
+        assert!(one[0].get("response_body").is_none() && !one.to_string().contains("s3cret"), "{one}");
+        let revealed = super::flows("redact", &json!({"seq": 1, "reveal": true}), "none").expect("reveal");
+        assert_eq!(revealed[0]["request_headers"][0], json!(["Authorization", "Bearer s3cret"]));
+        assert_eq!(revealed[0]["response_body"]["data"], json!(r#"{"t":"x"}"#));
+        let all = super::flows("redact", &json!({"bodies": true, "reveal": true}), "none").expect("bodies");
+        assert!(all[0].get("response_body").is_some());
+        super::with_proxies(|m| m.remove("redact"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A record is written, merged with what an older one still lists, read back by any
+    /// process, and judged a leftover once its process is gone.
+    #[cfg(unix)]
+    #[test]
+    fn records_survive_their_process_and_are_leftovers_once_it_is_gone() {
+        let key = "android:rec-test";
+        super::remove_record(key);
+        assert_eq!(super::read_record(key), None);
+        let mut r = super::Record::begin(key, "android", "rec-test");
+        r.add_sha("AB".repeat(32).as_str());
+        r.add_android_name("1a2b3c4d.0");
+        super::write_record(key, &r).expect("write");
+        assert_eq!(super::read_record(key).as_ref(), Some(&r));
+        // A new turn-on keeps what the device may still trust.
+        let mut again = super::Record::begin(key, "android", "rec-test");
+        again.add_sha(&"ab".repeat(32));
+        assert_eq!(again.ca_sha256, vec!["ab".repeat(32)], "the same sha, whatever its case");
+        assert_eq!(again.android_names, ["1a2b3c4d.0"]);
+        // Written by this process, which isn't inspecting: a leftover.
+        assert!(super::state_json(key).get("stale").is_some());
+        // Written by a process that is alive: not ours to call stale.
+        let parent = super::Record { pid: std::os::unix::process::parent_id(), ..r.clone() };
+        super::write_record(key, &parent).expect("write");
+        assert!(super::state_json(key).get("stale").is_none());
+        assert_eq!(super::state_json(key)["inspected_by"], serde_json::json!(parent.pid));
+        // Written by one that has exited.
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().expect("child");
+        let gone = child.id();
+        child.wait().expect("wait");
+        super::write_record(key, &super::Record { pid: gone, ..r }).expect("write");
+        assert_eq!(super::state_json(key)["stale"]["pid"], serde_json::json!(gone));
+        super::remove_record(key);
+        assert_eq!(super::read_record(key), None);
     }
 }

@@ -129,7 +129,9 @@ crate:
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
   `reset_keychain`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch` and
-  the other overwrites. `openWorldHint` is true for `open_url` (the device may fetch the URL
+  the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
+  `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
+  is refused it and any other confirms it ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
 - `processes`, `logs`, `connections` and `devices_usage` (its `devices`) page: with `limit` (1 to
@@ -200,7 +202,7 @@ reverse):
 | `export`, `import` | Android, iOS (Android: an AVD's simee disks; iOS: a simulator's data directory, without its caches; `import` follows the bundle's platform) |
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
-| `network_inspect`, `network_flows` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system CA store on a google_apis image, with the guest's HTTP proxy at the host. Android lists flows only while inspecting) |
+| `network_inspect`, `network_flows` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system CA store on a google_apis image, with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; mute needs API 35) |

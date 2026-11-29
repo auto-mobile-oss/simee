@@ -1150,6 +1150,28 @@ mod tests {
             info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Inspect HTTPS")),
             "and HTTPS inspection beside it (#182)"
         );
+        // What a simee that exited left on is offered for cleanup, which turns inspection off.
+        rt.update(|s, _| {
+            s.debug.net_state = serde_json::json!({"inspecting": false, "stale": {"pid": 4242, "trusted": true, "proxy_port": 50123}});
+        });
+        settle(&mut rt);
+        assert!(info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Clean up HTTPS inspection")));
+        assert!(
+            info(&rt, "net-inspect-summary").and_then(|i| i.text).is_some_and(|l| l.contains("left on by a simee that exited")),
+            "the leftover is named, not shown as off"
+        );
+        // Without the poll, which would carry the action out.
+        rt.poll = None;
+        rt.state.actions.clear();
+        press(&mut rt, "net-inspect");
+        assert!(
+            matches!(rt.state.actions.as_slice(), [Action::Debug(crate::debug::DebugAction::Api { method: "network_inspect", params, .. })] if params["on"] == false),
+            "{:?}",
+            rt.state.actions
+        );
+        rt.update(|s, _| s.debug.net_state = serde_json::Value::Null);
+        rt.state.actions.clear();
+        rt.poll = Some(crate::poll);
         press(&mut rt, "section-device");
         press(&mut rt, "tool-containers");
         assert!(info(&rt, "panel-storage").is_some());

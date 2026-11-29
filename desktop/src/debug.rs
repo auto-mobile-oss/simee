@@ -334,7 +334,9 @@ impl Debug {
             Some(View::Network) => {
                 // Both platforms: the device's proxy (iOS's shaping proxy; on Android the one
                 // Inspect HTTPS starts). With none, the listing fails and lists nothing.
-                self.submit(udid, Tag::Flows, "network_flows", json!({}));
+                // `reveal`: the person at the desktop sees their own app's headers as sent (an
+                // MCP agent's listing has credentials redacted unless confirmed).
+                self.submit(udid, Tag::Flows, "network_flows", json!({"reveal": true}));
                 if !sockets {
                     self.submit(udid, Tag::Connections, "connections", json!({}));
                 }
@@ -351,7 +353,7 @@ impl Debug {
         }
         // A selected request's bodies, as soon as it is selected.
         if let Some(seq) = self.requests.take_body_request() {
-            self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq}));
+            self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq, "reveal": true}));
         }
         if now >= self.next_stream {
             if self.sockets_pending == 0 {
@@ -820,6 +822,17 @@ fn net_summary(v: &Value) -> String {
 
 /// One line for HTTPS inspection's state in `network_state`.
 pub fn inspect_summary(v: &Value) -> String {
+    if let Some(stale) = v.get("stale").filter(|s| s.is_object()) {
+        let what = match (stale["trusted"] == true, stale["guest_proxy"].is_string() || stale["proxy_port"].is_number()) {
+            (true, true) => "still trusts its simee CA and points at its proxy",
+            (true, false) => "still trusts its simee CA",
+            (false, _) => "may still trust its simee CA or point at its proxy",
+        };
+        return format!("left on by a simee that exited: the device {what}. Clean up removes them");
+    }
+    if let Some(pid) = v["inspected_by"].as_u64() {
+        return format!("on in another simee process (pid {pid}): stop it there, or here");
+    }
     if v["inspecting"] != true {
         return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
     }
@@ -873,8 +886,15 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
         );
     }
     // HTTPS inspection (#182): the same toggle on both platforms; the device trusts the host's
-    // simee CA only while it is on.
+    // simee CA only while it is on. What a simee that exited left on (its CA still trusted, the
+    // device pointed at its dead proxy) is offered for cleanup rather than shown as off.
     let inspecting = d.net_state["inspecting"] == true;
+    let stale = d.net_state.get("stale").is_some_and(Value::is_object);
+    let (label, on) = match (stale, inspecting) {
+        (true, _) => ("Clean up HTTPS inspection", false),
+        (false, true) => ("Stop inspecting HTTPS", false),
+        (false, false) => ("Inspect HTTPS", true),
+    };
     c = c
         .child(section("HTTPS INSPECTION", t))
         .child(text(inspect_summary(&d.net_state)).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate())
@@ -882,13 +902,13 @@ fn network_view<S: Queue>(d: &Debug, t: Theme) -> El {
             icon_button(
                 "net-inspect",
                 &icons::LOCK,
-                if inspecting { "Stop inspecting HTTPS" } else { "Inspect HTTPS" },
+                label,
                 true,
                 t,
                 act::<S>(DebugAction::Api {
                     label: "HTTPS inspection",
                     method: "network_inspect",
-                    params: json!({"on": !inspecting}),
+                    params: json!({"on": on}),
                     then: Some(Tag::NetState),
                 }),
             )

@@ -104,6 +104,17 @@ pub fn effect(method: &str) -> Option<Effect> {
     })
 }
 
+/// The effect of one call, which some arguments raise above its method's [`effect`]: a
+/// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
+/// (bearer tokens, cookies), so it is `Danger`, not a read; a read-only client can't make it and
+/// any other confirms it.
+pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
+    if crate::inspect::reveals_secrets(method, params) {
+        return Some(Effect::Danger);
+    }
+    effect(method)
+}
+
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
 /// which may fetch it from anywhere, and `stream_start` sends the screen to a media server that
 /// relays it to any viewer. Everything else stays on this machine.

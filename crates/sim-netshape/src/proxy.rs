@@ -133,13 +133,25 @@ impl Flow {
     pub fn without_bodies(&self) -> Flow {
         Flow { request_body: None, response_body: None, ..self.clone() }
     }
+
+    /// The flow as a listing that doesn't reveal secrets shows it: no bodies, and every
+    /// credential header's value ([`crate::capture::secret_header`]) replaced by
+    /// [`crate::capture::REDACTED`].
+    pub fn redacted(&self) -> Flow {
+        Flow {
+            request_headers: crate::capture::redact(&self.request_headers),
+            response_headers: crate::capture::redact(&self.response_headers),
+            ..self.without_bodies()
+        }
+    }
 }
 
 /// The most flows a proxy keeps; the oldest go first.
 pub const MAX_FLOWS: usize = 500;
 
-/// The most body bytes the log keeps across its flows; past it the oldest flows' bodies go
-/// (their sizes and headers stay).
+/// The most body bytes a proxy holds, the log's and those still arriving together; past it the
+/// oldest logged flows' bodies go (their sizes and headers stay), and a body arriving when none
+/// are left to free stops being kept (`truncated`).
 pub const MAX_HELD: usize = 64 << 20;
 
 #[derive(Default)]
@@ -157,8 +169,33 @@ pub(crate) struct Shared {
     stop: AtomicBool,
     connections: AtomicU64,
     flow_seq: AtomicU64,
+    /// Body bytes held: the log's and those in flight.
+    pub(crate) budget: Arc<crate::capture::Budget>,
+    /// The inspector, and how many times it has been set: a connection that started under an
+    /// earlier one is closed (it was decrypting, or watching, with what is no longer on).
     #[cfg(feature = "inspect")]
-    inspector: Mutex<Option<Arc<crate::inspect::Inspector>>>,
+    inspector: Mutex<(Option<Arc<crate::inspect::Inspector>>, u64)>,
+    generation: AtomicU64,
+    /// Sockets of the connections being decrypted or watched now, so turning inspection off
+    /// ends them.
+    live: Mutex<std::collections::HashMap<u64, TcpStream>>,
+    live_seq: AtomicU64,
+}
+
+/// A connection in [`Shared::live`]; it leaves when this drops.
+pub(crate) struct Live<'a> {
+    s: &'a Shared,
+    ids: Vec<u64>,
+}
+
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut live) = self.s.live.lock() {
+            for id in &self.ids {
+                live.remove(id);
+            }
+        }
+    }
 }
 
 impl Shared {
@@ -202,39 +239,109 @@ impl Shared {
             if log.flows.len() >= MAX_FLOWS
                 && let Some(old) = log.flows.pop_front()
             {
-                log.held -= old.held();
+                let freed = old.held();
+                log.held -= freed;
+                self.budget.give(freed);
             }
-            log.held += flow.held();
+            let held = flow.held();
+            log.held += held;
+            self.budget.add(held);
             log.flows.push_back(flow);
-            // Over the budget: the oldest bodies go first.
-            let mut i = 0;
-            while log.held > MAX_HELD && i < log.flows.len() {
-                let freed = log.flows[i].held();
-                if freed > 0 {
-                    log.flows[i].request_body = None;
-                    log.flows[i].response_body = None;
-                    log.held -= freed;
-                }
-                i += 1;
-            }
+            // Over the budget (bodies in flight count too): the oldest bodies go first.
+            Self::free(&mut log, &self.budget, 0);
         }
     }
 
-    /// The body limit while inspection is on: what says to watch plain HTTP requests too.
-    fn capture_limit(&self) -> Option<usize> {
+    /// Frees logged bodies, oldest first, until the budget has `need` bytes of room (or none are
+    /// left to free).
+    fn free(log: &mut Log, budget: &crate::capture::Budget, need: usize) {
+        let mut i = 0;
+        while budget.used() + need > budget.max() && i < log.flows.len() {
+            let freed = log.flows[i].held();
+            if freed > 0 {
+                log.flows[i].request_body = None;
+                log.flows[i].response_body = None;
+                log.held -= freed;
+                budget.give(freed);
+            }
+            i += 1;
+        }
+    }
+
+    /// Frees logged bodies so an in-flight one can keep `need` more bytes.
+    fn evict(&self, need: usize) {
+        if let Ok(mut log) = self.log.lock() {
+            Self::free(&mut log, &self.budget, need);
+        }
+    }
+
+    /// Drops every logged body (their sizes and headers stay).
+    #[cfg(feature = "inspect")]
+    fn drop_bodies(&self) {
+        if let Ok(mut log) = self.log.lock() {
+            for f in &mut log.flows {
+                f.request_body = None;
+                f.response_body = None;
+            }
+            self.budget.give(log.held);
+            log.held = 0;
+        }
+    }
+
+    /// The body limit while inspection is on (what says to watch plain HTTP requests too), and
+    /// the inspector's generation.
+    fn capture_limit(&self) -> (Option<usize>, u64) {
         #[cfg(feature = "inspect")]
         {
-            self.inspector().map(|i| i.body_limit)
+            let (i, generation) = self.inspector_now();
+            (i.map(|i| i.body_limit), generation)
         }
         #[cfg(not(feature = "inspect"))]
         {
-            None
+            (None, self.generation())
         }
     }
 
     #[cfg(feature = "inspect")]
     pub(crate) fn inspector(&self) -> Option<Arc<crate::inspect::Inspector>> {
-        self.inspector.lock().ok().and_then(|i| i.clone())
+        self.inspector_now().0
+    }
+
+    /// The inspector and its generation, read together.
+    #[cfg(feature = "inspect")]
+    pub(crate) fn inspector_now(&self) -> (Option<Arc<crate::inspect::Inspector>>, u64) {
+        self.inspector.lock().map(|i| i.clone()).unwrap_or((None, u64::MAX))
+    }
+
+    /// How many times the inspector has been set or cleared.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Registers sockets of a connection inspection started under `generation`, so a later
+    /// change ends it; `None` (and nothing registered) when it changed already.
+    pub(crate) fn live(&self, generation: u64, socks: &[&TcpStream]) -> Option<Live<'_>> {
+        let mut ids = Vec::new();
+        if let Ok(mut live) = self.live.lock() {
+            for sock in socks {
+                if let Ok(c) = sock.try_clone() {
+                    let id = self.live_seq.fetch_add(1, Ordering::Relaxed);
+                    live.insert(id, c);
+                    ids.push(id);
+                }
+            }
+        }
+        let guard = Live { s: self, ids };
+        // Checked after registering: a change since is either seen here or ends these sockets.
+        (self.generation() == generation).then_some(guard)
+    }
+
+    /// Ends every connection being decrypted or watched.
+    fn end_live(&self) {
+        let socks: Vec<TcpStream> = self.live.lock().map(|mut l| l.drain().map(|(_, s)| s).collect()).unwrap_or_default();
+        for s in socks {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -259,9 +366,20 @@ impl Proxy {
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
             flow_seq: AtomicU64::new(0),
+            budget: crate::capture::Budget::new(MAX_HELD),
             #[cfg(feature = "inspect")]
-            inspector: Mutex::new(None),
+            inspector: Mutex::new((None, 0)),
+            generation: AtomicU64::new(0),
+            live: Mutex::default(),
+            live_seq: AtomicU64::new(0),
         });
+        // A body arriving with the budget spent makes the log give up its oldest bodies.
+        let weak = Arc::downgrade(&shared);
+        shared.budget.on_full(Box::new(move |need| {
+            if let Some(s) = weak.upgrade() {
+                s.evict(need);
+            }
+        }));
         let accept = shared.clone();
         std::thread::Builder::new().name("simee-proxy".into()).spawn(move || {
             for stream in listener.incoming() {
@@ -288,24 +406,50 @@ impl Proxy {
         log.flows.iter().filter(|f| f.seq > seq).map(|f| if bodies { f.clone() } else { f.without_bodies() }).collect()
     }
 
+    /// Logs `flow` as if the proxy had relayed it (its `seq` is given here): for a caller's
+    /// tests of what it serves from the log.
+    pub fn record_flow(&self, flow: Flow) {
+        self.shared.record(flow);
+    }
+
     /// One flow by its sequence number, with its bodies.
     pub fn flow(&self, seq: u64) -> Option<Flow> {
         self.shared.log.lock().ok().and_then(|l| l.flows.iter().find(|f| f.seq == seq).cloned())
     }
 
     /// Starts (`Some`) or stops (`None`) inspection: from then on `CONNECT` tunnels are decrypted
-    /// with the inspector's CA and requests are logged one by one. Connections already open keep
-    /// the way they started.
+    /// with the inspector's CA and requests are logged one by one. Every connection being
+    /// decrypted or watched under the inspector before is closed (an h2 session too, however
+    /// long-lived): the app reconnects, through a plain tunnel once inspection is off. Turning
+    /// it off also drops every logged body.
     #[cfg(feature = "inspect")]
     pub fn set_inspector(&self, inspector: Option<Arc<crate::inspect::Inspector>>) {
+        let off = inspector.is_none();
         if let Ok(mut i) = self.shared.inspector.lock() {
-            *i = inspector;
+            i.0 = inspector;
+            i.1 += 1;
+            self.shared.generation.store(i.1, Ordering::Release);
+        }
+        self.shared.end_live();
+        if off {
+            self.shared.drop_bodies();
         }
     }
 
     /// Whether inspection is on.
     pub fn inspecting(&self) -> bool {
-        self.shared.capture_limit().is_some()
+        self.shared.capture_limit().0.is_some()
+    }
+
+    /// Body bytes the proxy holds now, logged and in flight ([`MAX_HELD`] at most, give or take
+    /// the newest flow's).
+    pub fn held_bytes(&self) -> usize {
+        self.shared.budget.used()
+    }
+
+    /// Connections being decrypted or watched now.
+    pub fn live_connections(&self) -> usize {
+        self.shared.live.lock().map_or(0, |l| l.len())
     }
 
     /// Hosts that refused simee's certificate while inspection was on (tunnelled since).
@@ -326,6 +470,9 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        // Nothing reads this proxy's log any more: what it decrypts or watches ends with it.
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        self.shared.end_live();
         // Wake the accept loop so it sees `stop`.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
@@ -515,7 +662,7 @@ fn connect_and_tunnel(
             return;
         }
     };
-    let limit = s.capture_limit();
+    let (limit, generation) = s.capture_limit();
     let ready = match &ask {
         Ask::Tunnel if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
         Ask::Tunnel => client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
@@ -527,8 +674,8 @@ fn connect_and_tunnel(
     match ask {
         Ask::Tunnel => {
             #[cfg(feature = "inspect")]
-            if let Some(inspector) = s.inspector() {
-                return crate::mitm::intercept(s, &inspector, client, upstream, started, flow, rest);
+            if let (Some(inspector), generation) = s.inspector_now() {
+                return crate::mitm::intercept(s, &inspector, generation, client, upstream, started, flow, rest);
             }
             if !rest.is_empty() && upstream.write_all(&rest).is_err() {
                 return;
@@ -547,12 +694,13 @@ fn connect_and_tunnel(
                 flow.millis = started.elapsed().as_millis() as u64;
                 return s.record(flow);
             };
-            // Inspection on: each request on the connection is its own flow.
-            let mut w = crate::h1::H1::new("http", limit);
+            // Inspection on: each request on the connection is its own flow, until it goes off.
+            let Some(_live) = s.live(generation, &[&client, &upstream]) else { return };
+            let mut w = crate::h1::H1::new("http", limit).with_budget(s.budget.clone());
             let _ = w.client(&seen, started);
-            let watch = Watch::new(Box::new(w), &host, port, "plain");
+            let watch = Watch::new(Box::new(w), &host, port, "plain", generation);
             let (up, down) = tunnel(s, client, upstream, &host, Some(&watch));
-            if watch.finish(s, Instant::now()) == 0 {
+            if watch.finish(s, Instant::now()) == 0 && !watch.stale(s) {
                 flow.bytes_up = up + forward.len() as u64;
                 flow.bytes_down = down;
                 flow.millis = started.elapsed().as_millis() as u64;
@@ -572,15 +720,25 @@ pub(crate) struct Watch {
     pub inspect: &'static str,
     /// Exchanges logged so far.
     pub logged: AtomicU64,
+    /// The inspector's generation it watches under: after a change it logs nothing more.
+    pub generation: u64,
 }
 
 impl Watch {
-    pub fn new(watcher: Box<dyn Watcher>, host: &str, port: u16, inspect: &'static str) -> Self {
-        Watch { watcher: Mutex::new(watcher), host: host.to_owned(), port, inspect, logged: AtomicU64::new(0) }
+    pub fn new(watcher: Box<dyn Watcher>, host: &str, port: u16, inspect: &'static str, generation: u64) -> Self {
+        Watch { watcher: Mutex::new(watcher), host: host.to_owned(), port, inspect, logged: AtomicU64::new(0), generation }
+    }
+
+    /// Whether inspection changed since it started (off, or another inspector).
+    pub(crate) fn stale(&self, s: &Shared) -> bool {
+        s.generation() != self.generation
     }
 
     /// Feeds bytes one way and logs the exchanges that finished; returns how many did.
     pub fn feed(&self, s: &Shared, up: bool, data: &[u8], now: Instant) -> usize {
+        if self.stale(s) {
+            return 0;
+        }
         let Ok(mut w) = self.watcher.lock() else { return 0 };
         let done = if up { w.client(data, now) } else { w.server(data, now) };
         drop(w);
@@ -598,6 +756,11 @@ impl Watch {
         let Ok(mut w) = self.watcher.lock() else { return 0 };
         let done = w.close(now);
         drop(w);
+        if self.stale(s) {
+            // Ended by turning inspection off: what it saw since isn't logged (nor is the
+            // connection, which the caller checks with `stale`).
+            return self.logged.load(Ordering::Relaxed) as usize;
+        }
         let n = done.len();
         for x in done {
             s.record(x.into_flow(&self.host, self.port, self.inspect, now));

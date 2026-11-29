@@ -102,21 +102,30 @@ impl Adb {
         as_root(self, "install", &script).map(|_| ())
     }
 
-    /// Removes what [`Adb::trust_ca`] added: the APEX bind mounts, then the tmpfs over the
-    /// system store, so the guest's stores are the image's again.
+    /// Removes what [`Adb::trust_ca`] added: the APEX bind mounts in every process's mount
+    /// namespace that has one (not only zygote's children: an app_zygote's or webview_zygote's
+    /// child copied the bind when it forked), then the tmpfs over the system store, so the
+    /// guest's stores are the image's again. It succeeds only when the CA file is gone from the
+    /// system store and no process still sees a bind over the APEX store.
     pub fn distrust_ca(&self, name: &str) -> Result<(), String> {
         if !valid_name(name) {
             return Err("not a CA file name simee made".into());
         }
         let store = "/system/etc/security/cacerts";
-        let unbind = in_app_namespaces(
-            "nsenter --mount=$NS -- sh -c \"while grep -q \\\" /apex/com.android.conscrypt/cacerts \\\" /proc/self/mounts; do umount /apex/com.android.conscrypt/cacerts || break; done\"",
+        let apex = "/apex/com.android.conscrypt/cacerts";
+        let unbind = format!(
+            "for C in /proc/[0-9]*; do \
+               grep -q \" {apex} \" $C/mounts 2>/dev/null || continue; \
+               nsenter --mount=$C/ns/mnt -- sh -c \"while grep -q \\\" {apex} \\\" /proc/self/mounts; do umount {apex} || break; done\"; \
+             done"
         );
+        let check = format!("left=0; for C in /proc/[0-9]*; do grep -q \" {apex} \" $C/mounts 2>/dev/null && left=1; done");
         let script = format!(
             "{unbind}; \
              n=0; while grep -q \" {store} \" /proc/mounts && [ $n -lt 8 ]; do umount {store} || break; n=$((n+1)); done; \
              rm -rf /data/local/tmp/simee-ca; \
-             [ -e {store}/{name} ] || echo {OK}"
+             {check}; \
+             [ ! -e {store}/{name} ] && [ $left = 0 ] && echo {OK}"
         );
         as_root(self, "remove", &script).map(|_| ())
     }
@@ -153,6 +162,11 @@ mod tests {
         assert!(calls.iter().any(|c| c.contains("mount -t tmpfs tmpfs /system/etc/security/cacerts")), "{calls:?}");
         assert!(calls.iter().any(|c| c.contains("/apex/com.android.conscrypt/cacerts")), "Android 14's store too");
         assert!(calls.contains(&"shell settings put global http_proxy :0".to_owned()), "{calls:?}");
+        // Removal reaches every process's namespace and checks the APEX store too.
+        let remove = calls.iter().find(|c| c.contains("@simee-ca:remove")).expect("remove");
+        assert!(remove.contains("for C in /proc/[0-9]*; do grep -q \" /apex/com.android.conscrypt/cacerts \" $C/mounts"), "{remove}");
+        assert!(remove.contains("[ $left = 0 ] && echo @simee-ca:ok"), "{remove}");
+        assert!(!remove.contains("PPid"), "not only zygote's direct children: {remove}");
     }
 
     #[test]

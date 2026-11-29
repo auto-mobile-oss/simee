@@ -2,7 +2,14 @@
 //! status, timing and bodies, built by the HTTP/1.1 ([`crate::h1`]) and HTTP/2 ([`crate::h2`])
 //! watchers from the bytes they see relayed, then logged as a [`Flow`]. Bodies are cut at the
 //! inspector's per-body limit and stay in memory only.
+//!
+//! Every byte a body keeps, while it is still arriving ([`BodyBuf`]) and once it is logged, is
+//! counted against the proxy's one [`Budget`] (64 MiB): a body that can't get room keeps
+//! counting its size but stops keeping bytes (`truncated`), and the log gives up its oldest
+//! bodies first to make room for new ones.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -51,23 +58,129 @@ impl Body {
     }
 }
 
-/// A body being received: the first `limit` bytes and the count of all of them.
-#[derive(Clone, Debug, Default)]
+/// The body bytes one proxy holds at most, in flight and logged together.
+pub struct Budget {
+    max: usize,
+    used: AtomicUsize,
+    /// Asked to free at least this many bytes of logged bodies when an in-flight body finds no
+    /// room (the proxy's log, oldest first).
+    evict: OnceLock<Box<dyn Fn(usize) + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Budget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Budget").field("max", &self.max).field("used", &self.used()).finish_non_exhaustive()
+    }
+}
+
+impl Budget {
+    pub fn new(max: usize) -> Arc<Budget> {
+        Arc::new(Budget { max, used: AtomicUsize::new(0), evict: OnceLock::new() })
+    }
+
+    /// What frees logged bodies when in-flight ones need room; set once.
+    pub fn on_full(&self, evict: Box<dyn Fn(usize) + Send + Sync>) {
+        let _ = self.evict.set(evict);
+    }
+
+    pub fn max(&self) -> usize {
+        self.max
+    }
+
+    /// Bytes held now.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+
+    /// Takes up to `want` bytes without asking anything to free room; how many it got.
+    fn try_take(&self, want: usize) -> usize {
+        let mut got = 0;
+        let _ = self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| {
+            got = want.min(self.max.saturating_sub(u));
+            Some(u + got)
+        });
+        got
+    }
+
+    /// Takes up to `want` bytes for an in-flight body, asking the log to give up old bodies
+    /// when there isn't room; how many it got.
+    pub fn take(&self, want: usize) -> usize {
+        let got = self.try_take(want);
+        if got == want {
+            return got;
+        }
+        if let Some(evict) = self.evict.get() {
+            evict(want - got);
+        }
+        got + self.try_take(want - got)
+    }
+
+    /// Counts `n` bytes the log now holds, even past the budget (the log then frees its oldest).
+    pub fn add(&self, n: usize) {
+        self.used.fetch_add(n, Ordering::AcqRel);
+    }
+
+    /// Gives back `n` bytes.
+    pub fn give(&self, n: usize) {
+        let _ = self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| Some(u.saturating_sub(n)));
+    }
+}
+
+/// A body being received: the first `limit` bytes and the count of all of them. The bytes it
+/// keeps are taken from its proxy's [`Budget`] and given back when it ends.
+#[derive(Debug, Default)]
 pub struct BodyBuf {
     kept: Vec<u8>,
     total: u64,
     limit: usize,
+    budget: Option<Arc<Budget>>,
+    /// The budget, not the limit, stopped it keeping bytes.
+    starved: bool,
+}
+
+/// A copy holds no budget: only the original gives its bytes back.
+impl Clone for BodyBuf {
+    fn clone(&self) -> Self {
+        BodyBuf { kept: self.kept.clone(), total: self.total, limit: self.limit, budget: None, starved: self.starved }
+    }
+}
+
+impl Drop for BodyBuf {
+    fn drop(&mut self) {
+        if let Some(b) = &self.budget {
+            b.give(self.kept.len());
+        }
+    }
 }
 
 impl BodyBuf {
+    /// A body keeping at most `limit` bytes, with no shared budget (a test's).
     pub fn new(limit: usize) -> Self {
-        BodyBuf { kept: Vec::new(), total: 0, limit }
+        Self::budgeted(limit, None)
+    }
+
+    /// A body keeping at most `limit` bytes, each taken from `budget`.
+    pub fn budgeted(limit: usize, budget: Option<Arc<Budget>>) -> Self {
+        BodyBuf { kept: Vec::new(), total: 0, limit, budget, starved: false }
     }
 
     pub fn push(&mut self, data: &[u8]) {
         self.total += data.len() as u64;
-        let room = self.limit.saturating_sub(self.kept.len());
-        self.kept.extend_from_slice(&data[..data.len().min(room)]);
+        if self.starved {
+            return;
+        }
+        let want = self.limit.saturating_sub(self.kept.len()).min(data.len());
+        let got = match &self.budget {
+            Some(b) if want > 0 => b.take(want),
+            _ => want,
+        };
+        self.starved = got < want;
+        self.kept.extend_from_slice(&data[..got]);
+    }
+
+    /// Bytes kept now (what it holds of the budget).
+    pub fn kept(&self) -> usize {
+        self.kept.len()
     }
 
     pub fn total(&self) -> u64 {
@@ -76,22 +189,29 @@ impl BodyBuf {
 
     /// The body as logged, its `Content-Encoding` (gzip, deflate) undone when it can be (to at
     /// most the limit), else left as received.
-    pub fn finish(self, headers: &[(String, String)]) -> Option<Body> {
+    /// Its budget's bytes go back: the log counts the body it becomes.
+    pub fn finish(mut self, headers: &[(String, String)]) -> Option<Body> {
+        let kept = std::mem::take(&mut self.kept);
+        if let Some(b) = &self.budget {
+            b.give(kept.len());
+        }
         if self.total == 0 {
             return None;
         }
         let content_type = header(headers, "content-type").map(str::to_owned);
         let encoding = header(headers, "content-encoding").map(|e| e.trim().to_ascii_lowercase());
-        let mut truncated = self.total > self.kept.len() as u64;
+        let mut truncated = self.total > kept.len() as u64;
+        // A body the budget cut decodes to no more than it kept.
+        let out_limit = if self.starved { kept.len().max(1) } else { self.limit };
         let (bytes, decoded) = match encoding.as_deref() {
-            Some(e @ ("gzip" | "x-gzip" | "deflate")) => match inflate(&self.kept, e, self.limit) {
+            Some(e @ ("gzip" | "x-gzip" | "deflate")) => match inflate(&kept, e, out_limit) {
                 Some((plain, cut)) => {
                     truncated |= cut;
                     (plain, Some(e.trim_start_matches("x-").to_owned()))
                 }
-                None => (self.kept, None),
+                None => (kept, None),
             },
-            _ => (self.kept, None),
+            _ => (kept, None),
         };
         let (encoding, data) = match String::from_utf8(bytes) {
             Ok(text) => ("utf8".to_owned(), text),
@@ -139,6 +259,41 @@ pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str
     headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
+/// What a credential header's value reads as in a listing that doesn't reveal secrets.
+pub const REDACTED: &str = "[redacted]";
+
+/// Whether a header carries a credential, so a listing redacts its value unless asked to reveal
+/// it: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, the common API-key and
+/// token headers, and any name with `token`, `secret`, `password`, `session`, `credential`,
+/// `signature` or an API key in it. Pseudo-headers (`:path`, `:authority`) are never secrets.
+pub fn secret_header(name: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "cookie2",
+        "set-cookie",
+        "set-cookie2",
+        "authentication-info",
+        "proxy-authentication-info",
+        "x-amz-security-token",
+        "x-goog-iap-jwt-assertion",
+        "dpop",
+    ];
+    const PARTS: &[&str] =
+        &["token", "secret", "password", "passwd", "session", "credential", "signature", "apikey", "api-key", "api_key", "auth-key"];
+    let n = name.trim().to_ascii_lowercase();
+    if n.starts_with(':') {
+        return false;
+    }
+    EXACT.contains(&n.as_str()) || PARTS.iter().any(|p| n.contains(p))
+}
+
+/// The headers with every credential's value replaced by [`REDACTED`]; the names stay.
+pub fn redact(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers.iter().map(|(n, v)| (n.clone(), if secret_header(n) { REDACTED.to_owned() } else { v.clone() })).collect()
+}
+
 /// Unix milliseconds now.
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -170,6 +325,11 @@ pub struct Exchange {
 
 impl Exchange {
     pub fn new(protocol: &'static str, scheme: &str, limit: usize, now: Instant) -> Self {
+        Self::budgeted(protocol, scheme, limit, None, now)
+    }
+
+    /// An exchange whose bodies take the bytes they keep from `budget`.
+    pub fn budgeted(protocol: &'static str, scheme: &str, limit: usize, budget: Option<&Arc<Budget>>, now: Instant) -> Self {
         Exchange {
             started: now,
             started_ms: now_ms(),
@@ -181,8 +341,8 @@ impl Exchange {
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             status: None,
-            request_body: BodyBuf::new(limit),
-            response_body: BodyBuf::new(limit),
+            request_body: BodyBuf::budgeted(limit, budget.cloned()),
+            response_body: BodyBuf::budgeted(limit, budget.cloned()),
             bytes_up: 0,
             bytes_down: 0,
             responded: None,
@@ -266,6 +426,51 @@ mod tests {
         let body = bin.finish(&[]).expect("binary");
         assert_eq!((body.encoding.as_str(), body.bytes()), ("base64", vec![0xff, 0x00, 0x89]));
         assert!(BodyBuf::new(16).finish(&[]).is_none());
+    }
+
+    /// In-flight bodies take their bytes from the shared budget, stop keeping (but keep counting)
+    /// when it is spent, and give them back when they end.
+    #[test]
+    fn in_flight_bodies_are_counted_against_the_budget() {
+        let budget = Budget::new(10);
+        let mut a = BodyBuf::budgeted(8, Some(budget.clone()));
+        a.push(b"123456");
+        let mut b = BodyBuf::budgeted(8, Some(budget.clone()));
+        b.push(b"abcdef");
+        assert_eq!((a.kept(), b.kept(), budget.used()), (6, 4, 10), "the second gets what is left");
+        b.push(b"gh");
+        assert_eq!((b.kept(), b.total()), (4, 8), "past the budget it counts but keeps nothing");
+        let body = b.finish(&[]).expect("body");
+        assert_eq!((body.size, body.truncated, body.data.as_str()), (8, true, "abcd"));
+        assert_eq!(budget.used(), 6, "finishing gives its bytes back");
+        drop(a);
+        assert_eq!(budget.used(), 0, "and so does dropping");
+        // A full budget asks the log to free room first.
+        let freed = Arc::new(AtomicUsize::new(0));
+        let budget = Budget::new(4);
+        budget.add(4);
+        let (b2, f2) = (budget.clone(), freed.clone());
+        budget.on_full(Box::new(move |need| {
+            f2.fetch_add(need, Ordering::Relaxed);
+            b2.give(need);
+        }));
+        let mut c = BodyBuf::budgeted(8, Some(budget.clone()));
+        c.push(b"xyz");
+        assert_eq!((c.kept(), freed.load(Ordering::Relaxed)), (3, 3));
+    }
+
+    #[test]
+    fn credential_headers_are_redacted() {
+        for name in
+            ["Authorization", "proxy-authorization", "Cookie", "Set-Cookie", "X-Api-Key", "X-Auth-Token", "x-csrf-token", "X-Session-Id"]
+        {
+            assert!(secret_header(name), "{name}");
+        }
+        for name in [":authority", ":path", "Content-Type", "Accept", "User-Agent", "Host"] {
+            assert!(!secret_header(name), "{name}");
+        }
+        let h = vec![("Authorization".to_owned(), "Bearer abc".to_owned()), ("Accept".to_owned(), "*/*".to_owned())];
+        assert_eq!(redact(&h), vec![("Authorization".to_owned(), REDACTED.to_owned()), ("Accept".to_owned(), "*/*".to_owned())]);
     }
 
     #[test]
