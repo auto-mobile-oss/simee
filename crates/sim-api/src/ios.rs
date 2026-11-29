@@ -1567,10 +1567,18 @@ pub struct Profile {
 /// What each profile turns off, why, what it was measured to save and what breaks without it, and
 /// what is kept on purpose, is data: `sim_core::launchd_profiles` (docs/ios.md, "Launchd job
 /// profiles").
-pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }];
+///
+/// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
+/// and Live Activities; docs/research/automobile-ios-defaults.md): `create {profile}` writes it
+/// before the first boot, as AutoMobile does, and `boot {profile}` or `profile {name}` as above.
+pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
 
 /// The `slim` profile's labels, from its table.
 const SLIM: [&str; sim_core::launchd_profiles::SLIM.len()] = sim_core::launchd_profiles::labels(sim_core::launchd_profiles::SLIM);
+
+/// The `automobile` profile's labels, from its table.
+const AUTOMOBILE: [&str; sim_core::launchd_profiles::AUTOMOBILE.len()] =
+    sim_core::launchd_profiles::labels(sim_core::launchd_profiles::AUTOMOBILE);
 
 fn profile(name: &str) -> Result<&'static Profile, String> {
     PROFILES.iter().find(|p| p.name == name).ok_or_else(|| {
@@ -1905,6 +1913,22 @@ fn apply_jobs(
     Ok(profile_outcome(labels, &loaded, &already, &refused, &disabled, undo))
 }
 
+/// `create {profile}`: `profile`'s disables written into the new device's launchd overrides file
+/// before it ever boots, as AutoMobile writes its own when it creates a simulator. Every later
+/// boot (simee's, `simctl boot`, AutoMobile's) starts without the jobs on runtimes whose launchd
+/// reads `/private/var/tmp` (iOS 18.6 and newer); iOS 18.0's reads the file CoreSimulator writes
+/// at boot, so there `boot {profile}` does it. A failed write leaves the device made and says why.
+fn created_profile(udid: &str, profile: &Profile) -> Value {
+    created_profile_at(&sim_core::launchd::disabled_plist_path(udid), profile)
+}
+
+fn created_profile_at(path: &Path, profile: &Profile) -> Value {
+    match preset_disables(path, profile.disabled) {
+        Ok(n) => json!({"name": profile.name, "preset": n, "path": path.display().to_string()}),
+        Err(e) => json!({"name": profile.name, "preset_error": e}),
+    }
+}
+
 /// Writes `profile`'s disables into the shut-down device `udid`'s launchd overrides file (see
 /// [`sim_core::launchd`]) before it boots, so that boot never loads the profile's jobs: a clone's
 /// first boot then skips starting ~60 daemons and the disable and bootout spawns that would stop
@@ -2234,8 +2258,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(form_factor) = opt_form_factor(p)? {
                 check_form_factor(s.ctx()?, device_type, form_factor)?;
             }
+            // Checked before the device is made: an unknown name creates nothing.
+            let profile = str_param(p, "profile").map(profile).transpose()?;
             let d = s.ctx()?.create(need_str(p, "name")?, device_type, need_str(p, "runtime")?).map_err(err)?;
-            serde_json::to_value(d.info()).map_err(err)
+            let mut v = serde_json::to_value(d.info()).map_err(err)?;
+            if let Some(profile) = profile {
+                v["profile"] = created_profile(&d.info().udid, profile);
+            }
+            Ok(v)
         }
         "delete" => {
             let d = s.device(p)?;
@@ -4121,7 +4151,7 @@ mod tests {
         ] {
             assert!(!slim.disabled.contains(&kept), "{kept} is needed");
         }
-        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim)");
+        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim, automobile)");
     }
 
     /// The in-device jobs simee's own methods reach (launchd labels of the iOS 27.2 runtime's
@@ -4382,6 +4412,29 @@ mod tests {
     }
 
     #[test]
+    fn create_with_the_automobile_profile_writes_automobiles_three_disables_before_any_boot() {
+        let automobile = profile("automobile").expect("automobile");
+        assert_eq!(automobile.disabled, ["com.apple.PosterBoard", "com.apple.chronod", "com.apple.liveactivitiesd"]);
+        // slim is unchanged by it: Live Activities stay on there.
+        assert!(!profile("slim").expect("slim").disabled.contains(&"com.apple.liveactivitiesd"));
+        let dir = std::env::temp_dir().join(format!("simee-created-{}", std::process::id()));
+        let path = dir.join("com.apple.CoreSimulator.SimDevice.Y").join("disabled.plist");
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = created_profile_at(&path, automobile);
+        assert_eq!(made, json!({"name": "automobile", "preset": 3, "path": path.display().to_string()}));
+        let back = sim_core::launchd::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert!(sim_core::launchd::all_disabled(&back, automobile.disabled));
+        // Again (a re-provision): nothing new.
+        assert_eq!(created_profile_at(&path, automobile)["preset"], 0);
+        // A file simee can't read: the device stays made, and the answer says why.
+        std::fs::write(&path, "bplist00").expect("write");
+        let failed = created_profile_at(&path, automobile);
+        assert_eq!(failed["name"], "automobile");
+        assert!(failed["preset_error"].as_str().is_some_and(|e| e.contains("isn't a property list")), "{failed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_temp_file_for_the_disables_is_never_a_planted_symlink() {
         let dir = std::env::temp_dir().join(format!("simee-write-new-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4550,7 +4603,14 @@ mod tests {
         assert_eq!(jobs.len(), 74);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
-        assert_eq!(boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"), "unknown profile `lean` (slim)");
+        assert_eq!(
+            boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"),
+            "unknown profile `lean` (slim, automobile)"
+        );
+        // #871: AutoMobile's defaults are their own profile, booted the same way.
+        let automobile = boot_plan(&json!({"profile": "automobile"}), 1, false, none).expect("boot").profile.expect("a profile");
+        assert_eq!(automobile.name, "automobile");
+        assert!(boot_jobs_from(&missing, automobile.disabled).iter().all(|(_, off)| *off));
     }
 
     #[test]

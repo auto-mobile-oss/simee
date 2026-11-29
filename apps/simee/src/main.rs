@@ -116,6 +116,10 @@ enum Cmd {
         /// surface_duo).
         #[arg(long)]
         device: Option<String>,
+        /// iOS: write a named set of daemons off before the first boot (`automobile`: wallpaper,
+        /// widgets and Live Activities, as AutoMobile provisions a simulator; or `slim`).
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Delete a device and its data.
     Delete { device: String },
@@ -143,7 +147,7 @@ enum Cmd {
         /// the efficiency cores doesn't count). Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
-        /// iOS: turn off a named set of daemons once booted (`slim`).
+        /// iOS: turn off a named set of daemons once booted (`slim`, or `automobile`: AutoMobile's defaults).
         #[arg(long)]
         profile: Option<String>,
         /// Android: play the device's audio on the host's default output (silent otherwise).
@@ -181,7 +185,7 @@ enum Cmd {
         /// iOS: which CPU each settle wait judges: `all`, or `foreground`. Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
-        /// iOS: turn off a named set of daemons on each device (`slim`).
+        /// iOS: turn off a named set of daemons on each device (`slim`, or `automobile`: AutoMobile's defaults).
         #[arg(long)]
         profile: Option<String>,
         /// Android: the first console port to hand out (default 5554).
@@ -236,7 +240,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Turn a named set of daemons off on a booted device (`slim`; Android: packages, `pm disable-user`), or back on with --undo.
+    /// Turn a named set of daemons off on a booted device (`slim`, iOS also `automobile`; Android: packages, `pm disable-user`), or back on with --undo.
     Profile {
         device: String,
         name: String,
@@ -1001,14 +1005,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
                 params["device"] = json!(device);
             }
+            if let Some(profile) = profile {
+                params["profile"] = json!(profile);
+            }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
+            // The device is made either way; stdout stays the UDID alone.
+            if let Some(e) = d["profile"]["preset_error"].as_str() {
+                writeln!(err, "profile {}: {e}", text(&d["profile"]["name"]))?;
+            }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
         Cmd::Boot { device, timeout, env, shaped, settle, settle_timeout, settle_cpu, profile, audio, camera_back, camera_front } => {
@@ -2347,6 +2358,11 @@ mod tests {
         }
         let (_, _, err) = outputs(&mut local, &["boot-many", "pixel", "--profile", "slim"]);
         assert!(err.expect("refused").starts_with("`boot_many` takes `profile` for iOS devices only"));
+        // `create --profile` (#871) is the iOS provisioning step: an AVD isn't made with it.
+        let (out, _, err) =
+            outputs(&mut local, &["create", "fold", "--platform", "android", "--system-image", image, "--profile", "automobile"]);
+        assert_eq!(out, "");
+        assert!(err.expect("refused").starts_with("`create` takes `profile` for iOS devices only"));
         std::fs::remove_dir_all(root).ok();
     }
 

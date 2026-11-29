@@ -102,8 +102,9 @@ crate:
   required, choices (`display?(main|carplay)`), ranges (`level(0-100)`), defaults
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
-  `swipe`, `touch`, `stylus` and `pointer`). A quoted single value (`profile?("slim")`) is the one
-  value an optional parameter takes, with no default: leaving `profile` out applies none. A test
+  `swipe`, `touch`, `stylus` and `pointer`). Choices on an optional parameter have no default unless
+  one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
+  `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
   each parses the parameters into, with the key and without), so a default the server doesn't apply
   can't be advertised. A parameter's type comes from its name, in `crates/sim-api/src/schema.rs`; a
