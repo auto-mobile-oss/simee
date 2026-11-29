@@ -44,14 +44,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/rust-toolchain
-      # Restore only. The repository's Actions cache is over its 10 GB limit, so a Windows entry
-      # (GBs of targets) would evict the entries the other jobs hit. Nothing saves `windows`, so
-      # this restores nothing until a run is allowed to (`save-if` to main), and every run builds
-      # its dependencies cold.
+      # Saved by main and restored by pull requests, like ci.yml's entries. The entry holds the
+      # dependencies' dev-profile builds, about 220 MB; with it the workspace build below takes
+      # 41 s instead of 104 s.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --workspace --locked
       # fmt, clippy -D warnings, and the workspace's tests (cargo test: nextest isn't installed
       # here), with the tests that need a Unix socket, `/bin/sh` or a hypervisor compiled out.

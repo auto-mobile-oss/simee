@@ -61,7 +61,6 @@ jobs:
         with:
           workspaces: website
           shared-key: website
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cd website && cargo clippy --locked --all-targets -- -D warnings
       - run: cd website && cargo test --locked
