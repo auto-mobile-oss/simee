@@ -309,6 +309,11 @@ impl Store {
         Records::new(self.root.join("records"))
     }
 
+    /// The saved baselines checks compare with (#670).
+    pub fn baselines(&self) -> super::baseline::Baselines {
+        super::baseline::Baselines::new(self.root.join("baselines"))
+    }
+
     fn device_dir(&self, device: &str) -> PathBuf {
         self.root.join("series").join(device)
     }

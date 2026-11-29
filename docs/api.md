@@ -212,6 +212,9 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
 | `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
 | `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
+| `perf_check` | Android, iOS | device, budget \| baseline, app?, from?, to?, last_s?, fail_on?(error\|warning\|never), tolerance?, form_factor?, platform?(ios\|android) | Hold a window (default the last 900 s) of a device's recorded metrics to a budget (TOML or JSON: inline, a list of rules, or a `.toml`/`.json` path the server reads) and/or a saved baseline (alone, it checks each metric's p50 within `tolerance`, default 0.1, of the baseline's). Returns each rule's `value`, `limit`, `baseline`, `delta`, `delta_pct`, `noise`, `score` and `verdict` (`pass`, `warn`, `fail`, `not_evaluated` with a `reason`), `counts`, and an overall `verdict` and `passed`; a failed check is kept as a `budget_breach` record over the window (`record`). See "Budgets and regression checks" |
+| `perf_baseline` | Android, iOS | device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight? | Save a window's statistics per metric (every metric recorded, or `metrics`), with each level's noise, as baseline `name` of the device; replaces one of that name, or with `weight` in (0, 1] folds the window into it while it is unexpired; trusted for `ttl_d` days. Returns the baseline, `merged` and `replaced` |
+| `perf_baselines` | Android, iOS | device?, name? | Saved baselines (one device's): name, window, `created`, `updated`, `expires`, `expired`, `runs`, metric names; with `device` and `name`, that baseline with every statistic |
 | `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and deletes what is now too old or over `records_gb` (`records_gb: 0` deletes every record, and no record can be added), returning `pruned` |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
@@ -964,3 +967,84 @@ until then the store answers empty. The format, and what it costs, is
 ← {"id":null,"ok":true,"result":{"device":"Pixel_9","from":…,"to":…,"series":[{"metric":"cpu.pct","unit":"% of a core",
     "tier":"mid","step_ms":10000,"raw":false,"points":[{"t":…,"min":…,"max":…,"mean":…,"p95":…,"count":10},…]}],"records":[]}}
 ```
+
+### Budgets and regression checks (`perf_check`)
+
+`perf_check` holds a window of a device's series to a **budget**, a **baseline**, or both (#670).
+The rules, statistics and verdicts are the same on both platforms. The logic is
+`sim_core::perf::budget`, and why it works this way is in
+[research/perf-budgets.md](research/perf-budgets.md).
+
+A budget is a TOML or JSON document. Each rule is a metric, a statistic, a comparison, a limit and
+a severity, written as one line or as a table:
+
+```toml
+# perf-budget.toml
+app = "com.example.app"            # optional: only for this app (perf_check's `app`)
+form_factor = "phone"              # optional: only for this form factor (perf_check's `form_factor`)
+rules = [
+  "frames.fps p50 >= 55 error",
+  "frames.long per_min <= 3 warning",
+  "frames.interval_p95_ms <= 18",          # the statistic defaults to p50, the severity to error
+  "mem.footprint growth <= 1.5x",          # growth: the last tenth of the window over the first
+  "cpu.pct mean <= 80",
+  "startup.cold p50 <= 800 ms",            # units convert: ms, s, B, KB, MB, GB, KiB, MiB, GiB, %
+  "frames.fps p50 >= 0.9x baseline",       # relative to the baseline's same statistic
+  { metric = "cpu.pct", stat = "p95", op = "<", limit = 90, severity = "warning" },
+]
+```
+
+- **Statistics**: `mean`, `min`, `max`, `p50` (`median`), `p90`, `p95`, `p99`, `last`, `sum`, `per_s`,
+  `per_min`, `growth`, `count`, `stddev`. Percentiles are nearest-rank. A window the raw tier
+  still keeps (24 h by default) is read sample by sample, so every statistic is exact. An older
+  window is read from rollups: there the percentiles, `stddev` and `growth` come from each point's
+  mean, and the outcome says `exact: false`.
+- **Several budgets**: `[[budget]]` tables (JSON: `{"budgets": [...]}`), each with its own `app`,
+  `form_factor` and `rules`. A check uses the rules of every budget that applies to its `app` and
+  `form_factor`. A budget that names neither applies to every check. When no budget applies, the
+  error lists the budgets the document has. A bare list of rules is a budget for any app.
+- **Absolute limits** are hard lines: a value past the limit is a breach.
+- **Baseline limits** (`1.2x baseline`) are regression checks. A breach needs the value to be past
+  `factor × baseline` **and** at least 3 times the combined noise away from the baseline (`score`
+  ≥ 3). The noise (`noise`) combines both windows' standard errors, each estimated from five
+  chunks of its window, with the spread between the runs a baseline has folded in. A change past
+  the factor but within the noise passes, and its `reason` says so. With only `baseline` and no
+  budget, the check makes these rules itself: each metric's p50 (`frames.long`: `per_min`) within
+  `tolerance` of the baseline's, in the direction that is better for it (`frames.fps` higher;
+  frames, CPU, memory, energy and startup times lower).
+- **Verdicts**: each rule is `pass`, `warn` (a `warning` rule breached), `fail` (an `error` rule
+  breached) or `not_evaluated`, with a `reason` and never a silent pass. A rule is `not_evaluated`
+  when the window has no samples of its metric, when the metric is the other platform's
+  (`native.android.*` on iOS), or when the baseline is missing, expired or lacks that statistic.
+  The check fails when a breach reaches `fail_on`: `error` (the default), `warning` or `never`.
+  It is `not_evaluated`, not passed, when no rule could be evaluated at all.
+- **Breach records**: a failed check is kept as a `budget_breach` record over `[from, to]`. Its
+  artifact `check.json` is the whole report, and its `summary` holds the breached rules. So
+  `perf_series` over that window returns the breach with the chart.
+- **Baselines**: `perf_baseline {device, name, last_s}` saves every statistic of each metric in
+  the window, with each level's noise, to `baselines/<device>/<name>.json` in the store. Recording
+  the same name replaces the baseline. With `weight` (for example 0.3), the new window is folded
+  into the baseline as a weighted mean, and the gap between runs widens its noise. A baseline
+  expires `ttl_d` days (30 by default) after it was last recorded.
+- **The platform** decides which metrics are another platform's: a simulator UDID is iOS, and any
+  other id is Android unless `platform` says otherwise.
+
+In CI, `simee perf check` prints a line per rule. It exits 1 when the check fails and 3 when no
+rule could be evaluated. A `--budget` file is read by the CLI and sent as text.
+
+```bash
+simee perf baseline Pixel_9 main --last 5m            # once, on a known-good build
+simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.example.app --last 60s
+```
+
+```text
+→ {"method": "perf_check", "params": {"device": "Pixel_9", "budget": ["frames.fps p50 >= 55"], "last_s": 60}}
+← {"id":null,"ok":true,"result":{"verdict":"fail","passed":false,"fail_on":"error","counts":{"fail":1,"not_evaluated":0,"pass":0,"warn":0},
+    "results":[{"rule":"frames.fps p50 >= 55","metric":"frames.fps","stat":"p50","op":">=","severity":"error","unit":"frames/s",
+    "value":43.0,"limit":55.0,"baseline":null,"delta":null,"delta_pct":null,"noise":null,"score":null,"samples":60,"exact":true,
+    "verdict":"fail","reason":null}],"device":"Pixel_9","platform":"android","from":…,"to":…,"baseline":null,
+    "record":{"id":"budget_breach-…","kind":"budget_breach",…}}}
+```
+
+The desktop's Performance pane doesn't draw breach markers or a pass/fail line yet. That waits
+on the sidebar's Performance pane (#662), and the live rules on the in-memory head come with it.

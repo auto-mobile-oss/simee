@@ -474,7 +474,8 @@ enum Cmd {
         command: CameraCmd,
     },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
-    /// how long they are kept. The store is `~/.simee/perf` (or `$SIMEE_PERF_DIR`).
+    /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
+    /// `$SIMEE_PERF_DIR`).
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,
@@ -713,7 +714,16 @@ fn main() -> Result<()> {
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     transport.set = set;
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-    run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock())
+    let ran = run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock());
+    // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
+    match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
+        Err(Ok(exit)) => {
+            eprintln!("{exit}");
+            std::process::exit(exit.code);
+        }
+        Err(Err(e)) => Err(e),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// `simee mcp` on SIGINT or SIGTERM: the servers stop taking tool calls (each is answered
