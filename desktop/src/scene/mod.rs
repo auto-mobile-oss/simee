@@ -759,8 +759,10 @@ fn seed_rest(profile: &hinge::Profile, placement: &Placement, rest: f32, known: 
     if placement.display == Display::Outer {
         return (rest, Some(rest));
     }
+    // Drawn at the last posture sent, but never seeded as sent: the device may have moved since
+    // (a fold with 3D off, from the CLI or an agent, or a send that failed), so a release always sends.
     match known.filter(|a| swap.is_none_or(|w| *a >= w)) {
-        Some(a) => (a, Some(a)),
+        Some(a) => (a, None),
         None => (rest, None),
     }
 }
@@ -1795,6 +1797,31 @@ mod tests {
             assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
             run(&mut rt, 1.0);
             assert_eq!(drawn(&rt), 177.0);
+        }
+
+        /// A stale known posture (open, while the device was folded to the book from the CLI) is
+        /// drawn but never taken as sent: letting go at open still sends opened.
+        #[test]
+        fn a_stale_known_posture_never_swallows_a_release() {
+            let device = "duo-stale";
+            let mut s = crate::init();
+            crate::duo_scene(&mut s);
+            s.api = record;
+            s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
+            s.hinge.known = Some(("H8".into(), 177.0));
+            s.view3d.on = true;
+            let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let sync = rt.state.hinge.track.as_ref().expect("a track").profile.sync;
+            rt.state.hinge.dest = Some(Dest { device: device.into(), android: false, sync });
+            run(&mut rt, 0.5);
+            assert_eq!(target(&rt), 177.0, "drawn at the posture last sent");
+            let (x, y) = drag(&mut rt, 177.0, 170.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
         }
 
         /// A Duo whose posture isn't known when 3D comes on (inner screen: the book or open) gets
