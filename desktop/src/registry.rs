@@ -70,6 +70,7 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Database => "Apps' SQLite databases",
         PaneId::Certificates => "Trusted CAs and simee's inspection CA",
         PaneId::Memory => "The memory tools",
+        PaneId::Camera => "Each camera's linked source, with previews: link a webcam, a virtual camera or a pattern",
     }
 }
 

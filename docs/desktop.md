@@ -307,6 +307,7 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | empty: the trust store is #685 | — | — |
 | Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
+| Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front, which share one feed on iOS | back and front independently |
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -315,7 +316,7 @@ to do (select one, boot it, or that it's out in its own window).
 [Frame rate](#frame-rate) (⌘⌥F) isn't a pane: it is a HUD pinned inside the stage's corner, over
 the device, never the sidebar, and it takes no input.
 
-**Choosing a pane:** its tab, the … menu, ⌘⌥1 to ⌘⌥9, ⌘⌥L and ⌘⌥N, the View menu's Logs and
+**Choosing a pane:** its tab, the … menu, ⌘⌥1 to ⌘⌥9 (the tenth pane, Camera, has no digit), ⌘⌥L and ⌘⌥N, the View menu's Logs and
 Network, an Android tool chip, the Android Tools pane's log button, or the stage toolbar's Logs
 button (pressed again, it goes back to the pane before). Choosing shows the sidebar if it is
 hidden. Resources isn't a pane (#701): its toggle at the bottom of the device list and ⌘⌥R show
@@ -325,7 +326,7 @@ back.
 **Loading:** only the pane on screen loads, when it comes on screen. The Network pane lists again
 every 2 seconds while it shows in a visible window, and Preferences asks `prefs_watch` for changes
 as often while an app is picked; another pane, a closed sidebar, Resources in its place or a
-hidden window asks for nothing and schedules no wake. A `prefs_watch` that fails backs off (4, 8,
+hidden window asks for nothing and schedules no wake. The Camera pane lists on opening and every 5 seconds, and captures its previews only while it is on screen ([Camera](#camera)). A `prefs_watch` that fails backs off (4, 8,
 16 … seconds, at most a minute), says when it tries again, and Reload tries at once. The
 Preferences feed is released (`prefs_watch {stop: true}`) as soon as the pane hides, another app
 is picked or the device changes, rather than running on for its 5 idle minutes.
@@ -350,8 +351,44 @@ Tools. The old `split` and `popout_splits` aren't written again.
 
 The headless scenes: `pane-<pane>` for each pane (`pane-tools`, `pane-logs`, `pane-network`,
 `pane-storage`, `pane-processes`, `pane-preferences`, `pane-database`, `pane-certificates`,
-`pane-memory`), each with `-light`, `-android` and `-android-light`; `network`, `network-light`
-and `network-android`; `sidebar-narrow` and `sidebar-narrow-menu` (the … menu) and `sidebar-wide`.
+`pane-memory`, `pane-camera`), each with `-light`, `-android` and `-android-light`; `network`, `network-light`
+and `network-android`; `camera-blocked` (the Camera pane with the permission denied); `sidebar-narrow` and `sidebar-narrow-menu` (the … menu) and `sidebar-wide`.
+
+### Camera
+
+The Camera pane (`desktop/src/camera_tool.rs`, #324) links the selected device's back and front
+cameras to a source (#319), the same on iOS and Android, with a look at what the device gets. It
+is one row in the sidebar's pane table and a `PaneId`, with a body for a pop-out's own sidebar;
+everything it does is the API's `camera_sources`, `camera_links`, `camera_link` and
+`camera_unlink`, each naming the device.
+
+- **This device:** the back and front cameras, each with a preview of the source the device gets,
+  its name, its state (`linked`, `saved`, `relinked`, `permission missing`, …, with the API's fix
+  in the tooltip) and an unlink button. An iOS device's two cameras read one feed, so linking
+  either links both; the pane says so.
+- **Sources:** the host's cameras (virtual ones, such as OBS Virtual Camera, badged) and the
+  synthetic kinds that need no argument (test card, QR code, text, solid colour), as thumbnails.
+  A source's caption links it to the camera the "Link to" switch names (Back, Front or Both); the
+  caption also says which cameras of this device use it. A listing that fails shows its error
+  with Retry.
+- **Drag and drop:** drag a thumbnail onto the device to link its back camera, or drop an image
+  (PNG, JPEG) or, on macOS, a movie (MP4, MOV, M4V) from Finder on the device: the device is
+  outlined while the drag is over it. Rune's drag and drop carries files between apps and has no
+  payload inside a window, so the thumbnail drag is a pointer drag released over the device's
+  rect (the main window's; in a pop-out a caption links, and a file dropped on the device does).
+- **Previews:** one capture per source in the app (the hub of `simee-camera`), on a thread of
+  its own because opening a camera can take a second, asleep while nothing is wanted. A thumbnail
+  asks for 1 frame a second at 192×120; a source a camera of this device is linked to, 5; a
+  change of rate subscribes before it lets go, so a webcam stays open across it. **Capture runs
+  only while the pane is visible:** on every poll of a window, with or without a device, the
+  previews run only if the Camera is the pane on screen, the window is visible (not hidden or
+  minimised) and a device is running on its stage; another pane, a closed sidebar, the resource
+  panel in its place, a hidden window or no device releases every camera, so a webcam's light is
+  on only while it is being looked at. A pop-out has its own pane, model and captures.
+- **Permission:** the previews use the app's own camera permission, which is also what the API's
+  links need. When it is not determined the pane has an "Allow camera access" button (the one
+  explicit prompt); denied or restricted, an "Open Camera settings" button and the fix. No webcam
+  is opened or drawn until it allows.
 
 ### Logs
 

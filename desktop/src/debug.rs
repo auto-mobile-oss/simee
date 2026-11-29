@@ -56,6 +56,12 @@ pub enum Tag {
     /// A memory tool's answer.
     Mem,
     RecordStarted,
+    /// `camera_sources`: the catalog and the host camera permission.
+    CameraSources,
+    /// `camera_links` for the device.
+    CameraLinks,
+    /// `camera_link` or `camera_unlink`: the answer carries the device's links.
+    CameraDone,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -95,6 +101,8 @@ pub enum DebugAction {
     PrefsCommit,
     /// Runs a memory tool on a process (iOS).
     Mem(crate::data::Tool, i32),
+    /// The Camera pane's controls ([`crate::camera_tool::Op`]).
+    Camera(crate::camera_tool::Op),
 }
 
 /// Everything the device panes show.
@@ -110,6 +118,8 @@ pub struct Debug {
     pub prefs: crate::data::Prefs,
     /// The Memory pane's last tool run.
     pub mem: crate::data::Memory,
+    /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
+    pub camera: crate::camera_tool::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
@@ -187,9 +197,15 @@ impl Tag {
     /// lane of their own.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) | Tag::PrefsWatch | Tag::PrefsStop | Tag::Bodies(_) => {
-                Lane::Quick
-            }
+            Tag::CaState
+            | Tag::Audio
+            | Tag::RecordStarted
+            | Tag::Done(_)
+            | Tag::PrefsWatch
+            | Tag::PrefsStop
+            | Tag::Bodies(_)
+            | Tag::CameraLinks
+            | Tag::CameraDone => Lane::Quick,
             Tag::Mem => Lane::Tools,
             Tag::Processes
             | Tag::Connections
@@ -200,7 +216,8 @@ impl Tag {
             | Tag::NetState
             | Tag::Flows
             | Tag::Apps
-            | Tag::Prefs => Lane::Slow,
+            | Tag::Prefs
+            | Tag::CameraSources => Lane::Slow,
         }
     }
 }
@@ -235,10 +252,12 @@ impl Debug {
         let results: Results = Arc::default();
         let quick = spawn_lane("simee-debug", call, results.clone(), waker.clone());
         let slow = spawn_lane("simee-debug-lists", call, results.clone(), waker.clone());
+        let camera_waker = waker.clone();
         let tools = spawn_lane("simee-debug-tools", call, results.clone(), waker);
         if let (Some(quick), Some(slow), Some(tools)) = (quick, slow, tools) {
             self.worker = Some(Worker { quick, slow, tools, results });
             self.text_size = 3;
+            self.camera.start(camera_waker);
             self.requests.utc_offset = crate::requests::host_utc_offset();
         }
     }
@@ -271,7 +290,7 @@ impl Debug {
     /// Whether a result of `tag` submitted as `seq` is newer than the last one applied (and, if
     /// so, records it as applied). Commands' own results are always reported.
     fn newest(&mut self, tag: Tag, seq: u64) -> bool {
-        if matches!(tag, Tag::Done(_)) {
+        if matches!(tag, Tag::Done(_) | Tag::CameraDone) {
             return true;
         }
         match self.applied.iter_mut().find(|(t, _)| *t == tag) {
@@ -311,6 +330,7 @@ impl Debug {
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
+            self.camera.aim();
             self.mem = crate::data::Memory::default();
             self.net_state = Value::Null;
         }
@@ -343,8 +363,45 @@ impl Debug {
                 self.submit(udid, Tag::Apps, "apps", json!({}));
                 self.read_prefs(udid);
             }
+            PaneId::Camera => self.reload_camera(udid),
             PaneId::Database | PaneId::Certificates | PaneId::Memory => {}
         }
+    }
+
+    /// The Camera pane's catalog and the device's links.
+    fn reload_camera(&mut self, udid: &str) {
+        self.submit(udid, Tag::CameraSources, "camera_sources", json!({}));
+        self.submit(udid, Tag::CameraLinks, "camera_links", json!({}));
+    }
+
+    /// The Camera pane's controls, each naming the selected device. A link or an unlink answers
+    /// with the device's links; a failure is shown in the pane and the status line.
+    fn camera_do(&mut self, udid: &str, op: crate::camera_tool::Op) -> Option<String> {
+        use crate::camera_tool::Op;
+        match op {
+            Op::Link { facing, source } => {
+                self.camera.error = None;
+                self.camera.note = None;
+                self.submit(udid, Tag::CameraDone, "camera_link", json!({"facing": facing.id(), "source": source}));
+            }
+            Op::Unlink(facing) => {
+                self.camera.error = None;
+                self.camera.note = None;
+                self.submit(udid, Tag::CameraDone, "camera_unlink", json!({"facing": facing.id()}));
+            }
+            Op::Allow => self.camera.request_access(),
+            Op::Retry => self.reload_camera(udid),
+            Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
+        }
+        None
+    }
+
+    /// The Camera pane's per-poll step, called on every poll of a window, with or without a
+    /// device: `visible` is the window on screen (not hidden or minimised). The previews capture
+    /// only while the pane is the one on screen ([`Debug::pane`]), the window visible and a
+    /// device (`udid`) running; otherwise every camera is released.
+    pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
+        self.camera.set_visible(visible && udid.is_some() && self.pane == Some(PaneId::Camera));
     }
 
     /// Reads the Android device's guest log: the console's critical lines and logcat, streamed by
@@ -394,6 +451,9 @@ impl Debug {
         if self.pane == Some(PaneId::Preferences) && pane != self.pane {
             self.release_prefs();
         }
+        if pane != Some(PaneId::Camera) {
+            self.camera.set_visible(false);
+        }
         self.pane = pane;
     }
 
@@ -432,6 +492,15 @@ impl Debug {
                 }
                 Some((self.next_stream - now).max(0.0))
             }
+            // Lists on opening, then every few seconds (the previews themselves capture only
+            // while the pane can be seen: [`Debug::camera_tick`]).
+            Some(PaneId::Camera) => {
+                let (answered, due) = (self.camera.answered(), self.camera.refresh_due(now));
+                if answered || due {
+                    self.reload_camera(udid);
+                }
+                Some(self.camera.next_refresh_in(now))
+            }
             Some(PaneId::Preferences) if self.android => None,
             Some(PaneId::Preferences) => {
                 let app = self.prefs.app.clone()?;
@@ -464,6 +533,7 @@ impl Debug {
                 self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
+            DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { label, method, params, then } => {
                 self.submit(udid, Tag::Done(label), method, params);
                 if let Some(tag) = then {
@@ -631,6 +701,20 @@ impl Debug {
                     self.prefs.error = Some(e);
                     continue;
                 }
+                // The Camera pane says so itself, under the cameras it couldn't link or list.
+                Err(e) if tag == Tag::CameraDone => {
+                    status = Some(format!("camera: {e}"));
+                    self.camera.error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::CameraSources => {
+                    self.camera.sources_error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::CameraLinks => {
+                    self.camera.links_error = Some(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Mem => {
                     self.mem.running = None;
                     self.mem.error = Some(e);
@@ -697,6 +781,13 @@ impl Debug {
                     if let Some((tool, pid)) = self.mem.running.take() {
                         self.mem.result = Some((tool, pid, value));
                     }
+                }
+                Tag::CameraSources => self.camera.set_sources(&value),
+                Tag::CameraLinks => self.camera.set_links(&value, &device),
+                Tag::CameraDone => {
+                    self.camera.set_links(&value["links"], &device);
+                    self.camera.note = value["note"].as_str().map(str::to_owned);
+                    status = Some("camera: done".into());
                 }
                 Tag::Done(label) => status = Some(format!("{label}: done")),
             }
@@ -1241,6 +1332,167 @@ mod tests {
         }
         let names: Vec<_> = d.processes.iter().map(|p| p.name.clone()).collect();
         assert_eq!(names, ["of-B"], "only B's rows");
+    }
+
+    static CAMERA_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// The camera tests share `CAMERA_CALLS`: one at a time, each from an empty record.
+    static CAMERA_TESTS: Mutex<()> = Mutex::new(());
+
+    fn one_camera_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        let guard = CAMERA_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        CAMERA_CALLS.lock().expect("calls").clear();
+        guard
+    }
+
+    /// A stand-in for the camera API: one webcam, a back link, and `webcam:bad` that can't link.
+    fn camera_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        CAMERA_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+        match method {
+            "camera_sources" => Ok(json!({
+                "permission": {"status": "authorized", "fix": null},
+                "sources": [{"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false}]
+            })),
+            "camera_links" => Ok(json!([
+                {"device": p["device"], "facing": "back", "source": "webcam:cam0", "state": "linked"},
+                {"device": "other", "facing": "front", "source": "pattern:testcard", "state": "linked"}
+            ])),
+            "camera_link" if p["source"] == "webcam:bad" => Err("no host camera matches `bad`".into()),
+            "camera_link" => Ok(json!({
+                "device": p["device"], "applied": "live", "note": "back and front share one feed",
+                "links": [{"device": p["device"], "facing": p["facing"], "source": p["source"], "state": "linked"}]
+            })),
+            "camera_unlink" => Ok(json!({"device": p["device"], "unlinked": [p["facing"]], "applied": "live", "links": []})),
+            _ => Ok(json!([])),
+        }
+    }
+
+    fn settle(d: &mut Debug) -> Option<String> {
+        let start = std::time::Instant::now();
+        let mut status = None;
+        while d.busy > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            status = d.drain().1.or(status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        status
+    }
+
+    fn calls_of(method: &str) -> Vec<Value> {
+        CAMERA_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// #324: the Camera pane loads the catalog and the device's links when it comes on screen, and
+    /// links and unlinks through the API naming the device each time; the answer's links replace
+    /// the pane's, a failure is shown in it, and another device's rows never are.
+    #[test]
+    fn the_camera_pane_links_and_unlinks_naming_the_device() {
+        use crate::camera_tool::{Facing, Op};
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        d.aim("A1", false);
+        // Another pane on screen: nothing is listed.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Tools)));
+        settle(&mut d);
+        assert!(calls_of("camera_sources").is_empty());
+        // The Camera pane comes on screen: it lists the catalog and the device's links, named.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_sources"), [json!({"device": "A1"})]);
+        assert_eq!(calls_of("camera_links"), [json!({"device": "A1"})], "the links of the device on the stage, named");
+        assert_eq!(d.camera.sources.len(), 1);
+        assert!(d.camera.loaded && d.camera.permission.allows());
+        assert_eq!(d.camera.links.len(), 1, "another device's row isn't shown");
+        assert_eq!(d.camera.link(Facing::Back).map(|l| l.source.as_str()), Some("webcam:cam0"));
+
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Front, source: "qr:hello".into() }));
+        let status = settle(&mut d);
+        assert_eq!(calls_of("camera_link"), [json!({"device": "A1", "facing": "front", "source": "qr:hello"})]);
+        assert_eq!(d.camera.links.len(), 1);
+        assert_eq!(
+            d.camera.link(Facing::Front).map(|l| l.source.as_str()),
+            Some("qr:hello"),
+            "the link call's answer is what the pane shows"
+        );
+        assert_eq!(d.camera.note.as_deref(), Some("back and front share one feed"));
+        assert_eq!(status.as_deref(), Some("camera: done"));
+
+        d.perform("A1", DebugAction::Camera(Op::Unlink(Facing::Both)));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_unlink"), [json!({"device": "A1", "facing": "both"})]);
+        assert!(d.camera.links.is_empty() && d.camera.note.is_none());
+
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "webcam:bad".into() }));
+        let status = settle(&mut d);
+        assert_eq!(d.camera.error.as_deref(), Some("no host camera matches `bad`"));
+        assert_eq!(status.as_deref(), Some("camera: no host camera matches `bad`"));
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "qr:ok".into() }));
+        settle(&mut d);
+        assert!(d.camera.error.is_none(), "the next call clears it");
+
+        // The selection moved while a link ran: its answer isn't the new device's.
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "qr:late".into() }));
+        d.aim("B2", true);
+        settle(&mut d);
+        assert!(d.camera.links.is_empty(), "A1's answer dropped: {:?}", d.camera.links);
+    }
+
+    /// While the pane is on screen it lists on opening and again every few seconds; another pane,
+    /// a closed sidebar or no device asks for nothing and schedules no wake.
+    #[test]
+    fn the_camera_pane_refreshes_only_while_on_screen() {
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        d.aim("A1", false);
+        let jobs = || calls_of("camera_sources").len();
+        let refresh = crate::camera_tool::REFRESH;
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        assert_eq!(jobs(), 1, "opening lists");
+        assert_eq!(d.due("A1", 100.0), Some(refresh), "the first look after opening is due at once");
+        settle(&mut d);
+        assert_eq!(jobs(), 2);
+        assert_eq!(d.due("A1", 101.0), Some(refresh - 1.0));
+        settle(&mut d);
+        assert_eq!(jobs(), 2, "not before its time");
+        assert_eq!(d.due("A1", 100.0 + refresh), Some(refresh));
+        settle(&mut d);
+        assert_eq!(jobs(), 3, "one listing per refresh");
+        for pane in [Some(PaneId::Logs), None] {
+            d.perform("A1", DebugAction::Showing(pane));
+            settle(&mut d);
+            assert_eq!(d.due("A1", 500.0), None, "{pane:?}: no wake");
+        }
+        assert_eq!(jobs(), 3, "nothing asked for while another pane or none is on screen");
+        // A failed listing is the pane's to show, and Retry lists again.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        let before = jobs();
+        d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
+        settle(&mut d);
+        assert_eq!(jobs(), before + 1);
+    }
+
+    /// A failed `camera_sources` or `camera_links` lands in the pane's own error, not the call's.
+    #[test]
+    fn the_camera_listings_report_their_failures() {
+        fn failing(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "camera_sources" => Err("no AVFoundation".into()),
+                "camera_links" => Err("console down".into()),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), failing);
+        d.aim("A1", false);
+        d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
+        settle(&mut d);
+        assert_eq!(d.camera.sources_error.as_deref(), Some("no AVFoundation"));
+        assert_eq!(d.camera.links_error.as_deref(), Some("console down"));
+        assert!(d.camera.error.is_none() && !d.camera.loaded);
     }
 
     /// The switches are each device's own (as last set), and Android's mute is read back.

@@ -286,7 +286,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
   layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
   method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
-  tools, panes, sections and devices by name; destructive tools ask first), `icons.rs` (SVG
+  tools, panes, sections and devices by name; destructive tools ask first), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
+  previews over `simee-camera`'s hub, thumbnail and file drops), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's
   headless flags; off in the shipped build, +1.3 MB stripped):

@@ -47,6 +47,7 @@
 mod admission;
 mod android;
 mod bezel;
+mod camera_tool;
 mod controls;
 mod data;
 mod debug;
@@ -1296,6 +1297,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.actions.push(Action::Debug(debug::DebugAction::Showing(loading)));
         tx.request_poll();
     }
+    // The Camera pane captures its previews only while it is the pane on screen in a visible
+    // window with a device running; every poll says so, device or not.
+    let camera_udid = s.debug_target().map(|(udid, _)| udid);
+    s.debug.camera_tick(camera_udid.as_deref(), s.visible);
     // The Network pane (and a live Preferences pane) lists again every few seconds while it is
     // on screen and the window shows; otherwise nothing is asked for and no wake is scheduled.
     if s.visible
@@ -1813,6 +1818,7 @@ static SCENES: &[Scene] = &[
     ("palette-android", palette::android_scene),
     ("tool-confirm", palette::confirm_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
+    ("camera-blocked", camera_tool::blocked_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),

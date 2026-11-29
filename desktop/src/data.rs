@@ -685,6 +685,7 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                 }
             }]));
         }
+        PaneId::Camera => crate::camera_tool::demo(&mut d.camera),
         _ => {}
     }
 }

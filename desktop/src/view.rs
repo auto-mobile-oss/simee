@@ -666,6 +666,8 @@ fn screen(s: &State) -> El {
             }
         })
         .on_key(device_key);
+    // An image or a movie dropped on the screen links the back camera (`camera_tool`).
+    let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
     let bezel = s.selected_info().and_then(crate::controls::bezel).is_some();
     let inset = if bezel { crate::bezel::BAND } else { 0.0 };
