@@ -579,20 +579,21 @@ alone.
   debuggable on a user build (a profileable one too) with `Process not debuggable`, which the
   error turns into what to do; a userdebug image dumps any app. No retained sizes or leak paths:
   those need the object graph (#700), and the hprof is kept for tools that do.
-- **Records.** The dump is kept as a record in the perf store's layout (#664):
-  `<perf root>/records/<AVD name>/<id>/` with the hprof and a `manifest.json` (`id`, `kind: "hprof"`,
-  `device`, `platform: "android"`, `app` the package, `t0` and `t1` in milliseconds, `tool: "am
-  dumpheap"`, `format: "hprof"`, `bytes`, `path` the file's name, `open_with: "android-studio"`, and a
-  `summary` of `pid`, `process`, `gc_first`, `hprof_version` and `id_size`). The perf root is
-  `$SIMEE_PERF_DIR`, else `~/.simee/perf`. `mem_heap` answers `record`: the manifest with `path` the
-  hprof's full path on this host and `file` its name; `mem_heap {record: <id>}` reads a kept one with
-  no device call. Directories are 0700 and files 0600 (an hprof holds the app's memory, tokens
-  included). Each device keeps at most 8 dumps and 4 GiB: the oldest go before a new one is pulled,
-  and a dump is refused unless the host keeps 1 GiB free after it (the perf store's own retention
-  replaces both). There is no method to list or delete them here: `perf_records {kind: "hprof"}` and
-  `perf_record_delete` of #664 will, once the manifests are committed to its index (today they are
-  written beside it, not in it; `crates/sim-api/src/android_mem/records.rs` is the one place that
-  changes). Android Studio opens the hprof after `hprof-conv`.
+- **Records.** The dump is kept as a record of the perf store (#664, `sim_core::perf`):
+  `<perf root>/records/<AVD name>/<id>/` with the hprof and a `manifest.json`, committed to the
+  store's index (`kind: "hprof"`, `device`, `platform: "android"`, `app` the package, `t0` and `t1` in
+  milliseconds, `tool: "am dumpheap"`, `format: "hprof"`, `bytes`, `path` the file's name,
+  `open_with: "android-studio"`, and a `summary` of `pid`, `process`, `gc_first`, `hprof_version` and
+  `id_size`). The perf root is `$SIMEE_PERF_DIR`, else `~/.simee/perf`. `mem_heap` answers `record`:
+  the manifest with `path` the hprof's full path on this host and `file` its name; `mem_heap
+  {record: <id>}` reads a kept one with no device call. There is no method here to list or delete
+  them: `perf_records {kind: "hprof", device}` lists them, `perf_record_open` opens one in Android
+  Studio and `perf_record_delete` removes one. The store's retention (`perf_retention`'s
+  `records_gb`, all records together) prunes them after each dump and its permissions apply
+  (0700 directories, 0600 manifest); the hprof is made 0600 here, as it holds the app's memory,
+  tokens included. Before the pull, a dump is refused unless the host keeps 1 GiB free where the
+  store lives, with the sizes and `SIMEE_PERF_DIR` in the error. The hprof opens in Android Studio
+  after `hprof-conv`.
 - **`mem_history`** has no Android counterpart: it asks who allocated one address, and
   malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
   stacks (`record_allocs`). The call fails with that reason (#699).

@@ -8,26 +8,28 @@
 //! - `mem_meminfo`: `dumpsys meminfo`'s categories and object counts, which iOS has no row for
 //!   (any app, no root).
 //! - A heap dump is a point-in-time capture the app pays for (it is frozen while ART writes it), so
-//!   `mem_heap` keeps it as a record in the perf store's layout ([`records`]) and answers with the
-//!   record's id and path; `mem_heap {record}` reads one again. The perf store's `perf_records`
-//!   lists and deletes them (#664); there is no listing or deleting method here.
+//!   `mem_heap` keeps it as a record of the perf store (`sim_core::perf`, kind `hprof`) and answers
+//!   with the record's id and path; `mem_heap {record}` reads one again. `perf_records` lists and
+//!   deletes them; there is no listing or deleting method here. The store's retention (`records_gb`)
+//!   and permissions (0700 directories, 0600 manifests) apply; the hprof is made 0600 here.
 //! - `mem_history` stays iOS-only: see [`UNSUPPORTED_WHY`].
 //!
 //! Parameters one platform doesn't read are accepted, not refused, so a client sends the same call
 //! to both: `timeout_s` on `mem_leaks` is ignored (a warning says so) and `raw` on `mem_heap` is
 //! the text `am dumpheap` printed.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use sim_android::mem::Target;
 use sim_android::{Android, Device};
 use sim_core::androidmem::{meminfo, smaps, unreachable};
+use sim_core::perf::record::{Manifest, Records};
+use sim_core::perf::store::{Store, wall_ms};
+use sim_core::platform::Platform;
 
 use crate::params::{opt_bool, str_param};
-
-mod records;
-use records::{LocalRecords, Manifest, Records};
 
 /// The methods this module answers.
 pub(crate) const METHODS: &[&str] = &["mem_vmmap", "mem_leaks", "mem_heap", "mem_meminfo"];
@@ -87,29 +89,53 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
     })
 }
 
-/// The perf store's root, as `Store::default_root` finds it. Tests use a directory of their own.
-fn root() -> Result<std::path::PathBuf, String> {
+/// The perf store dumps are kept in. Tests use a directory of their own.
+fn store() -> Result<Store, String> {
     #[cfg(test)]
     {
-        static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-        Ok(ROOT.get_or_init(|| std::path::PathBuf::from("/tmp").join(format!("sa-mem-perf-{}", std::process::id()))).clone())
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        Ok(Store::new(ROOT.get_or_init(|| PathBuf::from("/tmp").join(format!("sa-mem-perf-{}", std::process::id()))).clone()))
     }
     #[cfg(not(test))]
-    records::default_root(|k| std::env::var(k).ok()).ok_or_else(|| "no place for records: set SIMEE_PERF_DIR (or HOME)".to_owned())
+    Store::default_root(|k| std::env::var(k).ok())
+        .map(Store::new)
+        .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
 }
 
-/// The store `mem_heap` keeps its dumps in: the one line to change when the perf store is here.
-fn store() -> Result<LocalRecords, String> {
-    Ok(LocalRecords { root: root()?, headroom: if cfg!(test) { 0 } else { records::HEADROOM } })
+/// Free space to leave on the host's disk after a dump is pulled (tests ask for none, so a full CI
+/// disk isn't one).
+const HEADROOM: u64 = if cfg!(test) { 0 } else { 1 << 30 };
+
+/// Bytes available to a user on the volume holding `path` (or its nearest parent that exists),
+/// `None` where that isn't known.
+fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        path.ancestors().find_map(|p| rustix::fs::statvfs(p).ok()).map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+/// Fails a dump of `incoming` bytes unless the host's disk, where the store keeps records, would keep
+/// `headroom` free after it.
+fn room(root: &Path, incoming: u64, headroom: u64) -> Result<(), String> {
+    match free_bytes(root).filter(|free| *free < incoming.saturating_add(headroom)) {
+        Some(free) => Err(format!(
+            "the dump is {incoming} bytes and the host has {free} free where simee keeps records ({}): it needs that and {headroom} more; \
+             free some space or set SIMEE_PERF_DIR to a bigger disk",
+            root.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// A record as `mem_heap` answers it: the manifest, with `path` the artifact's full path on this host
 /// and `file` its name in the record's directory.
-fn record_json(m: &Manifest, artifact: &std::path::Path) -> Value {
+fn record_json(m: &Manifest, artifact: &Path) -> Value {
     let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
     v["file"] = m.path.clone().into();
     v["path"] = artifact.display().to_string().into();
@@ -117,34 +143,31 @@ fn record_json(m: &Manifest, artifact: &std::path::Path) -> Value {
 }
 
 /// Takes a dump of `target` into a new record of `d`.
-fn capture(
-    android: &Android,
-    d: &Device,
-    target: &Target,
-    opts: &Options,
-    store: &dyn Records,
-) -> Result<(Manifest, std::path::PathBuf, String), String> {
+fn capture(android: &Android, d: &Device, target: &Target, opts: &Options, store: &Store) -> Result<(Manifest, PathBuf, String), String> {
     let device = d.info.udid.clone();
     let adb = d.adb(android)?;
-    let t0 = now_ms();
-    let (id, dir) = store.begin(&device, t0).map_err(|e| format!("can't make a record for the dump: {e}"))?;
+    let records = store.records();
+    let t0 = wall_ms();
+    let id = Records::new_id("hprof", t0);
+    let dir = records.create_dir(&device, &id).map_err(|e| format!("can't make a record for the dump: {e}"))?;
     let file = format!("{id}.hprof");
     let to = dir.join(&file);
-    let dumped = match adb.dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| store.room(&device, bytes)) {
+    let dumped = match adb.dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| room(store.root(), bytes, HEADROOM)) {
         Ok(dumped) => dumped,
         Err(e) => {
-            store.abandon(&device, &id);
+            // Nothing was committed, so the store doesn't list this directory: it goes.
+            let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
         }
     };
     let manifest = Manifest {
         id: id.clone(),
         kind: "hprof".into(),
-        device: device.clone(),
-        platform: "android".into(),
+        device,
+        platform: Platform::Android,
         app: target.package.clone(),
         t0,
-        t1: now_ms().max(t0),
+        t1: wall_ms().max(t0),
         tool: "am dumpheap".into(),
         tool_version: None,
         format: "hprof".into(),
@@ -154,10 +177,10 @@ fn capture(
         summary: json!({"pid": target.pid, "process": target.process, "gc_first": opts.gc,
             "hprof_version": dumped.header.version, "id_size": dumped.header.id_size}),
     };
-    match store.commit(manifest) {
+    match store.commit_record(manifest) {
         Ok(m) => Ok((m, to, dumped.said)),
         Err(e) => {
-            store.abandon(&device, &id);
+            let _ = std::fs::remove_dir_all(&dir);
             Err(format!("can't keep the dump: {e}"))
         }
     }
@@ -295,18 +318,20 @@ fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
 }
 
 /// `mem_heap`: a fresh dump of the app (kept as a record), or with `record` a kept one.
-fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &dyn Records) -> Result<Value, String> {
+fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store) -> Result<Value, String> {
     let (mut m, manifest, artifact, raw) = match str_param(p, "record") {
         Some(id) => {
             if str_param(p, "bundle_id").is_some() || p.get("pid").is_some_and(|v| !v.is_null()) {
                 return Err("give `record` (a kept heap dump) or `bundle_id` / `pid` (a new one), not both".into());
             }
-            let (manifest, artifact) = store
+            let records = store.records();
+            let manifest = records
                 .get(id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("no record `{id}` (a heap dump's id is in `mem_heap`'s answer, or `perf_records`)"))?;
-            if manifest.kind != "hprof" || manifest.platform != "android" {
-                return Err(format!("record `{id}` is a {} {} record, not an Android hprof", manifest.platform, manifest.kind));
+            let artifact = records.artifact(&manifest).map_err(|e| e.to_string())?;
+            if manifest.kind != "hprof" || manifest.platform != Platform::Android {
+                return Err(format!("record `{id}` is a {} {:?} record, not an Android hprof", manifest.kind, manifest.platform));
             }
             if !artifact.is_file() {
                 return Err(format!("record `{id}`'s file {} is gone", artifact.display()));

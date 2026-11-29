@@ -68,7 +68,7 @@ fn hprof() -> Vec<u8> {
 }
 
 fn records_of(name: &str) -> PathBuf {
-    super::root().expect("root").join("records").join(name)
+    super::store().expect("store").root().join("records").join(name)
 }
 
 fn device() -> String {
@@ -332,11 +332,29 @@ fn a_record_that_isnt_there_or_isnt_ours_is_refused() {
     std::fs::remove_file(&path).expect("rm");
     assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("is gone")));
     // A record of another kind or platform is not an Android hprof.
-    let manifest = records_of(&device()).join(&id).join("manifest.json");
-    let mut m: Value = serde_json::from_slice(&std::fs::read(&manifest).expect("manifest")).expect("json");
-    m["kind"] = json!("memgraph");
-    std::fs::write(&manifest, serde_json::to_vec(&m).expect("json")).expect("write");
-    assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("not an Android hprof")));
+    let records = super::store().expect("store").records();
+    let foreign = sim_core::perf::record::Records::new_id("memgraph", 5);
+    std::fs::write(records.create_dir(&device(), &foreign).expect("dir").join("x.memgraph"), b"graph").expect("write");
+    let manifest = sim_core::perf::record::Manifest {
+        id: foreign.clone(),
+        kind: "memgraph".into(),
+        device: device(),
+        platform: sim_core::platform::Platform::Ios,
+        app: None,
+        t0: 5,
+        t1: 6,
+        tool: "leaks".into(),
+        tool_version: None,
+        format: "memgraph".into(),
+        bytes: 0,
+        path: "x.memgraph".into(),
+        open_with: None,
+        summary: json!({}),
+    };
+    records.commit(manifest).expect("commit");
+    assert!(
+        run(&mut s, "mem_heap", json!({"record": foreign})).is_err_and(|e| e.contains("memgraph") && e.contains("not an Android hprof"))
+    );
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }
@@ -400,4 +418,39 @@ fn results_fit_their_output_schemas() {
     assert!(crate::methods::tests::misfit(&schema, &json!({"pid": 1, "classes": [], "class_count": "x"}), "mem_heap").is_some());
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn the_perf_store_lists_and_deletes_what_mem_heap_keeps() {
+    use sim_core::perf::record::Filter;
+    let (mut s, root, adb, _emulator) = session("heap-perf");
+    adb.put("hprof.sample", &hprof());
+    let r = run(&mut s, "mem_heap", json!({"pid": 4321})).expect("heap");
+    let id = r["record"]["id"].as_str().expect("id").to_owned();
+    // `perf_records` is `Records::list`: the record is in the store's index with the manifest mem_heap answered.
+    let records = super::store().expect("store").records();
+    let listed = records.list(&Filter { kind: Some("hprof"), device: Some(&device()), ..Filter::default() }).expect("list");
+    assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+    let m = &listed[0];
+    assert_eq!(
+        (m.platform, m.app.as_deref(), m.tool.as_str(), m.format.as_str()),
+        (sim_core::platform::Platform::Android, Some("com.example.app"), "am dumpheap", "hprof")
+    );
+    assert_eq!(records.artifact(m).expect("artifact").display().to_string(), r["record"]["path"].as_str().expect("path"));
+    // Deleting it there removes the hprof, and mem_heap says the record is gone.
+    assert!(records.delete(&id).expect("delete").is_some());
+    assert!(!PathBuf::from(r["record"]["path"].as_str().expect("path")).exists());
+    assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("no record")));
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dump_the_disk_cant_hold_is_refused_with_where_and_what_to_do() {
+    let dir = PathBuf::from("/tmp").join(format!("sa-room-{}", std::process::id()));
+    let e = super::room(&dir, u64::MAX / 2, 0).expect_err("no room");
+    assert!(e.contains("free where simee keeps records") && e.contains("SIMEE_PERF_DIR") && e.contains(&dir.display().to_string()), "{e}");
+    assert!(super::room(&dir, 1, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
+    // The headroom is kept free too.
+    assert!(super::room(&dir, u64::MAX / 4, u64::MAX / 2).is_err());
 }
