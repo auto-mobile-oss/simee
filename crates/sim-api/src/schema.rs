@@ -58,6 +58,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // mem_* (and launch's stack logging for them)
         "address" => Str,
         "raw" | "malloc_stack_logging" => Bool,
+        // launch's SwiftUI tracer, for ui_updates
+        "ui_trace" => Bool,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // link, unlink, links and link_status (docs/design/device-links.md)

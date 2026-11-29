@@ -338,6 +338,14 @@ pub fn objc_tool(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<P
     build(sdk, name, "", source, &flags)
 }
 
+/// Builds (or reuses) a C library another part of simee inserts into a device's processes, for
+/// `sdk`'s simulator, cached beside the shaper (once per `source`), and returns its path. `flags`
+/// are clang's: frameworks and linker options.
+pub fn c_dylib(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
+    let flags: Vec<&str> = std::iter::once("-dynamiclib").chain(flags.iter().copied()).collect();
+    build(sdk, name, ".dylib", source, &flags)
+}
+
 fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
     if out.status.success() { Ok(()) } else { Err(format!("{cmd:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }

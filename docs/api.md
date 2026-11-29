@@ -221,7 +221,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `open_url` | Android, iOS | device, url | Open a URL (Android: `am start -a VIEW`) |
 | `install` | Android, iOS | device, path | Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool when it is on the PATH) |
 | `uninstall` | Android, iOS | device, bundle_id | Uninstall an app (Android: the package name; `pm uninstall`) |
-| `launch` | Android, iOS | device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging? | Launch an app (iOS: args, env, shaped, malloc_stack_logging); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the `activity`) |
+| `launch` | Android, iOS | device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace? | Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the `activity`) |
 | `terminate` | Android, iOS | device, bundle_id | Terminate an app (Android: `am force-stop`) |
 | `apps` | Android, iOS | device; Android: all? | Installed bundle ids (Android: the third-party packages, with all the system's too) |
 | `appearance` | iOS | device, mode(light\|dark) | Light or dark UI |
@@ -356,7 +356,8 @@ says what an agent needs to choose and call it. The rest is here.
 - `button`: on Apple TV the Siri Remote's buttons are menu/back, home, select, play-pause and the arrows.
 - `launch`: `restart` false brings a running app to the front (Android: `am start -S` otherwise); it returns the pid, and on
   Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
-  `mem_leaks` and `mem_history` read.
+  `mem_leaks` and `mem_history` read; `ui_trace` inserts the SwiftUI tracer `ui_updates` asks for its counts
+  ([UI updates on iOS](#ui-updates-on-ios)).
 
 ## Parking (`park`, `unpark`)
 
@@ -528,6 +529,41 @@ that these aren't available there.
   reports name a corpse of the app as their target (`Target Type: corpse`), and the app kept
   running across every call; their time grows with its heap (the same `leaks` command line on
   the device's SpringBoard, run directly: 4.9 s wall, one run).
+
+## UI updates on iOS
+
+`ui_updates` counts SwiftUI view body evaluations of one running app over a window: the iOS
+counterpart of Compose recompositions, in the same result (docs/research/ui-updates.md). How it was
+found and measured is in docs/research/swiftui-updates.md.
+
+- **`source: "trace"`** (the default). SwiftUI's dependency graph, AttributeGraph, can trace its own
+  updates, but only when asked from inside the app. `launch {bundle_id, ui_trace: true}` inserts a
+  small library (`crates/sim-api/native/uitrace.c`, built on first use with the device's simulator
+  SDK and cached) that does nothing until asked: no thread, no timer, tracing off. `ui_updates`
+  then has the app start a trace, waits `duration_s`, has it stop, reads the trace
+  (`sim_core::agtrace`) and removes it. The window is the trace's own, from the app's start to its
+  stop on the app's clock. It works on debug and release builds and on system apps, in any device
+  set, and needs no Xcode tool beyond the SDK's compiler.
+  - An app launched without `ui_trace` is refused with that fix; so is a process with no SwiftUI
+    in it. A running app keeps its environment, so `ui_trace` restarts it.
+  - Counts are exact: on the research note's sample app they equal the app's own, view by view.
+    `total_ms` is the time inside a view's evaluations, what they pulled included; `update_ms` is
+    the time in outermost evaluations; `passes` are the view graphs' update passes that evaluated a
+    body, and `per_frame` folds the passes of one frame together.
+  - Names are SwiftUI's own type names, generics included and the module left out (`Row`,
+    `Button<Text>`), so framework views are rows too, and two types of one name are one row.
+  - `skips`, `frames`, `file`, `line` and `causes` are null or empty: `limits` says why.
+- **`source: "instruments"`** records Instruments' SwiftUI template with
+  `xcrun xctrace record --template SwiftUI --device <udid> --attach <pid>` and reads the exported
+  `swiftui-updates` and `swiftui-update-groups` tables. It needs no `ui_trace`, and it fills `causes`
+  (the export's root causes). `xctrace` only sees the default device set, so a device of another
+  set is refused; so is a pair known never to finish saving (Xcode 26.6 with an iOS 26.5
+  simulator). The recording has `duration_s` (rounded up to a second) plus 180 s to stop and
+  save; past that it is stopped and the call fails. Recording a simulator this way has not been
+  verified on a device yet (#724).
+
+The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
+is open.
 
 ## App preferences (`prefs_*`)
 

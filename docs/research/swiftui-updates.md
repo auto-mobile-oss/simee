@@ -1,0 +1,236 @@
+# SwiftUI view-body evaluation counts on an iOS simulator
+
+How to count which SwiftUI views re-evaluated their `body`, how often and at what cost, on a
+simulator and without changing the app: the iOS side of `ui_updates`
+([ui-updates.md](ui-updates.md) has the shape it shares with Compose). Spike
+[#724](https://github.com/kaeawc/simee/issues/724), milestone
+[#663](https://github.com/kaeawc/simee/issues/663).
+
+- Measured 2026-11-28 on an Apple M3 Max (16 cores, macOS 26.6.2), Xcode 27.2 (27B52), an iPhone 16
+  on the iOS 27.2 runtime (24B8117), in a device set of its own (`simctl --set`).
+- The host was busy throughout: its 1-minute load was between 35 and 130 on 16 cores. Counts don't
+  depend on that. The CPU and wall-clock figures do, so each one says its rounds and the load, and
+  none of them is in `docs/benchmarks.md`: they were not taken under the quiet-host protocol.
+- Logs, traces and scripts of the runs are kept outside the repository; what is needed to repeat
+  them is in [swiftui-updates/](swiftui-updates/) and under [Reproduce](#reproduce).
+
+## Verdict
+
+| Route | Per-view counts | Needs | Cost | Verdict |
+| --- | --- | --- | --- | --- |
+| AttributeGraph's own trace, started and stopped from inside the app | Exact; time per view; passes | The app launched with a small inserted library; any build, any device set | App CPU +7 % while a window is open, about +2 % (inside the noise) otherwise; 175 KB/s of trace, read and removed | **Shipped: `ui_updates`, source `trace`** |
+| The same trace from launch (`AG_TRACE=1` in the app's environment) | Exact | An environment variable at launch | App CPU +8 % for the app's whole life; 153 KB/s forever; the newest 64 KB can't be read | Not shipped: the on-demand trace is the same data without the two limits |
+| Instruments' SwiftUI template (`xctrace record --template SwiftUI`) | Yes, with causes | A device in the default device set; Xcode that can save the trace | Not measurable here (see below); a host-wide 5 s recording took 55 to 65 s and 186 MB | Shipped as source `instruments`, with fakes; **not verified on a simulator** |
+| `Self._printChanges()` | Exact, with what changed | A line of code in every `body`, a debug build | 25 KB of stdout in 8 s | Reference only |
+| os_signpost (`log stream --signpost`) | None | Nothing | | Rejected: no per-view signposts |
+| `AG_DEBUG_SERVER`, `AG_PROFILE` | | | | Rejected: nothing listens, nothing is printed |
+
+## The sample app
+
+[swiftui-updates/UpdatesSample.swift](swiftui-updates/UpdatesSample.swift), built with `swiftc` for
+the simulator (no Xcode project). With `-autodrive 1` a timer ticks 4 times a second. Every `body`
+counts itself, and the app reports the counts once a second with a timestamp on the clock
+AttributeGraph stamps its events with, so a capture can be compared with the app's own numbers at
+the same instant.
+
+| View | What it reads | Expected `body` evaluations |
+| --- | --- | --- |
+| `RootView` | `@State tick` | one a tick (4/s) |
+| `CounterLabel` | `tick`, passed in | one a tick |
+| `EighthLabel` | `tick / 8`, passed in | one every 8 ticks: its input is equal the other 7 |
+| `PublishedLabel` | an `ObservableObject` published every 2nd tick | one every 2 ticks |
+| `ObservedLabel` | one property of an `@Observable` (changed every 4th tick); another changes every tick | one every 4 ticks |
+| `StaticHeader` | nothing | once, at launch |
+| `Spinner` | a repeat-forever rotation | a few at launch (3 to 6 in these runs), none in a measured window: the animation doesn't run `body` |
+| `PulseDot` | a `TimelineView(.animation)` date | one a frame |
+| `Rows`, `Row` | a 500-row `List` scrolled once a second | `Rows` once a second; `Row` as rows come into view |
+
+## AttributeGraph's trace
+
+SwiftUI keeps its views in a dependency graph, the private AttributeGraph framework. Searching the
+runtime's shared cache for switches found `AG_TRACE`, `AG_TRACE_FILE`, `AG_TRACE_STACK_FRAMES`,
+`AG_PROFILE`, `AG_DEBUG_SERVER`, `SWIFTUI_TRACE` and the notify name `com.apple.swiftuitrace.state`.
+
+`AG_TRACE=1` in an app's environment makes it write `$TMPDIR/trace-0001.ag-trace` from launch
+(`AG_TRACE_FILE` is the name's prefix, or an absolute path's). `2` adds value and dirty events
+(`AG_TRACE=3`: 2.7 times the bytes), `4` adds stack frames to the events that make nodes and edges.
+The file is a protobuf stream with no header; `crates/sim-core/src/agtrace.rs` documents what was
+decoded, all of it from files this runtime wrote:
+
+- an event has a kind, a timestamp in seconds on the host's uptime clock, and arguments;
+- kinds 7 and 8 begin and end one node's update; 3 and 4 a subgraph's update pass; 39 adds a node
+  with its type;
+- a node type has a name, and a view's body is a node of type
+  `StaticBody<ViewBodyAccessor<V>, …>` or `DynamicBody<ViewBodyAccessor<V>, …>` (a `ViewModifier`'s:
+  `ModifierBodyAccessor<M>`).
+
+So one update of such a node is one evaluation of `V.body`, and the time between its begin and end
+is the evaluation's cost.
+
+**Accuracy.** Events up to one of the app's reports, against that report, over a 10 s window:
+
+| View | App's own count | Trace, debug build | Trace, release build |
+| --- | --- | --- | --- |
+| `CounterLabel` | 40 | 40 | 40 |
+| `RootView` | 40 | 40 | 40 |
+| `EighthLabel` | 5 | 5 | 5 |
+| `PublishedLabel` | 20 | 20 | 20 |
+| `ObservedLabel` | 10 | 10 | 10 |
+| `PulseDot` | 637 (debug run), 594 (release run) | 637 | 594 |
+| `Rows` | 10 | 10 | 10 |
+| `Row` | 73 | 73 | 73 |
+| `Spinner`, `StaticHeader` | 0 | 0 | 0 |
+
+Since launch, the trace has one `RootView` more than the app counted: SwiftUI has a view of that
+name too, and type names in the trace carry no module.
+
+**The limit that rules the launch variable out.** The file grows in blocks of about 64 KB, and
+nothing outside the process flushes the last one: not ending the app (`simctl terminate`, SIGTERM
+and SIGINT all left the file as it was). A busy app fills a block in under half a second; an idle
+one that is tapped once keeps those updates in memory indefinitely. And the trace runs for the
+app's whole life: 153 KB/s for the sample, about 13 GB a day.
+
+**Starting and stopping it from inside.** `AGGraphStartTracing(NULL, 1)` and
+`AGGraphStopTracing(NULL)` start and stop the same trace in a running process. Stopping writes
+every subgraph's nodes with their types (how a view made before the trace began gets its name)
+and closes the file, so nothing is left in a buffer. They have to be called in the app, so
+`launch {ui_trace: true}` inserts a library (`crates/sim-api/native/uitrace.c`, about 110 lines of C)
+through `DYLD_INSERT_LIBRARIES`. It looks the two functions up by name, watches one directory with
+kqueue, and otherwise does nothing: no thread, no timer. `ui_updates` asks it through files in the
+app's `TMPDIR` (a simulator app's files are the host's), and the trace's own first and last
+timestamps are the window.
+
+Checked against the app's own counts between two of its reports inside such a trace (2.00 s):
+`CounterLabel` 8/8, `EighthLabel` 1/1, `ObservedLabel` 2/2, `PublishedLabel` 4/4, `PulseDot`
+120/120, `RootView` 8/8, `Row` 8/8, `Rows` 2/2. That capture, reduced, is the parser's test fixture.
+
+**Cost** (release build, `-autodrive 1`, CPU seconds of the app over 15 s read from `ps`, frames
+from the app's own per-frame counter; medians):
+
+| | App CPU in 15 s | Frame rate | Trace | Rounds, host load |
+| --- | --- | --- | --- | --- |
+| Plain launch | 1.21 s (1.17 to 1.29) | 60.0 | | 5, 40 to 60 |
+| Library inserted, not tracing | 1.24 s (1.23 to 1.25) | 59.9 | | 5, 45 to 66 |
+| Library inserted, tracing | 1.29 s (1.11 to 1.37) | 60.0 | 2.6 MB (175 KB/s) | 5, 45 to 65 |
+| `AG_TRACE=1` from launch | 1.32 s (1.31 to 1.39) | 60.0 | 153 KB/s | 3, 44 to 58 |
+| `AG_TRACE=3` | 1.35 s (1.28 to 1.46) | 60.0 | 415 KB/s | 3, 43 to 58 |
+| `AG_TRACE=7` (stacks) | 2.24 s (2.19 to 2.28) | 58.7 | 494 KB/s | 3, 35 to 71 |
+
+The spread of the plain runs is as large as the difference to the idle library, so the idle cost
+is not shown to be above zero. The `ui_updates` call took 56 ms and 95 ms longer than the window
+it measured on the sample (5 s and 10 s windows) and 679 ms longer on Settings (a 4 s window; one
+call each): the app's answers to start and stop, reading the trace, and removing it.
+
+**Apps it works on.** Debug and release builds of the sample (stripped, `-O`). A system app:
+Settings (`com.apple.Preferences`), launched with the library, names its views
+(`SettingsListItem<SettingsSidebarListItemIdentifier>`, `ListLink`, `SidebarSection`,
+`NavigationLinkLabel<Label>`); 883 body evaluations in a 4 s window after launch. A process with no
+AttributeGraph in it answers that it has no SwiftUI. Not tried: watchOS and visionOS simulators
+(the library is built for iOS and tvOS, like the network shaper), an app with a hardened runtime
+that refuses inserted libraries, and physical devices, which simee doesn't drive.
+
+## Instruments' SwiftUI template
+
+`xctrace record --template SwiftUI` is Time Profiler, Hangs, Points of Interest and the SwiftUI
+instrument; the instrument alone is `--instrument SwiftUI`. It reads the same graph trace through
+the kernel trace buffer rather than a file.
+
+**It can't reach a simulator outside the default device set** (Xcode 27.2):
+
+- the device is not in `xctrace list devices`, and `--device <udid>` answers
+  `No devices found matching: <udid>`;
+- on the host target, `--attach <pid>` of the simulator app answers
+  `Cannot find process for provided pid`, and by name `Cannot find process matching name`;
+- `HOME` and `CFFIXED_USER_HOME` pointed at a directory whose
+  `Library/Developer/CoreSimulator/Devices` is the lane's set change nothing;
+- a host-wide recording (`--instrument SwiftUI --all-processes`) has rows for macOS processes
+  only (NotificationCenter), none for the simulator app, also with `com.apple.swiftuitrace.state`
+  set to 1 inside the device.
+
+The lane's rule was to leave the default device set alone, so a recording of a simulator app was
+not made. What was measured is the host-wide recording:
+
+| | |
+| --- | --- |
+| Does Xcode 27.2 finish saving? | Two of three host-wide 5 s recordings saved, in 55 s and 65 s; one was still "Stopping recording" after 170 s and was killed. [#668](https://github.com/kaeawc/simee/issues/668)'s report was Xcode 26.6 never saving on an iOS 26.5 simulator; that pair wasn't installed to retry |
+| Trace size | 186 MB for 5 s, all processes |
+| Export | `--toc` 2.5 s; one table 2.1 s |
+| xctrace's own CPU, and the app's with a recording attached | Not measured |
+
+The export's tables (`sim_core::xctrace` reads them; the test fixtures are the first rows of
+these): `swiftui-updates` with start and duration in nanoseconds, update type (`View Body
+Updates`, `Representable Updates`, `Other Updates`), the node's description, module, view name,
+process, thread, root causes, severity and downstream cost; `swiftui-update-groups` with one row
+per update transaction; `swiftui-causes`, `swiftui-full-causes`, `swiftui-changes` and
+`swiftui-layout-updates`. A view made before the recording began has
+`[unknown view: created before tracing started?]` for its name and `<unknown>` for its module;
+its description is still the graph node's type, which is what `ui_updates` names it from.
+
+`ui_updates {source: "instruments"}` is built on that: the recording with a deadline (the window
+plus 180 s to stop and save), a refusal for a device outside the default set and for Xcode 26.6
+with iOS 26.5, the export and the parser. It is tested with a stand-in `xctrace` and the real
+exports. Whether a recording attached to a simulator app saves, what it costs and whether its
+counts equal the app's are open until it runs on a device in the default set.
+
+## Other routes
+
+- **`Self._printChanges()`** in every `body` of the sample: the lines per view equal the app's
+  counts for all ten views over 8 s (`CounterLabel` 28, `PulseDot` 411, `Row` 544, …), and each
+  says what changed (`@self`, `_model`, `__tick`, `\Observed.value`). It needs the call in the source and prints to stdout
+  (25 KB in those 8 s). It is the one route that names the changed property; the trace has that
+  information in its edges, which are not decoded.
+- **os_signpost.** `log stream --signpost --process UpdatesSample` in the device shows
+  `com.apple.UIKit` (`UpdateCycle`, `CollectionView`, `ScrollView`), `com.apple.coreanimation`
+  (`Transaction`/`Commit`) and Foundation's interaction tracking. Nothing from SwiftUI or
+  AttributeGraph, per view or otherwise, with `com.apple.swiftuitrace.state` at 0 or 1. The
+  instrument's data goes to the kernel trace buffer, which only a tracing session reads.
+- **`AG_DEBUG_SERVER=1`** (values 1 and 3): the process listens on no socket and logs no
+  `graph://` address. **`AG_PROFILE=1`**: no output and no file.
+- **`com.apple.swiftuitrace.state`** set to 1, 2 or 3 inside the device makes no trace file.
+
+## What `ui_updates` returns on iOS, and what it can't
+
+Source `trace`: `nodes` with the view's type name, its evaluations and `total_ms` (time inside
+them, what they pulled included); `updates`; `update_ms` (time in outermost evaluations); `passes`
+(update passes of a view graph that evaluated a body: a list's cells are graphs of their own, so
+there can be several a frame); `per_frame` (the passes that begin within 8 ms of each other, as
+one entry); `exact: true`; `duration_ms` from the trace's own first and last event.
+
+| Field | iOS | Why |
+| --- | --- | --- |
+| `skips` | null | SwiftUI keeps no count of the bodies it decided not to evaluate ([#733](https://github.com/kaeawc/simee/issues/733)) |
+| `file`, `line` | null | The trace has type names; `AG_TRACE=7` has stack frames that could be symbolicated for a debug build ([#734](https://github.com/kaeawc/simee/issues/734)) |
+| `causes` | empty for `trace` | The trace's edges are not decoded; `instruments` fills them ([#735](https://github.com/kaeawc/simee/issues/735)) |
+| `frames` | null | The trace has update passes, not drawn frames ([#736](https://github.com/kaeawc/simee/issues/736)) |
+| Names | no module | Two types of one name are one row ([#737](https://github.com/kaeawc/simee/issues/737)) |
+| A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
+| `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
+| watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/kaeawc/simee/issues/740)) |
+| UIKit screens | nothing to count | Only SwiftUI bodies are graph nodes ([#741](https://github.com/kaeawc/simee/issues/741)) |
+| `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/kaeawc/simee/issues/742)) |
+
+The desktop's Performance pane has no "UI updates" section yet: the pane is not on main.
+
+## Reproduce
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer
+docs/research/swiftui-updates/build.sh /tmp/out release          # /tmp/out/UpdatesSample-release.app
+SET=/tmp/set; UDID=$(xcrun simctl --set $SET create ui "iPhone 16" com.apple.CoreSimulator.SimRuntime.iOS-27-2)
+xcrun simctl --set $SET boot $UDID && xcrun simctl --set $SET install $UDID /tmp/out/UpdatesSample-release.app
+
+# ui_updates end to end, checked against the rates the sample is built to have
+SIMEE_UI_UPDATES_UDID=$UDID SIMEE_UI_UPDATES_SET=$SET SIMEE_UI_UPDATES_APP=dev.simee.research.updates \
+SIMEE_UI_UPDATES_ARGS="-autodrive 1" SIMEE_UI_UPDATES_SECONDS=10 \
+SIMEE_UI_UPDATES_EXPECT="CounterLabel:4,RootView:4,PublishedLabel:2,ObservedLabel:1,EighthLabel:0.5,Rows:1" \
+  cargo test -p simee-api --lib ui_updates_on_a_device -- --ignored --nocapture
+
+# the trace from launch, by hand; the app prints `PROBE {...}` with its own counts
+SIMCTL_CHILD_AG_TRACE=1 xcrun simctl --set $SET launch --console-pty $UDID dev.simee.research.updates -autodrive 1
+ls "$(xcrun simctl --set $SET get_app_container $UDID dev.simee.research.updates data)/tmp/"
+
+# the parser's fixtures: a trace cut down to its body nodes
+python3 docs/research/swiftui-updates/reduce.py trace-0001.ag-trace out.ag-trace --until <up_s of a PROBE line>
+```
+
+`-printChanges 1` turns on `Self._printChanges()` in the sample; `-rows N` sets the list's length.

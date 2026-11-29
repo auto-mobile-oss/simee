@@ -55,7 +55,9 @@ mod shrink;
 pub mod shutdown;
 mod stream;
 mod transport;
+mod ui_trace;
 mod usage;
+mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

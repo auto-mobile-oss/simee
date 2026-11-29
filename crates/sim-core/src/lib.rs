@@ -1,6 +1,7 @@
 //! Pure, dependency-light simee building blocks. No FFI, no I/O (`net` and `hostfs` name the
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
+pub mod agtrace;
 pub mod body;
 pub mod carplay;
 pub mod console;
@@ -52,5 +53,6 @@ pub mod vhal;
 pub mod wear;
 pub mod window;
 pub mod worker;
+pub mod xctrace;
 pub mod xr;
 pub mod yuv;
