@@ -1341,3 +1341,5 @@ fn live_agent() {
     let path = write_result("live.md", &report);
     println!("{report}\n(written to {})", path.display());
 }
+
+// ci-speed demo: a change only simee-mcp and its dependents can see. Not for merging.
