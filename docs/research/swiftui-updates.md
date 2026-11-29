@@ -2,7 +2,8 @@
 
 How to count which SwiftUI views re-evaluated their `body`, how often and at what cost, on a
 simulator and without changing the app: the iOS side of `ui_updates`
-([ui-updates.md](ui-updates.md) has the shape it shares with Compose). Spike
+(`docs/research/ui-updates.md`, which arrives with the shared `ui_updates` method, has the shape it
+shares with Compose). Spike
 [#724](https://github.com/kaeawc/simee/issues/724), milestone
 [#663](https://github.com/kaeawc/simee/issues/663).
 

@@ -55,8 +55,12 @@ mod shrink;
 pub mod shutdown;
 mod stream;
 mod transport;
+// Only the iOS backend measures; the files and the runner are tested on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
 mod usage;
+// Only the iOS backend measures; the files and the runner are tested on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
