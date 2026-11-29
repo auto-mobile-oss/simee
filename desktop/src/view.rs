@@ -27,7 +27,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let root = crate::panes::layout(s, t, sidebar(s, t, clock, leading), stage(s, &tools, t, clock, leading), panel);
+    let root = crate::panes::layout(s, t, leading, sidebar(s, t, clock, leading), stage(s, &tools, t, clock, leading), panel);
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -282,7 +282,7 @@ fn lead_width(s: &State) -> f32 {
 /// and the toggles stay in sight however long it grows.
 fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
     // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
-    let bar = crate::panes::sidebar_bar(s, t, leading).child(crate::debug::icon_button(
+    let bar = crate::panes::sidebar_bar(leading).child(crate::debug::icon_button(
         "refresh-button",
         &icons::REFRESH,
         "Refresh",
@@ -575,7 +575,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
-    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, t, leading, controls)).child(below)
+    col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, controls)).child(below)
 }
 
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {

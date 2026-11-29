@@ -18,7 +18,15 @@
 //! told apart by their tone and a hairline on each pane's inner edge, never by a horizontal rule.
 //! Each pane's toggle sits in that pane's top area while it's open (the list's beside the traffic
 //! lights, the panel's at its top-right) and docks to the stage's top edge, at the same place,
-//! while it's closed (#601), so it is always where the pointer left it.
+//! while it's closed (#601), so it is always where the pointer left it. The toggles are pinned to
+//! the window, over a slot the top areas keep for them, so they never move or remount while a
+//! pane slides (#846).
+//!
+//! The toggles and the slide follow macOS (#846, measured from Finder's and Claude desktop's
+//! sidebars): a borderless glyph with no fill at rest or while its pane is open, a neutral
+//! highlight under the pointer and a stronger one while pressed ([`glyph_toggle`]); a pane slides
+//! out through its outer edge while the stage widens with it, and back ([`SLIDE_OPEN`],
+//! [`SLIDE_CLOSE`]). Reduce Motion and instant commits land at once.
 //!
 //! rune-kit's `SplitView` would do this, but rune-kit isn't one of the desktop's dependencies,
 //! so the handles are the small ones here.
@@ -27,7 +35,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use rune::tok::Theme;
-use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, el, row};
+use rune::{Anim, Color, Cursor, Curve, Drag, Easing, Edge, El, Key, KeyEvent, Phase, Transition, Tx, el, row};
 
 use crate::State;
 use crate::settings::{Pane, Settings, Store, WindowFrame};
@@ -130,6 +138,33 @@ pub const CHROME: rune::Chrome = rune::Chrome { full_size_content: true, traffic
 
 /// The panes' toggles' gap from the traffic lights and from the window's right edge.
 pub const TOGGLE_INSET: f32 = 8.0;
+
+/// A pane toggle's size and corner radius, in points: the highlight Claude desktop draws under
+/// the pointer on its sidebar toggle (28 by 24, about 5 round; #846).
+pub const TOGGLE_SIZE: (f32, f32) = (28.0, 24.0);
+pub const TOGGLE_RADIUS: f32 = 5.0;
+
+/// The toggle's highlight under the pointer and while pressed: the label colour, faint (white
+/// on dark, black on light). Claude desktop's measures 6.5% white on its dark sidebar (#846).
+pub const TOGGLE_HOVER_ALPHA: f32 = 0.07;
+pub const TOGGLE_PRESS_ALPHA: f32 = 0.13;
+
+/// How long the highlight takes to come and to go, in seconds.
+pub const TOGGLE_HOVER_IN: f32 = 0.10;
+pub const TOGGLE_HOVER_OUT: f32 = 0.15;
+
+/// A pane opening: its duration in seconds and its curve, fitted to Finder's sidebar on macOS 26
+/// (NSSplitView, frame by frame at 60 fps; #846): about 0.18 s, easing out.
+pub const SLIDE_OPEN: (f32, Easing) = (0.18, Easing::cubic(0.10, 0.0, 0.70, 1.0));
+
+/// A pane closing: about 0.19 s, easing in and out (#846).
+pub const SLIDE_CLOSE: (f32, Easing) = (0.19, Easing::cubic(0.42, 0.0, 0.70, 1.0));
+
+/// The curve a pane opens (`open`) or closes on.
+pub fn slide(open: bool) -> Anim {
+    let (secs, easing) = if open { SLIDE_OPEN } else { SLIDE_CLOSE };
+    Curve::tween(secs, easing).into()
+}
 
 /// `width` for `side`, in its range: a width that isn't a number (or 0, unset) is the default.
 /// With the window's width known (`window_w` > 0), a wider pane leaves the stage at least
@@ -385,22 +420,65 @@ pub fn narrow_note(s: &State) -> Option<&'static str> {
 /// handle, side by side, each running the window's full height, each pane at its width or left
 /// out while hidden (or collapsed for room). There is no title bar: each column has its own top
 /// area ([`sidebar_bar`], [`stage_bar`], [`inspector_bar`]).
-pub fn layout(s: &State, t: Theme, sidebar: El, stage: El, platform: El) -> El {
+///
+/// A pane comes and goes by sliding (#846): it moves out through its outer edge and in from it
+/// ([`Transition::move_edge`]), while the stage and everything in it ease to their new places on
+/// the same curve ([`slide_commit`]), so the pane's inner edge and the stage's stay together and
+/// the screen moves with the stage rather than on springs of its own. The toggles are pinned
+/// over the top areas, first in the tree for focus order and painted over the columns
+/// ([`toggles`]), so they stay put while the columns move. `leading` is what the traffic lights
+/// take (`Cx::titlebar_inset`).
+pub fn layout(s: &State, t: Theme, leading: f32, sidebar: El, stage: El, platform: El) -> El {
     let mut root = row().key("window").w_full().h_full().fill(t.bg).on_layout(|s: &mut State, r: [f32; 4]| {
         s.panes.window_w = r[2];
         fit(s);
     });
+    root = root.children(toggles(s, t, leading));
+    let motion = |e: El, edge: Edge| e.transition(Transition::move_edge(edge)).transition_motion(slide(true), slide(false));
     if shown(s, Side::Sidebar) {
         let w = shown_width(s, Side::Sidebar);
-        root = root.child(sidebar.w(w).min_w(w).child(handle(Side::Sidebar, t).pin(None, Some(0.0), Some(-HANDLE / 2.0), Some(0.0))));
+        let pane = sidebar.w(w).min_w(w).child(handle(Side::Sidebar, t).pin(None, Some(0.0), Some(-HANDLE / 2.0), Some(0.0)));
+        root = root.child(motion(pane, Edge::Leading));
     }
     root = root.child(stage.key("stage").h_full());
     if shown(s, Side::Inspector) {
         let w = shown_width(s, Side::Inspector);
         let panel = crate::resources::inspector(s, t, platform);
-        root = root.child(panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0))));
+        let pane = panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0)));
+        root = root.child(motion(pane, Edge::Trailing));
     }
     root
+}
+
+/// Whether the latest pane change opened one: the window eases on the opening curve then, else
+/// on the closing one.
+fn opening(s: &State) -> bool {
+    s.panes.changes.last().is_none_or(|c| c.shown)
+}
+
+/// Lays out a commit that showed or hid a pane on the slide's curve ([`slide`]) instead of each
+/// element's own spring, so the stage, its toolbar and the screen all move with the pane (#846).
+pub fn slide_commit(s: &State, tx: &mut Tx) {
+    tx.motion_curve(slide(opening(s)));
+}
+
+/// The two toggles, pinned to the window's top corners where their slots are ([`toggle_slot`]):
+/// the list's just past the traffic lights, the panel's [`TOGGLE_INSET`] from the right edge.
+fn toggles(s: &State, t: Theme, leading: f32) -> [El; 2] {
+    let top = Some((TITLE_H - TOGGLE_SIZE.1) / 2.0);
+    let list = pane_toggle(s, Side::Sidebar, t).pin(Some(leading.max(0.0) + TOGGLE_INSET), top, None, None);
+    let panel = pane_toggle(s, Side::Inspector, t).pin(None, top, Some(TOGGLE_INSET), None);
+    [list, panel].map(|e| e.paint_order(1))
+}
+
+/// The room a top area keeps for `side`'s toggle, which is pinned over it ([`toggles`]): the
+/// toolbar and the list's own buttons lay out around it, and it is no blank part to drag.
+fn toggle_slot(side: Side) -> El {
+    let key = match side {
+        Side::Sidebar => "sidebar-toggle-slot",
+        Side::Inspector => "inspector-toggle-slot",
+    };
+    el().key(key).w(TOGGLE_SIZE.0).min_w(TOGGLE_SIZE.0).h(TOGGLE_SIZE.1)
 }
 
 /// A pane's tone: the list and the panel sit a step off the stage's background, so the columns
@@ -416,18 +494,13 @@ fn top_bar(key: &str) -> El {
 
 /// The list's top area (#601): its toggle beside the traffic lights (`leading` is what they take,
 /// `Cx::titlebar_inset`), then whatever the list adds at its end.
-pub fn sidebar_bar(s: &State, t: Theme, leading: f32) -> El {
-    top_bar("sidebar-bar")
-        .w_full()
-        .pl(leading.max(0.0) + TOGGLE_INSET)
-        .pr(12.0)
-        .child(pane_toggle(s, Side::Sidebar, t))
-        .child(el().grow(1.0))
+pub fn sidebar_bar(leading: f32) -> El {
+    top_bar("sidebar-bar").w_full().pl(leading.max(0.0) + TOGGLE_INSET).pr(12.0).child(toggle_slot(Side::Sidebar)).child(el().grow(1.0))
 }
 
 /// The panel's top area (#601): its toggle at the top-right.
-pub fn inspector_bar(s: &State, t: Theme) -> El {
-    top_bar("inspector-bar").pl(12.0).pr(TOGGLE_INSET).child(el().grow(1.0)).child(pane_toggle(s, Side::Inspector, t))
+pub fn inspector_bar() -> El {
+    top_bar("inspector-bar").pl(12.0).pr(TOGGLE_INSET).child(el().grow(1.0)).child(toggle_slot(Side::Inspector))
 }
 
 /// The stage's top area (#601, #607): its toolbar (`controls`) floating on the stage's own
@@ -435,16 +508,16 @@ pub fn inspector_bar(s: &State, t: Theme) -> El {
 /// the list's after the traffic lights, the panel's at the top-right, each where it sits while
 /// its pane is open. Neither can be pushed off: the toolbar's room is what's left between them
 /// (the `controls` row's own width, which the toolbar reads back from the layout).
-pub fn stage_bar(s: &State, t: Theme, leading: f32, controls: El) -> El {
+pub fn stage_bar(s: &State, leading: f32, controls: El) -> El {
     let (left, right) = (shown(s, Side::Sidebar), shown(s, Side::Inspector));
     let pl = if left { 16.0 } else { leading.max(0.0) + TOGGLE_INSET };
     let mut bar = top_bar("stage-bar").w_full().pl(pl).pr(if right { 16.0 } else { TOGGLE_INSET });
     if !left {
-        bar = bar.child(pane_toggle(s, Side::Sidebar, t));
+        bar = bar.child(toggle_slot(Side::Sidebar));
     }
     bar = bar.child(controls.grow(1.0).min_w(0.0));
     if !right {
-        bar = bar.child(pane_toggle(s, Side::Inspector, t));
+        bar = bar.child(toggle_slot(Side::Inspector));
     }
     bar
 }
@@ -574,6 +647,7 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = ViewItem::for_key(k) else { return false };
     item.perform(s, Cause::Key);
+    item.glide(s, tx);
     tx.request_poll();
     true
 }
@@ -602,6 +676,11 @@ impl ViewItem {
         ViewItem::Data(PaneId::Network),
         ViewItem::FrameRate,
     ];
+
+    /// Its shortcut as macOS writes it: "⌘⌥S".
+    pub fn shortcut(self) -> String {
+        format!("⌘⌥{}", self.key().to_ascii_uppercase())
+    }
 
     /// The key of its ⌘⌥ chord.
     pub fn key(self) -> char {
@@ -670,10 +749,18 @@ impl ViewItem {
         }
     }
 
+    /// A pane it showed or hid slides (#846, [`slide_commit`]).
+    fn glide(self, s: &State, tx: &mut Tx) {
+        if matches!(self, ViewItem::Sidebar | ViewItem::Inspector | ViewItem::Resources) {
+            slide_commit(s, tx);
+        }
+    }
+
     /// Picked in the View menu (macOS only; tests pick items directly).
     #[cfg(any(target_os = "macos", test))]
     pub fn pick(self, s: &mut State, tx: &mut Tx) {
         self.perform(s, Cause::Menu);
+        self.glide(s, tx);
         tx.request_poll();
     }
 }
@@ -710,16 +797,45 @@ pub fn remember_app(handle: rune::AppHandle<State>) {
     APP.with(|cell| *cell.borrow_mut() = Some(handle));
 }
 
-/// The toggle for `side` (macOS's sidebar.left and sidebar.right), pressed while its pane is on
-/// screen; its tooltip says what a press does and the shortcut. It sits in its pane's top area
-/// while the pane shows and on the stage's edge while it doesn't ([`stage_bar`]).
+/// The toggle for `side` (macOS's sidebar.left and sidebar.right), checked while its pane is on
+/// screen; its tooltip says what a press does and the shortcut, as macOS's does ("Hide Device
+/// List ⌘⌥S"). It sits over its pane's top area while the pane shows and over the stage's edge
+/// while it doesn't ([`toggles`]).
 pub fn pane_toggle(s: &State, side: Side, t: Theme) -> El {
     let (key, glyph, item) = match side {
         Side::Sidebar => ("sidebar-toggle", &crate::icons::SIDEBAR_LEFT, ViewItem::Sidebar),
         Side::Inspector => ("inspector-toggle", &crate::icons::SIDEBAR_RIGHT, ViewItem::Inspector),
     };
-    let label = format!("{} (⌘⌥{})", item.title(s), item.key().to_ascii_uppercase());
-    crate::view::toggle_button(key, glyph, &label, shown(s, side), None, t).on_press(move |s: &mut State| toggle(s, side, Cause::Button))
+    glyph_toggle(key, glyph, item.title(s), &item.shortcut(), shown(s, side), t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        toggle(s, side, Cause::Button);
+        slide_commit(s, tx);
+    })
+}
+
+/// A sidebar toggle as macOS draws one (#846): a borderless glyph with no fill at rest or while
+/// `on` (its pane open: the glyph and the tooltip say which), a faint neutral highlight under the
+/// pointer and a stronger one while pressed, never the accent. Its tooltip is `title` with the
+/// `shortcut` after it. A pop-out's sidebar toggle is one too.
+pub fn glyph_toggle(key: &str, glyph: &'static rune::Icon, title: &str, shortcut: &str, on: bool, t: Theme) -> El {
+    let mut b = row().key(key.to_owned()).role("button").label(title.to_owned()).help(title.to_owned());
+    if !shortcut.is_empty() {
+        b = b.help_keys([shortcut.to_owned()]);
+    }
+    b.checked(on)
+        .w(TOGGLE_SIZE.0)
+        .h(TOGGLE_SIZE.1)
+        .center()
+        .radius(TOGGLE_RADIUS)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(toggle_highlight(t, false))
+        .press_fill(toggle_highlight(t, true))
+        .hover_motion(Curve::tween(TOGGLE_HOVER_IN, Easing::EASE_OUT), Curve::tween(TOGGLE_HOVER_OUT, Easing::EASE_OUT))
+        .child(rune::icon(glyph, 15.0).color(t.text))
+}
+
+/// The toggle's highlight in theme `t`: under the pointer, or (`pressed`) while held.
+pub fn toggle_highlight(t: Theme, pressed: bool) -> Color {
+    t.text.alpha(if pressed { TOGGLE_PRESS_ALPHA } else { TOGGLE_HOVER_ALPHA })
 }
 
 /// Retitles the View menu when what it says changed.
@@ -1023,28 +1139,27 @@ mod tests {
         assert!((right[0] + right[2] - (w - TOGGLE_INSET)).abs() < 0.5, "{what}: at the top-right: {right:?}");
     }
 
-    /// #559, #560, #588: the panes' toggles hide and show each pane with the mouse alone,
-    /// stay where they are while the panes come and go, and show which is open: pressed (the
-    /// accent fill) while its pane shows, with the shortcut in the tooltip.
+    /// #559, #560, #588, #846: the panes' toggles hide and show each pane with the mouse alone,
+    /// stay where they are while the panes come and go, and say which is open by what a press
+    /// would do, with the shortcut in the tooltip. Neither is ever filled, open or closed: no
+    /// accent, as macOS's sidebar toggles.
     #[test]
     fn the_pane_toggles_hide_and_show_the_panes() {
         let mut rt = runtime(crate::demo);
-        assert_eq!(label(&rt, "sidebar-toggle"), "Hide Device List (⌘⌥S)");
-        assert_eq!(help(&rt, "sidebar-toggle"), "Hide Device List (⌘⌥S)", "the tooltip names the shortcut");
-        assert_eq!(label(&rt, "inspector-toggle"), "Hide Panel (⌘⌥I)");
-        let pressed = |rt: &Runtime<State>, k: &str| {
-            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).is_some_and(|e| e.fill == rune::tok::accent(0, true))
-        };
-        assert!(pressed(&rt, "sidebar-toggle") && pressed(&rt, "inspector-toggle"), "both panes open");
+        assert_eq!(label(&rt, "sidebar-toggle"), "Hide Device List");
+        assert_eq!(label(&rt, "inspector-toggle"), "Hide Panel");
+        let filled = |rt: &Runtime<State>, k: &str| info(rt, k).fill.a > 0.0;
+        assert!(!filled(&rt, "sidebar-toggle") && !filled(&rt, "inspector-toggle"), "both panes open, no fill");
         let home = toggles(&rt);
         assert_in_place(&rt, 1240.0, "both shown");
         press(&mut rt, "sidebar-toggle");
         assert!(target(&rt, "device-list").is_none(), "the list is hidden");
-        assert_eq!(label(&rt, "sidebar-toggle"), "Show Device List (⌘⌥S)");
-        assert!(!pressed(&rt, "sidebar-toggle") && pressed(&rt, "inspector-toggle"));
+        assert_eq!(label(&rt, "sidebar-toggle"), "Show Device List");
+        assert!(!filled(&rt, "sidebar-toggle") && !filled(&rt, "inspector-toggle"));
         press(&mut rt, "inspector-toggle");
         assert!(target(&rt, "pane-host").is_none());
-        assert!(!pressed(&rt, "inspector-toggle"));
+        assert_eq!(label(&rt, "inspector-toggle"), "Show Panel");
+        assert!(!filled(&rt, "inspector-toggle"));
         assert_eq!(toggles(&rt), home, "neither moved with the panes");
         press(&mut rt, "sidebar-toggle");
         press(&mut rt, "inspector-toggle");
@@ -1506,5 +1621,224 @@ mod tests {
         assert!(!pressed(&rt));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Button));
         assert!(rt.find("resources-button").is_none(), "no gauge button left in the panel");
+    }
+
+    /// The quad drawn exactly under `key` (its highlight), in the premultiplied colour the
+    /// renderer gets, if any.
+    fn quad_under(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
+        let r = target(rt, key).unwrap_or_else(|| panic!("{key} is on screen"));
+        let near = |a: f32, b: f32| (a - 2.0 * b).abs() < 1.5;
+        rt.instances
+            .iter()
+            .find(|i| near(i.rect[0], r[0]) && near(i.rect[1], r[1]) && near(i.rect[2], r[2]) && near(i.rect[3], r[3]))
+            .map(|i| i.fill)
+    }
+
+    fn premul(rt: &Runtime<State>, c: rune::Color) -> [f32; 4] {
+        if rt.srgb_blend() { c.premul_srgb(1.0) } else { c.premul(1.0) }
+    }
+
+    fn assert_close(a: [f32; 4], b: [f32; 4], what: &str) {
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01), "{what}: {a:?} is not {b:?}");
+    }
+
+    /// #846: each toggle is a borderless glyph, 28 by 24 and 5 round as Claude desktop's: nothing
+    /// under it at rest, its pane open or closed; under the pointer a faint highlight in the
+    /// label colour (white on dark, black on light), stronger while pressed. Never the accent.
+    #[test]
+    fn the_toggles_are_glyphs_with_a_neutral_highlight() {
+        fn light(s: &mut State) {
+            crate::demo(s);
+            s.dark = false;
+        }
+        for (scene, dark) in [(crate::demo as fn(&mut State), true), (light, false)] {
+            for key in ["sidebar-toggle", "inspector-toggle"] {
+                let mut rt = runtime(scene);
+                let t = rune::tok::theme(dark);
+                let e = info(&rt, key);
+                assert_eq!((e.rect[2], e.rect[3], e.radius), (TOGGLE_SIZE.0, TOGGLE_SIZE.1, TOGGLE_RADIUS), "{key}: its size");
+                assert_eq!(quad_under(&rt, key), None, "{key} (dark: {dark}): nothing under it at rest, open");
+                let (x, y) = rt.find(key).expect("on screen");
+                rt.pointer_move(x, y);
+                settle(&mut rt);
+                let hover = quad_under(&rt, key).expect("a highlight under the pointer");
+                assert_close(hover, premul(&rt, toggle_highlight(t, false)), &format!("{key} (dark: {dark}) hovered"));
+                assert!(hover[3] < 0.1, "{key}: faint: {hover:?}");
+                rt.pointer_down(x, y);
+                settle(&mut rt);
+                let held = quad_under(&rt, key).expect("a highlight while pressed");
+                assert_close(held, premul(&rt, toggle_highlight(t, true)), &format!("{key} (dark: {dark}) pressed"));
+                assert!(held[3] > hover[3], "{key}: pressed is stronger");
+                assert_ne!(held, premul(&rt, rune::tok::accent(0, dark)), "{key}: never the accent");
+                rt.pointer_up(x, y);
+                rt.pointer_move(x, 600.0);
+                settle(&mut rt);
+                assert_eq!(quad_under(&rt, key), None, "{key} (dark: {dark}): nothing under it at rest, closed");
+            }
+        }
+    }
+
+    /// #846: the tooltips say what a press does, then the shortcut, as macOS's "Hide Sidebar ⌘B".
+    #[test]
+    fn the_toggles_tooltips_name_the_action_and_the_shortcut() {
+        let words = |rt: &Runtime<State>, k: &str| help(rt, k).replace(['\u{1f}', '\u{1e}'], " ");
+        let mut rt = runtime(crate::demo);
+        assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List ⌘⌥S");
+        assert_eq!(words(&rt, "inspector-toggle"), "Hide Panel ⌘⌥I");
+        rt.key(cmd_alt('s'));
+        rt.key(cmd_alt('i'));
+        settle(&mut rt);
+        assert_eq!(words(&rt, "sidebar-toggle"), "Show Device List ⌘⌥S");
+        assert_eq!(words(&rt, "inspector-toggle"), "Show Panel ⌘⌥I");
+    }
+
+    /// Where the drawn frames of `stage`, the pane `pane` and the screen are, frame by frame for
+    /// `frames` frames after `act`, from the frame the change lands.
+    fn frames_after(rt: &mut Runtime<State>, act: impl FnOnce(&mut Runtime<State>), frames: usize) -> Vec<Frame> {
+        act(rt);
+        let mut out = Vec::new();
+        for _ in 0..frames {
+            rt.frame(1.0 / 60.0);
+            let all = rt.elements();
+            let rect = |k: &str| all.iter().find(|e| e.key.as_deref() == Some(k)).map(|e| (e.rect, e.opacity));
+            out.push(Frame {
+                stage: rect("stage").expect("the stage").0,
+                list: rect("sidebar").map(|r| r.0),
+                panel: rect("pane-host").map(|r| r.0),
+                screen: rect("device-screen").expect("the screen").0,
+                toggles: [rect("sidebar-toggle").expect("the list's toggle"), rect("inspector-toggle").expect("the panel's toggle")],
+            });
+        }
+        out
+    }
+
+    #[derive(Debug)]
+    struct Frame {
+        stage: [f32; 4],
+        list: Option<[f32; 4]>,
+        panel: Option<[f32; 4]>,
+        screen: [f32; 4],
+        toggles: [([f32; 4], f32); 2],
+    }
+
+    /// How far along `(secs, easing)` should be `k` frames in, give or take a frame: the drawn
+    /// value lies within those.
+    fn assert_on_curve(progress: f32, k: usize, (secs, easing): (f32, rune::Easing), what: &str) {
+        let at = |k: f32| easing.eval((k / 60.0 / secs).clamp(0.0, 1.0));
+        let (lo, hi) = (at(k as f32 - 1.0) - 0.02, at(k as f32 + 1.0) + 0.02);
+        assert!(progress >= lo && progress <= hi, "{what}: frame {k} is {progress:.3} along, not within {lo:.3}..{hi:.3}");
+    }
+
+    /// The checks every frame of a slide shares: the pane's inner edge stays on the stage's, the
+    /// screen keeps its size and its place in the stage (it moves with the stage, never re-fits
+    /// or springs on its own), and neither toggle moves or fades.
+    fn assert_slides_together(frames: &[Frame], screen_size: (f32, f32), toggles: [[f32; 4]; 2], what: &str) {
+        for (k, f) in frames.iter().enumerate() {
+            if let Some(l) = f.list {
+                assert!((l[0] + l[2] - f.stage[0]).abs() < 1.0, "{what} {k}: the list's edge {l:?} on the stage's {:?}", f.stage);
+            }
+            if let Some(p) = f.panel {
+                assert!((p[0] - (f.stage[0] + f.stage[2])).abs() < 1.0, "{what} {k}: the panel's edge {p:?} on the stage's {:?}", f.stage);
+            }
+            let same = (f.screen[2] - screen_size.0).abs() < 0.01 && (f.screen[3] - screen_size.1).abs() < 0.01;
+            assert!(same, "{what} {k}: the screen keeps its size: {:?}, not {screen_size:?}", f.screen);
+            let centre = |r: [f32; 4]| r[0] + r[2] / 2.0;
+            assert!((centre(f.screen) - centre(f.stage)).abs() < 1.0, "{what} {k}: the screen moves with the stage");
+            for (i, (r, opacity)) in f.toggles.iter().enumerate() {
+                assert_eq!((*r, *opacity), (toggles[i], 1.0), "{what} {k}: toggle {i} stays put");
+            }
+        }
+    }
+
+    /// #846: a pane slides out through its outer edge on Finder's closing curve and back on its
+    /// opening one, the stage widening and narrowing with it, from the toggle, the shortcut and
+    /// the menu alike; the screen and the toggles don't jank meanwhile.
+    #[test]
+    fn a_pane_slides_on_the_measured_curves() {
+        let mut rt = runtime(crate::demo);
+        let screen = target(&rt, "device-screen").unwrap();
+        let toggles = [target(&rt, "sidebar-toggle").unwrap(), target(&rt, "inspector-toggle").unwrap()];
+        let list_w = target(&rt, "sidebar").unwrap()[2];
+        let n = 16;
+        // The list, closed by its toggle and opened by the shortcut.
+        let (x, y) = rt.find("sidebar-toggle").unwrap();
+        let close = frames_after(
+            &mut rt,
+            |rt| {
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            },
+            n,
+        );
+        assert_slides_together(&close, (screen[2], screen[3]), toggles, "list closing");
+        let mid = 6;
+        assert_on_curve(1.0 - close[mid].stage[0] / list_w, mid + 1, SLIDE_CLOSE, "list closing");
+        assert!(close[0].stage[0] > list_w * 0.9, "it starts where it was: {:?}", close[0].stage);
+        assert!(close[mid].list.is_some_and(|l| l[0] < 0.0), "the list moves out to the left: {:?}", close[mid].list);
+        let last = close.last().unwrap();
+        assert_eq!((last.stage[0], last.list), (0.0, None), "closed by {:.2} s", n as f32 / 60.0);
+        let open = frames_after(&mut rt, |rt| rt.key(cmd_alt('s')), n);
+        assert_slides_together(&open, (screen[2], screen[3]), toggles, "list opening");
+        assert_on_curve(open[mid].stage[0] / list_w, mid + 1, SLIDE_OPEN, "list opening");
+        assert_eq!(open.last().unwrap().stage[0], list_w, "open again");
+        // The panel, closed from the View menu and opened by its toggle.
+        let panel_w = target(&rt, "pane-host").unwrap()[2];
+        let right = |f: &Frame| 1240.0 - (f.stage[0] + f.stage[2]);
+        let close = frames_after(&mut rt, |rt| rt.update(|s, tx| ViewItem::Inspector.pick(s, tx)), n);
+        assert_slides_together(&close, (screen[2], screen[3]), toggles, "panel closing");
+        assert_on_curve(1.0 - right(&close[mid]) / panel_w, mid + 1, SLIDE_CLOSE, "panel closing");
+        assert!(close[mid].panel.is_some_and(|p| p[0] + p[2] > 1240.0), "the panel moves out to the right: {:?}", close[mid].panel);
+        assert_eq!(close.last().unwrap().panel, None);
+        let (x, y) = rt.find("inspector-toggle").unwrap();
+        let open = frames_after(
+            &mut rt,
+            |rt| {
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            },
+            n,
+        );
+        assert_slides_together(&open, (screen[2], screen[3]), toggles, "panel opening");
+        assert_on_curve(right(&open[mid]) / panel_w, mid + 1, SLIDE_OPEN, "panel opening");
+        assert_eq!(right(open.last().unwrap()), panel_w);
+    }
+
+    /// #846: dragging a pane's edge follows the pointer at once; only showing and hiding slide.
+    #[test]
+    fn a_resize_drag_does_not_slide() {
+        let mut rt = runtime(crate::demo);
+        let (x, y) = rt.find("sidebar-handle").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 40.0, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(info(&rt, "stage").rect[0], SIDEBAR_DEFAULT + 40.0, "the stage is where the pointer put it");
+        rt.pointer_up(x + 40.0, y);
+    }
+
+    /// #846: under Reduce Motion a pane shows and hides at once.
+    #[test]
+    fn reduce_motion_lands_a_pane_at_once() {
+        let mut rt = runtime(crate::demo);
+        rt.set_system_reduced_motion(true);
+        rt.key(cmd_alt('s'));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(info(&rt, "stage").rect[0], 0.0);
+    }
+
+    /// #846: the toggles are pinned over the top areas, not in them: a press on one is the
+    /// toggle's, never the window's drag.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_press_on_a_toggle_never_drags_the_window() {
+        for key in ["sidebar-toggle", "inspector-toggle"] {
+            let mut rt = mac_runtime(crate::demo, (1240.0, 870.0));
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            assert_eq!(rt.take_titlebar_action(), None, "{key}");
+            rt.pointer_up(x, y);
+            settle(&mut rt);
+            assert_eq!(rt.state.panes.changes.len(), 1, "{key} toggled its pane");
+        }
     }
 }
