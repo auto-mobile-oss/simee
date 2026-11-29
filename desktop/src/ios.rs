@@ -310,6 +310,9 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
                             eprintln!("present: {e}");
                         }
                         shared.frames.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut m) = shared.monitor.lock() {
+                            m.record(sim_core::frames::now_ns());
+                        }
                     }
                 }
                 let trusted = pacer.trusts_announcements();

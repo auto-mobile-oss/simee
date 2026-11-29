@@ -123,6 +123,10 @@ str0m = { version = "0.26", default-features = false }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = { version = "=0.17.14", default-features = false, features = ["std"] }
+# The roots HTTPS inspection checks origins against (sim-netshape's off-by-default `inspect`,
+# #182): Mozilla's, as data (CDLA-Permissive-2.0). The proxy verifies an origin as a client would
+# before decrypting; one it can't verify passes through untouched.
+webpki-roots = { version = "=1.0.12", default-features = false }
 # Objective-C runtime bindings. Only sim-coresim may depend on these.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
