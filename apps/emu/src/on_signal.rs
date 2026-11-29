@@ -7,10 +7,7 @@
 //! swallow them. (`signal-hook`, which `simee serve` uses, installs a handler the renderer would
 //! replace.) Built into emu and into `tests/signals.rs`, which sends real signals to a child.
 // Only a host that boots stops a machine on a signal.
-#![cfg_attr(
-    not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))),
-    allow(dead_code)
-)]
+#![cfg_attr(not(boots), allow(dead_code))]
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering};

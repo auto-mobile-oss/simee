@@ -1,0 +1,34 @@
+simee-compose-inspector 1
+status ok
+runtime Luo;
+env best_effort
+lambdas merged
+window_ns 8450145004
+events 1682
+callback_ns 1972703
+dropped 0
+lambda_unresolved 0
+node fn 69 0 1 Lfc; d (Luo;I)Ljava/lang/Object; r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 23 0 1 Lys; b ([Lnb0;Lfc;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 23 0 1 Lpe0; b (Ljava/lang/Object;Lfc;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 12 12 1 Lt00; m (Luo;I)V -
+node fn 23 0 1 Lt00; l (ILuo;I)V -
+node fn 23 0 1 Llx; b (Ljava/lang/Object;Lfc;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 23 0 1 Lys; f (Lxw;Ljava/lang/Object;ILjava/lang/Object;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 23 0 1 Lxw; a (ILjava/lang/Object;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 24 24 1 Lt00; s (Ljava/lang/String;Lnn;Luo;I)V -
+node fn 23 0 1 Lfc; g (Ljava/lang/Object;Ljava/lang/Comparable;Luo;I)Ljava/lang/Object; r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 12 12 1 Lt00; r (Luo;I)V -
+node fn 236 0 1 Lt00; k (FLuo;I)V -
+node fn 23 0 1 Lbo0; b (Ljava/lang/Object;ILhw;Lfc;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 23 0 1 Lys; a (Lnb0;Lfc;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 45 2 1 Lt00; b (Ljava/lang/String;Ll10;Ltm0;IZIILuo;II)V -
+node fn 12 0 1 Lt00; n (Luo;I)V -
+node fn 12 0 1 Lt00; t (Lso0;Luo;I)V -
+node fn 12 12 1 Lt00; q (Lrj0;Luo;I)V -
+node fn 12 2 1 Lt00; d (ILuo;I)V -
+node fn 236 0 1 Lz7; a (Ll10;Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 12 10 1 Lt00; a (ZLuo;I)V -
+node fn 236 235 1 Lor; a (Luo;I)V r8-map-id-c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+node fn 236 0 1 Lt00; j (Luo;I)V -
+end

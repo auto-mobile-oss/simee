@@ -265,7 +265,9 @@ enum Out {
     Socket(FrameHeader),
     /// In the ring's `slot`; `announce` when the ring is new.
     Shared { header: FrameHeader, slot: u32, announce: Option<PathBuf> },
-    /// Surface `seq`, already sent to the client's port.
+    /// Surface `seq`, already sent to the client's port. Only macOS shares frames as surfaces
+    /// (IOSurfaces by Mach port); a Linux boot on KVM sends the other two.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Surface { header: FrameHeader, seq: u32 },
 }
 

@@ -1,0 +1,800 @@
+//! The decrypting side of a `CONNECT` tunnel while inspection is on (#182).
+//!
+//! 1. The device's ClientHello is read (and kept, so the tunnel can still pass it on unchanged).
+//!    Traffic that isn't TLS, an ALPN that isn't HTTP, or a host that refused simee before passes
+//!    through as it is.
+//! 2. simee opens its own TLS to the origin, offering the device's HTTP ALPNs (`h2`,
+//!    `http/1.1`) and checking the origin's certificate against the public roots. When that
+//!    fails, the device's hello goes to a fresh connection and the tunnel passes through, so the
+//!    device sees the origin's real certificate and decides for itself.
+//! 3. The device gets a certificate for the host it named, signed by the simee CA, and the
+//!    origin's ALPN choice. When it refuses (pinning) or the handshake fails, the host is marked
+//!    pinned: this connection fails once, and later ones to the host pass through.
+//! 4. The decrypted bytes are relayed both ways, shaped, while the HTTP/1.1 or HTTP/2 watcher
+//!    logs each request.
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::ServerName;
+use rustls::server::Acceptor;
+use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig};
+
+use crate::capture::Watcher;
+use crate::inspect::{Fixed, Inspector};
+use crate::proxy::{Flow, Shared, Watch, dial, turnaround};
+
+/// How long the device and the origin each get to finish their handshakes.
+const HANDSHAKE: Duration = Duration::from_secs(15);
+/// The most hello bytes read before giving up on finding a ClientHello.
+const MAX_HELLO: usize = 64 * 1024;
+/// A device that closes a decrypted connection this soon after its handshake, with no request,
+/// is taken to have refused the certificate after the handshake (as OkHttp's pinner does).
+const PIN_CLOSE: Duration = Duration::from_secs(2);
+
+const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
+
+/// Decrypts, relays and logs one tunnel; `rest` is what the device sent past its `CONNECT` head.
+/// `generation` is the inspector's: when inspection goes off (or changes) the connection is
+/// closed and nothing more of it is logged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn intercept(
+    s: &Shared,
+    ins: &Inspector,
+    generation: u64,
+    mut client: TcpStream,
+    upstream: TcpStream,
+    started: Instant,
+    flow: Flow,
+    rest: Vec<u8>,
+) {
+    let host = flow.host.clone();
+    if ins.is_pinned(&host) {
+        return passthrough(s, client, upstream, started, flow, &rest, "pinned", format!("{host} refused simee's certificate earlier"));
+    }
+    let _ = client.set_read_timeout(Some(HANDSHAKE));
+    // 1. The device's hello.
+    let mut hello = rest;
+    let mut acceptor = Acceptor::default();
+    let mut fed = 0;
+    let mut buf = [0u8; 16 * 1024];
+    let accepted = loop {
+        if hello.len() > fed {
+            if hello[0] != 0x16 {
+                return passthrough(s, client, upstream, started, flow, &hello, "passthrough", "not TLS".into());
+            }
+            let mut slice = &hello[fed..];
+            while !slice.is_empty() {
+                if acceptor.read_tls(&mut slice).is_err() {
+                    return passthrough(s, client, upstream, started, flow, &hello, "passthrough", "a TLS hello simee can't read".into());
+                }
+            }
+            fed = hello.len();
+            match acceptor.accept() {
+                Ok(Some(a)) => break a,
+                Ok(None) => {}
+                Err((e, _)) => {
+                    return passthrough(
+                        s,
+                        client,
+                        upstream,
+                        started,
+                        flow,
+                        &hello,
+                        "passthrough",
+                        format!("a TLS hello simee can't read: {e}"),
+                    );
+                }
+            }
+        }
+        let n = match client.read(&mut buf) {
+            Ok(0) | Err(_) => return closed(s, started, flow, "the app closed the tunnel before its TLS hello"),
+            Ok(n) => n,
+        };
+        hello.extend_from_slice(&buf[..n]);
+        if hello.len() > MAX_HELLO {
+            return passthrough(s, client, upstream, started, flow, &hello, "passthrough", "no TLS hello in the first 64 KiB".into());
+        }
+    };
+    let (sni, offered) = {
+        let ch = accepted.client_hello();
+        (ch.server_name().map(str::to_owned), ch.alpn().map(|it| it.map(<[u8]>::to_vec).collect::<Vec<_>>()))
+    };
+    let alpn: Vec<Vec<u8>> = offered.iter().flatten().filter(|p| PROTOCOLS.contains(&p.as_slice())).cloned().collect();
+    if let Some(offered) = offered.as_ref().filter(|o| !o.is_empty() && alpn.is_empty()) {
+        let names: Vec<String> = offered.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        return passthrough(
+            s,
+            client,
+            upstream,
+            started,
+            flow,
+            &hello,
+            "passthrough",
+            format!("the app speaks {}, not HTTP", names.join(", ")),
+        );
+    }
+    let name = sni.clone().unwrap_or_else(|| host.clone());
+    // 2. simee's own TLS to the origin.
+    let origin = match origin_tls(ins, &name, alpn, upstream) {
+        Ok(o) => o,
+        Err(why) => {
+            let fresh = match dial(&host, flow.port) {
+                Ok(f) => f,
+                Err(e) => return closed(s, started, flow, &format!("reconnecting to pass the tunnel through: {e}")),
+            };
+            return passthrough(s, client, fresh, started, flow, &hello, "passthrough", why);
+        }
+    };
+    let (up_conn, up_tcp) = origin;
+    let chosen = up_conn.alpn_protocol().map(<[u8]>::to_vec);
+    // 3. The device's TLS, with simee's certificate for the host it named.
+    let leaf = match ins.leaf(&name) {
+        Ok(l) => l,
+        Err(e) => return closed(s, started, flow, &e),
+    };
+    let config = ServerConfig::builder_with_provider(ins.provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map(|b| b.with_no_client_auth().with_cert_resolver(Arc::new(Fixed(leaf))));
+    let mut config = match config {
+        Ok(c) => c,
+        Err(e) => return closed(s, started, flow, &e.to_string()),
+    };
+    config.alpn_protocols = chosen.iter().cloned().collect();
+    let mut conn = match accepted.into_connection(Arc::new(config)) {
+        Ok(c) => c,
+        Err((e, mut alert)) => {
+            let _ = alert.write_all(&mut client);
+            return refused(s, ins, started, flow, &e.to_string());
+        }
+    };
+    while conn.is_handshaking() {
+        if let Err(e) = conn.complete_io(&mut client) {
+            return refused(s, ins, started, flow, &e.to_string());
+        }
+    }
+    let shook = Instant::now();
+    let _ = client.set_read_timeout(None);
+    let _ = up_tcp.set_read_timeout(None);
+    // 4. The relay, ended (both sockets shut) when inspection goes off.
+    let Some(_live) = s.live(generation, &[&client, &up_tcp]) else {
+        let _ = client.shutdown(Shutdown::Both);
+        return;
+    };
+    let limit = ins.body_limit;
+    let watcher: Box<dyn Watcher> = match chosen.as_deref() {
+        Some(b"h2") => Box::new(crate::h2::H2::new(limit).with_budget(s.budget.clone())),
+        _ => Box::new(crate::h1::H1::new("https", limit).with_budget(s.budget.clone())),
+    };
+    let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation);
+    let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch);
+    let now = Instant::now();
+    if watch.finish(s, now) > 0 || watch.stale(s) {
+        return;
+    }
+    let mut flow = flow;
+    (flow.bytes_up, flow.bytes_down, flow.millis) = (up, down, started.elapsed().as_millis() as u64);
+    if up == 0 && now.duration_since(shook) < PIN_CLOSE {
+        ins.pin(&host);
+        flow.outcome = "failed: the app closed the connection right after the TLS handshake".into();
+        flow.inspect = Some("pinned".into());
+        flow.inspect_note =
+            Some(format!("the app closed the connection without a request (pinning?): later tunnels to {host} pass through"));
+    } else {
+        flow.inspect = Some("decrypted".into());
+        flow.inspect_note = Some("no HTTP request was read on this connection".into());
+    }
+    s.record(flow);
+}
+
+/// simee's TLS to the origin over `tcp`, checked against the inspector's roots.
+fn origin_tls(ins: &Inspector, name: &str, alpn: Vec<Vec<u8>>, mut tcp: TcpStream) -> Result<(ClientConnection, TcpStream), String> {
+    let mut config = ClientConfig::builder_with_provider(ins.provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(ins.roots.clone())
+        .with_no_client_auth();
+    config.alpn_protocols = alpn;
+    let server = ServerName::try_from(name.to_owned()).map_err(|e| format!("`{name}` isn't a server name: {e}"))?;
+    let mut conn = ClientConnection::new(Arc::new(config), server).map_err(|e| e.to_string())?;
+    let _ = tcp.set_read_timeout(Some(HANDSHAKE));
+    while conn.is_handshaking() {
+        conn.complete_io(&mut tcp).map_err(|e| format!("the origin's TLS failed: {e}"))?;
+    }
+    Ok((conn, tcp))
+}
+
+/// Tunnels as it is, replaying what the device sent so far.
+#[allow(clippy::too_many_arguments)]
+fn passthrough(
+    s: &Shared,
+    client: TcpStream,
+    mut upstream: TcpStream,
+    started: Instant,
+    mut flow: Flow,
+    replay: &[u8],
+    inspect: &str,
+    note: String,
+) {
+    if !replay.is_empty() && upstream.write_all(replay).is_err() {
+        return closed(s, started, flow, "the origin closed before the tunnel opened");
+    }
+    let _ = client.set_read_timeout(None);
+    let host = flow.host.clone();
+    let (up, down) = crate::proxy::tunnel(s, client, upstream, &host, None);
+    (flow.bytes_up, flow.bytes_down, flow.millis) = (up + replay.len() as u64, down, started.elapsed().as_millis() as u64);
+    flow.inspect = Some(inspect.to_owned());
+    flow.inspect_note = Some(note);
+    s.record(flow);
+}
+
+/// Logs a tunnel that ended before it carried anything.
+fn closed(s: &Shared, started: Instant, mut flow: Flow, why: &str) {
+    flow.outcome = format!("failed: {why}");
+    flow.millis = started.elapsed().as_millis() as u64;
+    flow.inspect = Some("passthrough".into());
+    flow.inspect_note = Some(why.to_owned());
+    s.record(flow);
+}
+
+/// The device's handshake with simee failed: the host passes through from now on.
+fn refused(s: &Shared, ins: &Inspector, started: Instant, mut flow: Flow, why: &str) {
+    let host = flow.host.clone();
+    ins.pin(&host);
+    let lower = why.to_ascii_lowercase();
+    let certificate =
+        ["certificate", "unknownca", "unknown_ca", "unknownissuer", "eof", "closed", "reset"].iter().any(|w| lower.contains(w));
+    flow.outcome = format!("failed: the app refused simee's certificate ({why})");
+    flow.millis = started.elapsed().as_millis() as u64;
+    flow.inspect = Some(if certificate { "pinned" } else { "passthrough" }.into());
+    flow.inspect_note = Some(format!("the TLS handshake with the app failed ({why}): later tunnels to {host} pass through undecrypted"));
+    s.record(flow);
+}
+
+/// One TLS end of the relay: its connection state and its socket's writing half.
+struct End {
+    conn: Mutex<Connection>,
+    wr: Mutex<TcpStream>,
+}
+
+/// Writes what `g` has queued to its socket. The socket's lock is taken before the connection's
+/// is let go, so records reach the socket in the order they were made, and the (possibly
+/// blocking) write happens without holding the connection.
+fn flush(end: &End, mut g: MutexGuard<'_, Connection>) -> io::Result<()> {
+    let mut out = Vec::new();
+    while g.wants_write() {
+        g.write_tls(&mut out)?;
+    }
+    if out.is_empty() {
+        return Ok(());
+    }
+    let mut w = end.wr.lock().map_err(|_| io::Error::other("poisoned"))?;
+    drop(g);
+    w.write_all(&out)
+}
+
+/// Relays decrypted bytes between the device's end and the origin's until both close: shaped as a
+/// tunnel is, and shown to `watch`. Returns the plaintext bytes moved (up, down).
+fn relay(
+    s: &Shared,
+    host: &str,
+    device: Connection,
+    device_tcp: TcpStream,
+    origin: Connection,
+    origin_tcp: TcpStream,
+    watch: &Watch,
+) -> (u64, u64) {
+    let _ = device_tcp.set_nodelay(true);
+    let _ = origin_tcp.set_nodelay(true);
+    let (Ok(device_rd), Ok(origin_rd)) = (device_tcp.try_clone(), origin_tcp.try_clone()) else { return (0, 0) };
+    let mut device = device;
+    let mut origin = origin;
+    device.set_buffer_limit(None);
+    origin.set_buffer_limit(None);
+    let d = End { conn: Mutex::new(device), wr: Mutex::new(device_tcp) };
+    let o = End { conn: Mutex::new(origin), wr: Mutex::new(origin_tcp) };
+    let last_up = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch));
+        let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch);
+        (up.join().unwrap_or(0), down)
+    })
+}
+
+/// Reads one end's records, decrypts them and writes the plaintext to the other end.
+#[allow(clippy::too_many_arguments)]
+fn pump(s: &Shared, host: &str, from: &End, mut rd: TcpStream, to: &End, up: bool, last_up: &AtomicBool, watch: &Watch) -> u64 {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut plain = Vec::new();
+    let mut total = 0u64;
+    // The first pass reads nothing: what came in with the handshake (an app's first request can
+    // ride with its Finished, an origin's first frames with its own) is already decrypted, and
+    // goes first. Left in the connection, it would wait for bytes that never come.
+    let mut first = true;
+    'relay: loop {
+        let n = if std::mem::take(&mut first) {
+            0
+        } else {
+            match rd.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            }
+        };
+        let mut eof = false;
+        {
+            let Ok(mut g) = from.conn.lock() else { break };
+            let mut slice = &buf[..n];
+            while !slice.is_empty() {
+                if g.read_tls(&mut slice).is_err() {
+                    eof = true;
+                    break;
+                }
+                if g.process_new_packets().is_err() {
+                    // Its alert goes back to the side that sent the bad record.
+                    let _ = flush(from, g);
+                    break 'relay;
+                }
+                drain(&mut g, &mut plain, &mut eof);
+            }
+            drain(&mut g, &mut plain, &mut eof);
+            if flush(from, g).is_err() {
+                break;
+            }
+        }
+        if !plain.is_empty() {
+            watch.feed(s, up, &plain, Instant::now());
+            turnaround(s, host, up, last_up);
+            s.pace(plain.len(), up, host);
+            let Ok(mut t) = to.conn.lock() else { break };
+            if t.writer().write_all(&plain).is_err() || flush(to, t).is_err() {
+                break;
+            }
+            total += plain.len() as u64;
+            plain.clear();
+        }
+        if eof {
+            break;
+        }
+    }
+    // This side is done: the other end hears so, as a TLS close and then a TCP one.
+    if let Ok(mut t) = to.conn.lock() {
+        t.send_close_notify();
+        let _ = flush(to, t);
+    }
+    if let Ok(w) = to.wr.lock() {
+        let _ = w.shutdown(Shutdown::Write);
+    }
+    total
+}
+
+/// Takes the plaintext a connection decrypted; a clean TLS close sets `eof`.
+fn drain(g: &mut Connection, plain: &mut Vec<u8>, eof: &mut bool) {
+    let mut tmp = [0u8; 16 * 1024];
+    loop {
+        match g.reader().read(&mut tmp) {
+            Ok(0) => {
+                *eof = true;
+                break;
+            }
+            Ok(k) => plain.extend_from_slice(&tmp[..k]),
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use rustls::RootCertStore;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    use super::*;
+    use crate::Profile;
+    use crate::h2::tests::{block, frame};
+    use crate::inspect::Ca;
+    use crate::proxy::Proxy;
+
+    /// A test origin's own CA and a certificate for `localhost` and 127.0.0.1 signed by it.
+    struct Origin {
+        root: CertificateDer<'static>,
+        chain: Vec<CertificateDer<'static>>,
+        key: Vec<u8>,
+    }
+
+    fn origin_certs() -> Origin {
+        let ca_key = KeyPair::generate().expect("key");
+        let mut ca = CertificateParams::default();
+        ca.distinguished_name.push(DnType::CommonName, "test origin CA");
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let root = ca.self_signed(&ca_key).expect("root");
+        let issuer = Issuer::new(ca, ca_key);
+        let key = KeyPair::generate().expect("leaf key");
+        let leaf = CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+            .expect("params")
+            .signed_by(&key, &issuer)
+            .expect("leaf");
+        Origin { root: root.der().clone(), chain: vec![leaf.der().clone()], key: key.serialize_der() }
+    }
+
+    /// A TLS origin on loopback: HTTP/1.1 answers each request with a JSON body; HTTP/2 answers
+    /// each stream's HEADERS with a 200 and a body. Returns its port.
+    fn serve(o: &Origin, alpn: &[&[u8]]) -> u16 {
+        let mut config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(o.chain.clone(), PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(o.key.clone())))
+            .expect("config");
+        config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        let config = Arc::new(config);
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for tcp in l.incoming().flatten() {
+                let config = config.clone();
+                std::thread::spawn(move || {
+                    let Ok(conn) = rustls::ServerConnection::new(config) else { return };
+                    let mut tls = rustls::StreamOwned::new(conn, tcp);
+                    let _ = tls.conn.complete_io(&mut tls.sock);
+                    if tls.conn.alpn_protocol() == Some(b"h2") {
+                        h2_origin(&mut tls);
+                    } else {
+                        h1_origin(&mut tls);
+                    }
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                });
+            }
+        });
+        port
+    }
+
+    fn h1_origin(tls: &mut impl ReadWrite) {
+        let mut got = Vec::new();
+        let mut b = [0u8; 4096];
+        loop {
+            while let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&got[..end]).into_owned();
+                got.drain(..end + 4);
+                let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+                let body = format!(r#"{{"path":"{path}"}}"#);
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                if tls.write_all(reply.as_bytes()).and_then(|()| tls.flush()).is_err() {
+                    return;
+                }
+                if head.to_ascii_lowercase().contains("connection: close") {
+                    return;
+                }
+            }
+            match tls.read(&mut b) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => got.extend_from_slice(&b[..n]),
+            }
+        }
+    }
+
+    fn h2_origin(tls: &mut impl ReadWrite) {
+        let mut got = Vec::new();
+        let mut b = [0u8; 4096];
+        let mut preface = false;
+        let _ = tls.write_all(&frame(4, 0, 0, &[]));
+        loop {
+            if !preface && got.len() >= 24 {
+                got.drain(..24);
+                preface = true;
+            }
+            while preface && got.len() >= 9 {
+                let len = (usize::from(got[0]) << 16) | (usize::from(got[1]) << 8) | usize::from(got[2]);
+                if got.len() < 9 + len {
+                    break;
+                }
+                let f: Vec<u8> = got.drain(..9 + len).collect();
+                let stream = u32::from_be_bytes([f[5], f[6], f[7], f[8]]);
+                match f[3] {
+                    4 if f[4] & 1 == 0 => {
+                        let _ = tls.write_all(&frame(4, 1, 0, &[]));
+                    }
+                    1 => {
+                        let mut out = frame(1, 0x4, stream, &block(&[(":status", "200"), ("content-type", "application/json")]));
+                        out.extend(frame(0, 0x1, stream, br#"{"h2":true}"#));
+                        let _ = tls.write_all(&out).and_then(|()| tls.flush());
+                    }
+                    _ => {}
+                }
+            }
+            match tls.read(&mut b) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => got.extend_from_slice(&b[..n]),
+            }
+        }
+    }
+
+    trait ReadWrite: Read + Write {}
+    impl<T: Read + Write> ReadWrite for T {}
+
+    /// The proxy (inspecting with `inspector`) and an app that opens a tunnel through it to the
+    /// origin and speaks TLS trusting `roots` with `alpn`.
+    fn tunnel_tls(
+        proxy: u16,
+        origin: u16,
+        roots: &[CertificateDer<'static>],
+        alpn: &[&[u8]],
+    ) -> io::Result<rustls::StreamOwned<ClientConnection, TcpStream>> {
+        let mut tcp = TcpStream::connect(("127.0.0.1", proxy))?;
+        tcp.write_all(format!("CONNECT 127.0.0.1:{origin} HTTP/1.1\r\nHost: 127.0.0.1:{origin}\r\n\r\n").as_bytes())?;
+        let mut head = [0u8; 39];
+        tcp.read_exact(&mut head)?;
+        let mut store = RootCertStore::empty();
+        for r in roots {
+            store.add(r.clone()).map_err(io::Error::other)?;
+        }
+        let mut config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(io::Error::other)?
+            .with_root_certificates(store)
+            .with_no_client_auth();
+        config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        let conn = ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").map_err(io::Error::other)?)
+            .map_err(io::Error::other)?;
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        while tls.conn.is_handshaking() {
+            tls.conn.complete_io(&mut tls.sock)?;
+        }
+        Ok(tls)
+    }
+
+    struct Rig {
+        proxy: Proxy,
+        dir: std::path::PathBuf,
+        ca: Arc<Ca>,
+        origin: Origin,
+    }
+
+    fn rig(tag: &str, limit: usize, trust_origin: bool) -> Rig {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-mitm-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("p.conf");
+        std::fs::write(&conf, Profile::default().to_conf()).expect("conf");
+        let ca = Arc::new(Ca::load_or_create(&dir.join("ca")).expect("ca"));
+        let origin = origin_certs();
+        let mut roots = RootCertStore::empty();
+        if trust_origin {
+            roots.add(origin.root.clone()).expect("root");
+        }
+        let proxy = Proxy::start(conf).expect("proxy");
+        proxy.set_inspector(Some(Arc::new(Inspector::with_roots(ca.clone(), limit, roots))));
+        Rig { proxy, dir, ca, origin }
+    }
+
+    fn settle(proxy: &Proxy, n: usize) -> Vec<Flow> {
+        for _ in 0..100 {
+            let f = proxy.flows_since(0, true);
+            if f.len() >= n {
+                return f;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        proxy.flows_since(0, true)
+    }
+
+    fn ca_der(ca: &Ca) -> CertificateDer<'static> {
+        CertificateDer::from(ca.der().to_vec())
+    }
+
+    #[test]
+    fn http1_requests_are_decrypted_one_by_one_and_still_shaped() {
+        let r = rig("h1", 8, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        std::fs::write(r.dir.join("p.conf"), Profile { latency_ms: 150, ..Profile::default() }.to_conf()).expect("conf");
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2", b"http/1.1"]).expect("the app trusts simee's CA");
+        assert_eq!(tls.conn.alpn_protocol(), Some(&b"http/1.1"[..]), "the origin's choice reaches the app");
+        for path in ["/one", "/two?x=1"] {
+            tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes())
+                .expect("request");
+            let mut got = Vec::new();
+            let mut b = [0u8; 1024];
+            while !got.ends_with(b"\"}") {
+                let n = tls.read(&mut b).expect("response");
+                got.extend_from_slice(&b[..n]);
+            }
+            assert!(String::from_utf8_lossy(&got).contains(&format!(r#"{{"path":"{path}"}}"#)));
+        }
+        assert!(t.elapsed() >= Duration::from_millis(300), "latency still applies: {:?}", t.elapsed());
+        let flows = settle(&r.proxy, 2);
+        assert_eq!(flows.len(), 2, "{flows:?}");
+        let f = &flows[1];
+        assert_eq!(
+            (f.method.as_str(), f.status, f.path.as_deref(), f.protocol.as_deref()),
+            ("GET", Some(200), Some("/two?x=1"), Some("http/1.1"))
+        );
+        assert_eq!(
+            (f.inspect.as_deref(), f.host.as_str(), f.url.as_deref()),
+            (Some("decrypted"), "localhost", Some(&*format!("https://localhost:{port}/two?x=1")))
+        );
+        assert_eq!(f.content_type.as_deref(), Some("application/json"));
+        assert!(f.request_headers.contains(&("Accept".to_owned(), "application/json".to_owned())));
+        let body = f.response_body.as_ref().expect("body");
+        assert_eq!((body.data.len(), body.truncated, f.response_body_size), (8, true, Some(19)), "cut at the limit");
+        assert!(f.ttfb_ms.is_some());
+        assert_eq!(r.proxy.flows()[1].response_body, None, "a listing leaves bodies out");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn http2_streams_are_decrypted_as_requests() {
+        let r = rig("h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2", b"http/1.1"]).expect("tls");
+        assert_eq!(tls.conn.alpn_protocol(), Some(&b"h2"[..]));
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(
+            1,
+            0x5,
+            1,
+            &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/feed"), ("user-agent", "test")]),
+        ));
+        tls.write_all(&out).expect("request");
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.windows(11).any(|w| w == br#"{"h2":true}"#) {
+            let n = tls.read(&mut b).expect("response");
+            assert!(n > 0);
+            got.extend_from_slice(&b[..n]);
+        }
+        let flows = settle(&r.proxy, 1);
+        let f = &flows[0];
+        assert_eq!((f.method.as_str(), f.path.as_deref(), f.status, f.protocol.as_deref()), ("GET", Some("/feed"), Some(200), Some("h2")));
+        assert_eq!(f.request_headers, [("user-agent".to_owned(), "test".to_owned())]);
+        assert_eq!(f.response_body.as_ref().map(|b| b.data.as_str()), Some(r#"{"h2":true}"#));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// Turning inspection off ends a long-lived decrypted h2 session at once (the app sees it
+    /// close), logs nothing more of it, drops the bodies kept, and the next tunnel isn't
+    /// decrypted. Credential headers are redacted in a listing that doesn't reveal them.
+    #[test]
+    fn turning_inspection_off_ends_live_decrypted_sessions() {
+        let r = rig("off", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        let req = block(&[(":method", "GET"), (":path", "/a"), (":authority", "localhost"), ("authorization", "Bearer s3cret")]);
+        out.extend(frame(1, 0x5, 1, &req));
+        tls.write_all(&out).expect("request");
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.windows(11).any(|w| w == br#"{"h2":true}"#) {
+            let n = tls.read(&mut b).expect("response");
+            got.extend_from_slice(&b[..n]);
+        }
+        let flows = settle(&r.proxy, 1);
+        assert!(flows[0].request_headers.contains(&("authorization".to_owned(), "Bearer s3cret".to_owned())));
+        let shown = flows[0].redacted();
+        assert!(shown.request_headers.contains(&("authorization".to_owned(), crate::capture::REDACTED.to_owned())));
+        assert!(shown.response_body.is_none() && !format!("{shown:?}").contains("s3cret"));
+        assert_eq!(r.proxy.live_connections(), 2, "the session's two sockets");
+        assert!(r.proxy.held_bytes() > 0);
+        // Off, with the session still open: it ends, and its bodies go.
+        r.proxy.set_inspector(None);
+        let _ = tls.sock.set_read_timeout(Some(Duration::from_secs(5)));
+        let t = Instant::now();
+        let ended = loop {
+            match tls.read(&mut b) {
+                Ok(0) | Err(_) => break true,
+                Ok(_) if t.elapsed() > Duration::from_secs(5) => break false,
+                Ok(_) => {}
+            }
+        };
+        assert!(ended && t.elapsed() < Duration::from_secs(4), "closed at once: {:?}", t.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.proxy.live_connections(), 0);
+        let after = r.proxy.flows_since(0, true);
+        assert_eq!(after.len(), 1, "nothing more logged: {after:?}");
+        // What the log still holds is the flow's header lists (redacted), and nothing else.
+        let lists = crate::hpack::list_size(&after[0].request_headers) + crate::hpack::list_size(&after[0].response_headers);
+        assert!(after[0].response_body.is_none() && r.proxy.held_bytes() == lists, "bodies dropped: {} held", r.proxy.held_bytes());
+        assert!(!r.proxy.inspecting() && r.proxy.pinned().is_empty(), "and the host isn't taken for pinned");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn a_pinned_app_fails_once_then_its_host_passes_through() {
+        let r = rig("pin", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        // The app trusts only the origin's CA (as a pinning app does): simee's certificate is refused.
+        assert!(tunnel_tls(r.proxy.port, port, std::slice::from_ref(&r.origin.root), &[b"http/1.1"]).is_err());
+        let flows = settle(&r.proxy, 1);
+        assert_eq!(flows[0].inspect.as_deref(), Some("pinned"), "{:?}", flows[0]);
+        assert!(flows[0].outcome.starts_with("failed: the app refused simee's certificate"));
+        assert_eq!(r.proxy.pinned(), ["127.0.0.1"]);
+        // The next tunnel to that host passes through: the app sees the origin's own certificate.
+        let mut tls = tunnel_tls(r.proxy.port, port, std::slice::from_ref(&r.origin.root), &[b"http/1.1"]).expect("passes through");
+        tls.write_all(b"GET /p HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").expect("request");
+        let mut got = String::new();
+        let _ = tls.read_to_string(&mut got);
+        assert!(got.contains(r#"{"path":"/p"}"#), "{got}");
+        drop(tls);
+        let flows = settle(&r.proxy, 2);
+        assert_eq!((flows[1].method.as_str(), flows[1].inspect.as_deref(), flows[1].status), ("CONNECT", Some("pinned"), None));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn an_origin_simee_cant_verify_and_traffic_that_isnt_tls_pass_through() {
+        // simee trusts no root here, so the origin can't be verified: the app sees the origin's
+        // real certificate, and decides for itself (it trusts the origin's CA, so it proceeds).
+        let r = rig("verify", 1024, false);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        let mut tls = tunnel_tls(r.proxy.port, port, std::slice::from_ref(&r.origin.root), &[b"http/1.1"]).expect("passes through");
+        tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").expect("request");
+        let mut got = String::new();
+        let _ = tls.read_to_string(&mut got);
+        assert!(got.contains("200 OK"));
+        drop(tls);
+        let flows = settle(&r.proxy, 1);
+        assert_eq!(flows[0].inspect.as_deref(), Some("passthrough"));
+        assert!(flows[0].inspect_note.as_deref().is_some_and(|n| n.starts_with("the origin's TLS failed")), "{:?}", flows[0]);
+        assert!(r.proxy.pinned().is_empty());
+        // Plain bytes in a tunnel aren't TLS: passed through to an echo origin.
+        let echo = TcpListener::bind("127.0.0.1:0").expect("echo");
+        let echo_port = echo.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = echo.incoming().next() {
+                let mut b = [0u8; 5];
+                if s.read_exact(&mut b).is_ok() {
+                    let _ = s.write_all(&b);
+                }
+            }
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        c.write_all(format!("CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\n\r\nhello").as_bytes()).expect("connect");
+        let mut head = [0u8; 39];
+        c.read_exact(&mut head).expect("head");
+        let mut back = [0u8; 5];
+        c.read_exact(&mut back).expect("echo");
+        assert_eq!(&back, b"hello");
+        drop(c);
+        let flows = settle(&r.proxy, 2);
+        assert_eq!((flows[1].inspect.as_deref(), flows[1].inspect_note.as_deref()), (Some("passthrough"), Some("not TLS")));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn plain_http_requests_are_logged_one_by_one_while_inspecting() {
+        let r = rig("plain", 1024, true);
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let origin_port = origin.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = origin.incoming().next() {
+                h1_origin(&mut s);
+            }
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        for path in ["/a", "/b"] {
+            c.write_all(format!("GET http://127.0.0.1:{origin_port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n").as_bytes())
+                .expect("request");
+            let mut got = Vec::new();
+            let mut b = [0u8; 1024];
+            while !got.ends_with(b"\"}") {
+                let n = c.read(&mut b).expect("response");
+                got.extend_from_slice(&b[..n]);
+            }
+        }
+        drop(c);
+        let flows = settle(&r.proxy, 2);
+        assert_eq!(flows.len(), 2);
+        assert_eq!((flows[0].path.as_deref(), flows[0].inspect.as_deref(), flows[0].status), (Some("/a"), Some("plain"), Some(200)));
+        assert_eq!(flows[1].url.as_deref(), Some(&*format!("http://127.0.0.1:{origin_port}/b")));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+}

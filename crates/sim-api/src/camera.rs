@@ -1867,7 +1867,9 @@ mod tests {
         }
         let sources = run(&mut s, "camera_sources", json!({"kind": "synthetic"})).expect("sources");
         let video = sources["sources"].as_array().expect("list").iter().find(|r| r["name"] == "video").cloned().expect("video row");
-        assert_eq!(video["supported"], cfg!(any(target_os = "macos", target_os = "linux")), "{video}");
+        // Linux lists it only in a build with an H.264 decoder; a link to a file still goes
+        // through, and an H.264 file is refused when the source opens, naming the feature.
+        assert_eq!(video["supported"], cfg!(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))), "{video}");
     }
 
     #[test]

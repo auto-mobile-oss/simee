@@ -348,7 +348,8 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// a farm's emulators do). `reverse` keeps each device's reverses in `reverses`, and the
 /// Wear OS pairing's commands (`sim_android::wear`) answer from `wear.<what>.<serial>` files
 /// ([`FakeAdb::wear`]): a phone and a watch with Play services, `logcat -T 1` that prints the
-/// companion's states only after its activity starts.
+/// companion's states only after its activity starts. `logcat -v threadtime` streams each device's
+/// own log ([`FakeAdb::logcat`]).
 pub fn fake_adb(android: &Android) -> FakeAdb {
     let dir = android.env.sdk_root.as_ref().expect("sdk root").join("platform-tools");
     std::fs::create_dir_all(&dir).expect("platform-tools");
@@ -515,6 +516,25 @@ impl FakeAdb {
         self.wear("logcat", serial, &lines);
     }
 
+    /// Adds `lines` to the log `adb logcat -v threadtime` streams from `serial` (what a running
+    /// stream follows, and a new one starts with).
+    pub fn logcat(&self, serial: &str, lines: &[&str]) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log.with_file_name(format!("logcat.{serial}")))
+            .expect("logcat file");
+        for line in lines {
+            writeln!(f, "{line}").expect("logcat line");
+        }
+    }
+
+    /// The pid of the last `adb logcat -v threadtime` started for `serial`, `None` before one.
+    pub fn logcat_pid(&self, serial: &str) -> Option<u32> {
+        std::fs::read_to_string(self.log.with_file_name(format!("logcat.pid.{serial}"))).ok()?.trim().parse().ok()
+    }
+
     /// Makes the guest's `package-restrictions.xml` never change after a profile's disables, so
     /// the flush wait ends at its deadline.
     pub fn flush_stuck(&self) {
@@ -532,6 +552,27 @@ impl FakeAdb {
     /// API 29), `fixed-volume` (a volume set is ignored), `mute-ignored` (so is a mute).
     pub fn image(&self, kind: &str) {
         std::fs::write(self.log.with_file_name(kind), b"").expect("image flag");
+    }
+
+    /// Writes `bytes` as the file `name` beside the script: `hprof.sample` is what `am dumpheap`
+    /// writes on the fake device (nothing without it).
+    pub fn put(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
+    }
+
+    /// Makes the guest have no root shell (`su`), as a google_play image.
+    pub fn no_root(&self) {
+        self.image("noroot");
+    }
+
+    /// Whether the simee CA is in the fake guest's system store now.
+    pub fn ca_trusted(&self) -> bool {
+        self.log.with_file_name("ca.trusted").exists()
+    }
+
+    /// The fake guest's global HTTP proxy, if set.
+    pub fn http_proxy(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("http_proxy")).ok().map(|s| s.trim().to_owned()).filter(|s| s != ":0")
     }
 }
 
@@ -671,6 +712,55 @@ net_traffic() {
 '    1000 4096 10 2048 8' '    10086 123456 100 23456 50' '  mStatsMapA:'
   net_owners
 }
+# One app's memory (`sim_android::mem`): a trimmed `smaps` of an app's process as root (with `noroot`
+# beside the script there is no `su`), `smaps_rollup`, and `dumpsys meminfo` as the documentation
+# prints it (pid 4400, `com.example.app:remote`, is not debuggable: no `--unreachable` scan, no heap dump).
+smaps_sample() {
+  printf '%s\n' \
+'12c00000-12e00000 rw-p 00000000 00:00 0                                  [anon:dalvik-main space (region space)]' \
+'Size:               2048 kB' 'Rss:                1900 kB' 'Pss:                1900 kB' 'Shared_Clean:          0 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:         0 kB' 'Private_Dirty:      1900 kB' 'Swap:                  0 kB' \
+'7a00000000-7a00100000 rw-p 00000000 00:00 0                              [anon:scudo:primary]' \
+'Size:               1024 kB' 'Rss:                 800 kB' 'Pss:                 800 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:         0 kB' 'Private_Dirty:       800 kB' 'Swap:                 12 kB' \
+'7b00000000-7b00200000 r-xp 00000000 fd:05 1234                           /system/lib64/libc.so' \
+'Size:               2048 kB' 'Rss:                 600 kB' 'Pss:                 100 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:       100 kB' 'Private_Dirty:         0 kB' 'Swap:                  0 kB' \
+'7c00000000-7c00004000 r--p 00000000 fd:06 99                             /data/app/~~x/com.example.app-y/base.apk' \
+'Size:                 16 kB' 'Rss:                  16 kB' 'Pss:                  16 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:        16 kB' 'Private_Dirty:         0 kB' 'Swap:                  0 kB'
+}
+rollup_sample() {
+  printf '%s\n' '7a00000000-7c00004000 ---p 00000000 00:00 0                          [rollup]' 'Rss:                3316 kB' 'Pss:                 2816 kB' 'Pss_Anon:            2700 kB' 'Pss_File:             116 kB' 'Pss_Shmem:              0 kB' 'SwapPss:               12 kB'
+}
+proc_memory() {
+  p=${1#f=/proc/}; p=${p%%;*}
+  if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+  case "$p" in 4321|4400|612) ;; *) echo "cat: /proc/$p/smaps: No such file or directory" >&2; exit 1;; esac
+  smaps_sample; echo @rollup; rollup_sample
+}
+# `dumpsys -t <s> meminfo [-d|--unreachable] <pid>`: the pid is the last word.
+dumpsys_meminfo() {
+  for pid; do :; done
+  case "$*" in
+    *--unreachable*)
+      case "$pid" in
+        4321) printf '%s\n' ' Unreachable memory' '  512 bytes in 2 unreachable allocations' "  ABI: 'arm64'" '' '  320 bytes unreachable at 71d37787d0' '   first 20 bytes of contents:' '   71d37787d0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ................' '' '  192 bytes unreachable at 71b37b2f50' '';;
+        4400) printf '%s\n' 'Failed to get unreachable memory' 'If you are trying to get unreachable memory from a system app';;
+        *) echo "No process found for: $pid";;
+      esac;;
+    *)
+      case "$pid" in 4321|4400) ;; *) echo "No process found for: $pid"; return 0;; esac
+      printf 'Applications Memory Usage (in Kilobytes):\nUptime: 4000 Realtime: 4000\n\n** MEMINFO in pid %s [com.example.app] **\n' "$pid"
+      printf '%s\n' '                   Pss  Private  Private  Swapped     Heap     Heap     Heap' '                 Total    Dirty    Clean    Dirty     Size    Alloc     Free' '                ---   ---   ---   ---   ---   ---   ---' \
+'  Native Heap    10468    10408        0        0    20480    14462     6017' \
+'  Dalvik Heap    34340    33816        0        0    62436    53883     8553' \
+'     .so mmap     1943      504      188        0' \
+'        TOTAL    46751    44728      188        0    82916    68345    14570'
+      case "$*" in *" -d "*) printf '%s\n' '' ' Dalvik Details' '        .Heap     6568     6568        0        0' '         .LOS    24771    24404        0        0';; esac
+      printf '%s\n' '' ' Objects' '               Views:       90         ViewRootImpl:        1' '         AppContexts:        4           Activities:        1';;
+  esac
+}
 # One /proc/<pid>/stat line: pid, comm, ppid, utime and stime ticks.
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 d="$(dirname "$0")"
@@ -735,7 +825,17 @@ reverse)
 # prints the last line), then, once the companion's activity has been started (`wear.logcat.go.<serial>`, which
 # only a start after this reader began creates: a start before it would have lost the lines), the
 # lines in `wear.logcat.<serial>`, then stays open (or ends, with `wear.logcat.exit.<serial>`).
+# `logcat -v threadtime ...` (`Adb::logcat_stream`, the API's `logs {stream}`): the device's own
+# log, `logcat.<serial>` beside the script (FakeAdb::logcat), printed from its start and then followed
+# as lines are added; the process's pid goes to `logcat.pid.<serial>`.
 logcat)
+  case "$*" in
+    *"-v threadtime"*)
+      f="$d/logcat.$serial"
+      touch "$f"
+      echo $$ > "$d/logcat.pid.$serial"
+      exec tail -n +1 -f "$f";;
+  esac
   touch "$d/wear.logcat.listening.$serial"
   echo "--------- beginning of main"
   cat "$d/wear.primer.$serial" 2>/dev/null || echo "11-28 10:00:00.000     1     1 I primer: the last line"
@@ -745,6 +845,14 @@ logcat)
   # `wear.logcat.exit.<serial>`: the reader ends here, as one does when the device goes away.
   [ -e "$d/wear.logcat.exit.$serial" ] && exit 0
   exec sleep 30;;
+# `pull <device path> <host path>`: from the "device" directory beside the script (see `am dumpheap`).
+pull)
+  if [ -e "$d/device$2" ]; then
+    cp "$d/device$2" "$3"
+    # `slowpull`: the file is there and the transfer hangs (adb is killed at its deadline).
+    [ -e "$d/slowpull" ] && sleep 10
+    echo "$2: 1 file pulled, 0 skipped."
+  else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi;;
 install)
   case "$*" in
     *broken.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install broken.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl1.tmp/base.apk]" >&2; exit 1;;
@@ -850,6 +958,39 @@ shell)
     "kill -"*" 520"|"kill -"*" 530") echo "/system/bin/sh: kill: ${2##* }: Operation not permitted" >&2; exit 1;;
     "su 0 kill -9 520"|"su 0 kill -9 530") ;;
     "su 0 kill -15 530") echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127;;
+    # sim_android::mem: smaps as root, dumpsys meminfo, `am dumpheap` (to a "device" directory beside
+    # the script, `hprof.sample` as its content) and its removal.
+    "f=/proc/"*) proc_memory "$2";;
+    "getprop ro.debuggable") if [ -e "$d/noroot" ]; then echo 0; else echo 1; fi;;
+    "getprop ro.build.type") if [ -e "$d/noroot" ]; then echo user; else echo userdebug; fi;;
+    "dumpsys -t "*" meminfo "*) set -- $2; shift 2; dumpsys_meminfo "$@";;
+    "am dumpheap "*)
+      set -- $2; shift 2
+      [ "$1" = -g ] && shift
+      # What Android 10 and later print for a refusal (BasicShellCommandHandler): a blank line, the
+      # header and the exception; ART's own failure is `HEAP DUMP FAILED`. Both exit -1 (255).
+      if [ "$1" = 4400 ]; then
+        printf '\nException occurred while executing '"'dumpheap'"':\njava.lang.SecurityException: Process not debuggable: com.example.app:remote\n\tat com.android.server.am.ActivityManagerService.dumpHeap(ActivityManagerService.java:15432)\n\tat com.android.server.am.ActivityManagerShellCommand.runDumpHeap(ActivityManagerShellCommand.java:1118)\n' >&2
+        exit 255
+      fi
+      if [ "$1" = 4500 ]; then echo "HEAP DUMP FAILED on process com.google.android.gms.persistent." >&2; exit 255; fi
+      mkdir -p "$d/device$(dirname "$2")"
+      if [ -e "$d/hprof.sample" ] && [ -e "$d/slowdump" ]; then
+        # Android 9 and older: the command returns at once and the file is written afterwards.
+        half=$(( $(wc -c < "$d/hprof.sample") / 2 ))
+        head -c "$half" "$d/hprof.sample" > "$d/device$2"
+        ( sleep 0.4; cp "$d/hprof.sample" "$d/device$2" ) >/dev/null 2>&1 &
+        exit 0
+      fi
+      [ -e "$d/hprof.sample" ] && cp "$d/hprof.sample" "$d/device$2"
+      printf 'File: %s\nWaiting for dump to finish...\n' "$2";;
+    # `am dumpheap`'s file, as mem polls it: its size and the nine bytes ending at it, run on the "device"
+    # directory by the host's sh with the path moved into it, and `wc -c <` for the size (`stat -c` is GNU's; this script has a `stat` of its own).
+    "s=\$(stat -c %s /data/local/tmp/simee-"*)
+      f=${2#*stat -c %s }; f=${f%%)*}
+      if [ -e "$d/device$f" ]; then eval "$(printf '%s' "$2" | sed "s#/data/local/tmp#$d/device/data/local/tmp#g; s#stat -c %s#wc -c <#")"
+      else echo "stat: '$f': No such file or directory" >&2; exit 1; fi;;
+    "rm -f /data/local/tmp/simee-"*) rm -f "$d/device${2#rm -f }";;
     # The audio methods: VolumeCtrl through `cmd media_session` (API 30 on) or the `media` tool.
     "cmd media_session volume "*)
       if [ -e "$here/old-media" ]; then echo "No shell command implementation."; exit 255; fi
@@ -880,6 +1021,19 @@ shell)
       echo '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0'
       [ -e "$d/gearhead.server" ] && echo '   1: 00000000:149D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 2 1 0'
       true;;
+    # sim_android::inspect: the global HTTP proxy is `http_proxy` beside the script; the simee CA
+    # is `ca.trusted` (`noroot`: no su, as a google_play image).
+    "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
+    "settings delete global http_proxy") rm -f "$d/http_proxy";;
+    "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    "echo @simee-ca:install;"*)
+      echo @simee-ca:install
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else touch "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "echo @simee-ca:remove;"*)
+      echo @simee-ca:remove
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else rm -f "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "ls /system/etc/security/cacerts/"*)
+      [ -e "$d/ca.trusted" ] && echo "${2#ls /system/etc/security/cacerts/}" | cut -d' ' -f1; true;;
     "settings get global airplane_mode_on") cat "$(dirname "$0")/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
@@ -945,3 +1099,67 @@ case "$1 $2" in
   *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
 "#;
+
+const COMPOSE_START: &str =
+    "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
+const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
+
+/// The script behind [`compose_guest`]: `ps`, the probe, `push`, and an app whose "agent" writes
+/// the files beside the script that `start` and `stop` name.
+const COMPOSE_GUEST: &str = r#"here="$(dirname "$0")"
+echo "$*" >> "$here/adb.log"
+[ "$1" = "-s" ] && shift 2
+flag() { [ -e "$here/$1" ]; }
+case "$1 $2" in
+  "push "*) echo "1 file pushed"; exit 0;;
+  "shell ps -A -o PID,USER,NAME")
+printf '  PID USER NAME\n    1 root init\n 4321 u0_a190 com.example.app\n 4400 u0_a190 com.example.app:remote\n 4500 u0_a191 com.example.application\n  800 system com.android.settings\n'; exit 0;;
+  "shell echo abi "*)
+echo "abi $(cat "$here/abi" 2>/dev/null || echo arm64-v8a)"
+if flag user; then echo "debuggable 0"; else echo "debuggable 1"; fi
+if flag closed; then echo "threads 4321 0"; echo "threads 4400 0"; else echo "threads 4321 1"; echo "threads 4400 1"; fi
+flag norunas || echo "runas /data/user/0/com.example.app"
+echo "data dataDir=/data/user/0/com.example.app"
+if flag pushed; then echo "pushed /data/local/tmp/$(cat "$here/pushed")"; else echo "pushed /data/local/tmp/simee-compose-inspector-*.so"; fi
+exit 0;;
+  "shell "*"attach-agent"*"=start,"*)
+if flag nocompose; then
+  printf 'simee-compose-inspector 1\nstatus error no Compose runtime found\nend\n' > "$here/start-4321"
+else
+  cp "$here/start.txt" "$here/start-4321"
+fi
+flag silent || cp "$here/start-4321" "$here/start-4400"
+flag unplaced || echo placed
+exit 0;;
+  "shell "*"attach-agent"*"=stop,"*)
+cp "$here/stop.txt" "$here/stop-4321"
+case "$2" in *"for p in 4321 4400;"*) cp "$here/stop.txt" "$here/stop-4400";; esac
+echo "Total frames rendered: 120"; echo "Total frames rendered: 3"; exit 0;;
+  "shell "*"cat start-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/start-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell "*"cat stop-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/stop-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell rm -f /data/local/tmp/"*) exit 0;;
+  "shell "*"rm -f "*) exit 0;;
+esac
+echo "fake guest: unhandled: $*" >&2
+exit 2
+"#;
+
+/// Makes the `adb` in `platform_tools` a guest for the Compose inspector: an app
+/// `com.example.app` with a second process, whose "agent" answers `start` with [`COMPOSE_START`]
+/// and `stop` with a report of one composable, `Counter`, with 5 starts and 2 skips in each
+/// process. `flags` change what the guest is: `closed` (no process allows an agent),
+/// `norunas` (the app isn't debuggable), `user` (not a userdebug image), `pushed` (the agent is
+/// already in /data/local/tmp), `nocompose` (start answers an error), `silent` (the second
+/// process never answers), `unplaced` (the copy into the app fails). Calls are logged to
+/// `adb.log` beside it, as [`fake_adb`]'s are.
+pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
+    std::fs::create_dir_all(platform_tools).expect("platform-tools");
+    write_script(&platform_tools.join("adb"), COMPOSE_GUEST);
+    std::fs::write(platform_tools.join("start.txt"), COMPOSE_START).expect("start");
+    std::fs::write(platform_tools.join("stop.txt"), COMPOSE_STOP).expect("stop");
+    for flag in flags {
+        let body =
+            if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
+        std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}

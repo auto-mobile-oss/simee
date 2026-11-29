@@ -666,6 +666,8 @@ fn screen(s: &State) -> El {
             }
         })
         .on_key(device_key);
+    // An image or a movie dropped on the screen links the back camera (`camera_tool`).
+    let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
     let bezel = s.selected_info().and_then(crate::controls::bezel).is_some();
     let inset = if bezel { crate::bezel::BAND } else { 0.0 };
@@ -757,9 +759,9 @@ pub fn screen_radius(shape: Shape, width: f32) -> f32 {
     }
 }
 
-/// What the Android log says when there's none: emu keeps the kernel console quiet, and the
-/// logcat stream exists only for devices booted from here.
-const EMPTY_LOG: &str = "No log yet. Devices booted here stream logcat (info and up) to this pane. \
+/// What the Android log says when there's none: logcat (info and up) streams in from the running
+/// device, and emu keeps the kernel console quiet.
+const EMPTY_LOG: &str = "No log yet. Logcat (info and up) streams here from the running device. \
                          The kernel console only has critical messages: for the full kernel log, \
                          start emu with -show-kernel or EMU_CONSOLE=full.";
 
@@ -782,7 +784,7 @@ pub fn android_tools(s: &State, head: El, t: Theme) -> El {
         .gap(10.0)
         .child(head)
         .child(crate::debug::facts(s, "android", t))
-        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t)))
+        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.debug.logs, "log", Some(LOG_TAIL), t)))
         .child(crate::tools::pane(s, t))
 }
 
@@ -1181,6 +1183,36 @@ mod tests {
         assert!(rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "pinned");
         crate::registry::testing::right_click(&mut rt, "net-lte");
         assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "unpinned");
+    }
+
+    /// HTTPS inspection (#182) sits at the top of the Network pane, beside the shaping presets: its
+    /// toggle, and the offer to clean up what a simee that exited left on.
+    #[test]
+    fn https_inspection_is_at_the_top_of_the_network_pane() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Network));
+        settle(&mut rt);
+        assert!(info(&rt, "net-lte").is_some(), "shaping");
+        assert!(info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Inspect HTTPS")), "and HTTPS inspection beside it");
+        // What a simee that exited left on is offered for cleanup, which turns inspection off.
+        rt.update(|s, _| {
+            s.debug.net_state = serde_json::json!({"inspecting": false, "stale": {"pid": 4242, "trusted": true, "proxy_port": 50123}});
+        });
+        settle(&mut rt);
+        assert!(info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Clean up HTTPS inspection")));
+        assert!(
+            info(&rt, "net-inspect-summary").and_then(|i| i.text).is_some_and(|l| l.contains("left on by a simee that exited")),
+            "the leftover is named, not shown as off"
+        );
+        // Without the poll, which would carry the action out.
+        rt.poll = None;
+        rt.state.actions.clear();
+        crate::registry::testing::press(&mut rt, "net-inspect");
+        assert!(
+            matches!(rt.state.actions.as_slice(), [Action::Debug(crate::debug::DebugAction::Api { method: "network_inspect", params, .. })] if params["on"] == false),
+            "{:?}",
+            rt.state.actions
+        );
     }
 
     /// #580: the count of other devices' boots has a line of its own under the title and

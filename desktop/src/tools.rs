@@ -164,6 +164,7 @@ pub fn does(method: &str) -> Does {
         "connections" | "traffic" | "network_state" | "network_shape" => Does::Pane(PaneId::Network),
         "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Pane(PaneId::Storage),
         "console" => Does::Pane(PaneId::Logs),
+        "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Does::Pane(PaneId::Camera),
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Does::Pane(PaneId::Preferences),
         "screenshot" => Does::Act(Action::Screenshot),
         "rotate" => Does::Act(Action::Rotate),
@@ -1101,6 +1102,8 @@ mod tests {
         assert_eq!(does("network_shape"), Does::Pane(PaneId::Network));
         assert_eq!(does("containers"), Does::Pane(PaneId::Storage));
         assert_eq!(does("console"), Does::Pane(PaneId::Logs));
+        assert_eq!(does("camera_link"), Does::Pane(PaneId::Camera), "the camera tool is the sidebar's Camera pane");
+        assert_eq!(does("camera_links"), Does::Pane(PaneId::Camera));
         assert_eq!(does("screenshot"), Does::Act(Action::Screenshot));
         assert_eq!(does("audio_mute"), Does::Act(Action::Debug(DebugAction::ToggleMute)));
         assert_eq!(does("tap"), Does::Nothing, "needs a point");

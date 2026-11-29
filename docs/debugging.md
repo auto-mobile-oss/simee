@@ -49,7 +49,9 @@ simee call network_clear '{"device":"…"}'
   bandwidth and loss live from a profile file. Covers URLSession (HTTP/1.1, HTTP/2, HTTP/3/QUIC),
   WebSockets, WebKit, raw TCP/UDP and Network.framework, with per-host rules by hostname or CIDR.
 - **Shaping proxy:** an HTTP/SOCKS proxy set in the device's own `configd_sim`; shapes proxy-aware
-  HTTPS without decrypting it and logs every host (`network_flows`).
+  HTTPS without decrypting it and logs every host (`network_flows`). With `network_inspect` on
+  (#182) it decrypts HTTPS with the host's simee CA and logs each request with its status, URL,
+  headers and bodies, on iOS and Android: [api.md](api.md#https-inspection-network_inspect).
 - **Kernel shaping:** `scripts/pf-shape.sh` (needs sudo) adds pf/dummynet pipes for the shaper's
   source-port range, for exact queueing and packet loss.
 

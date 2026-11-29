@@ -981,6 +981,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "http"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+dependencies = [
+ "bytes",
+ "itoa",
+]
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2283,6 +2299,7 @@ dependencies = [
  "simee-emu-fdt",
  "simee-emu-gfxstream",
  "simee-emu-hvf",
+ "simee-emu-kvm",
  "smoltcp",
  "thiserror 2.0.21",
 ]
@@ -2330,7 +2347,14 @@ dependencies = [
 name = "simee-netshape"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "rcgen",
+ "ring",
+ "rustls",
  "serde",
+ "serde_json",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2338,6 +2362,19 @@ name = "simee-rtc"
 version = "0.2.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-whep-tests"
+version = "0.2.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "simee-core",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-rtc",
+ "tungstenite",
 ]
 
 [[package]]
@@ -2653,6 +2690,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.4",
+ "sha1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2782,6 +2835,15 @@ checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

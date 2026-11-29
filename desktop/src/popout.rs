@@ -215,7 +215,7 @@ impl Popped {
     }
 
     /// The device stopped: shut down (here or elsewhere), or its emulator went away.
-    fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.info.state != DeviceState::Booted || self.screen.as_ref().is_some_and(|sc| !sc.alive())
     }
 
@@ -675,7 +675,6 @@ fn move_in(s: &mut State, r: Returned) {
             s.debug.aim(&udid, true);
             s.debug.reload(&udid);
         }
-        s.console_log.clear();
     }
     s.live = p.live;
     s.screen = p.screen;
@@ -974,19 +973,25 @@ fn sidebar(w: &Window, tabs_w: Option<f32>, t: Theme) -> El {
 }
 
 /// Why a pop-out's pane has nothing to show for its device, if it hasn't.
-fn why_empty(w: &Window, pane: crate::sidebar::PaneId) -> Option<String> {
+fn why_empty(w: &Window) -> Option<String> {
     let d = w.device.as_ref()?;
-    d.stopped().then(|| format!("{} stopped", d.info.name)).or_else(|| {
-        (pane == crate::sidebar::PaneId::Logs && d.info.platform == sim_core::platform::Platform::Android)
-            .then(|| "An Android device's log shows in the main window: pop it back in (⌘⇧O) to read it".to_owned())
-    })
+    d.stopped().then(|| format!("{} stopped", d.info.name))
 }
 
-/// The pop-out's Logs pane: iOS's log for its device (Android's is read by the main window's scan).
+/// The pop-out's Logs pane: the log of its own device. iOS's is loaded by its buttons; an Android
+/// device's guest log is read on the window's own API lane while the pane shows.
 pub fn logs_body(w: &Window, t: Theme) -> El {
     use crate::sidebar::{PaneId, header, no_device};
-    if let Some(why) = why_empty(w, PaneId::Logs) {
+    if let Some(why) = why_empty(w) {
         return no_device(PaneId::Logs, &why, t);
+    }
+    if w.device.as_ref().is_some_and(|d| d.info.platform == sim_core::platform::Platform::Android) {
+        return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
+            &w.debug.logs,
+            "pane-log",
+            None,
+            t,
+        ));
     }
     col()
         .w_full()
@@ -998,7 +1003,7 @@ pub fn logs_body(w: &Window, t: Theme) -> El {
 /// The pop-out's Network pane: shaping and the requests table, for its device.
 pub fn network_body(w: &Window, t: Theme) -> El {
     use crate::sidebar::{PaneId, no_device};
-    if let Some(why) = why_empty(w, PaneId::Network) {
+    if let Some(why) = why_empty(w) {
         return no_device(PaneId::Network, &why, t);
     }
     crate::debug::network_pane::<Window>(&w.debug, t)
@@ -1007,7 +1012,7 @@ pub fn network_body(w: &Window, t: Theme) -> El {
 /// The pop-out's Storage pane.
 pub fn storage_body(w: &Window, t: Theme) -> El {
     use crate::sidebar::{PaneId, header, no_device};
-    if let Some(why) = why_empty(w, PaneId::Storage) {
+    if let Some(why) = why_empty(w) {
         return no_device(PaneId::Storage, &why, t);
     }
     col()
@@ -1020,7 +1025,7 @@ pub fn storage_body(w: &Window, t: Theme) -> El {
 /// The pop-out's Processes pane.
 pub fn processes_body(w: &Window, t: Theme) -> El {
     use crate::sidebar::{PaneId, header, no_device};
-    if let Some(why) = why_empty(w, PaneId::Processes) {
+    if let Some(why) = why_empty(w) {
         return no_device(PaneId::Processes, &why, t);
     }
     col()
@@ -1133,6 +1138,10 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    // Its Camera pane captures only while it is on screen in a window on screen, with its device
+    // running (every poll says so, so a stopped device or a hidden window releases the cameras).
+    let running = w.device.as_ref().filter(|d| !d.offline() && !d.stopped()).map(|d| d.info.udid.clone());
+    w.debug.camera_tick(running.as_deref(), !w.hidden);
     // Its Network pane, every few seconds while on screen in a window on screen.
     if !w.hidden
         && let Some(udid) = w.udid().map(str::to_owned)
@@ -1836,6 +1845,60 @@ mod tests {
         assert_eq!(main.state.screen.as_ref().map(|sc| sc.pixels.signature()), signature, "the same screen, back");
         until(&mut main, "the visible main window streams it again", |_| last_hello().as_deref() == Some("hello 1080"));
         assert!(main.find("device-screen").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The device of every `logs` call [`logcat_call`] answered.
+    static LOG_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the API's `logs`: one line naming the device it was asked for.
+    fn logcat_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if method != "logs" {
+            return Ok(serde_json::json!([]));
+        }
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        let line = format!("11-29 10:00:00.000 1 1 I ActivityManager: {device} started");
+        LOG_CALLS.lock().map_err(|e| e.to_string())?.push(device);
+        Ok(serde_json::json!([line]))
+    }
+
+    fn log_reads() -> usize {
+        LOG_CALLS.lock().expect("calls").len()
+    }
+
+    /// #656: an Android pop-out's Logs pane shows its own device's guest log, read on the window's
+    /// own API lane (the main window reads nothing for it), keeps reading while it shows and
+    /// stops asking once another pane is selected.
+    #[test]
+    fn an_android_pop_outs_logs_pane_reads_its_own_device() {
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let (mut main, dir, _lines) = live_pixel("popout-log");
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut win = take_window(&mut main, "pixel_9");
+        win.update(|w, _| w.debug.start_with(Arc::new(|| {}), logcat_call));
+        win.key(cmd_alt('l'));
+        until(&mut win, "its own log shows", |w| w.find("pane-log-0").is_some());
+        assert!(win.find("pane-no-device").is_none(), "no more telling it to pop back in");
+        assert_eq!(win.state.debug.logs, ["11-29 10:00:00.000 1 1 I ActivityManager: pixel_9 started"]);
+        assert!(LOG_CALLS.lock().expect("calls").iter().all(|d| d == "pixel_9"));
+        assert!(main.state.debug.logs.is_empty(), "the main window reads nothing for a device that's out");
+
+        // It reads again as time passes while the pane shows.
+        let reads = log_reads();
+        win.frame(2.5);
+        until(&mut win, "another read", |_| log_reads() > reads);
+
+        // Another pane: nothing is asked for, however long the window runs.
+        win.key(cmd_alt('4'));
+        win.frame(1.0 / 60.0);
+        assert!(win.find("pane-log-0").is_none() && win.state.debug.pane == Some(crate::sidebar::PaneId::Storage));
+        std::thread::sleep(Duration::from_millis(50));
+        let reads = log_reads();
+        for _ in 0..6 {
+            win.frame(2.5);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(log_reads(), reads, "no read for a log nobody shows");
         let _ = std::fs::remove_dir_all(dir);
     }
 

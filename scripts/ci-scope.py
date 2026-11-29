@@ -22,8 +22,11 @@ name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` prof
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
-`desktop`, `emu` and `macos` (desktop or emu) as true/false: whether the change can affect the
-macOS lint-test job, the desktop workspace (macOS and Linux), or the macOS release build of emu.
+`desktop`, `emu`, `streaming` and `macos` (desktop or emu) as true/false: whether the change can
+affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS release build
+of emu, or the streaming tests (the Chromium WHEP playback tests and the MediaMTX job: the
+workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts that
+fetch MediaMTX and Chrome, Cargo.lock, and what every job reads).
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -53,6 +56,19 @@ MAC = {"target_os": "macos", "target_vendor": "apple", "target_family": "unix", 
        "target_env": "", "target_pointer_width": "64", "target_endian": "little", "unix": True, "windows": False}
 LINUX = {"target_os": "linux", "target_vendor": "unknown", "target_family": "unix", "target_arch": "x86_64",
          "target_env": "gnu", "target_pointer_width": "64", "target_endian": "little", "unix": True, "windows": False}
+# The cfgs build scripts set (`cargo::rustc-cfg`), as each build script decides them for the two
+# targets above: apps/emu/build.rs and crates/emu-vmm/build.rs pick the hypervisor backend.
+# `check` fails when a build script declares one (`rustc-check-cfg`) that isn't here.
+BUILD_CFGS = {
+    # name: (on MAC, on LINUX)
+    "hv": (True, False),
+    "hv_hvf": (True, False),
+    "hv_kvm": (False, False),
+    "soft": (False, True),
+    "boots": (True, True),
+}
+MAC.update({n: v[0] for n, v in BUILD_CFGS.items()})
+LINUX.update({n: v[1] for n, v in BUILD_CFGS.items()})
 LINT_ATTRS = ("allow", "expect", "warn", "deny", "forbid")
 
 
@@ -620,8 +636,13 @@ def cmd_check():
         if derived[n] and n not in listed:
             errors.append("%s: %s can behave differently on macOS (%s) but the macOS job doesn't test it: add it"
                           % (LIST, n, "; ".join(derived[n][:3])))
+    ci = read(".github/workflows/ci.yml")
+    for k in JOBS:
+        if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
+            errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
     sw_errors, sw_crates = software_errors(crates)
     errors += sw_errors
+    errors += build_cfg_errors(crates)
     profile_errors, local = desktop_profile_errors(crates)
     errors += profile_errors
     for e in errors:
@@ -632,6 +653,21 @@ def cmd_check():
               % (SOFTWARE, len(sw_crates)))
         print("ci-scope: %s's ci profile builds its %d path dependencies at opt-level 0" % (DESKTOP, len(local)))
     return 1 if errors else 0
+
+
+def build_cfg_errors(crates):
+    """Each cfg a build script declares that BUILD_CFGS doesn't give a value on both targets."""
+    errors = []
+    for c in sorted(crates.values(), key=lambda c: c.dir):
+        rel = os.path.join(c.dir, "build.rs")
+        if not os.path.isfile(os.path.join(ROOT, rel)):
+            continue
+        for names in re.findall(r"rustc-check-cfg=cfg\(([^)]*)\)", read(rel)):
+            for n in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", names):
+                if n not in BUILD_CFGS:
+                    errors.append("%s declares cfg %s: add it to BUILD_CFGS in scripts/ci-scope.py with its value "
+                                  "on aarch64 macOS and x86_64 Linux" % (rel, n))
+    return errors
 
 
 # --- Software mode's pull_request paths ------------------------------------------------------
@@ -911,7 +947,12 @@ def script_scopes(rust_refs):
     return out, unresolved
 
 
-JOBS = ("lint", "desktop", "emu")
+JOBS = ("lint", "desktop", "emu", "streaming")
+
+# The files outside the crates that the streaming tests read: MediaMTX's test config and the
+# scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
+STREAMING_PATHS = re.compile(r"^(tests/mediamtx/|scripts/(?:chrome-fetch|mediamtx-fetch|mediamtx)\.sh$)")
+STREAMING_CRATE = "simee-whep-tests"
 
 
 def tree_scopes(paths):
@@ -921,6 +962,9 @@ def tree_scopes(paths):
     by_dir = sorted(((c.dir + "/", n) for n, c in crates.items()), key=lambda t: -len(t[0]))
     emu = closure(crates, "simee-emu" if "simee-emu" in crates else "emu")
     desk = desktop_deps(crates)
+    # What the streaming tests build and run, dev dependencies included (the encoder's tests
+    # read the publisher's parser, and its examples the AVD directory).
+    stream = closure(crates, STREAMING_CRATE, dev=True)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
     for n, c in crates.items():
         on_mac.update(compiled(c, MAC))
@@ -959,10 +1003,12 @@ def tree_scopes(paths):
         owner = next((n for d, n in by_dir if p.startswith(d)), None)
         if p in refs:
             hit.add("lint")
+        if STREAMING_PATHS.match(p):
+            hit.add("streaming")
         if EVERYTHING.match(p):
             hit |= set(JOBS)
         elif p == "Cargo.lock" or p.startswith(".config/"):
-            hit |= {"lint", "emu"} if p == "Cargo.lock" else {"lint"}
+            hit |= {"lint", "emu", "streaming"} if p == "Cargo.lock" else {"lint", "streaming"}
         elif p in used_scripts:
             hit |= used_scripts[p]
         elif p.startswith("desktop/"):
@@ -975,6 +1021,8 @@ def tree_scopes(paths):
                         hit.add("lint")
                 else:
                     hit.add("lint")
+                if owner in stream:
+                    hit.add("streaming")
                 rel = p[len(crates[owner].dir) + 1:]
                 outside_build = rel.split("/")[0] in ("tests", "examples", "benches")
                 # A Rust file no module tree reaches (not declared yet) counts; one the trees

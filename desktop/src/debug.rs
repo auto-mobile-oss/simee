@@ -24,6 +24,9 @@ use crate::sidebar::PaneId;
 use crate::tools::Does;
 use crate::{Action, State};
 
+/// The lines of an Android device's guest log a window asks for: what it keeps on screen.
+const TAIL_LINES: usize = 200;
+
 /// What a finished job updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
@@ -35,8 +38,13 @@ pub enum Tag {
     Traffic,
     Containers,
     Logs,
+    /// An Android device's guest log, read again every few seconds while a pane shows it: not
+    /// counted as busy, and its failures aren't reported (the next read tries again).
+    Tail,
     NetState,
     Flows,
+    /// One proxied request's bodies (`network_flows {seq}`), for the row selected.
+    Bodies(u64),
     /// `apps`, for the Preferences pane's picker.
     Apps,
     /// `prefs_read` of the chosen app.
@@ -48,6 +56,12 @@ pub enum Tag {
     /// A memory tool's answer.
     Mem,
     RecordStarted,
+    /// `camera_sources`: the catalog and the host camera permission.
+    CameraSources,
+    /// `camera_links` for the device.
+    CameraLinks,
+    /// `camera_link` or `camera_unlink`: the answer carries the device's links.
+    CameraDone,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -87,6 +101,8 @@ pub enum DebugAction {
     PrefsCommit,
     /// Runs a memory tool on a process (iOS).
     Mem(crate::data::Tool, i32),
+    /// The Camera pane's controls ([`crate::camera_tool::Op`]).
+    Camera(crate::camera_tool::Op),
 }
 
 /// Everything the device panes show.
@@ -102,11 +118,19 @@ pub struct Debug {
     pub prefs: crate::data::Prefs,
     /// The Memory pane's last tool run.
     pub mem: crate::data::Memory,
+    /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
+    pub camera: crate::camera_tool::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
+    /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
+    tail_pending: usize,
+    /// Whether the guest log was being read at the last [`Debug::due`]: it reads at once when a
+    /// pane showing it comes up, not at the next interval.
+    log_on: bool,
     /// The device the listings are for, and whether it's an Android device: Android has no
-    /// overlays and no `logs` (its log is the guest's console and logcat), and its shaping and
-    /// storage rows have no proxy, push or Finder.
+    /// overlays, its `logs` are the guest's console and logcat (a stream, read every
+    /// [`crate::requests::INTERVAL`] seconds while a pane shows it), and its shaping and storage
+    /// rows have no proxy, push or Finder.
     pub for_udid: Option<String>,
     pub android: bool,
     pub overlays: Vec<(u32, bool)>,
@@ -173,22 +197,32 @@ impl Tag {
     /// lane of their own.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::Audio | Tag::RecordStarted | Tag::Done(_) | Tag::PrefsWatch | Tag::PrefsStop => Lane::Quick,
+            Tag::CaState
+            | Tag::Audio
+            | Tag::RecordStarted
+            | Tag::Done(_)
+            | Tag::PrefsWatch
+            | Tag::PrefsStop
+            | Tag::Bodies(_)
+            | Tag::CameraLinks
+            | Tag::CameraDone => Lane::Quick,
             Tag::Mem => Lane::Tools,
             Tag::Processes
             | Tag::Connections
             | Tag::Traffic
             | Tag::Containers
             | Tag::Logs
+            | Tag::Tail
             | Tag::NetState
             | Tag::Flows
             | Tag::Apps
-            | Tag::Prefs => Lane::Slow,
+            | Tag::Prefs
+            | Tag::CameraSources => Lane::Slow,
         }
     }
 }
 
-type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
+pub(crate) type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
 
 fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> Option<Jobs> {
     let (tx, rx) = mpsc::channel::<(Tag, u64, &'static str, Value)>();
@@ -213,14 +247,17 @@ impl Debug {
         self.start_with(waker, call_method);
     }
 
-    fn start_with(&mut self, waker: rune::Waker, call: Call) {
+    pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
+        self.requests.connect_images(waker.clone());
         let results: Results = Arc::default();
         let quick = spawn_lane("simee-debug", call, results.clone(), waker.clone());
         let slow = spawn_lane("simee-debug-lists", call, results.clone(), waker.clone());
+        let camera_waker = waker.clone();
         let tools = spawn_lane("simee-debug-tools", call, results.clone(), waker);
         if let (Some(quick), Some(slow), Some(tools)) = (quick, slow, tools) {
             self.worker = Some(Worker { quick, slow, tools, results });
             self.text_size = 3;
+            self.camera.start(camera_waker);
             self.requests.utc_offset = crate::requests::host_utc_offset();
         }
     }
@@ -239,7 +276,11 @@ impl Debug {
         };
         self.seq += 1;
         if jobs.send((tag, self.seq, method, params)).is_ok() {
-            self.busy += 1;
+            if tag == Tag::Tail {
+                self.tail_pending += 1;
+            } else {
+                self.busy += 1;
+            }
             if tag == Tag::Connections {
                 self.sockets_pending += 1;
             }
@@ -249,7 +290,7 @@ impl Debug {
     /// Whether a result of `tag` submitted as `seq` is newer than the last one applied (and, if
     /// so, records it as applied). Commands' own results are always reported.
     fn newest(&mut self, tag: Tag, seq: u64) -> bool {
-        if matches!(tag, Tag::Done(_)) {
+        if matches!(tag, Tag::Done(_) | Tag::CameraDone) {
             return true;
         }
         match self.applied.iter_mut().find(|(t, _)| *t == tag) {
@@ -285,9 +326,11 @@ impl Debug {
             self.traffic.clear();
             self.containers.clear();
             self.logs.clear();
+            self.log_on = false;
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
+            self.camera.aim();
             self.mem = crate::data::Memory::default();
             self.net_state = Value::Null;
         }
@@ -300,8 +343,7 @@ impl Debug {
         match pane {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
             PaneId::Tools => self.submit(udid, Tag::Audio, "audio_state", json!({})),
-            // Android's is the guest's console and logcat, which the scan reads.
-            PaneId::Logs if self.android => {}
+            PaneId::Logs if self.android => self.read_log(udid),
             PaneId::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
             PaneId::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
@@ -321,16 +363,62 @@ impl Debug {
                 self.submit(udid, Tag::Apps, "apps", json!({}));
                 self.read_prefs(udid);
             }
+            PaneId::Camera => self.reload_camera(udid),
             PaneId::Database | PaneId::Certificates | PaneId::Memory => {}
         }
     }
 
-    /// The Network pane's request rows: the sockets (with their bytes, the Size column) and, on
-    /// iOS, the shaping proxy's log.
-    fn list_requests(&mut self, udid: &str) {
-        if !self.android {
-            self.submit(udid, Tag::Flows, "network_flows", json!({}));
+    /// The Camera pane's catalog and the device's links.
+    fn reload_camera(&mut self, udid: &str) {
+        self.submit(udid, Tag::CameraSources, "camera_sources", json!({}));
+        self.submit(udid, Tag::CameraLinks, "camera_links", json!({}));
+    }
+
+    /// The Camera pane's controls, each naming the selected device. A link or an unlink answers
+    /// with the device's links; a failure is shown in the pane and the status line.
+    fn camera_do(&mut self, udid: &str, op: crate::camera_tool::Op) -> Option<String> {
+        use crate::camera_tool::Op;
+        match op {
+            Op::Link { facing, source } => {
+                self.camera.error = None;
+                self.camera.note = None;
+                self.submit(udid, Tag::CameraDone, "camera_link", json!({"facing": facing.id(), "source": source}));
+            }
+            Op::Unlink(facing) => {
+                self.camera.error = None;
+                self.camera.note = None;
+                self.submit(udid, Tag::CameraDone, "camera_unlink", json!({"facing": facing.id()}));
+            }
+            Op::Allow => self.camera.request_access(),
+            Op::Retry => self.reload_camera(udid),
+            Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
         }
+        None
+    }
+
+    /// The Camera pane's per-poll step, called on every poll of a window, with or without a
+    /// device: `visible` is the window on screen (not hidden or minimised). The previews capture
+    /// only while the pane is the one on screen ([`Debug::pane`]), the window visible and a
+    /// device (`udid`) running; otherwise every camera is released.
+    pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
+        self.camera.set_visible(visible && udid.is_some() && self.pane == Some(PaneId::Camera));
+    }
+
+    /// Reads the Android device's guest log: the console's critical lines and logcat, streamed by
+    /// the device's own `adb logcat` on this window's API lane (the stream stops by itself once
+    /// nobody has read it for 30 seconds).
+    fn read_log(&mut self, udid: &str) {
+        self.submit(udid, Tag::Tail, "logs", json!({"stream": true, "last": "1d", "lines": TAIL_LINES}));
+    }
+
+    /// The Network pane's request rows: the sockets (with their bytes, the Size column) and the
+    /// device's proxy log.
+    fn list_requests(&mut self, udid: &str) {
+        // Both platforms: the device's proxy (iOS's shaping proxy; on Android the one Inspect HTTPS
+        // starts). With none, the listing fails and lists nothing. `reveal`: the person at the
+        // desktop sees their own app's headers as sent (an MCP agent's listing has credentials
+        // redacted unless confirmed).
+        self.submit(udid, Tag::Flows, "network_flows", json!({"reveal": true}));
         self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
     }
 
@@ -363,17 +451,39 @@ impl Debug {
         if self.pane == Some(PaneId::Preferences) && pane != self.pane {
             self.release_prefs();
         }
+        if pane != Some(PaneId::Camera) {
+            self.camera.set_visible(false);
+        }
         self.pane = pane;
     }
 
-    /// While a live pane is on screen (Network, or Preferences with an app chosen): whether its
-    /// next listing is due at `now` (and, if so, asks for it); returns the seconds until the next
-    /// one, for the window's wake. A listing still running holds the next one back. `None`:
-    /// nothing streams, and no wake is asked for.
+    /// While a live pane is on screen (Network, an Android device's Logs or its Tools pane, whose
+    /// last lines are the guest log's, or Preferences with an app chosen): whether its next listing
+    /// is due at `now` (and, if so, asks for it); returns the seconds until the next one, for the
+    /// window's wake. A listing still running holds the next one back. `None`: nothing streams, and
+    /// no wake is asked for.
     pub fn due(&mut self, udid: &str, now: f64) -> Option<f64> {
         self.worker.as_ref()?;
+        let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
+        if !log {
+            self.log_on = false;
+        }
         match self.pane {
+            Some(PaneId::Logs | PaneId::Tools) if log => {
+                if now >= self.next_stream || !self.log_on {
+                    if self.tail_pending == 0 {
+                        self.read_log(udid);
+                    }
+                    self.next_stream = now + crate::requests::INTERVAL;
+                }
+                self.log_on = true;
+                Some((self.next_stream - now).max(0.0))
+            }
             Some(PaneId::Network) => {
+                // A selected request's bodies, as soon as it is selected.
+                if let Some(seq) = self.requests.take_body_request() {
+                    self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq, "reveal": true}));
+                }
                 if now >= self.next_stream {
                     if self.sockets_pending == 0 {
                         self.list_requests(udid);
@@ -381,6 +491,15 @@ impl Debug {
                     self.next_stream = now + crate::requests::INTERVAL;
                 }
                 Some((self.next_stream - now).max(0.0))
+            }
+            // Lists on opening, then every few seconds (the previews themselves capture only
+            // while the pane can be seen: [`Debug::camera_tick`]).
+            Some(PaneId::Camera) => {
+                let (answered, due) = (self.camera.answered(), self.camera.refresh_due(now));
+                if answered || due {
+                    self.reload_camera(udid);
+                }
+                Some(self.camera.next_refresh_in(now))
             }
             Some(PaneId::Preferences) if self.android => None,
             Some(PaneId::Preferences) => {
@@ -414,6 +533,7 @@ impl Debug {
                 self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
+            DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { label, method, params, then } => {
                 self.submit(udid, Tag::Done(label), method, params);
                 if let Some(tag) = then {
@@ -519,7 +639,11 @@ impl Debug {
         let mut status = None;
         let changed = !done.is_empty();
         for (tag, seq, device, app, result) in done {
-            self.busy = self.busy.saturating_sub(1);
+            if tag == Tag::Tail {
+                self.tail_pending = self.tail_pending.saturating_sub(1);
+            } else {
+                self.busy = self.busy.saturating_sub(1);
+            }
             if tag == Tag::Connections {
                 self.sockets_pending = self.sockets_pending.saturating_sub(1);
             }
@@ -555,6 +679,14 @@ impl Debug {
                     self.flows.clear();
                     continue;
                 }
+                // The next read tries again.
+                Err(_) if tag == Tag::Tail => continue,
+                Err(e) if matches!(tag, Tag::Bodies(_)) => {
+                    if let Tag::Bodies(seq) = tag {
+                        self.requests.attach_bodies(seq, Err(e));
+                    }
+                    continue;
+                }
                 // The Network pane says so itself, with Retry.
                 Err(e) if tag == Tag::Connections && self.pane == Some(PaneId::Network) => {
                     self.requests.error = Some(e);
@@ -567,6 +699,20 @@ impl Debug {
                         self.prefs.failures = self.prefs.failures.saturating_add(1);
                     }
                     self.prefs.error = Some(e);
+                    continue;
+                }
+                // The Camera pane says so itself, under the cameras it couldn't link or list.
+                Err(e) if tag == Tag::CameraDone => {
+                    status = Some(format!("camera: {e}"));
+                    self.camera.error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::CameraSources => {
+                    self.camera.sources_error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::CameraLinks => {
+                    self.camera.links_error = Some(e);
                     continue;
                 }
                 Err(e) if tag == Tag::Mem => {
@@ -599,7 +745,7 @@ impl Debug {
                 }
                 Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),
-                Tag::Logs => {
+                Tag::Logs | Tag::Tail => {
                     let lines: Vec<String> = parse(value);
                     self.logs = lines.into_iter().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
                 }
@@ -613,6 +759,10 @@ impl Debug {
                 Tag::Flows => {
                     self.flows = parse(value);
                     self.requests.merge_flows(&self.flows);
+                }
+                Tag::Bodies(seq) => {
+                    let flows: Vec<sim_netshape::proxy::Flow> = parse(value);
+                    self.requests.attach_bodies(seq, Ok(flows.first()));
                 }
                 Tag::Apps => self.prefs.apps = parse(value),
                 Tag::Prefs => {
@@ -631,6 +781,13 @@ impl Debug {
                     if let Some((tool, pid)) = self.mem.running.take() {
                         self.mem.result = Some((tool, pid, value));
                     }
+                }
+                Tag::CameraSources => self.camera.set_sources(&value),
+                Tag::CameraLinks => self.camera.set_links(&value, &device),
+                Tag::CameraDone => {
+                    self.camera.set_links(&value["links"], &device);
+                    self.camera.note = value["note"].as_str().map(str::to_owned);
+                    status = Some("camera: done".into());
                 }
                 Tag::Done(label) => status = Some(format!("{label}: done")),
             }
@@ -802,6 +959,66 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
+/// One line for HTTPS inspection's state in `network_state`.
+pub fn inspect_summary(v: &Value) -> String {
+    if let Some(stale) = v.get("stale").filter(|s| s.is_object()) {
+        let what = match (stale["trusted"] == true, stale["guest_proxy"].is_string() || stale["proxy_port"].is_number()) {
+            (true, true) => "still trusts its simee CA and points at its proxy",
+            (true, false) => "still trusts its simee CA",
+            (false, _) => "may still trust its simee CA or point at its proxy",
+        };
+        return format!("left on by a simee that exited: the device {what}. Clean up removes them");
+    }
+    if let Some(pid) = v["inspected_by"].as_u64() {
+        return format!("on in another simee process (pid {pid}): stop it there, or here");
+    }
+    if v["inspecting"] != true {
+        return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
+    }
+    match v["pinned"].as_array().map_or(0, Vec::len) {
+        0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
+        1 => "on: decrypting · 1 pinned host tunnelled".into(),
+        n => format!("on: decrypting · {n} pinned hosts tunnelled"),
+    }
+}
+
+/// HTTPS inspection (#182), beside the shaping controls: the same toggle on both platforms; the
+/// device trusts the host's simee CA only while it is on. What a simee that exited left on (its CA
+/// still trusted, the device pointed at its dead proxy) is offered for cleanup rather than shown
+/// as off. The chip joins the presets' row; a line under them says what is on or left over (off
+/// takes no room: the chip's help says it, so a short window keeps its table).
+fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
+    let inspecting = d.net_state["inspecting"] == true;
+    let stale = d.net_state.get("stale").is_some_and(Value::is_object);
+    // The label is whole for a screen reader; the chip's text is short, for the narrowest sidebar.
+    let (label, shown, on) = match (stale, inspecting) {
+        (true, _) => ("Clean up HTTPS inspection", "Clean up", false),
+        (false, true) => ("Stop inspecting HTTPS", "Stop HTTPS", false),
+        (false, false) => ("Inspect HTTPS", "Inspect HTTPS", true),
+    };
+    let summary = inspect_summary(&d.net_state);
+    let action =
+        DebugAction::Api { label: "HTTPS inspection", method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
+    let chip = row()
+        .key("net-inspect")
+        .role("button")
+        .label(label)
+        .help(summary.clone())
+        .h(18.0)
+        .px(6.0)
+        .gap(5.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .hover(t.hover)
+        .on_press(act::<S>(action))
+        .child(icon(&icons::LOCK, 13.0).color(t.text))
+        .child(text(shown).font(type_::LABEL).color(t.text));
+    let line = (inspecting || stale || d.net_state["inspected_by"].is_number())
+        .then(|| text(summary).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate().w_full());
+    (chip, line)
+}
+
 /// The top of the Network pane: shaping presets and state, and the traffic totals of the busiest
 /// processes or apps. Each request and socket is a row of the requests table under it.
 fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
@@ -833,14 +1050,33 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
                 .child(text(tool.label.clone()).font(type_::LABEL).color(t.text)),
         );
     }
+    let (chip, inspect_line) = inspection::<S>(d, t);
     let c = col()
         .key("panel-network")
         .w_full()
         .gap(4.0)
-        .child(row().w_full().gap(6.0).center_y().child(section("SHAPING", t)).child(
-            text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate().grow(1.0).min_w(0.0),
-        ))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(section("SHAPING", t))
+                .child(
+                    text(net_summary(&d.net_state))
+                        .key("net-summary")
+                        .font(type_::MONO_CAPTION)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(chip),
+        )
         .child(buttons);
+    let c = match inspect_line {
+        Some(line) => c.child(line),
+        None => c,
+    };
     let mut busiest: Vec<&Traffic> = d.traffic.iter().collect();
     busiest.sort_by_key(|tr| std::cmp::Reverse(tr.bytes_in + tr.bytes_out));
     let line = busiest
@@ -1098,6 +1334,167 @@ mod tests {
         assert_eq!(names, ["of-B"], "only B's rows");
     }
 
+    static CAMERA_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// The camera tests share `CAMERA_CALLS`: one at a time, each from an empty record.
+    static CAMERA_TESTS: Mutex<()> = Mutex::new(());
+
+    fn one_camera_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        let guard = CAMERA_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        CAMERA_CALLS.lock().expect("calls").clear();
+        guard
+    }
+
+    /// A stand-in for the camera API: one webcam, a back link, and `webcam:bad` that can't link.
+    fn camera_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        CAMERA_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+        match method {
+            "camera_sources" => Ok(json!({
+                "permission": {"status": "authorized", "fix": null},
+                "sources": [{"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false}]
+            })),
+            "camera_links" => Ok(json!([
+                {"device": p["device"], "facing": "back", "source": "webcam:cam0", "state": "linked"},
+                {"device": "other", "facing": "front", "source": "pattern:testcard", "state": "linked"}
+            ])),
+            "camera_link" if p["source"] == "webcam:bad" => Err("no host camera matches `bad`".into()),
+            "camera_link" => Ok(json!({
+                "device": p["device"], "applied": "live", "note": "back and front share one feed",
+                "links": [{"device": p["device"], "facing": p["facing"], "source": p["source"], "state": "linked"}]
+            })),
+            "camera_unlink" => Ok(json!({"device": p["device"], "unlinked": [p["facing"]], "applied": "live", "links": []})),
+            _ => Ok(json!([])),
+        }
+    }
+
+    fn settle(d: &mut Debug) -> Option<String> {
+        let start = std::time::Instant::now();
+        let mut status = None;
+        while d.busy > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            status = d.drain().1.or(status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        status
+    }
+
+    fn calls_of(method: &str) -> Vec<Value> {
+        CAMERA_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// #324: the Camera pane loads the catalog and the device's links when it comes on screen, and
+    /// links and unlinks through the API naming the device each time; the answer's links replace
+    /// the pane's, a failure is shown in it, and another device's rows never are.
+    #[test]
+    fn the_camera_pane_links_and_unlinks_naming_the_device() {
+        use crate::camera_tool::{Facing, Op};
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        d.aim("A1", false);
+        // Another pane on screen: nothing is listed.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Tools)));
+        settle(&mut d);
+        assert!(calls_of("camera_sources").is_empty());
+        // The Camera pane comes on screen: it lists the catalog and the device's links, named.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_sources"), [json!({"device": "A1"})]);
+        assert_eq!(calls_of("camera_links"), [json!({"device": "A1"})], "the links of the device on the stage, named");
+        assert_eq!(d.camera.sources.len(), 1);
+        assert!(d.camera.loaded && d.camera.permission.allows());
+        assert_eq!(d.camera.links.len(), 1, "another device's row isn't shown");
+        assert_eq!(d.camera.link(Facing::Back).map(|l| l.source.as_str()), Some("webcam:cam0"));
+
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Front, source: "qr:hello".into() }));
+        let status = settle(&mut d);
+        assert_eq!(calls_of("camera_link"), [json!({"device": "A1", "facing": "front", "source": "qr:hello"})]);
+        assert_eq!(d.camera.links.len(), 1);
+        assert_eq!(
+            d.camera.link(Facing::Front).map(|l| l.source.as_str()),
+            Some("qr:hello"),
+            "the link call's answer is what the pane shows"
+        );
+        assert_eq!(d.camera.note.as_deref(), Some("back and front share one feed"));
+        assert_eq!(status.as_deref(), Some("camera: done"));
+
+        d.perform("A1", DebugAction::Camera(Op::Unlink(Facing::Both)));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_unlink"), [json!({"device": "A1", "facing": "both"})]);
+        assert!(d.camera.links.is_empty() && d.camera.note.is_none());
+
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "webcam:bad".into() }));
+        let status = settle(&mut d);
+        assert_eq!(d.camera.error.as_deref(), Some("no host camera matches `bad`"));
+        assert_eq!(status.as_deref(), Some("camera: no host camera matches `bad`"));
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "qr:ok".into() }));
+        settle(&mut d);
+        assert!(d.camera.error.is_none(), "the next call clears it");
+
+        // The selection moved while a link ran: its answer isn't the new device's.
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "qr:late".into() }));
+        d.aim("B2", true);
+        settle(&mut d);
+        assert!(d.camera.links.is_empty(), "A1's answer dropped: {:?}", d.camera.links);
+    }
+
+    /// While the pane is on screen it lists on opening and again every few seconds; another pane,
+    /// a closed sidebar or no device asks for nothing and schedules no wake.
+    #[test]
+    fn the_camera_pane_refreshes_only_while_on_screen() {
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        d.aim("A1", false);
+        let jobs = || calls_of("camera_sources").len();
+        let refresh = crate::camera_tool::REFRESH;
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        assert_eq!(jobs(), 1, "opening lists");
+        assert_eq!(d.due("A1", 100.0), Some(refresh), "the first look after opening is due at once");
+        settle(&mut d);
+        assert_eq!(jobs(), 2);
+        assert_eq!(d.due("A1", 101.0), Some(refresh - 1.0));
+        settle(&mut d);
+        assert_eq!(jobs(), 2, "not before its time");
+        assert_eq!(d.due("A1", 100.0 + refresh), Some(refresh));
+        settle(&mut d);
+        assert_eq!(jobs(), 3, "one listing per refresh");
+        for pane in [Some(PaneId::Logs), None] {
+            d.perform("A1", DebugAction::Showing(pane));
+            settle(&mut d);
+            assert_eq!(d.due("A1", 500.0), None, "{pane:?}: no wake");
+        }
+        assert_eq!(jobs(), 3, "nothing asked for while another pane or none is on screen");
+        // A failed listing is the pane's to show, and Retry lists again.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        let before = jobs();
+        d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
+        settle(&mut d);
+        assert_eq!(jobs(), before + 1);
+    }
+
+    /// A failed `camera_sources` or `camera_links` lands in the pane's own error, not the call's.
+    #[test]
+    fn the_camera_listings_report_their_failures() {
+        fn failing(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "camera_sources" => Err("no AVFoundation".into()),
+                "camera_links" => Err("console down".into()),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), failing);
+        d.aim("A1", false);
+        d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
+        settle(&mut d);
+        assert_eq!(d.camera.sources_error.as_deref(), Some("no AVFoundation"));
+        assert_eq!(d.camera.links_error.as_deref(), Some("console down"));
+        assert!(d.camera.error.is_none() && !d.camera.loaded);
+    }
+
     /// The switches are each device's own (as last set), and Android's mute is read back.
     #[test]
     fn switches_belong_to_their_device() {
@@ -1124,7 +1521,7 @@ mod tests {
 
     fn wait_idle(d: &mut Debug) {
         let start = std::time::Instant::now();
-        while d.busy > 0 {
+        while d.busy > 0 || d.tail_pending > 0 {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1198,11 +1595,140 @@ mod tests {
             wait_idle(&mut d);
             assert_eq!(take(), want, "{pane:?}");
         }
-        // Android's log is the scan's: its Logs pane asks the API for nothing.
+        // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
         d.aim("B", true);
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
-        assert!(take().is_empty());
+        assert_eq!(take(), ["logs"]);
+    }
+
+    /// Every `logs` call a test's [`logcat_call`] answered: the device it was for and its params.
+    static LOG_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    static LOG_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+    /// A stand-in for the API's `logs`: one line naming the device it was asked for. The device
+    /// `slow-log` answers once `LOG_GATE` opens.
+    fn logcat_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        if method != "logs" {
+            return Ok(json!([]));
+        }
+        LOG_CALLS.lock().map_err(|e| e.to_string())?.push((device.clone(), params.clone()));
+        if device == "slow-log"
+            && let Some(gate) = LOG_GATE.lock().map_err(|e| e.to_string())?.take()
+        {
+            gate.recv().ok();
+        }
+        Ok(json!([format!("{device} line")]))
+    }
+
+    fn log_calls(device: &str) -> usize {
+        LOG_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).count()
+    }
+
+    /// Drains `d` until `done`, failing after 5 s.
+    fn drain_until(d: &mut Debug, what: &str, done: impl Fn(&Debug) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(d) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "{what}");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A window's data on `device`, showing `pane`, its `logs` answered by [`logcat_call`].
+    fn logging(device: &str, android: bool, pane: Option<PaneId>) -> Debug {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), logcat_call);
+        d.aim(device, android);
+        d.pane = pane;
+        d
+    }
+
+    /// #656: two windows, each with its own Debug and API lanes, read the guest log of the device
+    /// each shows, at once; neither sees the other's lines, and a read is no busy mark.
+    #[test]
+    fn two_android_windows_each_read_their_own_devices_log() {
+        let (mut a, mut b) = (logging("log-a", true, Some(PaneId::Logs)), logging("log-b", true, Some(PaneId::Logs)));
+        assert_eq!(a.due("log-a", 0.0), Some(crate::requests::INTERVAL));
+        assert_eq!(b.due("log-b", 0.0), Some(crate::requests::INTERVAL));
+        assert_eq!(a.busy + b.busy, 0, "a log read isn't a busy mark");
+        drain_until(&mut a, "a's log", |d| !d.logs.is_empty());
+        drain_until(&mut b, "b's log", |d| !d.logs.is_empty());
+        assert_eq!(a.logs, ["log-a line"]);
+        assert_eq!(b.logs, ["log-b line"]);
+        let calls = LOG_CALLS.lock().expect("calls");
+        let asked = calls.iter().find(|(d, _)| d == "log-a").expect("a asked");
+        assert_eq!(asked.1, json!({"stream": true, "last": "1d", "lines": TAIL_LINES, "device": "log-a"}));
+        assert_eq!(calls.iter().filter(|(d, _)| d == "log-a" || d == "log-b").count(), 2, "one read each");
+    }
+
+    /// The log is read again every interval while a pane shows it (Logs, or Android's Tools pane
+    /// with its last lines), and not at all once nothing does or on iOS (whose log loads by its
+    /// buttons).
+    #[test]
+    fn the_log_is_read_while_a_pane_shows_it_and_not_otherwise() {
+        let mut d = logging("log-c", true, Some(PaneId::Logs));
+        assert!(d.due("log-c", 10.0).is_some());
+        drain_until(&mut d, "the first read", |d| log_calls("log-c") == 1 && d.tail_pending == 0);
+        assert_eq!(d.due("log-c", 11.0), Some(1.0), "not due yet");
+        assert_eq!(log_calls("log-c"), 1);
+        assert!(d.due("log-c", 12.1).is_some());
+        drain_until(&mut d, "the second read", |d| log_calls("log-c") == 2 && d.tail_pending == 0);
+
+        // Nothing shows it: nothing is asked for, however long the window runs.
+        for pane in [None, Some(PaneId::Storage)] {
+            d.pane = pane;
+            for t in [20.0, 50.0, 500.0] {
+                assert_eq!(d.due("log-c", t), None, "{pane:?} {t}");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(log_calls("log-c"), 2, "no read for a log nobody shows");
+
+        // The Tools pane's last lines show it with no Logs pane open, and read at once.
+        d.pane = Some(PaneId::Tools);
+        assert!(d.due("log-c", 600.0).is_some());
+        drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.tail_pending == 0);
+
+        // Neighbour: an iOS device's log is not polled (its Logs pane loads by its buttons), and
+        // nor is its Tools pane.
+        for pane in [PaneId::Logs, PaneId::Tools] {
+            let mut ios = logging("log-ios", false, Some(pane));
+            assert_eq!(ios.due("log-ios", 0.0), None, "{pane:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(log_calls("log-ios"), 0);
+    }
+
+    /// A read still running holds the next one back: a slow adb isn't asked again every interval.
+    #[test]
+    fn a_slow_log_read_holds_the_next_one_back() {
+        let (release, gate) = mpsc::channel::<()>();
+        *LOG_GATE.lock().expect("gate") = Some(gate);
+        let mut d = logging("slow-log", true, Some(PaneId::Logs));
+        d.due("slow-log", 0.0);
+        let start = std::time::Instant::now();
+        while log_calls("slow-log") == 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the read started");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        d.due("slow-log", 2.5);
+        d.due("slow-log", 5.0);
+        assert_eq!(log_calls("slow-log"), 1, "one read in flight");
+        release.send(()).expect("release");
+        drain_until(&mut d, "the read", |d| !d.logs.is_empty());
+        d.due("slow-log", 7.5);
+        drain_until(&mut d, "the next read", |d| log_calls("slow-log") == 2 && d.tail_pending == 0);
+    }
+
+    /// Another device's log never shows under this one's name: the lines clear with the aim.
+    #[test]
+    fn aiming_at_another_device_drops_the_log_of_the_last() {
+        let mut d = logging("log-d", true, Some(PaneId::Logs));
+        d.logs = vec!["log-d line".into()];
+        d.aim("log-e", true);
+        assert!(d.logs.is_empty());
     }
 
     static LEAKS_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);

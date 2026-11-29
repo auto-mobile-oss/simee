@@ -15,6 +15,17 @@ Issue [#415](https://github.com/kaeawc/simee/issues/415), part of the Android/iO
 - Each claim is tagged **[sourced]** (stated by the linked document or source file) or **[inferred]**
   (follows from sources, not stated by them).
 
+## Status (2026-11-29)
+
+Built, as [docs/api.md "Android memory tools"](../api.md#android-memory-tools) says: `mem_vmmap`,
+`mem_meminfo`, `mem_leaks` (without stacks) and `mem_heap` (the class histogram; each dump is kept as
+a record in the perf store's layout, listed and deleted by #664's `perf_records`). Not built, each
+with its issue: `launch`'s `malloc_stack_logging` and `mem_leaks` stacks
+[#697](https://github.com/kaeawc/simee/issues/697), device fixtures and measurements
+[#698](https://github.com/kaeawc/simee/issues/698), `mem_history`
+[#699](https://github.com/kaeawc/simee/issues/699), retained sizes and leak paths
+[#700](https://github.com/kaeawc/simee/issues/700). Perfetto and heapprofd stay with #167.
+
 ## Summary
 
 | iOS method | Android counterpart | Verdict |

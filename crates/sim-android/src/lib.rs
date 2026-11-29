@@ -11,6 +11,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
 pub mod controls;
@@ -19,7 +20,10 @@ pub mod display;
 pub mod files;
 pub mod forward;
 pub mod host;
+pub mod inspect;
 pub mod listing;
+pub mod logcat;
+pub mod mem;
 pub mod net;
 pub mod notify;
 pub mod procs;

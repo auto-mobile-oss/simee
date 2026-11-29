@@ -21,6 +21,8 @@ mod android;
 mod android_car;
 mod android_controls;
 mod android_files;
+mod android_logs;
+mod android_mem;
 mod android_net;
 mod android_notify;
 mod android_state;
@@ -34,6 +36,7 @@ mod contrast;
 mod duo;
 mod forward;
 pub mod frames;
+mod inspect;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]

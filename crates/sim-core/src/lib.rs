@@ -1,8 +1,10 @@
 //! Pure, dependency-light simee building blocks. No FFI, no I/O (`net` and `hostfs` name the
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
+pub mod androidmem;
 pub mod body;
 pub mod carplay;
+pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
 pub mod contrast;
@@ -24,6 +26,7 @@ pub mod gesture;
 pub mod goldfish;
 pub mod hid;
 pub mod hostfs;
+pub mod hprof;
 pub mod idle;
 pub mod indigo;
 pub mod launchd;
@@ -44,6 +47,7 @@ pub mod pixels;
 pub mod platform;
 pub mod plist;
 pub mod pointer;
+pub mod r8;
 pub mod reuse;
 pub mod rotation;
 pub mod segment;
