@@ -1,0 +1,338 @@
+//! A screenshot's size and format as a caller asks for it (#200): full-size PNG unless told
+//! otherwise, else scaled down (a factor, or a cap on the longest side) and encoded as PNG or JPEG.
+//! Agents rarely need a lossless 1-4 MB PNG; a half-size JPEG is a small fraction of it.
+//!
+//! Scaling only shrinks the picture. Coordinates a caller sends back (`tap`, `swipe`) stay in the
+//! full-size screen's units, whatever size the image was sent at.
+
+use crate::frame::{Frame, encode_rgba};
+
+/// The image encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Lossless, 8-bit (the default).
+    Png,
+    /// Lossy, baseline JPEG, alpha dropped.
+    Jpeg,
+}
+
+impl Format {
+    /// The names [`Format::parse`] takes.
+    pub const NAMES: &'static str = "png, jpeg";
+
+    /// `png`, or `jpeg` (`jpg`).
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "png" => Ok(Self::Png),
+            "jpeg" | "jpg" => Ok(Self::Jpeg),
+            "webp" => Err("format `webp` isn't available yet: there is no pure-Rust lossy WebP encoder; use `jpeg`".into()),
+            other => Err(format!("unknown format `{other}` ({})", Self::NAMES)),
+        }
+    }
+
+    /// The name a result labels its bytes with (`png`, `jpeg`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    /// The media type (`image/png`, `image/jpeg`).
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+/// How big the image is, relative to the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Size {
+    /// The screen's own pixels.
+    Full,
+    /// Each side times a factor in (0, 1].
+    Factor(f64),
+    /// The longest side at most this many pixels; left as it is when it already fits.
+    MaxSide(u32),
+}
+
+/// JPEG's quality when none is given: on a phone home screen it keeps text readable at a small
+/// fraction of the PNG's size.
+pub const DEFAULT_JPEG_QUALITY: u8 = 80;
+
+/// A screenshot's requested size and format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub size: Size,
+    pub format: Format,
+    /// 1-100, for JPEG.
+    pub quality: u8,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self { size: Size::Full, format: Format::Png, quality: DEFAULT_JPEG_QUALITY }
+    }
+}
+
+impl Shape {
+    /// A shape from its optional parts, checked: `scale` in (0, 1], `max_size` (0: full size; not
+    /// both), `quality` 1-100 and only for JPEG.
+    pub fn new(scale: Option<f64>, max_size: Option<u64>, format: Option<&str>, quality: Option<u64>) -> Result<Self, String> {
+        let size = match (scale, max_size) {
+            (Some(_), Some(_)) => return Err("give `scale` or `max_size`, not both".into()),
+            (Some(s), None) if s.is_finite() && s > 0.0 && s <= 1.0 => {
+                if s == 1.0 {
+                    Size::Full
+                } else {
+                    Size::Factor(s)
+                }
+            }
+            (Some(s), None) => return Err(format!("`scale` must be over 0 and at most 1 (screenshots only shrink), not {s}")),
+            (None, Some(0)) => Size::Full,
+            (None, Some(n)) => Size::MaxSide(u32::try_from(n).map_err(|_| format!("`max_size` is too large: {n}"))?),
+            (None, None) => Size::Full,
+        };
+        let format = format.map(Format::parse).transpose()?.unwrap_or(Format::Png);
+        let quality = match (quality, format) {
+            (None, _) => DEFAULT_JPEG_QUALITY,
+            (Some(_), Format::Png) => return Err("`quality` is for `format: jpeg`; a PNG is lossless".into()),
+            (Some(q), Format::Jpeg) => u8::try_from(q).ok().filter(|q| (1..=100).contains(q)).ok_or("`quality` must be 1-100")?,
+        };
+        Ok(Self { size, format, quality })
+    }
+
+    /// True for the full-size PNG every screenshot was before shapes: the caller may keep its own
+    /// fast path (a cached PNG, the emulator's file passed through).
+    pub fn is_default(&self) -> bool {
+        self.size == Size::Full && self.format == Format::Png
+    }
+
+    /// The image's size for a `width` x `height` screen: each side at least 1.
+    pub fn target(&self, width: u32, height: u32) -> (u32, u32) {
+        let by = |f: f64| ((f64::from(width) * f).round().max(1.0) as u32, (f64::from(height) * f).round().max(1.0) as u32);
+        match self.size {
+            Size::Full => (width, height),
+            Size::Factor(f) => by(f),
+            Size::MaxSide(max) => {
+                let long = width.max(height);
+                if long <= max { (width, height) } else { by(f64::from(max) / f64::from(long)) }
+            }
+        }
+    }
+
+    /// `frame` at this shape: the image's width, height and encoded bytes.
+    pub fn render(&self, frame: &Frame) -> Result<(u32, u32, Vec<u8>), String> {
+        let (w, h) = self.target(frame.width, frame.height);
+        let resized;
+        let src = if (w, h) == (frame.width, frame.height) {
+            frame
+        } else {
+            resized = resize(frame, w, h);
+            &resized
+        };
+        let bytes = match self.format {
+            Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
+            Format::Jpeg => encode_jpeg(src, self.quality)?,
+        };
+        Ok((w, h, bytes))
+    }
+}
+
+/// `frame` shrunk to `width` x `height` (each at most the frame's) by area averaging: each output
+/// pixel is the mean of the source area it covers, fractional edges weighted. Reads the frame
+/// once, keeping one source-width row of sums, never a full-size copy. A whole factor that
+/// divides both sides takes [`crate::pixels::downscale`]'s faster block average.
+pub fn resize(frame: &Frame, width: u32, height: u32) -> Frame {
+    let (sw, sh) = (frame.width as usize, frame.height as usize);
+    let (width, height) = (width.clamp(1, frame.width.max(1)), height.clamp(1, frame.height.max(1)));
+    let (dw, dh) = (width as usize, height as usize);
+    if (dw, dh) == (sw, sh) || sw == 0 || sh == 0 {
+        return frame.clone();
+    }
+    if sw.is_multiple_of(dw) && sh.is_multiple_of(dh) && sw / dw == sh / dh {
+        let (w, h, rgba) = crate::pixels::downscale(frame.width, frame.height, &frame.rgba, (sw / dw) as u32);
+        return Frame { width: w, height: h, rgba };
+    }
+    let (cols, rows) = (taps(sw, dw), taps(sh, dh));
+    let mut sums = vec![0f32; sw * 4];
+    let mut rgba = Vec::with_capacity(dw * dh * 4);
+    for (start, weights) in &rows {
+        sums.fill(0.0);
+        for (k, wy) in weights.iter().enumerate() {
+            let row = &frame.rgba[(start + k) * sw * 4..][..sw * 4];
+            for (s, &v) in sums.iter_mut().zip(row) {
+                *s += wy * f32::from(v);
+            }
+        }
+        for (start, weights) in &cols {
+            let mut px = [0f32; 4];
+            for (k, wx) in weights.iter().enumerate() {
+                let s = &sums[(start + k) * 4..][..4];
+                for c in 0..4 {
+                    px[c] += wx * s[c];
+                }
+            }
+            rgba.extend(px.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8));
+        }
+    }
+    Frame { width, height, rgba }
+}
+
+/// For each of `dst` output positions, the first of the `src` positions it covers and each one's
+/// share (summing to 1).
+fn taps(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
+    let step = src as f64 / dst as f64;
+    (0..dst)
+        .map(|i| {
+            let (a, b) = (i as f64 * step, ((i + 1) as f64 * step).min(src as f64));
+            let (start, end) = (a.floor() as usize, (b.ceil() as usize).min(src));
+            let weights = (start..end).map(|j| ((b.min((j + 1) as f64) - a.max(j as f64)) / step) as f32).collect();
+            (start, weights)
+        })
+        .collect()
+}
+
+/// `frame` as a baseline JPEG at `quality` (1-100); alpha is dropped. Chroma is subsampled 2x2
+/// below quality 90, kept whole at 90 and over.
+pub fn encode_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, String> {
+    let side = |n: u32| u16::try_from(n).ok().filter(|n| *n > 0);
+    let (Some(w), Some(h)) = (side(frame.width), side(frame.height)) else {
+        return Err(format!("a JPEG is 1-65535 pixels a side, not {}x{}", frame.width, frame.height));
+    };
+    let mut out = Vec::with_capacity(frame.rgba.len() / 16 + 1024);
+    jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100))
+        .encode(&frame.rgba, w, h, jpeg_encoder::ColorType::Rgba)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{decode_png, png_size};
+
+    fn solid(width: u32, height: u32, px: [u8; 4]) -> Frame {
+        Frame { width, height, rgba: px.repeat(width as usize * height as usize) }
+    }
+
+    /// Deterministic busy pixels: an encoder can't shrink them to nothing.
+    fn busy(width: u32, height: u32) -> Frame {
+        let rgba = (0..(width * height) as usize)
+            .flat_map(|i| {
+                let v = i.wrapping_mul(2_654_435_761) >> 7;
+                [v as u8, (v >> 8) as u8, (v >> 16) as u8, 0xff]
+            })
+            .collect();
+        Frame { width, height, rgba }
+    }
+
+    #[test]
+    fn no_parts_is_the_full_size_png_of_before() {
+        let shape = Shape::new(None, None, None, None).expect("default");
+        assert_eq!(shape, Shape::default());
+        assert!(shape.is_default());
+        assert!(Shape::new(Some(1.0), None, Some("png"), None).expect("same").is_default());
+        let frame = busy(5, 3);
+        let (w, h, bytes) = shape.render(&frame).expect("render");
+        assert_eq!((w, h), (5, 3));
+        assert_eq!(bytes, crate::frame::encode_png(&frame).expect("png"), "the same bytes as encode_png");
+    }
+
+    #[test]
+    fn parts_are_checked_and_explain_themselves() {
+        let err = |s, m, f, q| Shape::new(s, m, f, q).expect_err("refused");
+        assert!(err(Some(0.5), Some(10), None, None).contains("not both"));
+        for bad in [0.0, -1.0, 1.5, f64::NAN] {
+            assert!(err(Some(bad), None, None, None).contains("only shrink"), "{bad}");
+        }
+        assert!(err(None, Some(u64::MAX), None, None).contains("too large"));
+        assert!(Shape::new(None, Some(0), None, None).expect("0 is full size").is_default(), "as stream_start's max_size");
+        assert!(err(None, None, Some("gif"), None).contains("png, jpeg"));
+        assert!(err(None, None, Some("webp"), None).contains("WebP"));
+        assert!(err(None, None, None, Some(80)).contains("lossless"));
+        assert!(err(None, None, Some("jpeg"), Some(0)).contains("1-100"));
+        assert!(err(None, None, Some("jpeg"), Some(101)).contains("1-100"));
+        let jpeg = Shape::new(Some(0.5), None, Some("jpg"), Some(60)).expect("jpeg");
+        assert_eq!(jpeg, Shape { size: Size::Factor(0.5), format: Format::Jpeg, quality: 60 });
+        assert!(!jpeg.is_default());
+        assert_eq!(Shape::new(None, None, Some("jpeg"), None).expect("jpeg").quality, DEFAULT_JPEG_QUALITY);
+        assert_eq!((Format::Jpeg.name(), Format::Jpeg.mime(), Format::Png.mime()), ("jpeg", "image/jpeg", "image/png"));
+    }
+
+    #[test]
+    fn the_target_is_the_factor_or_the_cap_on_the_longest_side() {
+        let shape = |size| Shape { size, ..Shape::default() };
+        assert_eq!(shape(Size::Full).target(1206, 2622), (1206, 2622));
+        assert_eq!(shape(Size::Factor(0.5)).target(1206, 2622), (603, 1311));
+        assert_eq!(shape(Size::Factor(0.001)).target(1206, 2622), (1, 3), "never 0 a side");
+        assert_eq!(shape(Size::MaxSide(1024)).target(1206, 2622), (471, 1024));
+        assert_eq!(shape(Size::MaxSide(1024)).target(2622, 1206), (1024, 471), "landscape");
+        assert_eq!(shape(Size::MaxSide(4000)).target(1206, 2622), (1206, 2622), "already fits");
+    }
+
+    #[test]
+    fn resizing_averages_the_area_each_pixel_covers() {
+        // 3x1: red, green, blue. To 2x1 each output covers 1.5 source pixels.
+        let frame = Frame { width: 3, height: 1, rgba: [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].concat() };
+        let small = resize(&frame, 2, 1);
+        assert_eq!((small.width, small.height), (2, 1));
+        // Left: 1 red + 0.5 green over 1.5; right: 0.5 green + 1 blue.
+        assert_eq!(small.rgba, [170, 85, 0, 255, 0, 85, 170, 255]);
+        // A flat colour stays that colour at any size, odd ones included.
+        let flat = resize(&solid(1206, 2622, [10, 200, 30, 255]), 471, 1024);
+        assert_eq!((flat.width, flat.height), (471, 1024));
+        assert!(flat.rgba.as_chunks::<4>().0.iter().all(|p| *p == [10, 200, 30, 255]));
+        // A whole factor takes the block average and matches it.
+        let frame = busy(8, 6);
+        let (w, h, blocks) = crate::pixels::downscale(8, 6, &frame.rgba, 2);
+        assert_eq!(resize(&frame, 4, 3), Frame { width: w, height: h, rgba: blocks });
+        // The same size, or bigger, is the frame as it is.
+        assert_eq!(resize(&frame, 8, 6), frame);
+        assert_eq!(resize(&frame, 80, 60), frame);
+    }
+
+    #[test]
+    fn a_scaled_png_decodes_at_its_target_size() {
+        let shape = Shape::new(Some(0.5), None, None, None).expect("half");
+        let (w, h, png) = shape.render(&busy(101, 51)).expect("render");
+        assert_eq!((w, h), (51, 26));
+        assert_eq!(png_size(&png), Some((51, 26)));
+        assert_eq!(decode_png(&png).expect("decode").rgba.len(), 51 * 26 * 4);
+    }
+
+    #[test]
+    fn a_half_size_jpeg_is_a_small_fraction_of_the_full_png() {
+        // A wallpaper-like picture: a gradient with a little sensor-style noise and a grid of
+        // flat icons. The ratio on a real home screen is measured on devices (docs/benchmarks.md).
+        let (width, height) = (1206u32, 2622u32);
+        let rgba = (0..height)
+            .flat_map(|y| {
+                (0..width).flat_map(move |x| {
+                    let n = ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 13) as u8 % 9;
+                    let icon = (x % 300) < 180 && (y % 330) < 180 && y > 300;
+                    if icon { [240, 240, 245, 255] } else { [(x / 6) as u8 + n, (y / 12) as u8 + n, 160 + n, 255] }
+                })
+            })
+            .collect();
+        let frame = Frame { width, height, rgba };
+        let png = crate::frame::encode_png(&frame).expect("png");
+        let shape = Shape::new(Some(0.5), None, Some("jpeg"), None).expect("jpeg");
+        let (w, h, jpeg) = shape.render(&frame).expect("render");
+        assert_eq!((w, h), (603, 1311));
+        assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]) && jpeg.ends_with(&[0xff, 0xd9]), "a JPEG");
+        assert!(jpeg.len() * 5 <= png.len(), "jpeg {} B vs png {} B", jpeg.len(), png.len());
+    }
+
+    #[test]
+    fn jpeg_quality_trades_size_and_refuses_what_it_cannot_encode() {
+        let frame = busy(64, 64);
+        let low = encode_jpeg(&frame, 20).expect("low");
+        let high = encode_jpeg(&frame, 95).expect("high");
+        assert!(low.len() < high.len(), "{} vs {}", low.len(), high.len());
+        assert!(encode_jpeg(&Frame { width: 0, height: 4, rgba: Vec::new() }, 80).expect_err("empty").contains("1-65535"));
+        assert!(encode_jpeg(&Frame { width: 70_000, height: 1, rgba: Vec::new() }, 80).is_err());
+    }
+}

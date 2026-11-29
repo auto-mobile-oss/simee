@@ -252,8 +252,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car); iOS: set?",
-        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start",
+        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?",
+        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
+         (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
+         shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; a resized image adds \
+         image_width and image_height, while width and height stay the screen's, the units tap and swipe take",
     ),
     (
         "wait_idle",

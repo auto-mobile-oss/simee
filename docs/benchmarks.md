@@ -1373,6 +1373,12 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
+  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
+  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+  least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
+  (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+
 - The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
   under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
   time under the quiet-host protocol. Only the hot path's microbenchmark exists

@@ -463,7 +463,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The device's screen as a PNG image, returned in the result. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
+      "description": "The device's screen as an image, returned in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, a small fraction of the full PNG's bytes (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are always the screen's, the units tap and swipe take; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -480,6 +480,22 @@
             ],
             "type": "string"
           },
+          "format": {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          "max_size": {
+            "type": "integer"
+          },
+          "quality": {
+            "type": "integer"
+          },
+          "scale": {
+            "type": "number"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -493,7 +509,16 @@
       "name": "screenshot",
       "outputSchema": {
         "properties": {
+          "format": {
+            "type": "string"
+          },
           "height": {
+            "type": "number"
+          },
+          "image_height": {
+            "type": "number"
+          },
+          "image_width": {
             "type": "number"
           },
           "width": {
