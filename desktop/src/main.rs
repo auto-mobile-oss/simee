@@ -184,6 +184,8 @@ pub struct State {
     pub search_highlight: Option<String>,
     /// Whether the list's sort menu is open ([`list::sort_menu`]).
     pub sort_menu: bool,
+    /// Whether the last scan came back with an error (a list that may be missing devices).
+    pub scan_error: bool,
     pub status: Option<String>,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
@@ -323,6 +325,7 @@ impl State {
     fn apply_scan(&mut self, scan: scan::Scan) -> bool {
         let before: Vec<(String, DeviceState)> = self.devices.iter().map(|d| (d.udid.clone(), d.state)).collect();
         self.devices = scan.devices;
+        self.scan_error = scan.error.is_some();
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
@@ -525,7 +528,7 @@ impl State {
 
     /// A device's name for status lines (its UDID or AVD name when it's no longer listed).
     fn device_name(&self, udid: &str) -> String {
-        self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), |d| d.name.clone())
+        self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), list::display_name)
     }
 }
 
@@ -550,6 +553,7 @@ fn init() -> State {
         search: rune::TextEdit::default(),
         search_highlight: None,
         sort_menu: false,
+        scan_error: false,
         mark_t: 0.0,
         mark_from: None,
         status: view3d_status,

@@ -29,7 +29,6 @@
 //!   row ([`row_key`]).
 
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -129,24 +128,38 @@ pub fn up(s: &State, d: &DeviceInfo) -> bool {
     matches!(d.state, DeviceState::Booted | DeviceState::Booting) || s.jobs.booting(&d.udid)
 }
 
-/// What the settings say of the list's organization, as sets.
+/// What the settings say of the list's organization, as sets, so a device is checked without
+/// building a string.
 struct Org<'a> {
     collapsed: HashSet<&'a str>,
     hidden_devices: HashSet<&'a str>,
-    hidden_groups: HashSet<&'a str>,
+    hidden_platforms: HashSet<&'a str>,
+    hidden_runtimes: HashSet<&'a str>,
 }
 
 impl<'a> Org<'a> {
     fn of(s: &'a State) -> Org<'a> {
         let p = &s.prefs.current;
         let set = |v: &'a [String]| v.iter().map(String::as_str).collect();
-        Org { collapsed: set(&p.collapsed_groups), hidden_devices: set(&p.hidden_devices), hidden_groups: set(&p.hidden_groups) }
+        let group = |prefix: &str| p.hidden_groups.iter().filter_map(|g| g.strip_prefix(prefix)).collect();
+        Org {
+            collapsed: set(&p.collapsed_groups),
+            hidden_devices: set(&p.hidden_devices),
+            hidden_platforms: group("platform:"),
+            hidden_runtimes: group("runtime:"),
+        }
     }
 
-    fn hidden(&self, d: &DeviceInfo) -> bool {
+    /// Whether the settings hide `d`: it, its platform or its runtime.
+    fn flagged(&self, d: &DeviceInfo) -> bool {
         self.hidden_devices.contains(d.udid.as_str())
-            || self.hidden_groups.contains(platform_group(d.platform).as_str())
-            || self.hidden_groups.contains(runtime_group(&d.runtime_id).as_str())
+            || self.hidden_platforms.contains(d.platform.as_str())
+            || self.hidden_runtimes.contains(d.runtime_id.as_str())
+    }
+
+    /// Whether the list leaves `d` out: flagged, and not [`pinned`].
+    fn hidden(&self, s: &State, d: &DeviceInfo) -> bool {
+        self.flagged(d) && !pinned(s, d)
     }
 
     fn collapsed(&self, id: &str) -> bool {
@@ -154,12 +167,15 @@ impl<'a> Org<'a> {
     }
 }
 
-/// Whether the list leaves `d` out: it, its platform or its runtime is hidden.
-pub fn hidden(s: &State, d: &DeviceInfo) -> bool {
-    Org::of(s).hidden(d)
+/// Whether `d` is one the user is working with: selected, or up. Hiding never takes such a
+/// device out of the list (it would be running with no row), and a collapsed group still lists
+/// it under its header; once it is shut down and another device is selected, the settings apply.
+pub fn pinned(s: &State, d: &DeviceInfo) -> bool {
+    s.selected.as_deref() == Some(d.udid.as_str()) || up(s, d)
 }
 
-/// Whether `d` itself is hidden (its button shows it again), as against only through its group.
+/// Whether `d` itself is hidden in the settings (its button shows it again), as against only
+/// through its group.
 pub fn hidden_itself(s: &State, udid: &str) -> bool {
     s.prefs.current.hidden_devices.iter().any(|u| u == udid)
 }
@@ -179,18 +195,41 @@ pub fn score(d: &DeviceInfo, terms: &[String]) -> Option<u32> {
     fuzzy::score(terms, &fields)
 }
 
-/// The name a device is listed under: its name, and where that is blank or is only its UDID (a
-/// UUID, or the UDID itself), the device type it was made from ("iPhone 17 Pro"); the UDID only
-/// when nothing else is known.
+/// The name a device is listed under, from what is known of it ([`name_for`]).
 pub fn display_name(d: &DeviceInfo) -> String {
-    let name = d.name.trim();
-    if !name.is_empty() && name != d.udid && !is_uuid(name) {
+    name_for(d.platform, &d.udid, &d.name, &d.device_type_id)
+}
+
+/// The name for a device of `platform` with `udid`, `name` and `device_type_id` (any may be
+/// blank), shared by the list, the status lines, the device menu and the Resources panel:
+///
+/// - Android: the AVD's name, which is its display name when it has one and its id otherwise
+///   (`pixel_9`, `lane-003`); the id if the name is blank. The hardware definition it was made
+///   from is no name: every clone of one golden image has the same.
+/// - iOS: CoreSimulator's name; where that is blank or only the UDID, the device type it was
+///   made from ("iPhone 17 Pro"); the UDID only when nothing else is known.
+pub fn name_for(platform: Platform, udid: &str, name: &str, device_type_id: &str) -> String {
+    let name = name.trim();
+    if platform == Platform::Android {
+        return if name.is_empty() { udid.to_owned() } else { name.to_owned() };
+    }
+    if !name.is_empty() && !name.eq_ignore_ascii_case(udid) && !is_uuid(name) {
         return name.to_owned();
     }
-    let device_type = d.device_type_id.rsplit('.').next().unwrap_or_default().replace(['-', '_'], " ");
+    let device_type = device_type_id.rsplit('.').next().unwrap_or_default().replace(['-', '_'], " ");
     match device_type.trim() {
-        "" | "custom" => d.udid.clone(),
+        "" => udid.to_owned(),
         t => t.to_owned(),
+    }
+}
+
+/// A Resources row's device name: the window's own name for it where it lists the device, else
+/// what the API gave through the same fallback. A device in another device set isn't listed here,
+/// so its name is only what the API knows.
+pub fn resource_name(s: &State, id: &str, name: &str, platform: &str) -> String {
+    match s.devices.iter().find(|d| d.udid.eq_ignore_ascii_case(id)) {
+        Some(d) => display_name(d),
+        None => name_for(if platform == "android" { Platform::Android } else { Platform::Ios }, id, name, ""),
     }
 }
 
@@ -200,30 +239,45 @@ fn is_uuid(s: &str) -> bool {
     groups.len() == 5 && groups.iter().zip([8, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// One part of a sort rank: parts are compared in order, numbers and text ascending (negate a
+/// number to sort it descending).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Num(i64),
+    Text(String),
+}
+
 /// A way to order the devices within a group (and within "Booted" and "Hidden"). The sort
 /// control offers [`keys`]; the one chosen is in the settings by `id`. Ties go to the name, then
 /// the UDID, so an order is the same however the scan lists the devices.
 ///
-/// A key is a function over the window's state, not only the two devices: resource mode's keys
-/// read the sampler's latest values from `State` the same way [`recent`] reads the focus times.
+/// A key ranks one device, once per list: [`sort_devices`] computes each device's rank and
+/// sorts on those, so a comparison allocates nothing however long the list is. Resource mode's
+/// keys read the sampler's latest values from `State` the way [`recent`] reads the focus times.
 pub struct SortKey {
     /// What the settings keep, and the menu item's key (`sort-option:<id>`).
     pub id: &'static str,
     /// The menu item's words.
     pub label: &'static str,
-    /// Which of two devices goes first; `Equal` leaves them to the name.
-    pub cmp: fn(&State, &DeviceInfo, &DeviceInfo) -> Ordering,
-    /// How two runtimes of a platform go in "Not running" (by their ids).
-    pub runtimes: fn(&str, &str) -> Ordering,
+    /// A device's rank under this key; an empty one leaves the order to the name.
+    pub rank: fn(&State, &DeviceInfo) -> Vec<Part>,
+    /// A runtime's rank (from its id) for the order of runtimes in "Not running"; ties by id.
+    pub runtime: fn(&str) -> Vec<Part>,
 }
 
-fn by_id(a: &str, b: &str) -> Ordering {
-    a.cmp(b)
+fn no_rank(_: &State, _: &DeviceInfo) -> Vec<Part> {
+    Vec::new()
 }
 
-/// Newest OS first, then by id.
-fn newest_first(a: &str, b: &str) -> Ordering {
-    os_version(b).cmp(&os_version(a)).then_with(|| a.cmp(b))
+fn runtimes_by_id(_: &str) -> Vec<Part> {
+    Vec::new()
+}
+
+/// The newest OS first.
+fn newest_first(runtime_id: &str) -> Vec<Part> {
+    let mut version = os_version(runtime_id);
+    version.resize(4, 0);
+    version.into_iter().map(|n| Part::Num(-i64::from(n))).collect()
 }
 
 /// A runtime's version as numbers (`iOS-26-5` → `[26, 5]`, `system-images;android-36;…` → `[36]`).
@@ -236,41 +290,43 @@ pub fn os_version(runtime_id: &str) -> Vec<u32> {
     part.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
 }
 
+/// iOS before Android: their version numbers aren't comparable.
+fn platform_rank(d: &DeviceInfo) -> Part {
+    Part::Num(i64::from(d.platform != Platform::Ios))
+}
+
 /// When `udid` was last focused: 0 when never.
 fn focused(s: &State, udid: &str) -> u64 {
     s.prefs.current.device_focus.get(udid).copied().unwrap_or(0)
 }
 
 /// Most recently focused first; those never focused after, by name.
-fn recent(s: &State, a: &DeviceInfo, b: &DeviceInfo) -> Ordering {
-    focused(s, &b.udid).cmp(&focused(s, &a.udid))
+fn recent(s: &State, d: &DeviceInfo) -> Vec<Part> {
+    vec![Part::Num(-i64::try_from(focused(s, &d.udid)).unwrap_or(i64::MAX))]
 }
 
-fn alphabetical(_: &State, _: &DeviceInfo, _: &DeviceInfo) -> Ordering {
-    Ordering::Equal
-}
-
-/// iOS before Android (their version numbers aren't comparable), the newest OS first within each.
-fn os(_: &State, a: &DeviceInfo, b: &DeviceInfo) -> Ordering {
-    (a.platform != Platform::Ios).cmp(&(b.platform != Platform::Ios)).then_with(|| newest_first(&a.runtime_id, &b.runtime_id))
+/// iOS before Android, the newest OS first within each.
+fn os(_: &State, d: &DeviceInfo) -> Vec<Part> {
+    let mut rank = vec![platform_rank(d)];
+    rank.extend(newest_first(&d.runtime_id));
+    rank
 }
 
 /// iOS before Android, then by the sub-platform (iPadOS, tvOS, Wear OS…).
-fn platform(_: &State, a: &DeviceInfo, b: &DeviceInfo) -> Ordering {
-    let rank = |d: &DeviceInfo| (d.platform != Platform::Ios, d.sub_platform.map(|p| p.label()).unwrap_or_default());
-    rank(a).cmp(&rank(b))
+fn platform(_: &State, d: &DeviceInfo) -> Vec<Part> {
+    vec![platform_rank(d), Part::Text(d.sub_platform.map(|p| p.label()).unwrap_or_default().to_owned())]
 }
 
 /// The sorts every list has, whatever mode it is in. The first is the default.
 pub static SORTS: [SortKey; 4] = [
-    SortKey { id: "recent", label: "Most recently focused", cmp: recent, runtimes: by_id },
-    SortKey { id: "name", label: "Alphabetical", cmp: alphabetical, runtimes: by_id },
-    SortKey { id: "os", label: "OS version", cmp: os, runtimes: newest_first },
-    SortKey { id: "platform", label: "Platform", cmp: platform, runtimes: by_id },
+    SortKey { id: "recent", label: "Most recently focused", rank: recent, runtime: runtimes_by_id },
+    SortKey { id: "name", label: "Alphabetical", rank: no_rank, runtime: runtimes_by_id },
+    SortKey { id: "os", label: "OS version", rank: os, runtime: newest_first },
+    SortKey { id: "platform", label: "Platform", rank: platform, runtime: runtimes_by_id },
 ];
 
 /// The sorts resource mode adds while it is on (CPU, memory, network, energy), after
-/// [`SORTS`]: none yet. Return `'static` keys whose `cmp` reads the sampler's values from the
+/// [`SORTS`]: none yet. Return `'static` keys whose `rank` reads the sampler's values from the
 /// state; a key saved in the settings that this doesn't return sorts as the default.
 pub fn extra_keys(_: &State) -> &'static [SortKey] {
     &[]
@@ -292,34 +348,46 @@ pub fn set_sort(s: &mut State, id: &str) {
     s.sort_menu = false;
 }
 
-/// Orders `devices` (`State::devices` indices) by `key`, then name, then UDID.
-fn sort_devices(s: &State, key: &SortKey, devices: &mut [usize]) {
-    devices.sort_by(|&a, &b| order_of(s, key, &s.devices[a], &s.devices[b]));
+/// A device's place within its group: the key's rank, then the lowercase name, then the UDID.
+fn place(s: &State, key: &SortKey, i: usize) -> (Vec<Part>, String, String) {
+    let d = &s.devices[i];
+    ((key.rank)(s, d), display_name(d).to_lowercase(), d.udid.clone())
 }
 
-fn order_of(s: &State, key: &SortKey, a: &DeviceInfo, b: &DeviceInfo) -> Ordering {
-    (key.cmp)(s, a, b).then_with(|| display_name(a).to_lowercase().cmp(&display_name(b).to_lowercase())).then_with(|| a.udid.cmp(&b.udid))
+/// Orders `devices` (`State::devices` indices) by `key`, then name, then UDID; each device's
+/// place is worked out once.
+fn sort_devices(s: &State, key: &SortKey, devices: &mut [usize]) {
+    devices.sort_by_cached_key(|&i| place(s, key, i));
 }
 
 /// Records the selected device as the most recently focused, once: a count one above the
 /// latest, so the order of focus is kept without a clock. Devices the scan no longer lists are
-/// forgotten as the record grows past the list.
+/// forgotten as the record grows past the list, but never by a scan that failed or listed
+/// nothing, which proves nothing about what exists.
 pub fn note_focus(s: &mut State) {
     let Some(udid) = s.selected.clone().filter(|u| s.devices.iter().any(|d| &d.udid == u)) else { return };
     let latest = s.prefs.current.device_focus.values().copied().max().unwrap_or(0);
     if latest > 0 && focused(s, &udid) == latest {
         return;
     }
+    let complete = !s.scan_error && !s.devices.is_empty();
     let listed: HashSet<&str> = s.devices.iter().map(|d| d.udid.as_str()).collect();
     let focus = &mut s.prefs.current.device_focus;
-    if focus.len() > s.devices.len() + 16 {
+    if complete && focus.len() > s.devices.len() + 16 {
         focus.retain(|u, _| listed.contains(u.as_str()));
     }
     focus.insert(udid, latest + 1);
 }
 
+/// The device of `list` that is selected, if any: a collapsed group still shows it.
+fn selected_in(s: &State, list: &[usize]) -> Option<usize> {
+    list.iter().copied().find(|&i| s.selected.as_deref() == Some(s.devices[i].udid.as_str()))
+}
+
 /// The list's lines, in order: the sections, their groups and (unless collapsed) devices, then
-/// "Hidden"; or, with a query, the ranked matches.
+/// "Hidden"; or, with a query, the ranked matches. A collapsed group lists its selected device
+/// under its header, and a hidden device that is selected or up is listed where it belongs
+/// ([`pinned`]).
 pub fn rows(s: &State) -> Vec<Row> {
     let terms = fuzzy::terms(&s.search.text);
     let org = Org::of(s);
@@ -327,7 +395,7 @@ pub fn rows(s: &State) -> Vec<Row> {
         return matches(s, &org, &terms);
     }
     let mut rows = Vec::new();
-    let (shown, hidden): (Vec<usize>, Vec<usize>) = (0..s.devices.len()).partition(|&i| !org.hidden(&s.devices[i]));
+    let (shown, hidden): (Vec<usize>, Vec<usize>) = (0..s.devices.len()).partition(|&i| !org.hidden(s, &s.devices[i]));
     let (mut running, mut rest): (Vec<usize>, Vec<usize>) = shown.into_iter().partition(|&i| up(s, &s.devices[i]));
     let section = |id: &str, label: &str, count: usize, collapsed: bool| {
         Row::Group(Header { id: id.into(), level: Level::Section, label: label.into(), count, collapsed, hidden: false })
@@ -337,21 +405,24 @@ pub fn rows(s: &State) -> Vec<Row> {
     if !running.is_empty() {
         let collapsed = org.collapsed(BOOTED);
         rows.push(section(BOOTED, "Booted", running.len(), collapsed));
-        if !collapsed {
+        if collapsed {
+            rows.extend(selected_in(s, &running).map(Row::Device));
+        } else {
             rows.extend(running.into_iter().map(Row::Device));
         }
     }
-    rest.sort_by(|&a, &b| {
-        let (da, db) = (&s.devices[a], &s.devices[b]);
-        (da.platform != Platform::Ios)
-            .cmp(&(db.platform != Platform::Ios))
-            .then_with(|| (key.runtimes)(&da.runtime_id, &db.runtime_id))
-            .then_with(|| order_of(s, key, da, db))
+    // Platform, runtime, then the key's place, each worked out once.
+    rest.sort_by_cached_key(|&i| {
+        let d = &s.devices[i];
+        let (rank, name, udid) = place(s, key, i);
+        (d.platform != Platform::Ios, (key.runtime)(&d.runtime_id), d.runtime_id.clone(), rank, name, udid)
     });
     if !rest.is_empty() {
         let collapsed = org.collapsed(NOT_RUNNING);
         rows.push(section(NOT_RUNNING, "Not running", rest.len(), collapsed));
-        if !collapsed {
+        if collapsed {
+            rows.extend(selected_in(s, &rest).map(Row::Device));
+        } else {
             not_running(s, &org, &rest, &mut rows);
         }
     }
@@ -365,7 +436,7 @@ pub fn rows(s: &State) -> Vec<Row> {
     rows
 }
 
-/// "Not running"'s platforms and runtimes, with `rest` sorted by platform, runtime, then name.
+/// "Not running"'s platforms and runtimes, with `rest` sorted by platform, runtime, then place.
 fn not_running(s: &State, org: &Org, rest: &[usize], rows: &mut Vec<Row>) {
     for platform in rest.chunk_by(|&a, &b| s.devices[a].platform == s.devices[b].platform) {
         let p = s.devices[platform[0]].platform;
@@ -380,6 +451,7 @@ fn not_running(s: &State, org: &Org, rest: &[usize], rows: &mut Vec<Row>) {
             hidden: false,
         }));
         if collapsed {
+            rows.extend(selected_in(s, platform).map(Row::Device));
             continue;
         }
         for runtime in platform.chunk_by(|&a, &b| s.devices[a].runtime_id == s.devices[b].runtime_id) {
@@ -394,7 +466,9 @@ fn not_running(s: &State, org: &Org, rest: &[usize], rows: &mut Vec<Row>) {
                 collapsed,
                 hidden: false,
             }));
-            if !collapsed {
+            if collapsed {
+                rows.extend(selected_in(s, runtime).map(Row::Device));
+            } else {
                 rows.extend(runtime.iter().copied().map(Row::Device));
             }
         }
@@ -402,18 +476,17 @@ fn not_running(s: &State, org: &Org, rest: &[usize], rows: &mut Vec<Row>) {
 }
 
 /// The open "Hidden" section: a line for each hidden group that holds a device (its button
-/// lists it again), then every hidden device by name.
+/// lists it again), then every hidden device by place.
 fn hidden_section(s: &State, org: &Org, mut hidden: Vec<usize>, rows: &mut Vec<Row>) {
     sort_devices(s, sort(s), &mut hidden);
     let mut groups = BTreeSet::new();
     for &i in &hidden {
         let d = &s.devices[i];
-        let (platform, runtime) = (platform_group(d.platform), runtime_group(&d.runtime_id));
-        if org.hidden_groups.contains(platform.as_str()) {
-            groups.insert((Level::Platform, platform, d.platform.label().to_owned()));
+        if org.hidden_platforms.contains(d.platform.as_str()) {
+            groups.insert((Level::Platform, platform_group(d.platform), d.platform.label().to_owned()));
         }
-        if org.hidden_groups.contains(runtime.as_str()) {
-            groups.insert((Level::Runtime, runtime, crate::view::runtime_label(&d.runtime_id)));
+        if org.hidden_runtimes.contains(d.runtime_id.as_str()) {
+            groups.insert((Level::Runtime, runtime_group(&d.runtime_id), crate::view::runtime_label(&d.runtime_id)));
         }
     }
     for (level, id, label) in groups {
@@ -428,7 +501,7 @@ fn hidden_section(s: &State, org: &Org, mut hidden: Vec<usize>, rows: &mut Vec<R
 /// ones. Collapsed groups don't hide a match.
 fn matches(s: &State, org: &Org, terms: &[String]) -> Vec<Row> {
     let mut found: Vec<(usize, bool, bool, u32)> =
-        s.devices.iter().enumerate().filter_map(|(i, d)| score(d, terms).map(|sc| (i, org.hidden(d), up(s, d), sc))).collect();
+        s.devices.iter().enumerate().filter_map(|(i, d)| score(d, terms).map(|sc| (i, org.hidden(s, d), up(s, d), sc))).collect();
     found.sort_by_key(|&(i, hid, up, sc)| (hid, !up, std::cmp::Reverse(sc), i));
     if found.is_empty() {
         return vec![Row::NoMatches];
@@ -450,17 +523,35 @@ fn matches(s: &State, org: &Org, terms: &[String]) -> Vec<Row> {
 /// The devices as the list shows them, top to bottom (`State::devices` indices): what ↑ and ↓
 /// move through.
 pub fn order(s: &State) -> Vec<usize> {
-    rows(s).into_iter().filter_map(|r| if let Row::Device(i) = r { Some(i) } else { None }).collect()
+    order_in(&rows(s))
+}
+
+/// [`order`] of rows already worked out.
+fn order_in(rows: &[Row]) -> Vec<usize> {
+    rows.iter().filter_map(|r| if let Row::Device(i) = r { Some(*i) } else { None }).collect()
 }
 
 /// The device ↑ and ↓ have reached (a `State::devices` index), while the search field has
 /// focus or a query: the one `State::search_highlight` names wherever the list has since moved
 /// it (a boot finishing, a rescan), else the first match.
 pub fn highlighted(s: &State) -> Option<usize> {
-    if !s.search.focused && s.search.text.trim().is_empty() {
+    if !search_in_use(s) {
         return None;
     }
-    let order = order(s);
+    highlighted_in(s, &rows(s))
+}
+
+/// Whether the search field has focus or a query.
+fn search_in_use(s: &State) -> bool {
+    s.search.focused || !s.search.text.trim().is_empty()
+}
+
+/// [`highlighted`] over rows already worked out, as the view has them.
+fn highlighted_in(s: &State, rows: &[Row]) -> Option<usize> {
+    if !search_in_use(s) {
+        return None;
+    }
+    let order = order_in(rows);
     let kept = s.search_highlight.as_deref().and_then(|u| order.iter().copied().find(|&i| s.devices[i].udid == u));
     kept.or_else(|| order.first().copied())
 }
@@ -598,7 +689,7 @@ pub fn device_eye(s: &State, d: &DeviceInfo, t: Theme) -> Option<El> {
             hide_device(s, &udid, false)
         }));
     }
-    if hidden(s, d) {
+    if Org::of(s).flagged(d) {
         return None;
     }
     Some(eye_button(part_key("device-hide", &d.udid), true, &display_name(d), false, ROW_EYE, t, move |s: &mut State| {
@@ -771,7 +862,7 @@ pub fn view(s: &State, t: Theme, clock: Option<f32>) -> El {
         list.child(text("No devices").key("devices-empty").font(type_::BODY).color(t.text_secondary).padding(8.0))
     } else {
         let rows: Rc<[Row]> = rows(s).into();
-        let highlighted = highlighted(s);
+        let highlighted = highlighted_in(s, &rows);
         let keyed = Rc::clone(&rows);
         list.child(col().key("device-rows").w_full().gap(2.0).growth(GrowthSpec::default()).virtual_rows(
             rows.len(),
@@ -1105,11 +1196,12 @@ mod tests {
         let mut s = many();
         let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-18-6";
         let id = runtime_group(runtime);
-        let in_runtime = s.devices.iter().filter(|d| d.runtime_id == runtime).count();
+        // The runtime's booted devices stay listed (pinned); the rest are hidden.
+        let in_runtime = s.devices.iter().filter(|d| d.runtime_id == runtime && d.state != DeviceState::Booted).count();
         assert!(in_runtime > 10);
         hide_group(&mut s, &id, true);
         assert_eq!(headers(&s).into_iter().find(|h| h.0 == HIDDEN).map(|h| h.1), Some(in_runtime));
-        assert!(order(&s).iter().all(|&i| s.devices[i].runtime_id != runtime));
+        assert!(order(&s).iter().all(|&i| s.devices[i].runtime_id != runtime || s.devices[i].state == DeviceState::Booted));
         s.devices.push(crate::info("N1", "iPhone new", "iPhone-17", "iOS-18-6", DeviceState::Shutdown));
         assert_eq!(headers(&s).into_iter().find(|h| h.0 == HIDDEN).map(|h| h.1), Some(in_runtime + 1), "the new one is hidden too");
         s.prefs.current.hidden_open = true;
@@ -1313,7 +1405,11 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.prefs.current.collapsed_groups.is_empty());
         // Hide a device by its row's button, then list it again from Hidden.
-        let first = udids(&rt.state)[0].clone();
+        let listed = udids(&rt.state);
+        let first =
+            listed.iter().find(|u| rt.state.devices.iter().any(|d| &d.udid == *u && d.state == DeviceState::Shutdown)).unwrap().clone();
+        rt.update(|_, tx| tx.scroll_into_view(crate::view::row_key("device-row", &first)));
+        settle(&mut rt);
         pressed(&mut rt, &crate::view::row_key("device-hide", &first));
         assert_eq!(rt.state.prefs.current.hidden_devices, std::slice::from_ref(&first));
         assert!(rt.find(&crate::view::row_key("device-row", &first)).is_none(), "out of the list");
@@ -1325,7 +1421,7 @@ mod tests {
         settle(&mut rt);
         pressed(&mut rt, &crate::view::row_key("device-show", &first));
         assert!(rt.state.prefs.current.hidden_devices.is_empty());
-        assert_eq!(udids(&rt.state)[0], first, "listed again, where it was");
+        assert_eq!(udids(&rt.state), listed, "listed again, where it was");
         rt.update(|_, tx| tx.scroll_into_view(crate::view::row_key("device-row", &first)));
         settle(&mut rt);
         assert!(rt.find(&crate::view::row_key("device-row", &first)).is_some(), "and drawn");
@@ -1492,10 +1588,10 @@ mod tests {
     /// A key that resource mode would add: any function over the state and two devices.
     #[test]
     fn a_new_key_sorts_through_the_same_path() {
-        fn by_udid_length(_: &State, a: &DeviceInfo, b: &DeviceInfo) -> Ordering {
-            b.udid.len().cmp(&a.udid.len())
+        fn by_udid_length(_: &State, d: &DeviceInfo) -> Vec<Part> {
+            vec![Part::Num(-i64::try_from(d.udid.len()).unwrap())]
         }
-        static KEY: SortKey = SortKey { id: "length", label: "Length", cmp: by_udid_length, runtimes: by_id };
+        static KEY: SortKey = SortKey { id: "length", label: "Length", rank: by_udid_length, runtime: runtimes_by_id };
         let s = state(vec![shutdown("a", "A", "iOS-26-5"), shutdown("ccc", "C", "iOS-26-5"), shutdown("bb", "B", "iOS-26-5")]);
         let mut all = vec![0, 1, 2];
         sort_devices(&s, &KEY, &mut all);
@@ -1521,7 +1617,7 @@ mod tests {
         assert_eq!(display_name(&d), uuid, "the UDID when nothing else is known");
         let mut avd = avd("lane-1", FormFactor::Phone, DeviceState::Shutdown);
         avd.name = String::new();
-        assert_eq!(display_name(&avd), "custom".replace("custom", "lane-1"), "an AVD with no name and a custom type");
+        assert_eq!(display_name(&avd), "lane-1", "an AVD with no name is its id");
     }
 
     #[test]
@@ -1608,5 +1704,228 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected.as_deref(), Some("3"));
         assert_eq!(group_names(&rt.state, &g)[0], "Bravo");
+    }
+
+    // ---- Review fixes ----
+
+    /// simee names every AVD by its id, and keeps the hardware definition it was made from in
+    /// its config: that is no name, so every clone of one golden image would share it.
+    #[test]
+    fn an_avd_is_listed_under_its_name_or_id_never_its_hardware_definition() {
+        let mut golden = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
+        assert_eq!((golden.name.as_str(), golden.device_type_id.as_str()), ("pixel_9", "pixel_9"));
+        assert_eq!(display_name(&golden), "pixel_9", "not \"pixel 9\"");
+        let clones: Vec<String> = (1..=3)
+            .map(|n| {
+                let mut c = golden.clone();
+                (c.udid, c.name) = (format!("lane-{n:03}"), format!("lane-{n:03}"));
+                display_name(&c)
+            })
+            .collect();
+        assert_eq!(clones, ["lane-001", "lane-002", "lane-003"], "each clone under its own name");
+        // A display name set by rename (avd.ini.displayname) is what the service reports.
+        golden.name = "Build phone".into();
+        assert_eq!(display_name(&golden), "Build phone");
+        golden.name = "  ".into();
+        assert_eq!(display_name(&golden), "pixel_9", "the id when the name is blank");
+        // iOS: the name, and the device type only where there is none.
+        let mut ios = crate::info("U", "My phone", "iPhone-17-Pro", "iOS-26-5", DeviceState::Shutdown);
+        assert_eq!(display_name(&ios), "My phone");
+        ios.name = "u".into();
+        assert_eq!(display_name(&ios), "iPhone 17 Pro", "a name that is only the UDID, whatever its case");
+        // The same facts through the shared helper, for rows with no DeviceInfo.
+        assert_eq!(name_for(Platform::Android, "lane-9", "", ""), "lane-9");
+        assert_eq!(
+            name_for(Platform::Ios, "68223C58-1A2B-4C3D-8E4F-0123456789AB", "68223C58-1A2B-4C3D-8E4F-0123456789AB", ""),
+            "68223C58-1A2B-4C3D-8E4F-0123456789AB"
+        );
+    }
+
+    #[test]
+    fn avd_rows_keep_their_names_and_are_found_by_them() {
+        let mut s = state((1..=3).map(|n| avd(&format!("lane-{n:03}"), FormFactor::Phone, DeviceState::Shutdown)).collect());
+        for d in &mut s.devices {
+            d.device_type_id = "pixel_9".into();
+        }
+        s.search = rune::TextEdit::new("lane-002");
+        assert_eq!(names(&s), ["lane-002"]);
+        s.search = rune::TextEdit::default();
+        let rt = window(s);
+        for n in 1..=3 {
+            let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("device-row:lane-{n:03}"))).expect("row");
+            assert!(row.label.as_deref().is_some_and(|l| l.starts_with(&format!("lane-{n:03},"))), "{:?}", row.label);
+        }
+    }
+
+    /// The Resources panel names a device through the same fallback: the window's name where it
+    /// lists the device, else what the API gave, never a bare hardware name.
+    #[test]
+    fn the_resources_panel_names_devices_as_the_list_does() {
+        let uuid = "68223C58-1A2B-4C3D-8E4F-0123456789AB";
+        let s = state(vec![
+            crate::info(uuid, uuid, "iPhone-17-Pro", "iOS-26-5", DeviceState::Booted),
+            crate::android_info("lane-003", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted),
+        ]);
+        assert_eq!(resource_name(&s, uuid, uuid, "ios"), "iPhone 17 Pro", "a listed device: the list's name for it");
+        assert_eq!(resource_name(&s, &uuid.to_lowercase(), uuid, "ios"), "iPhone 17 Pro", "matched without case");
+        assert_eq!(resource_name(&s, "lane-003", "lane-003", "android"), "lane-003");
+        assert_eq!(resource_name(&s, "x", "Build phone", "ios"), "Build phone", "a name the API knows is kept");
+        let other = "AAAAAAAA-1A2B-4C3D-8E4F-0123456789AB";
+        assert_eq!(resource_name(&s, other, other, "ios"), other, "another device set's: its UDID only because nothing else is known");
+        assert_eq!(resource_name(&s, "stock", "stock", "android"), "stock");
+    }
+
+    #[test]
+    fn the_resources_view_draws_the_shared_name() {
+        let uuid = "68223C58-1A2B-4C3D-8E4F-0123456789AB";
+        let mut s = state(vec![crate::info(uuid, uuid, "iPhone-17-Pro", "iOS-26-5", DeviceState::Booted)]);
+        s.devices[0].name = uuid.into();
+        s.prefs.current.resources.visible = true;
+        let rows = vec![crate::resources::Row { id: uuid.into(), name: uuid.into(), platform: "ios".into(), ..Default::default() }];
+        s.resources.reading = Some(crate::resources::Reading { host: Default::default(), rows, unavailable: None });
+        let rt = window(s);
+        let text = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("resource-row-"))).count();
+        assert_eq!(text, 1, "the row is drawn");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("iPhone 17 Pro")), "under its name, not its UDID");
+        assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some(uuid)));
+    }
+
+    #[test]
+    fn status_lines_and_the_menu_use_the_shown_name() {
+        let uuid = "68223C58-1A2B-4C3D-8E4F-0123456789AB";
+        let mut s = state(vec![crate::info(uuid, uuid, "iPhone-17-Pro", "iOS-26-5", DeviceState::Shutdown)]);
+        assert_eq!(s.device_name(uuid), "iPhone 17 Pro");
+        hide_device(&mut s, uuid, true);
+        assert_eq!(s.status.as_deref(), Some("iPhone 17 Pro hidden: \"Hidden\" at the end of the list shows it again"));
+        s.selected = Some(uuid.into());
+        assert_eq!(crate::device_menu::details(&s).as_deref().map(|d| d.starts_with("iPhone 17 Pro · ")), Some(true));
+    }
+
+    // ---- A device the user is working with stays visible ----
+
+    fn rows_of(s: &State, udid: &str) -> usize {
+        rows(s).iter().filter(|r| matches!(r, Row::Device(i) if s.devices[*i].udid == udid)).count()
+    }
+
+    #[test]
+    fn a_hidden_device_that_is_up_or_selected_stays_listed() {
+        let mut s = five();
+        hide_device(&mut s, "1", true);
+        assert_eq!(rows_of(&s, "1"), 0, "hidden at rest");
+        assert_eq!(headers(&s).into_iter().find(|h| h.0 == HIDDEN).map(|h| h.1), Some(1));
+        // Selected (a search's Return selects and boots it): listed in its group.
+        s.selected = Some("1".into());
+        assert_eq!(rows_of(&s, "1"), 1, "selected");
+        assert!(headers(&s).iter().all(|h| h.0 != HIDDEN), "and not counted as hidden");
+        // Booting or booted: under Booted, with another device selected.
+        s.selected = Some("2".into());
+        assert_eq!(rows_of(&s, "1"), 0);
+        s.devices[0].state = DeviceState::Booting;
+        assert_eq!(group_names(&s, BOOTED), ["Charlie"], "up, so under Booted");
+        s.devices[0].state = DeviceState::Booted;
+        assert_eq!(rows_of(&s, "1"), 1);
+        // Shut down and deselected: hidden again; the settings never changed.
+        s.devices[0].state = DeviceState::Shutdown;
+        assert_eq!(rows_of(&s, "1"), 0);
+        assert_eq!(s.prefs.current.hidden_devices, ["1"]);
+        // A hidden group's booted device too.
+        hide_group(&mut s, &runtime_group("com.apple.CoreSimulator.SimRuntime.iOS-18-6"), true);
+        assert_eq!(rows_of(&s, "5"), 0);
+        s.devices[4].state = DeviceState::Booted;
+        assert_eq!(rows_of(&s, "5"), 1);
+    }
+
+    #[test]
+    fn the_search_to_boot_path_leaves_the_booting_device_listed() {
+        let mut s = five();
+        hide_device(&mut s, "4", true);
+        s.search = rune::TextEdit::new("delta");
+        assert_eq!(udids(&s), ["4"], "search finds it, under Hidden");
+        assert!(matches!(rows(&s).first(), Some(Row::Section { label, .. }) if label == "Hidden"));
+        activate(&mut s, "4", false);
+        s.selected = Some("4".into());
+        s.devices[3].state = DeviceState::Booting;
+        s.search = rune::TextEdit::default();
+        assert_eq!(group_names(&s, BOOTED), ["Delta"], "after the query is cleared it is still on screen");
+        assert!(matches!(rows(&s).first(), Some(Row::Group(h)) if h.id == BOOTED));
+    }
+
+    #[test]
+    fn a_collapsed_group_lists_its_selected_device_under_its_header() {
+        let mut s = five();
+        let g26 = runtime_group("com.apple.CoreSimulator.SimRuntime.iOS-26-5");
+        set_collapsed(&mut s, &g26, true);
+        assert_eq!(group_names(&s, &g26), Vec::<String>::new(), "collapsed: no devices");
+        s.selected = Some("3".into());
+        assert_eq!(group_names(&s, &g26), ["Bravo"], "only the selected one");
+        let header = headers(&s).into_iter().find(|h| h.0 == g26).unwrap();
+        assert_eq!((header.1, header.2), (3, true), "still collapsed, still counting all three");
+        // The platform's, "Not running" and Booted likewise.
+        let ios = platform_group(Platform::Ios);
+        set_collapsed(&mut s, &ios, true);
+        assert_eq!(group_names(&s, &ios), ["Bravo"]);
+        set_collapsed(&mut s, NOT_RUNNING, true);
+        assert_eq!(group_names(&s, NOT_RUNNING), ["Bravo"]);
+        s.devices[2].state = DeviceState::Booted;
+        set_collapsed(&mut s, BOOTED, true);
+        assert_eq!(group_names(&s, BOOTED), ["Bravo"]);
+        s.selected = Some("2".into());
+        assert!(group_names(&s, BOOTED).is_empty(), "another device selected: Booted shows none");
+    }
+
+    #[test]
+    fn a_selected_device_in_a_collapsed_group_keeps_its_row_and_focus_target() {
+        let mut s = many();
+        let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-0";
+        s.selected =
+            Some(s.devices.iter().find(|d| d.runtime_id == runtime && d.state == DeviceState::Shutdown).map(|d| d.udid.clone()).unwrap());
+        set_collapsed(&mut s, &runtime_group(runtime), true);
+        let selected = s.selected.clone().unwrap();
+        let mut rt = window(s);
+        let key = crate::view::row_key("device-row", &selected);
+        rt.update(|_, tx| tx.scroll_into_view(key.clone()));
+        settle(&mut rt);
+        assert!(rt.find(&key).is_some(), "drawn under the closed header");
+    }
+
+    // ---- Focus history and scans ----
+
+    #[test]
+    fn a_failed_or_empty_scan_never_prunes_the_focus_history() {
+        let mut s = five();
+        s.prefs.current.device_focus = (0..40).map(|n| (format!("old-{n}"), n + 1)).collect();
+        s.scan_error = true;
+        select(&mut s, "2");
+        assert_eq!(s.prefs.current.device_focus.len(), 41, "an errored scan: all kept, one added");
+        s.scan_error = false;
+        let devices = std::mem::take(&mut s.devices);
+        s.selected = Some("2".into());
+        note_focus(&mut s);
+        s.devices = devices;
+        assert_eq!(s.prefs.current.device_focus.len(), 41, "an empty scan selects nothing and prunes nothing");
+        select(&mut s, "3");
+        assert_eq!(s.prefs.current.device_focus.keys().collect::<Vec<_>>(), ["2", "3"], "a complete scan prunes");
+    }
+
+    // ---- The cost of a list ----
+
+    /// A big list's rows are the same however it is worked out, and a comparison allocates
+    /// nothing: the places are made once per device.
+    #[test]
+    fn a_large_list_is_ranked_once_per_device() {
+        let mut s = state(many_devices(2000));
+        s.prefs.current.device_sort = "os".into();
+        let first = rows(&s);
+        assert_eq!(first.len(), rows(&s).len());
+        assert_eq!(first.iter().filter(|r| matches!(r, Row::Device(_))).count(), 2000);
+        s.devices.reverse();
+        assert_eq!(
+            order(&s).iter().map(|&i| s.devices[i].udid.clone()).collect::<Vec<_>>(),
+            {
+                s.devices.reverse();
+                order(&s).iter().map(|&i| s.devices[i].udid.clone()).collect::<Vec<_>>()
+            },
+            "the same order from either scan"
+        );
     }
 }

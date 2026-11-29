@@ -511,8 +511,19 @@ A farm host lists dozens or hundreds of devices, and the list holds up:
   runtime first, runtimes included) or platform. The choice and each device's last focus are
   kept in the settings (`device_sort`, `device_focus`), so they come back at the next start. Search
   results stay ranked by match.
-- **Names.** A row shows the device's name; one with none, or only its UDID as its name, shows its
-  device type ("iPhone 17 Pro"), and the UDID only when nothing else is known.
+- **Names.** An Android row shows the AVD's name: its display name (`avd.ini.displayname`, which
+  `rename` sets) or its id, never the hardware definition it was made from, so clones of one golden
+  image keep their own names. An iOS row shows CoreSimulator's name; one with none, or only its
+  UDID as its name, shows its device type ("iPhone 17 Pro"), and the UDID only when nothing else
+  is known. The status lines, the device menu and the Resources panel use the same name
+  (`list::name_for`); a simulator in another device set that this window doesn't list has only the
+  name the API knows.
+- **A device in use stays listed.** Hiding never removes a device that is selected or running
+  (booted or booting): it is listed where it belongs, under Booted or its group, and goes back
+  under Hidden once it is shut down and another device is selected. Its eye button reads "Show".
+  A collapsed group likewise lists its selected device under its header, so the selection never
+  has no row. (A search can select and boot a hidden device; it stays on screen after the query
+  is cleared.)
 - **Virtualized.** Only the rows in and near the viewport are built (Rune's `virtual_rows`, as the
   Network view's table does), so 200 devices cost a screenful. A row's key names its device
   (`device-row:<udid>`), never its place, so focus, ↑ and ↓ (which scroll the row into view), the
