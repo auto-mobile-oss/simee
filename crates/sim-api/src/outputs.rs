@@ -64,6 +64,13 @@ const DEFS: &[(&str, &str)] = &[
             members: [{device: string, name: string|null, platform: "ios"|"android", role: string, running: boolean}],
             forwards?: [{device: string, port: number, host_port: number|null}]}"#,
     ),
+    (
+        "perf_record",
+        r#"{id: string, kind: string, device: string, platform: "ios"|"android", app?: string|null, t0: number, t1: number,
+            tool: string, tool_version?: string|null, format: string, bytes: number, path: string, open_with?: string|null,
+            summary?: any, dir?: string, artifact?: string}"#,
+    ),
+    ("perf_retention", "{raw_h: number, mid_d: number, long_d: number, records_gb: number}"),
     ("prefs_change", r#"store: string, visible: "now"|"after_relaunch", app: "untouched"|"stopped"|"relaunched", note?: string"#),
     ("frame", "{address: string, symbol: string, image?: string, source?: string}"),
     (
@@ -171,6 +178,25 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("unlink", "{unlinked: [string], teardown: [{id: string, watch?: string, shut_down?: boolean, error?: string}]}"),
     ("links", "[@link]"),
     ("link_status", "{link: @link, checks: [{name: string, ok: boolean, detail: string}]}"),
+    (
+        "perf_series",
+        r#"{device: string, from: number, to: number, series: [{metric: string, unit: string|null, tier: "raw"|"mid"|"long",
+            step_ms: number, raw: boolean, points: [{t: number, min: number, max: number, mean: number, p95: number,
+            count: number}]}], records: [@perf_record]}"#,
+    ),
+    (
+        "perf_metrics",
+        r#"{root: string, devices: [{device: string, records: number, metrics: [{metric: string, unit: string|null,
+            tiers: [{tier: "raw"|"mid"|"long", from: number, to: number, points: number}]}]}], retention: @perf_retention}"#,
+    ),
+    ("perf_records", "{records: [@perf_record]}"),
+    ("perf_record", "@perf_record"),
+    ("perf_record_open", "{id: string, artifact: string, open_with: string|null, commands: [[string]], note: string|null}"),
+    ("perf_record_delete", "{deleted: string, bytes: number}"),
+    (
+        "perf_retention",
+        "{root: string, retention: @perf_retention, changed: boolean, pruned?: {segments: number, segment_bytes: number, records: number, record_bytes: number}}",
+    ),
     ("screen", "{width: number, height: number}"),
     ("screenshot", "{width: number, height: number, png?: string, path?: string}"),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
@@ -223,7 +249,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{pid: number, ppid: number, cpu: number, rss_kb: number, elapsed: string, name: string, path: string, package?: string|null}]",
     ),
     ("kill", "null"),
-    ("connections", "[{pid: number|null, process: string, protocol: string, local: string, remote: string, state: string, uid?: number}]"),
+    (
+        "connections",
+        "[{pid: number|null, process: string, protocol: string, local: string, remote: string, state: string, uid?: number, bytes_in?: number, bytes_out?: number, opened?: number}]",
+    ),
     ("traffic", "[{pid: number|null, process: string, bytes_in: number, bytes_out: number, uid?: number}]"),
     (
         "mem_leaks",

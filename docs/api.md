@@ -180,8 +180,8 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `device_types` | Android, iOS | platform?; iOS: set? | List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, and the SDK definitions for Wear OS, TV, Automotive and Android XR's headset and glasses), each with its screen, the scale its dpi over 160; `create` takes its form factor, and a foldable's identifier as `device` |
 | `create` | Android, iOS | name, platform?(ios\|android), form_factor?, admission?(ignore\|refuse); iOS: device_type, runtime, set?; Android: system_image, device?(pixel_fold\|surface_duo) | Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails fast, creating nothing, unless the verdict is admit |
 | `delete` | Android, iOS | device; iOS: set? | Delete a device |
-| `boot` | Android, iOS | device, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: audio?(false), camera_back?, camera_front? | Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output; camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s) |
-| `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), park_spare?, set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up. Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
+| `boot` | Android, iOS | device, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: audio?(false), camera_back?, camera_front? | Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s) |
+| `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), park_spare?, set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
 | `park` | iOS | device, force?(false), set? | Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns stopped, procs, passes, gone and stop_ms |
 | `unpark` | iOS | device, ready?(true), ready_timeout_s?(30), set? | Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms (null without ready) or ready false with ready_error |
 | `admission_check` | Android, iOS | platform(ios\|android), form_factor?(phone), count?(1) | Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (on an idle sampler the check takes one sample, or two 250 ms apart where Linux counts throttle events, and judges that with the kernel's own load average; `host_basis` says so) (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`. See [Admission](#admission) |
@@ -204,6 +204,13 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
+| `perf_series` | Android, iOS | device, metrics, from?, to?, last_s?, step_s? | A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. See "Performance store" |
+| `perf_metrics` | Android, iOS | device? | Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention |
+| `perf_records` | Android, iOS | device?, kind?, app?, from?, to? | Performance records, oldest first: each manifest with its `dir` and `artifact` paths; `from`/`to` keep records overlapping that window |
+| `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
+| `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
+| `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
+| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and prunes what is now too old, returning `pruned` |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS) | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
@@ -239,7 +246,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `logs` | iOS | device, last?, predicate? | Unified log lines (default last 1m) |
 | `processes` | Android, iOS | device | Device processes with CPU and memory. Android: the guest's `ps -A` (cpu is CPU time over the process's life), each app process with its package |
 | `kill` | Android, iOS | device, pid \| bundle_id, signal?; Android: force? | Signal a device process (default 15, SIGTERM). iOS takes pid only. Android: bundle_id stops the app instead (`am force-stop`); a process the shell user may not signal is signalled as root (`su 0`, on google_apis images); init, zygote, zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, installd, ueventd, keystore2 and statsd are refused unless force |
-| `connections` | Android, iOS | device; iOS: set? | Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for one no process could be matched to, as another user's is without root) |
+| `connections` | Android, iOS | device, bytes?; iOS: set? | Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it |
 | `traffic` | Android, iOS | device; iOS: set? | Bytes in/out per device process (Android: per app uid since boot, from the kernel's eBPF mAppUidStatsMap as dumpsys prints it, or /proc/net/xt_qtaguid/stats on Android 9 and older; each row has the uid, and pid is the app's own process, null when it isn't running or the uid is shared) |
 | `mem_leaks` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | Leaked memory of a running app (the host's `leaks`): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed. See [Memory tools](#memory-tools-mem_) |
 | `mem_heap` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | A running app's heap by class (the host's `heap`): zones, node and byte totals, and every class with its count, bytes and average size, most instances first. raw adds the report as printed |
@@ -309,6 +316,15 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 - **`rotation`** is the degrees the display is at. It is `null` without adb, or when the guest's
   window manager doesn't answer in time.
 - **`note`** says why the guest stayed, or that it may only have been slow.
+
+## Android console ports
+
+Android boots pick their console/adb pair from 5554-5682 by default, or from `SIMEE_EMU_PORTS=<first>-<last>`
+(`5700-5798`, an even first port) when it is set in the environment of simee, the desktop or `emu`
+(#658). `boot` (and the desktop's Boot button) takes the lowest free even port of the range;
+`boot_many`'s `first_port` defaults to the range's first and must lie inside it; a full range is an
+error naming it, and an unusable value is refused with a message. An explicit `emu -port N` still wins.
+The farm guide's "Console-port range" has the reasoning for the default.
 
 ## Details the tool descriptions leave out
 
@@ -653,3 +669,43 @@ encoded and the WHIP session is connected (the shape below; the values are place
 - **Input.** `input: true` offers the `simee-input` data channel; its events reach the device's
   `touch`, `key`, `type`, `button`, `rotate`, `fold` and `swipe`, mapped from the stream frame to
   device pixels. docs/streaming.md, "Streams from the API", has the mapping and the limits.
+
+## Performance store (`perf_*`)
+
+simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `~/.simee/perf`:
+
+- **Series**: a compact time-series store per device, queryable by device, metric and time
+  range. Raw samples (about 1 s apart) are kept 24 h, 10 s rollups 7 days and 1 min rollups 90
+  days (`perf_retention` changes them). Every point is `{t, min, max, mean, p95, count}`:
+  a raw sample is a point of count 1 (the series' `raw` says so). Metric names are shared across platforms (`frames.fps`,
+  `frames.long`, `cpu.pct`, `mem.footprint`, `energy.w`, each with its `unit`), and
+  platform-specific detail goes under `native.`.
+- **Records**: a capture artifact (a Perfetto or xctrace trace, an hprof, a memgraph) or a
+  detailed event (a long-frame burst, a hang, an app death, an audit run, a budget breach), each a
+  directory with a `manifest.json` (`id`, `kind`, `device`, `platform`, `app`, `t0`, `t1`, `tool`,
+  `tool_version`, `format`, `bytes`, `path`, `open_with`, `summary`) listed in an append-only
+  `records/index.jsonl`. A record links to the series by `device` and `[t0, t1]`: `perf_series`
+  returns the records that overlap its window, so a spike on a chart leads to what explains it.
+
+Times are Unix milliseconds throughout. `device` is the device's id in the store (a UDID or an AVD
+name), not resolved against the running devices, so history outlives a device. `perf_series` picks
+the coarsest tier whose points are no wider than `step_s`, or a coarser one once that tier no
+longer keeps `from`; raw samples are rolled up to the step and rollups merged (the merged p95 is
+the largest of its parts', an upper bound).
+
+One process writes a device's series (it holds `series/<device>/writer.lock`); others read the
+blocks on disk, which trail the writer by at most 10 s plus a sample interval, and the owning
+process sees the writer's samples not yet on disk too. The writer prunes its device's series and
+the records to the retention, by the host's clock, when it opens and each time an hour closes,
+and refuses a sample more than 60 s past that clock. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
+dumps and traces). What a crash can lose is in the research page. The samplers that write
+the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
+until then the store answers empty. The format, and what it costs, is
+[research/perf-store.md](research/perf-store.md).
+
+```text
+→ {"method": "perf_series", "params": {"device": "Pixel_9", "metrics": ["cpu.pct"], "last_s": 3600, "step_s": 10}}
+← {"id":null,"ok":true,"result":{"device":"Pixel_9","from":…,"to":…,"series":[{"metric":"cpu.pct","unit":"% of a core",
+    "tier":"mid","step_ms":10000,"raw":false,"points":[{"t":…,"min":…,"max":…,"mean":…,"p95":…,"count":10},…]}],"records":[]}}
+```

@@ -68,6 +68,8 @@ icons! {
     // The stage split (#603): the device and a view side by side, or stacked.
     SPLIT_BESIDE = "split-beside", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M10 4.5v15M13 9h5M13 12h5M13 15h3"/></g>"#;
     SPLIT_STACKED = "split-stacked", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 11h18M7 14.5h10M7 17h6"/></g>"#;
+    // The device list's sort control (#277, #701).
+    SORT = "sort", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h11M4 17h6"/></g>"#;
     // macOS's sidebar.left and sidebar.right: a window with its leading or trailing column.
     SIDEBAR_LEFT = "sidebar-left", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9.5 4.5v15M5.5 8.5h1.5M5.5 11h1.5"/></g>"#;
     SIDEBAR_RIGHT = "sidebar-right", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M14.5 4.5v15M17 8.5h1.5M17 11h1.5"/></g>"#;
@@ -130,4 +132,5 @@ pub static ALL: &[&Icon] = &[
     &EYE,
     &EYE_OFF,
     &SLIDERS,
+    &SORT,
 ];

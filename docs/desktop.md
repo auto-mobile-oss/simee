@@ -375,8 +375,8 @@ yet shows "—", and its tooltip says why. What fills each row:
 | Status | the outcome (ok, refused, failed, open, closed); no HTTP status (#645) | the socket's outcome; no HTTP status (#646) |
 | Host | the proxy's host name; a socket's address (#651) | a socket's address (#651) |
 | Path | — (#645) | — (#646) |
-| Size | the proxy's bytes; — for a socket (#649) | — (#649) |
-| Duration | the proxy's; a socket's ≈ time seen open | ≈ time seen open |
+| Size | the proxy's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP | a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root for them, so an image without `su 0` shows —); — for UDP |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a socket's start, so no row has it yet, #649) | ≈ time seen open (the same) |
 | App | the socket's process; — for a proxied request (#650) | the socket's app |
 | Headers, bodies | — (#645; HTTPS needs #182) | — (#646, #647) |
 | Run (replay) | dimmed (#648) | dimmed (#648) |
@@ -492,6 +492,51 @@ again leaves the field. The highlight belongs to a device, the first match as it
 shown until an arrow moves it, so a rescan that lists a better match (a farm's new AVD) before
 Return doesn't change what Return boots.
 
+### Many devices (#277)
+
+A farm host lists dozens or hundreds of devices, and the list holds up:
+
+- **Groups collapse.** Every header (Booted, Not running, each platform and runtime, Hidden) has a
+  chevron; a click, Return, → and ← expand and collapse it. A header shows how many devices are
+  under it, collapsed or not. A search ignores collapsed groups: it lists every match.
+- **Hide.** A device's eye button (it shows while the row has the pointer or focus) and a
+  platform's or runtime's take it out of the list. A hidden group hides the devices scanned into
+  it later too. Everything hidden is under the **Hidden (n)** header at the end of the list, closed
+  until opened; its devices and hidden-group lines each have a button that lists them again. A
+  search finds hidden devices too, last, under "Hidden".
+- **Order.** Devices keep an order that doesn't depend on the scan: by name, then UDID, within
+  Booted, each runtime and Hidden. A rescan, or a device boot elsewhere, moves nothing else.
+- **Sort.** The button beside the search field sorts those lists: most recently focused (the
+  default: selecting a device moves it to the top of its group), alphabetical, OS version (newest
+  runtime first, runtimes included) or platform. The choice and each device's last focus are
+  kept in the settings (`device_sort`, `device_focus`), so they come back at the next start. Search
+  results stay ranked by match.
+- **Names.** An Android row shows the AVD's name: its display name (`avd.ini.displayname`, which
+  `rename` sets) or its id, never the hardware definition it was made from, so clones of one golden
+  image keep their own names. An iOS row shows CoreSimulator's name; one with none, or only its
+  UDID as its name, shows its device type ("iPhone 17 Pro"), and the UDID only when nothing else
+  is known. The status lines, the device menu and the Resources panel use the same name
+  (`list::name_for`); a simulator in another device set that this window doesn't list has only the
+  name the API knows.
+- **A device in use stays listed.** Hiding never removes a device that is selected or running
+  (booted or booting): it is listed where it belongs, under Booted or its group, and goes back
+  under Hidden once it is shut down and another device is selected. Its eye button reads "Show".
+  A collapsed group likewise lists its selected device under its header, so the selection never
+  has no row. (A search can select and boot a hidden device; it stays on screen after the query
+  is cleared.)
+- **Virtualized.** Only the rows in and near the viewport are built (Rune's `virtual_rows`, as the
+  Network view's table does), so 200 devices cost a screenful. A row's key names its device
+  (`device-row:<udid>`), never its place, so focus, ↑ and ↓ (which scroll the row into view), the
+  right-click menu and Return act on the device meant.
+
+Collapsed and hidden groups and devices are in the settings (`collapsed_groups`, `hidden_groups`,
+`hidden_devices`, `hidden_open`). Group ids are `booted`, `not-running`, `platform:<id>` and
+`runtime:<runtime id>`. The headless scenes `list-many` and `list-many-light` draw 200 devices with
+groups collapsed and hidden.
+
+Sort keys are a table (`list::SORTS`, `SortKey`); resource mode adds its CPU, memory, network and
+energy keys through `list::extra_keys`, and its per-row sparklines through `list::row_extras`.
+
 One click on a shut-down device, or Return on its row, selects it and boots it. The boot goes
 through [admission](#admission-before-a-boot) as the Boot button's does. ⌥-click selects
 without booting. Boot on a device that is already booting (started elsewhere) says so on the
@@ -538,6 +583,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 | --- | --- |
 | `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
 | `SIMEE_ANDROID_SERIALS=a,b` | Lists only the running emulators with those adb serials (`emulator-5700,emulator-5702`). A shut-down AVD has no serial, so it isn't listed; set it empty to list no Android device. |
+| `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
 | `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |
 
@@ -621,8 +667,8 @@ The window keeps its layout in a small versioned JSON file (`desktop/src/setting
 `~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
 another file. It holds the panes' widths and visibility, the last selected device, the panel's
 section (`last_tab`), the stage split of the main window and of each pop-out, the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
-or missing), and the device list's collapsed groups, hidden devices and tools, order and
-favorites for the organization work that follows. It is read at start and written half a second
+or missing), and the device list's collapsed and hidden groups, hidden devices, sort and focus
+history, and the hidden tools, order and favorites for the organization work that follows. It is read at start and written half a second
 after changes stop, and again as the window closes, through a temporary file renamed over it.
 A file that can't be read, isn't valid, or comes from a newer version falls back to the
 defaults with one line in the status bar. It is copied aside first

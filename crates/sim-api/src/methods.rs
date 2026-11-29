@@ -70,7 +70,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output; camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -79,7 +79,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once \
-         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up. \
+         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
          every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not \
@@ -229,6 +229,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          watch; for a headset-phone on iOS the host network; for net-forward whether each forward is still the adb server's and \
          whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending)",
     ),
+    // The performance store (#664, perf.rs): history by device id, not resolved against running devices.
+    (
+        "perf_series",
+        "device, metrics, from?, to?, last_s?, step_s?",
+        "A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records",
+    ),
+    ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
+    ("perf_records", "device?, kind?, app?, from?, to?", "List performance records (traces, hangs, audits)"),
+    ("perf_record", "id", "One performance record's manifest"),
+    ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
+    ("perf_record_delete", "id", "Delete a performance record"),
+    ("perf_retention", "raw_h?, mid_d?, long_d?, records_gb?", "Read or set how long performance data is kept; setting prunes"),
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?",
@@ -408,10 +420,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "connections",
-        "device; iOS: set?",
+        "device, bytes?; iOS: set?",
         "Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by \
          the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for \
-         one no process could be matched to, as another user's is without root)",
+         one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the \
+         counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and \
+         sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it",
     ),
     (
         "traffic",
@@ -872,7 +886,7 @@ const ANDROID_ONLY: &[&str] =
 
 /// The platforms whose devices `method` works on.
 pub fn platforms(method: &str) -> &'static [Platform] {
-    if ALL_PLATFORMS.contains(&method) {
+    if ALL_PLATFORMS.contains(&method) || crate::perf::is_method(method) {
         &Platform::ALL
     } else if ANDROID_ONLY.contains(&method) {
         &[Platform::Android]
@@ -1752,6 +1766,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
+        m if crate::perf::is_method(m) => crate::perf::call(m, p),
         "help" => Ok(METHODS
             .iter()
             .map(|(m, params, doc)| {
