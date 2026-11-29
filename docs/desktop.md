@@ -465,7 +465,10 @@ Its rows and columns follow AutoMobile's desktop network table:
   whether it is on and how many hosts are pinned; while on, or when left over, a line under the
   presets says so). It calls `network_inspect`: the device
   trusts this host's simee CA and its proxy decrypts HTTPS until it is turned off
-  ([api.md](api.md#https-inspection-network_inspect)). The macOS desktop is built with inspection;
+  ([api.md](api.md#https-inspection-network_inspect)). The desktop changes a device's proxy only when you
+  press the chip: it never turns inspection on by itself, not when it starts, lists devices or reloads the pane,
+  and when another client turns inspection off it shows off and leaves it. The chip's on press goes out only from a
+  state the window has read for that device that says off (#884). The macOS desktop is built with inspection;
   a Linux build says it has none when pressed. When a simee that exited (a crashed desktop, a
   one-shot `simee call`) left the device trusting its CA or pointed at its dead proxy, the line
   says so and the chip reads **Clean up** (**Clean up HTTPS inspection** to a screen reader), which turns it off from its record.

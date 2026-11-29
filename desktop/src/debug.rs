@@ -544,6 +544,12 @@ impl Debug {
         }
     }
 
+    /// Whether this window has read the shown device's network state and it says inspection is
+    /// off: the one state an `on` request may start from.
+    fn known_off(&self) -> bool {
+        self.net_state.is_object() && self.net_state["inspecting"] == false
+    }
+
     /// Performs one panel action; returns a status line for actions that finish immediately.
     pub fn perform(&mut self, udid: &str, action: DebugAction) -> Option<String> {
         match action {
@@ -553,6 +559,12 @@ impl Debug {
             }
             DebugAction::Reload => self.reload(udid),
             DebugAction::Camera(op) => return self.camera_do(udid, op),
+            DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
+                // The device's proxy is the user's to change: turn inspection on only from a
+                // state this window has read for this device and that says it is off (#884).
+                // Anything else (not read yet, or on already) changes nothing.
+                return Some("HTTPS inspection: reading the device's state first".into());
+            }
             DebugAction::Api { label, method, params, then } => {
                 self.submit(udid, Tag::Done(label), method, params);
                 if let Some(tag) = then {
@@ -1363,6 +1375,7 @@ mod tests {
         }
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), call);
+        d.net_state = json!({"inspecting": false});
         let on = |trust: Option<&str>| {
             let mut params = json!({"on": true});
             if let Some(t) = trust {
@@ -1402,6 +1415,7 @@ mod tests {
             |label: &'static str, on: bool| DebugAction::Api { label, method: "network_inspect", params: json!({"on": on}), then: None };
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), call);
+        d.net_state = json!({"inspecting": false});
         d.for_udid = Some("B".into());
         // A's refusal arrives while B is selected: dropped.
         d.perform("A", api(INSPECT_LABEL, true));
@@ -1439,6 +1453,75 @@ mod tests {
         );
         settle(&mut d);
         assert!(d.inspect_refusal.is_none(), "a successful off clears the stale refusal");
+    }
+
+    /// What the API was asked, in order, by [`api_log_call`].
+    static ASKED: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// The inspection state [`api_log_call`] answers `network_state` with.
+    static INSPECTING: Mutex<bool> = Mutex::new(false);
+
+    fn api_log_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        ASKED.lock().unwrap().push((method.to_owned(), params.clone()));
+        match method {
+            "network_state" => Ok(json!({"inspecting": *INSPECTING.lock().unwrap()})),
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn asked(method: &str) -> usize {
+        ASKED.lock().unwrap().iter().filter(|(m, _)| m == method).count()
+    }
+
+    /// #884: the desktop changes a device's proxy only when the user turns inspection on there.
+    /// Showing the Network pane, reloading it and aiming at devices read state and never ask for
+    /// inspection; when another client turns it off, the next read shows off and nothing turns it
+    /// back on. An `on` press with no state read for the device does nothing, and one from the
+    /// state that says off goes through, once.
+    #[test]
+    fn the_desktop_turns_inspection_on_only_when_the_user_presses_it() {
+        ASKED.lock().unwrap().clear();
+        *INSPECTING.lock().unwrap() = true;
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), api_log_call);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        drain_until(&mut d, "inspection reads on", |d| d.busy == 0 && d.net_state["inspecting"] == true);
+        // Another client turns it off; the desktop's next reads show it.
+        *INSPECTING.lock().unwrap() = false;
+        d.perform("A", DebugAction::Reload);
+        drain_until(&mut d, "the state reads off", |d| d.busy == 0 && d.net_state["inspecting"] == false);
+        d.aim("B", true);
+        d.perform("B", DebugAction::Reload);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Reload);
+        drain_until(&mut d, "reads settle", |d| d.busy == 0);
+        assert_eq!(asked("network_inspect"), 0, "no read, reload or device switch sets a proxy: {:?}", ASKED.lock().unwrap());
+        assert_eq!(d.net_state["inspecting"], false, "it shows the new state");
+
+        // The press asks, from a state that says off.
+        let on = || DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": true}), then: None };
+        assert!(d.perform("A", on()).is_none());
+        drain_until(&mut d, "the press is answered", |d| d.busy == 0);
+        assert_eq!(asked("network_inspect"), 1, "the user's press");
+    }
+
+    /// #884: the state is per device. After aiming at another device nothing has been read for
+    /// it, and an `on` request (a press queued for the card as it was) is declined.
+    #[test]
+    fn inspection_does_not_turn_on_from_a_state_nobody_read_for_this_device() {
+        ASKED.lock().unwrap().clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), api_log_call);
+        d.aim("A", true);
+        d.net_state = json!({"inspecting": false});
+        d.aim("B", true);
+        let on = DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": true}), then: None };
+        assert!(d.perform("B", on.clone()).is_some_and(|m| m.contains("reading")), "declined, and says why");
+        d.net_state = json!({"inspecting": true});
+        assert!(d.perform("B", on).is_some(), "already on: nothing to ask");
+        assert_eq!(d.busy, 0);
+        assert_eq!(asked("network_inspect"), 0);
     }
 
     #[test]
