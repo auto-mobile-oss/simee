@@ -293,7 +293,11 @@ impl Instance {
             display,
             gpu_lib64,
             inputs: Default::default(),
-            sensors: std::sync::Arc::new(emu_vmm::pipe::sensors::Sensors::new(avd.sensor_mask())),
+            sensors: std::sync::Arc::new(emu_vmm::pipe::sensors::Sensors::new(avd.sensor_mask()).with_feed(if opts.sensors_on_change {
+                emu_vmm::pipe::sensors::Feed::OnChange
+            } else {
+                emu_vmm::pipe::sensors::Feed::Stock
+            })),
             clipboard: Default::default(),
             fingerprint: Default::default(),
             gps: Default::default(),

@@ -89,6 +89,12 @@ options:
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
+  -sensors-on-change
+                    send a sensor's value once when the guest enables it and then only when it
+                    changes (console `sensor set`, rotation, the hinge), at most once per the
+                    guest's set-delay, instead of every enabled sensor every tick as stock does:
+                    an idle device's sensor feed then costs no host wakeups (#204). Guest-visible:
+                    on-change sensors no longer see repeated values
 Other SDK emulator flags are accepted.
 ";
 
@@ -202,6 +208,8 @@ pub struct Opts {
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
+    /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
+    pub sensors_on_change: bool,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
 }
@@ -253,6 +261,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
             "no-window" => o.no_window = true,
+            "sensors-on-change" => o.sensors_on_change = true,
             "no-audio" => o.no_audio = true,
             "allow-host-audio" => o.allow_host_audio = true,
             // `-audio BACKEND`: QEMU's audio driver; only `none` means anything here.
@@ -425,6 +434,15 @@ mod tests {
         assert_eq!(p("-avd x -accel on").ignored, ignored);
         assert_eq!(p("-avd x -no-accel").ignored.is_empty(), SOFTWARE_MODE);
         assert!(parse("-avd x -accel hvf".split_whitespace().map(String::from)).is_err());
+    }
+
+    #[test]
+    fn the_sensor_feed_is_stocks_unless_asked() {
+        assert!(!p("-avd x").sensors_on_change, "stock's every-tick feed by default");
+        let o = p("-avd x -sensors-on-change -port 5570");
+        assert!(o.sensors_on_change && o.ignored.is_empty());
+        assert_eq!(o.port, Some(5570), "-sensors-on-change takes no value");
+        assert!(USAGE.contains("-sensors-on-change"));
     }
 
     #[test]

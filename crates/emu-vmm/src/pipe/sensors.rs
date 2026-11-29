@@ -4,9 +4,14 @@
 //! `set:<name>:<0|1>` and `set-delay:<ms>`; we stream `<name>:<values>` events for enabled
 //! sensors followed by `sync:<µs>`. Values live in [`Sensors`], which the console's
 //! `sensor set|get` changes (shake, rotation, hinge angle, proximity, ...).
+//!
+//! [`Feed`] picks how events go out: [`Feed::Stock`] (the default) sends every enabled sensor
+//! every `set-delay` tick, as the stock emulator does; [`Feed::OnChange`] (`emu
+//! -sensors-on-change`, #204) sends a sensor once when it is enabled and then only when its value
+//! changes, never more often than `set-delay`, so an idle device's feed costs no wakeups.
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use super::qemud::{frame, take_frames};
@@ -15,11 +20,27 @@ use super::{HostMsg, PipeCtx, PipeHandler, PipeService};
 /// Protocol names in handle order (handle = index), as the HAL's sensor list defines them.
 pub use sim_core::goldfish::SENSORS as NAMES;
 
+/// How the sensor stream sends events to the guest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Feed {
+    /// Every enabled sensor, every `set-delay` tick, changed or not (stock's
+    /// `_hwSensorClient_tick`). On-change sensors in the guest see repeats.
+    #[default]
+    Stock,
+    /// A sensor once when enabled, then only when its value changes, at most once per
+    /// `set-delay`. A guest-visible difference from stock, so opt-in (#204).
+    OnChange,
+}
+
 /// Shared, live sensor values.
 pub struct Sensors {
     values: Mutex<HashMap<String, Vec<f32>>>,
     /// Bitmask of sensor handles the device has (`sim_core::goldfish::sensor_mask`).
     pub mask: u32,
+    /// How open streams send events.
+    pub feed: Feed,
+    /// On-change streams to wake when a value changes.
+    watchers: Mutex<Vec<Weak<Stream>>>,
 }
 
 impl Sensors {
@@ -50,7 +71,19 @@ impl Sensors {
         v.insert("heart-rate".into(), vec![70.0]);
         v.insert("rgbc-light".into(), vec![0.0, 0.0, 0.0, 0.0]);
         v.insert("wrist-tilt".into(), vec![0.0]);
-        Sensors { values: Mutex::new(v), mask }
+        Sensors { values: Mutex::new(v), mask, feed: Feed::Stock, watchers: Mutex::default() }
+    }
+
+    /// The same sensors, fed to the guest as `feed` says.
+    pub fn with_feed(mut self, feed: Feed) -> Sensors {
+        self.feed = feed;
+        self
+    }
+
+    fn watch(&self, stream: &Arc<Stream>) {
+        let mut w = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+        w.retain(|s| s.strong_count() > 0);
+        w.push(Arc::downgrade(stream));
     }
 
     /// Whether the device advertises sensor `name` (console or protocol spelling).
@@ -69,14 +102,22 @@ impl Sensors {
 
     pub fn set(&self, name: &str, values: Vec<f32>) -> bool {
         let name = Self::protocol_name(name);
-        let mut v = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        match v.get_mut(name) {
-            Some(slot) if slot.len() == values.len() => {
-                *slot = values;
-                true
+        let changed = {
+            let mut v = self.values.lock().unwrap_or_else(|e| e.into_inner());
+            match v.get_mut(name) {
+                Some(slot) if slot.len() == values.len() => std::mem::replace(slot, values) != *slot,
+                _ => return false,
             }
-            _ => false,
+        };
+        // Outside the values lock: a stream takes its own lock, then reads values.
+        if changed {
+            let watchers: Vec<Arc<Stream>> =
+                self.watchers.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
+            for s in watchers {
+                s.poke();
+            }
         }
+        true
     }
 
     pub fn get(&self, name: &str) -> Option<Vec<f32>> {
@@ -99,10 +140,27 @@ impl PipeService for SensorService {
         if name != "qemud:sensors" {
             return None;
         }
-        let shared = Arc::new(Stream::default());
+        let shared = Arc::new(Stream { on_change: self.sensors.feed == Feed::OnChange, ..Stream::default() });
+        if shared.on_change {
+            self.sensors.watch(&shared);
+        }
         let (s, sensors, start) = (shared.clone(), self.sensors.clone(), Instant::now());
         let _ = std::thread::Builder::new().name(format!("sensors-{}", ctx.conn)).spawn(move || {
             crate::device_thread();
+            if s.on_change {
+                let mut last = HashMap::new();
+                while let Some(batch) = s.next_change(&sensors, &mut last) {
+                    let mut out = Vec::new();
+                    for (name, vals) in batch {
+                        frame(&mut out, event_line(&name, &vals).as_bytes());
+                    }
+                    frame(&mut out, format!("sync:{}", start.elapsed().as_micros()).as_bytes());
+                    if !ctx.send(HostMsg::Data(out)) {
+                        break;
+                    }
+                }
+                return;
+            }
             // Every enabled sensor goes out each tick, changed or not, as stock's
             // `_hwSensorClient_tick` does (the HAL reports continuous sensors at their rate).
             // With none enabled the thread sleeps until one is. Events go out under the protocol
@@ -113,8 +171,7 @@ impl PipeService for SensorService {
                 let mut out = Vec::new();
                 for name in enabled {
                     if let Some(vals) = sensors.get(&name) {
-                        let joined: Vec<String> = vals.iter().map(|v| format!("{v}")).collect();
-                        frame(&mut out, format!("{}:{}", Sensors::protocol_name(&name), joined.join(":")).as_bytes());
+                        frame(&mut out, event_line(&name, &vals).as_bytes());
                     }
                 }
                 frame(&mut out, format!("sync:{}", start.elapsed().as_micros()).as_bytes());
@@ -127,12 +184,31 @@ impl PipeService for SensorService {
     }
 }
 
+/// `<protocol name>:<v>[:<v>...]`, the event line for sensor `name` (as the HAL enabled it).
+fn event_line(name: &str, vals: &[f32]) -> String {
+    let joined: Vec<String> = vals.iter().map(|v| format!("{v}")).collect();
+    format!("{}:{}", Sensors::protocol_name(name), joined.join(":"))
+}
+
+#[derive(Default)]
+struct Enabled {
+    names: HashSet<String>,
+    /// On-change: enabled since the last batch, so sent whatever their value.
+    fresh: HashSet<String>,
+    /// On-change: a sensor was enabled or a value changed since the last batch.
+    dirty: bool,
+    /// On-change: when the last batch went out (the rate cap).
+    sent_at: Option<Instant>,
+}
+
 struct Stream {
-    enabled: Mutex<HashSet<String>>,
-    /// Signalled when a sensor is enabled or the pipe closes.
+    enabled: Mutex<Enabled>,
+    /// Signalled when a sensor is enabled, (on-change) a value changes, or the pipe closes.
     changed: Condvar,
     delay_ms: AtomicU64,
     stop: AtomicBool,
+    /// [`Feed::OnChange`]: send on enable and change, not every tick.
+    on_change: bool,
     /// Times the stream thread woke for a tick.
     #[cfg(test)]
     ticks: AtomicU64,
@@ -145,6 +221,7 @@ impl Default for Stream {
             changed: Condvar::new(),
             delay_ms: AtomicU64::new(200),
             stop: AtomicBool::new(false),
+            on_change: false,
             #[cfg(test)]
             ticks: AtomicU64::new(0),
         }
@@ -152,8 +229,63 @@ impl Default for Stream {
 }
 
 impl Stream {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Enabled> {
         self.enabled.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn delay(&self) -> Duration {
+        Duration::from_millis(self.delay_ms.load(Ordering::Relaxed).clamp(10, 1000))
+    }
+
+    /// A value changed: an on-change stream checks what to send.
+    fn poke(&self) {
+        let mut en = self.lock();
+        en.dirty = true;
+        self.changed.notify_all();
+    }
+
+    /// On-change: parks until a sensor is enabled or an enabled sensor's value differs from what
+    /// was last sent (`last`), at most once per delay; then those sensors and their values.
+    /// `None` once the pipe has closed.
+    fn next_change(&self, sensors: &Sensors, last: &mut HashMap<String, Vec<f32>>) -> Option<Vec<(String, Vec<f32>)>> {
+        let stop = || self.stop.load(Ordering::SeqCst);
+        loop {
+            let mut en = self.lock();
+            while !(en.dirty && !en.names.is_empty()) && !stop() {
+                en.dirty = false;
+                en = self.changed.wait(en).unwrap_or_else(|e| e.into_inner());
+            }
+            if stop() {
+                return None;
+            }
+            // Never faster than the guest's rate: changes in the meantime join this batch.
+            if let Some(remaining) = en.sent_at.map(|t| self.delay().saturating_sub(t.elapsed())).filter(|d| !d.is_zero()) {
+                en = self.changed.wait_timeout_while(en, remaining, |_| !stop()).unwrap_or_else(|e| e.into_inner()).0;
+                if stop() {
+                    return None;
+                }
+            }
+            en.dirty = false;
+            #[cfg(test)]
+            self.ticks.fetch_add(1, Ordering::Relaxed);
+            let fresh = std::mem::take(&mut en.fresh);
+            let names: Vec<String> = en.names.iter().cloned().collect();
+            drop(en);
+            last.retain(|n, _| names.contains(n));
+            let mut batch = Vec::new();
+            for name in names {
+                let Some(vals) = sensors.get(&name) else { continue };
+                if fresh.contains(&name) || last.get(&name) != Some(&vals) {
+                    last.insert(name.clone(), vals.clone());
+                    batch.push((name, vals));
+                }
+            }
+            if !batch.is_empty() {
+                batch.sort_by(|a, b| a.0.cmp(&b.0));
+                self.lock().sent_at = Some(Instant::now());
+                return Some(batch);
+            }
+        }
     }
 
     /// Sleeps one delay (parked meanwhile, with nothing enabled, until something is), then the
@@ -161,10 +293,10 @@ impl Stream {
     fn next_tick(&self) -> Option<Vec<String>> {
         let mut en = self.lock();
         loop {
-            while en.is_empty() && !self.stop.load(Ordering::SeqCst) {
+            while en.names.is_empty() && !self.stop.load(Ordering::SeqCst) {
                 en = self.changed.wait(en).unwrap_or_else(|e| e.into_inner());
             }
-            let delay = Duration::from_millis(self.delay_ms.load(Ordering::Relaxed).clamp(10, 1000));
+            let delay = self.delay();
             let stop = || self.stop.load(Ordering::SeqCst);
             en = self.changed.wait_timeout_while(en, delay, |_| !stop()).unwrap_or_else(|e| e.into_inner()).0;
             if stop() {
@@ -172,8 +304,8 @@ impl Stream {
             }
             #[cfg(test)]
             self.ticks.fetch_add(1, Ordering::Relaxed);
-            if !en.is_empty() {
-                return Some(en.iter().cloned().collect());
+            if !en.names.is_empty() {
+                return Some(en.names.iter().cloned().collect());
             }
         }
     }
@@ -207,10 +339,13 @@ impl PipeHandler for SensorPipe {
             {
                 let mut en = self.stream.lock();
                 if on == "1" {
-                    en.insert(name.to_string());
+                    en.names.insert(name.to_string());
+                    en.fresh.insert(name.to_string());
+                    en.dirty = true;
                     self.stream.changed.notify_all();
                 } else {
-                    en.remove(name);
+                    en.names.remove(name);
+                    en.fresh.remove(name);
                 }
             }
             // `time:<ns>` (clock sync from the guest) needs no answer.
@@ -369,6 +504,100 @@ mod tests {
             assert_eq!(sensors.get(name).map(|v| v.len()), Some(width), "{name}");
             assert!(sensors.set(name, vec![1.0; width]) && !sensors.set(name, vec![1.0; width + 1]), "{name}");
         }
+    }
+
+    /// Opens a stream on `sensors` and enables `enable` at a 10 ms delay; the pipe and its events.
+    fn open_enabled(
+        sensors: &Arc<Sensors>,
+        enable: &[&str],
+    ) -> (Box<dyn PipeHandler>, std::sync::mpsc::Receiver<crate::pipe::WorkerEvent>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pipe = SensorService { sensors: sensors.clone() }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut req = Vec::new();
+        frame(&mut req, b"set-delay:10");
+        for name in enable {
+            frame(&mut req, format!("set:{name}:1").as_bytes());
+        }
+        assert!(pipe.guest_data(&req, &mut Vec::new()));
+        (pipe, rx)
+    }
+
+    /// The next batch's event lines (sync dropped), or `None` if none comes within `wait`.
+    fn batch(rx: &std::sync::mpsc::Receiver<crate::pipe::WorkerEvent>, wait: Duration) -> Option<Vec<String>> {
+        let ev = rx.recv_timeout(wait).ok()?;
+        let crate::pipe::WorkerEvent::Host { msg: HostMsg::Data(mut d), .. } = ev else { panic!("data") };
+        let mut lines: Vec<String> = take_frames(&mut d).into_iter().map(|l| String::from_utf8(l).expect("utf8")).collect();
+        assert!(lines.pop().is_some_and(|l| l.starts_with("sync:")), "a batch ends with sync");
+        Some(lines)
+    }
+
+    #[test]
+    fn the_stock_feed_repeats_unchanged_values_every_tick() {
+        let sensors = Arc::new(Sensors::phone());
+        assert_eq!(sensors.feed, Feed::Stock, "stock is the default");
+        let (mut pipe, rx) = open_enabled(&sensors, &["proximity"]);
+        for _ in 0..3 {
+            assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tick"), ["proximity:1"]);
+        }
+        pipe.closed();
+    }
+
+    #[test]
+    fn the_on_change_feed_sends_on_enable_and_change_only() {
+        let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
+        let (mut pipe, rx) = open_enabled(&sensors, &["proximity", "light"]);
+        // Once on enable, every enabled sensor, whatever its value.
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["light:400", "proximity:1"]);
+        // Then quiet: 10 ms ticks would have sent ~20 batches by now, and the thread is parked.
+        assert_eq!(batch(&rx, Duration::from_millis(200)), None, "no repeats");
+        let parked = pipe_ticks(&sensors);
+        // A change goes out, alone; setting the same value again sends nothing.
+        assert!(sensors.set("proximity", vec![0.0]));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("change"), ["proximity:0"]);
+        assert!(sensors.set("proximity", vec![0.0]));
+        // A sensor the guest hasn't enabled changing wakes nothing worth sending.
+        assert!(sensors.set("pressure", vec![900.0]));
+        assert_eq!(batch(&rx, Duration::from_millis(100)), None, "unchanged and disabled sensors stay quiet");
+        assert!(pipe_ticks(&sensors) <= parked + 2, "woke only for the change (and the disabled one)");
+        // Disable and re-enable: sent again, though unchanged.
+        let mut req = Vec::new();
+        frame(&mut req, b"set:light:0");
+        frame(&mut req, b"set:light:1");
+        assert!(pipe.guest_data(&req, &mut Vec::new()));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("re-enable"), ["light:400"]);
+        let closed = Instant::now();
+        pipe.closed();
+        assert_eq!(batch(&rx, Duration::from_millis(100)), None);
+        assert!(closed.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_on_change_feed_never_beats_the_guests_rate() {
+        let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pipe = SensorService { sensors: sensors.clone() }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut req = Vec::new();
+        frame(&mut req, b"set-delay:1000");
+        frame(&mut req, b"set:light:1");
+        assert!(pipe.guest_data(&req, &mut Vec::new()));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["light:400"]);
+        let first = Instant::now();
+        // A burst of changes inside one delay coalesces into one batch with the latest value.
+        for lux in 1..=50 {
+            assert!(sensors.set("light", vec![lux as f32]));
+        }
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("burst"), ["light:50"]);
+        // The cap is 1 s from the enable batch; `first` was read after it arrived, so a slow host
+        // only shortens the gap seen here, by far less than half of it.
+        assert!(first.elapsed() >= Duration::from_millis(500), "rate cap: {:?}", first.elapsed());
+        assert_eq!(batch(&rx, Duration::from_millis(150)), None, "one batch for the burst");
+        pipe.closed();
+    }
+
+    /// The ticks of the one stream watching `sensors`.
+    fn pipe_ticks(sensors: &Sensors) -> u64 {
+        let w = sensors.watchers.lock().expect("watchers");
+        w.iter().filter_map(Weak::upgrade).map(|s| s.ticks.load(Ordering::Relaxed)).sum()
     }
 
     #[test]
