@@ -199,6 +199,24 @@ fn component(s: &str) -> String {
     if c.is_empty() || c.chars().all(|c| c == '.') { "unknown".to_owned() } else { c }
 }
 
+/// Whether `package` is a name sdkmanager could have: non-empty segments of `[A-Za-z0-9._-]`
+/// joined by `;`, none of them `.` or `..`. Anything else could name a path outside simee's tree.
+pub(crate) fn valid_package(package: &str) -> bool {
+    !package.is_empty()
+        && package.split(';').all(|seg| {
+            !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        })
+}
+
+/// Whether `dir`'s name is one simee made for an entry or a scratch directory:
+/// `<label>-<pid>-<nanos>-<n>` (see [`unique`]).
+fn is_entry_name(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
+    let mut parts = name.rsplitn(4, '-');
+    let digits = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    digits(parts.next()) && digits(parts.next()) && digits(parts.next()) && parts.next().is_some_and(|l| !l.is_empty())
+}
+
 /// Whether `path`'s last component starts with a dot: a directory being built, never an entry.
 fn hidden(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
@@ -303,6 +321,9 @@ impl Sdk {
     /// Takes `package`'s install lock, waiting while another process or thread holds it.
     /// [`Sdk::stage`], [`Sdk::apply`], [`Sdk::rollback`] and [`Sdk::install`] take it themselves.
     pub fn lock_package(&self, package: &str) -> Result<PackageLock> {
+        if !valid_package(package) {
+            return Err(Error::BadPackage(package.to_owned()));
+        }
         let slot = component(package);
         let file = self.open_lock(&slot)?;
         file.lock().map_err(io(&self.lock_path(&slot)))?;
@@ -346,17 +367,23 @@ impl Sdk {
     /// package. Only with `package`'s lock held, so nothing it removes is in use.
     fn sweep(&self, package: &str) -> Vec<PathBuf> {
         let mut gone = Vec::new();
+        if !valid_package(package) {
+            return gone;
+        }
         for dir in subdirs(&self.scratch_root().join(component(package))) {
-            if !dir.join(KEPT).exists() {
+            if is_entry_name(&dir) && !dir.join(KEPT).exists() {
                 gone.push(dir);
             }
         }
         for dir in subdirs(&self.staged_root().join(install_dir(package))) {
-            if hidden(&dir) {
+            if dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".tmp-")) {
                 gone.push(dir);
             }
         }
         for dir in subdirs(&self.previous_root().join(install_dir(package))) {
+            if !is_entry_name(&dir) {
+                continue;
+            }
             let record = read_json::<PreviousMeta>(&dir.join(PREVIOUS_META));
             if record.as_ref().is_none_or(|m| m.package == package) && !(record.is_some() && dir.join(PACKAGE_DIR).is_dir()) {
                 gone.push(dir);
@@ -448,6 +475,9 @@ impl Sdk {
 
     /// The entries directly under `package`'s previous directory, complete or not.
     fn previous_entries(&self, package: &str) -> Vec<Previous> {
+        if !valid_package(package) {
+            return Vec::new();
+        }
         subdirs(&self.previous_root().join(install_dir(package)))
             .into_iter()
             .filter_map(|dir| {
@@ -768,6 +798,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept, (true, true, true), "the scratch and the entry both stay");
         assert!(survives, "a kept scratch directory survives cleanup");
+    }
+
+    /// Names that aren't sdkmanager's are refused before any filesystem work, and delete nothing.
+    #[test]
+    fn bad_package_names_are_refused_and_delete_nothing() {
+        let dir = tmp("bad-names");
+        let mut sdk = Sdk::new(dir.join("sdk")).expect("sdk");
+        sdk.quiet = true;
+        let image = sdk.previous_root().join("system-images/android-36/google_apis/36-1-2-3");
+        std::fs::create_dir_all(image.join("package")).expect("entry");
+        let record = image.join(PREVIOUS_META);
+        std::fs::write(&record, "{}").expect("record");
+        let renderer = sdk.root().join("simee/renderer/37.0.0");
+        std::fs::create_dir_all(&renderer).expect("renderer");
+        for name in ["", "system-images/", "../x", "../renderer", "/etc", "a;;b", "a;..;b", ".", "a b", ";", "a;"] {
+            let r = sdk.rollback(name, "test");
+            assert!(matches!(r, Err(Error::BadPackage(_))), "{name:?}: {r:?}");
+            assert!(matches!(sdk.lock_package(name), Err(Error::BadPackage(_))), "{name:?}");
+            assert!(sdk.sweep(name).is_empty(), "{name:?}");
+        }
+        // A real package name that is a prefix of other packages' paths isn't a package of its own.
+        assert!(matches!(sdk.rollback("system-images", "test"), Err(Error::NoPrevious(_))));
+        let survives = (image.join("package").is_dir(), record.is_file(), renderer.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(survives, (true, true, true));
+    }
+
+    /// `sweep` removes only directories named like simee's own, and never another package's.
+    #[test]
+    fn sweep_removes_only_simee_named_directories() {
+        let dir = tmp("sweep-names");
+        let mut sdk = Sdk::new(dir.join("sdk")).expect("sdk");
+        sdk.quiet = true;
+        let base = sdk.previous_root().join("system-images");
+        let theirs = base.join("android-36/arm64"); // another package's install dir, no record
+        let stray = base.join("not-ours");
+        let ours = base.join("36-1234-5678-0"); // simee's own, no record
+        for d in [&theirs, &stray, &ours] {
+            std::fs::create_dir_all(d.join("package")).expect("dir");
+        }
+        let lock = sdk.lock_package("system-images").expect("lock");
+        let gone = sdk.sweep("system-images");
+        drop(lock);
+        let left = (theirs.is_dir(), stray.is_dir(), ours.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(gone, vec![ours]);
+        assert_eq!(left, (true, true, false));
+    }
+
+    #[test]
+    fn package_and_entry_names() {
+        assert!(valid_package("system-images;android-36;google_apis;arm64-v8a"));
+        assert!(valid_package("platform-tools"));
+        assert!(!valid_package("a/b") && !valid_package("a\\b") && !valid_package("a;b/../c"));
+        assert!(is_entry_name(Path::new("x/37.0.3-1-2-3")));
+        assert!(is_entry_name(Path::new("x/rollback-1-2-3")));
+        assert!(!is_entry_name(Path::new("x/android-36")));
+        assert!(!is_entry_name(Path::new("x/1-2-3")));
+        assert!(!is_entry_name(Path::new("x/a-1-2-b")));
     }
 
     /// The lock is exclusive across open files, so across threads and processes.

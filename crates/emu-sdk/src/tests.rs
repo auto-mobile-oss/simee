@@ -1332,7 +1332,7 @@ fn prune_removes_what_interrupted_runs_left() {
     };
     let good = entry("36-1-1-0", true);
     let stranded = entry("36-2-2-0", false);
-    let junk = sdk.previous_root().join("platform-tools/36.0.0");
+    let junk = sdk.previous_root().join("platform-tools/36.0.0-8-8-0");
     std::fs::create_dir_all(junk.join("package")).expect("junk");
     let scratch_dir = sdk.downloads().join("scratch/platform-tools/apply-3-3-0/previous-0/package");
     std::fs::create_dir_all(&scratch_dir).expect("scratch");

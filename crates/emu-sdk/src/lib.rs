@@ -87,6 +87,8 @@ pub enum Error {
     NoRenderer(PathBuf, &'static str),
     #[error("no rollback copy of '{0}' (one is kept for {days} days after an apply replaces it)", days = stage::RETENTION_DAYS)]
     NoPrevious(String),
+    #[error("'{0}' is not a package name (expected segments of letters, digits, '.', '_' and '-' joined by ';')")]
+    BadPackage(String),
     #[error("{0} is not staged (its directory is gone): stage it again")]
     NotStaged(PathBuf),
 }
