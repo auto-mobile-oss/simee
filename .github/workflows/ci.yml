@@ -123,10 +123,13 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           components: llvm-tools-preview
+      # Every rust-cache entry is saved by main, and only by a job that finished: no
+      # `cache-on-failure`, which also saves from a cancelled job, and a newer push cancels main's
+      # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
+      # stays half built until the key next changes, and every run until then compiles the rest.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: linux
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
@@ -243,11 +246,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: kvm-x86
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # No rust-cache: one crate and its 13 dependencies build in 3 s, which is what restoring
+      # an entry took.
       - uses: ./.github/actions/enable-kvm
       - run: |
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
@@ -269,7 +269,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: kvm-arm64-smoke
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
       - run: scripts/kvm-smoke.sh
@@ -299,7 +298,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # simee-mcp's off-by-default `tls` feature (#481); macOS is where the TLS code runs for users.
@@ -373,7 +371,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos-release
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.emu == 'true'
         run: cargo build --locked --release -p simee-emu
@@ -387,7 +384,6 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
@@ -414,7 +410,6 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop-linux
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
