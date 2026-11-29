@@ -434,26 +434,30 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          prints it, or /proc/net/xt_qtaguid/stats on Android 9 and older; each row has the uid, and pid is the app's own \
          process, null when it isn't running or the uid is shared)",
     ),
-    // Memory tools on one app (#183): the host's leaks, heap, vmmap and malloc_history on its pid.
+    // Memory tools on one app (#183): the host's leaks, heap, vmmap and malloc_history on its pid;
+    // Android over adb (#415).
     (
         "mem_leaks",
-        "device, bundle_id | pid, raw?, timeout_s?(120), set?",
-        "Leaked memory of a running app (the host's `leaks`): totals, and the leaks grouped by type and allocation stack, \
+        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or \
+         shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, \
          most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for \
          stacks). raw adds the report as printed",
     ),
     (
         "mem_heap",
-        "device, bundle_id | pid, raw?, timeout_s?(120), set?",
-        "A running app's heap by class (the host's `heap`): zones, node and byte totals, and every class with its count, \
-         bytes and average size, most instances first. raw adds the report as printed",
+        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500)",
+        "A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average \
+         size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof \
+         (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered \
+         as `record`, with its id and path); record reads a kept one; raw adds what `am dumpheap` printed",
     ),
     (
         "mem_vmmap",
-        "device, bundle_id | pid, raw?, timeout_s?(120), set?",
-        "A running app's memory regions (the host's `vmmap --summary`): each region type's virtual, resident, dirty, \
-         swapped, volatile and empty bytes and count, the malloc zones with allocations and fragmentation, and the \
-         totals. raw adds the report as printed",
+        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, \
+         needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty \
+         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed",
     ),
     (
         "mem_history",
@@ -461,6 +465,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; \
          needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds \
          the report as printed",
+    ),
+    (
+        "mem_meminfo",
+        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120)",
+        "A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and \
+         clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
+         counts. raw adds the report as printed",
     ),
     (
         "containers",
@@ -831,6 +842,10 @@ const ALL_PLATFORMS: &[&str] = &[
     "processes",
     "kill",
     "exec",
+    // Memory tools: the host's on iOS, adb's on Android (#415); `mem_history` stays iOS-only.
+    "mem_leaks",
+    "mem_heap",
+    "mem_vmmap",
     // Over the emulator's console and adb on Android (#416).
     "connections",
     "traffic",
@@ -882,8 +897,21 @@ const ALL_PLATFORMS: &[&str] = &[
     "link_status",
 ];
 /// Methods only Android devices have.
-const ANDROID_ONLY: &[&str] =
-    &["console", "battery", "cellular", "phone_call", "sms", "sensor", "shake", "xr", "vehicle", "touchpad", "car_start", "car_stop"];
+const ANDROID_ONLY: &[&str] = &[
+    "console",
+    "battery",
+    "cellular",
+    "phone_call",
+    "sms",
+    "sensor",
+    "shake",
+    "xr",
+    "vehicle",
+    "touchpad",
+    "car_start",
+    "car_stop",
+    "mem_meminfo",
+];
 
 /// The platforms whose devices `method` works on.
 pub fn platforms(method: &str) -> &'static [Platform] {
@@ -1882,7 +1910,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
                 let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
                 let why = match platform {
-                    Platform::Android => crate::android_notify::UNSUPPORTED_WHY.iter().find(|(name, _)| *name == m).map(|(_, why)| *why),
+                    Platform::Android => crate::android_notify::UNSUPPORTED_WHY
+                        .iter()
+                        .chain(crate::android_mem::UNSUPPORTED_WHY)
+                        .find(|(name, _)| *name == m)
+                        .map(|(_, why)| *why),
                     Platform::Ios => None,
                 };
                 let why = why.map(|w| format!(": {w}")).unwrap_or_default();
@@ -3060,7 +3092,7 @@ pub(crate) mod tests {
 
     /// Whether `v` fits `schema`, as far as [`crate::output_schema`] writes them (type, enum,
     /// properties, required, items, additionalProperties, anyOf): the path to the first misfit.
-    fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
+    pub(crate) fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
         if let Some(alts) = schema["anyOf"].as_array() {
             return if alts.iter().any(|a| misfit(a, v, at).is_none()) { None } else { Some(format!("{at}: none of anyOf fits {v}")) };
         }
@@ -3480,6 +3512,10 @@ pub(crate) mod tests {
         ("kill", "the probe's pid is 1, init, which kill refuses without force (its own tests read its parameters)"),
         ("link", "takes `devices`, not `device`, and a headset-phone pair: links.rs runs it on its fakes"),
         ("link_status", "refuses a device in no link before it reads more: links.rs runs it on its fakes"),
+        ("mem_leaks", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("mem_heap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
     ];
 
     /// The parameters an iOS dispatcher arm reads with `need_*` or reports missing, found in its
@@ -3640,24 +3676,40 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// The memory tools (#183) are iOS methods: listed for iOS, refused on an Android device with
-    /// the platform they work on, and each takes an app by bundle id or pid.
+    /// The memory tools (#183) take an app by bundle id or pid; `mem_leaks`, `mem_heap` and
+    /// `mem_vmmap` run on both platforms (#415), `mem_history` only on iOS, refused on an Android
+    /// device with the platform it works on and why.
     #[test]
-    fn memory_tools_are_ios_methods_that_take_an_app() {
+    fn memory_tools_take_an_app_and_mem_history_is_ios_only() {
         let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
         let (mut s, root) = android_session("mem");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
         for method in ["mem_leaks", "mem_heap", "mem_vmmap", "mem_history"] {
             let row = help.as_array().and_then(|a| a.iter().find(|m| m["method"] == method)).unwrap_or_else(|| panic!("{method}"));
-            assert_eq!(row["platforms"], json!(["ios"]), "{method}");
             let err = call(&mut s, method, &json!({"device": "phone", "bundle_id": "com.example"})).expect_err(method);
-            assert_eq!(err, format!("`{method}` isn't available on Android devices (it works on iOS)"));
+            if method == "mem_history" {
+                assert_eq!(row["platforms"], json!(["ios"]), "{method}");
+                assert!(err.starts_with("`mem_history` isn't available on Android devices (it works on iOS): "), "{err}");
+            } else {
+                // Android runs it: a device that isn't booted is the refusal.
+                assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
+                assert!(err.contains("isn't running"), "{method}: {err}");
+            }
             let schema = crate::input_schema(method).expect("schema");
             assert_eq!(crate::schema::one_of(method), [["bundle_id", "pid"]], "{method}");
             assert_eq!(schema["properties"]["pid"]["type"], "integer", "{method}");
             assert_eq!(schema["properties"]["raw"]["type"], "boolean", "{method}");
         }
+        // Both platforms take the same parameters; what only one reads says so.
+        let leaks = crate::input_schema("mem_leaks").expect("schema");
+        assert_eq!(leaks["properties"]["timeout_s"]["default"], 120);
+        let heap = crate::input_schema("mem_heap").expect("schema");
+        assert_eq!(
+            (heap["properties"]["gc_first"]["description"].as_str(), heap["properties"]["gc_first"]["default"].as_bool()),
+            (Some("Android only"), Some(true))
+        );
+        assert_eq!(heap["properties"]["record"]["type"], "string");
         let history = crate::input_schema("mem_history").expect("schema");
         assert_eq!(history["required"], json!(["device", "address"]));
         let launch = crate::input_schema("launch").expect("schema");

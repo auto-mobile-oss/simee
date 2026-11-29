@@ -54,7 +54,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // Read a corpse of the app: nothing on the device changes.
-        "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => Read,
+        // `mem_heap` on Android freezes the app for a moment while ART writes the dump and keeps it as a
+        // record of simee's own (the perf store's, retention-capped): it observes the app and changes
+        // nothing on the device, as `mem_leaks`' scan, which stops its threads for a moment, doesn't.
+        "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" | "mem_meminfo" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -200,7 +203,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
         | "car_stop" | "battery" | "phone_call" | "sms" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,

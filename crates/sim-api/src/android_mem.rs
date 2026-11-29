@@ -1,0 +1,356 @@
+//! The memory tools on Android devices, in iOS's result shapes where the platform has the same
+//! thing (docs/research/android-memory-tools.md):
+//!
+//! - `mem_vmmap`: `/proc/<pid>/smaps` grouped by kind of mapping (needs root: `su 0` on a
+//!   google_apis image), `mem_leaks`: libmemunreachable's scan (`dumpsys meminfo --unreachable`:
+//!   debuggable or shell-profileable apps, at most 100 leaks), `mem_heap`: the class histogram of
+//!   an `am dumpheap` hprof.
+//! - `mem_meminfo`: `dumpsys meminfo`'s categories and object counts, which iOS has no row for
+//!   (any app, no root).
+//! - A heap dump is a point-in-time capture the app pays for (it is frozen while ART writes it), so
+//!   `mem_heap` keeps it as a record in the perf store's layout ([`records`]) and answers with the
+//!   record's id and path; `mem_heap {record}` reads one again. The perf store's `perf_records`
+//!   lists and deletes them (#664); there is no listing or deleting method here.
+//! - `mem_history` stays iOS-only: see [`UNSUPPORTED_WHY`].
+//!
+//! Parameters one platform doesn't read are accepted, not refused, so a client sends the same call
+//! to both: `timeout_s` on `mem_leaks` is ignored (a warning says so) and `raw` on `mem_heap` is
+//! the text `am dumpheap` printed.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+use sim_android::mem::Target;
+use sim_android::{Android, Device};
+use sim_core::androidmem::{meminfo, smaps, unreachable};
+
+use crate::params::{opt_bool, str_param};
+
+mod records;
+use records::{LocalRecords, Manifest, Records};
+
+/// The methods this module answers.
+pub(crate) const METHODS: &[&str] = &["mem_vmmap", "mem_leaks", "mem_heap", "mem_meminfo"];
+
+/// iOS methods Android has no faithful counterpart for, and why (added to the dispatcher's
+/// "isn't available on Android devices" error).
+pub(crate) const UNSUPPORTED_WHY: &[(&str, &str)] = &[(
+    "mem_history",
+    "it asks who allocated one address, and Android records either stacks without addresses (malloc_debug's backtrace dump) or \
+     addresses without stacks (record_allocs), never both; mem_leaks lists unreachable allocations with their addresses, and \
+     malloc_debug's backtrace dump is the allocation sites",
+)];
+
+/// How long a capture or a scan may run when `timeout_s` isn't given, as on iOS.
+const DEFAULT_TIMEOUT_S: u64 = 120;
+const MAX_TIMEOUT_S: u64 = 3600;
+/// The classes `mem_heap` lists when `limit` isn't given: an app has thousands.
+const DEFAULT_LIMIT: u64 = 500;
+
+/// What a call's optional parameters say.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Options {
+    pub raw: bool,
+    pub timeout: Duration,
+    /// `am dumpheap -g`: a GC before the dump, so it holds live objects only.
+    pub gc: bool,
+    /// `dumpsys meminfo -d`.
+    pub details: bool,
+    /// The most classes `mem_heap` lists.
+    pub limit: usize,
+    /// `mem_leaks` was given a `timeout_s`, which the scan's fixed 30 s makes meaningless.
+    pub timeout_ignored: bool,
+}
+
+/// A count parameter: a whole number, at least `min`.
+fn count(p: &Value, key: &str, min: u64, max: u64) -> Result<Option<u64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_u64() {
+            Some(n) if (min..=max).contains(&n) => Ok(Some(n)),
+            _ => Err(format!("`{key}` must be a whole number from {min} to {max}, not {v}")),
+        },
+    }
+}
+
+/// The optional parameters of `method`, checked before anything runs.
+pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
+    let timeout = count(p, "timeout_s", 1, MAX_TIMEOUT_S)?;
+    Ok(Options {
+        raw: opt_bool(p, "raw")?.unwrap_or(false),
+        timeout: Duration::from_secs(timeout.unwrap_or(DEFAULT_TIMEOUT_S)),
+        gc: opt_bool(p, "gc_first")?.unwrap_or(true),
+        details: opt_bool(p, "details")?.unwrap_or(true),
+        limit: usize::try_from(count(p, "limit", 1, 1_000_000)?.unwrap_or(DEFAULT_LIMIT)).unwrap_or(usize::MAX),
+        // The default is what an omitted one means, so only another value is worth a warning.
+        timeout_ignored: method == "mem_leaks" && timeout.is_some_and(|t| t != DEFAULT_TIMEOUT_S),
+    })
+}
+
+/// The perf store's root, as `Store::default_root` finds it. Tests use a directory of their own.
+fn root() -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    {
+        static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        Ok(ROOT.get_or_init(|| std::path::PathBuf::from("/tmp").join(format!("sa-mem-perf-{}", std::process::id()))).clone())
+    }
+    #[cfg(not(test))]
+    records::default_root(|k| std::env::var(k).ok()).ok_or_else(|| "no place for records: set SIMEE_PERF_DIR (or HOME)".to_owned())
+}
+
+/// The store `mem_heap` keeps its dumps in: the one line to change when the perf store is here.
+fn store() -> Result<LocalRecords, String> {
+    Ok(LocalRecords { root: root()?, headroom: if cfg!(test) { 0 } else { records::HEADROOM } })
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A record as `mem_heap` answers it: the manifest, with `path` the artifact's full path on this host
+/// and `file` its name in the record's directory.
+fn record_json(m: &Manifest, artifact: &std::path::Path) -> Value {
+    let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
+    v["file"] = m.path.clone().into();
+    v["path"] = artifact.display().to_string().into();
+    v
+}
+
+/// Takes a dump of `target` into a new record of `d`.
+fn capture(
+    android: &Android,
+    d: &Device,
+    target: &Target,
+    opts: &Options,
+    store: &dyn Records,
+) -> Result<(Manifest, std::path::PathBuf, String), String> {
+    let device = d.info.udid.clone();
+    let adb = d.adb(android)?;
+    let t0 = now_ms();
+    let (id, dir) = store.begin(&device, t0).map_err(|e| format!("can't make a record for the dump: {e}"))?;
+    let file = format!("{id}.hprof");
+    let to = dir.join(&file);
+    let dumped = match adb.dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| store.room(&device, bytes)) {
+        Ok(dumped) => dumped,
+        Err(e) => {
+            store.abandon(&device, &id);
+            return Err(e);
+        }
+    };
+    let manifest = Manifest {
+        id: id.clone(),
+        kind: "hprof".into(),
+        device: device.clone(),
+        platform: "android".into(),
+        app: target.package.clone(),
+        t0,
+        t1: now_ms().max(t0),
+        tool: "am dumpheap".into(),
+        tool_version: None,
+        format: "hprof".into(),
+        bytes: 0,
+        path: file,
+        open_with: Some("android-studio".into()),
+        summary: json!({"pid": target.pid, "process": target.process, "gc_first": opts.gc,
+            "hprof_version": dumped.header.version, "id_size": dumped.header.id_size}),
+    };
+    match store.commit(manifest) {
+        Ok(m) => Ok((m, to, dumped.said)),
+        Err(e) => {
+            store.abandon(&device, &id);
+            Err(format!("can't keep the dump: {e}"))
+        }
+    }
+}
+
+/// `bundle_id` or `pid`, as the iOS tools take them.
+fn target(android: &Android, d: &Device, p: &Value) -> Result<Target, String> {
+    let pid = match p.get("pid") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_i64().ok_or("pid must be an integer")?),
+    };
+    d.adb(android)?.mem_target(str_param(p, "bundle_id"), pid)
+}
+
+/// The header every answer starts with: `pid`, `process` and the app's `package`.
+fn header(t: &Target) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("pid".into(), t.pid.into());
+    m.insert("process".into(), t.process.clone().into());
+    m.insert("package".into(), json!(t.package));
+    m
+}
+
+fn finish(mut m: Map<String, Value>, raw: Option<String>) -> Value {
+    if let Some(raw) = raw {
+        m.insert("raw".into(), raw.into());
+    }
+    Value::Object(m)
+}
+
+/// Answers one of [`METHODS`] for the device `d`. Parameters are read before adb runs.
+pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    let opts = options(method, p)?;
+    match method {
+        "mem_vmmap" => {
+            let t = target(android, d, p)?;
+            let (text, rollup) = d.adb(android)?.smaps(t.pid, opts.timeout)?;
+            let maps = smaps::parse(&text).map_err(|e| format!("mem_vmmap on pid {}: {e}", t.pid))?;
+            let (regions, total) = smaps::vmmap(&maps);
+            let mut m = header(&t);
+            m.insert("regions".into(), json!(regions));
+            m.insert("total".into(), json!(total));
+            if let Some(rollup) = rollup {
+                m.insert("rollup".into(), json!(smaps::rollup(&rollup)));
+            }
+            Ok(finish(m, opts.raw.then_some(text)))
+        }
+        "mem_meminfo" => {
+            let t = target(android, d, p)?;
+            let text = d.adb(android)?.meminfo(t.pid, opts.details, opts.timeout)?;
+            let info = meminfo::parse(&text).map_err(|e| format!("mem_meminfo on pid {}: {e}", t.pid))?;
+            let mut m = header(&t);
+            m.insert("total_pss_bytes".into(), info.total.pss_bytes.into());
+            m.insert("total".into(), json!(info.total));
+            m.insert("categories".into(), json!(info.categories));
+            if let Some(details) = info.dalvik_details {
+                m.insert("dalvik_details".into(), json!(details));
+            }
+            m.insert("objects".into(), Value::Object(info.objects.into_iter().map(|(k, v)| (k, v.into())).collect()));
+            Ok(finish(m, opts.raw.then_some(text)))
+        }
+        "mem_leaks" => {
+            let t = target(android, d, p)?;
+            let text = d.adb(android)?.unreachable(t.pid)?;
+            let report = unreachable::parse(&text).map_err(|e| format!("mem_leaks on pid {}: {e}", t.pid))?;
+            let mut m = leaks(&t, &report);
+            if opts.timeout_ignored {
+                m.insert(
+                    "warnings".into(),
+                    json!(["`timeout_s` is ignored on Android: the activity manager waits 30 s for the scan whatever is asked"]),
+                );
+            }
+            Ok(finish(m, opts.raw.then_some(text)))
+        }
+        _ => heap(android, d, p, &opts, &store()?),
+    }
+}
+
+/// `mem_leaks`' answer from a report: iOS's `leak_count`, `leaks` (each `count`, `bytes`,
+/// `instances` and `stack`, as many instances as the count), `stacks` and `note`, plus the report's
+/// own `truncated` and, for a leak the report folded others into, `similar_count` and `similar_bytes`.
+fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
+    let mut m = header(t);
+    let listed: u64 = report.leaks.iter().map(|l| 1 + l.similar_count).sum();
+    let groups: Vec<Value> = report
+        .leaks
+        .iter()
+        .map(|l| {
+            let mut g = json!({
+                "count": 1,
+                "bytes": l.size,
+                "instances": [{"address": format!("0x{}", l.address), "size": l.size}],
+                "stack": [],
+            });
+            if l.similar_count > 0 {
+                g["similar_count"] = l.similar_count.into();
+                g["similar_bytes"] = l.similar_bytes.into();
+            }
+            if l.referenced_count > 0 {
+                g["referenced_bytes"] = l.referenced_bytes.into();
+            }
+            g
+        })
+        .collect();
+    let truncated = report.leak_count > listed;
+    m.insert("leak_count".into(), report.leak_count.into());
+    m.insert("leaked_bytes".into(), report.leak_bytes.into());
+    m.insert("listed_count".into(), listed.into());
+    m.insert("truncated".into(), truncated.into());
+    m.insert("stacks".into(), false.into());
+    m.insert("leaks".into(), groups.into());
+    if let Some(abi) = &report.abi {
+        m.insert("abi".into(), abi.clone().into());
+    }
+    let mut notes = Vec::new();
+    if truncated {
+        notes.push(format!(
+            "the report lists {listed} of the {} leaks: Android caps it at the largest 100 (the cap is AOSP's, not simee's)",
+            report.leak_count
+        ));
+    }
+    if report.has_backtraces {
+        notes.push("the report has backtrace frames, which are not parsed: pass raw to read them".to_owned());
+    } else if report.leak_count > 0 {
+        notes.push(
+            "no allocation stacks: Android records them only for an app started with malloc_debug backtraces on, which `launch` can't \
+             set yet"
+                .to_owned(),
+        );
+    }
+    if !notes.is_empty() {
+        m.insert("note".into(), notes.join("; ").into());
+    }
+    m
+}
+
+/// `mem_heap`: a fresh dump of the app (kept as a record), or with `record` a kept one.
+fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &dyn Records) -> Result<Value, String> {
+    let (mut m, manifest, artifact, raw) = match str_param(p, "record") {
+        Some(id) => {
+            if str_param(p, "bundle_id").is_some() || p.get("pid").is_some_and(|v| !v.is_null()) {
+                return Err("give `record` (a kept heap dump) or `bundle_id` / `pid` (a new one), not both".into());
+            }
+            let (manifest, artifact) = store
+                .get(id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("no record `{id}` (a heap dump's id is in `mem_heap`'s answer, or `perf_records`)"))?;
+            if manifest.kind != "hprof" || manifest.platform != "android" {
+                return Err(format!("record `{id}` is a {} {} record, not an Android hprof", manifest.platform, manifest.kind));
+            }
+            if !artifact.is_file() {
+                return Err(format!("record `{id}`'s file {} is gone", artifact.display()));
+            }
+            let s = &manifest.summary;
+            let t = Target {
+                pid: s["pid"].as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or_default(),
+                process: s["process"].as_str().unwrap_or_default().to_owned(),
+                package: manifest.app.clone(),
+            };
+            let raw = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+            (header(&t), manifest, artifact, raw)
+        }
+        None => {
+            let t = target(android, d, p)?;
+            let (manifest, artifact, said) = capture(android, d, &t, opts, store)?;
+            (header(&t), manifest, artifact, said)
+        }
+    };
+    let file = std::fs::File::open(&artifact).map_err(|e| format!("{}: {e}", artifact.display()))?;
+    let h = sim_core::hprof::histogram(std::io::BufReader::new(file))
+        .map_err(|e| format!("heap dump `{}` was kept at {} but can't be read: {e}", manifest.id, artifact.display()))?;
+    let class_count = h.classes.len();
+    let classes: Vec<Value> = h
+        .classes
+        .iter()
+        .take(opts.limit)
+        .map(|c| json!({"class": c.class, "count": c.count, "bytes": c.bytes, "avg_bytes": (c.bytes as f64 / c.count.max(1) as f64 * 10.0).round() / 10.0}))
+        .collect();
+    m.insert("classes".into(), classes.into());
+    m.insert("class_count".into(), class_count.into());
+    m.insert("zones".into(), h.heaps.len().into());
+    m.insert("nodes".into(), h.nodes.into());
+    m.insert("bytes".into(), h.bytes.into());
+    m.insert(
+        "heaps".into(),
+        json!(h.heaps.iter().map(|r| json!({"heap": r.heap, "nodes": r.nodes, "bytes": r.bytes})).collect::<Vec<_>>()),
+    );
+    m.insert("record".into(), record_json(&manifest, &artifact));
+    if class_count > opts.limit {
+        m.insert("note".into(), format!("{} of {class_count} classes listed (`limit`); the totals cover all of them", opts.limit).into());
+    }
+    Ok(finish(m, opts.raw.then_some(raw)))
+}
+
+#[cfg(all(test, unix))]
+mod tests;

@@ -74,8 +74,14 @@ const DEFS: &[(&str, &str)] = &[
     ("prefs_change", r#"store: string, visible: "now"|"after_relaunch", app: "untouched"|"stopped"|"relaunched", note?: string"#),
     ("frame", "{address: string, symbol: string, image?: string, source?: string}"),
     (
+        "record",
+        "{id: string, kind: string, device: string, platform: string, app: string|null, t0: number, t1: number, tool: string,
+            tool_version: string|null, format: string, bytes: number, path: string, file: string, open_with: string|null,
+            summary: object}",
+    ),
+    (
         "mem",
-        "pid: number, process?: string, identifier?: string, path?: string, physical_footprint_bytes?: number|null,
+        "pid: number, process?: string, package?: string|null, identifier?: string, path?: string, physical_footprint_bytes?: number|null,
             physical_footprint_peak_bytes?: number|null, warnings?: [string], raw?: string",
     ),
     (
@@ -257,13 +263,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "mem_leaks",
         "{...@mem, leak_count: number, stacks: boolean, leaks: [object], nodes?: number|null, malloced_bytes?: number|null,
-            leaked_bytes?: number|null, note?: string}",
+            leaked_bytes?: number|null, note?: string, listed_count?: number, truncated?: boolean, abi?: string}",
     ),
-    ("mem_heap", "{...@mem, classes: [object], zones?: number|null, nodes?: number|null, bytes?: number|null}"),
+    (
+        "mem_heap",
+        "{...@mem, classes: [object], zones?: number|null, nodes?: number|null, bytes?: number|null, class_count?: number,
+            heaps?: [{heap: string, nodes: number, bytes: number}], record?: @record, note?: string}",
+    ),
     (
         "mem_vmmap",
         "{...@mem, regions: [object], total: object|null, readonly_libraries?: object, writable_regions?: object,
-            malloc_zones?: [object], malloc_total?: object|null}",
+            malloc_zones?: [object], malloc_total?: object|null, rollup?: object}",
+    ),
+    (
+        "mem_meminfo",
+        "{...@mem, total_pss_bytes: number, total: object, categories: [object], dalvik_details?: [object], objects: {*: number}}",
     ),
     (
         "mem_history",
