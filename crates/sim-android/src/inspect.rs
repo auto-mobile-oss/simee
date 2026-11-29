@@ -12,19 +12,30 @@
 //!   drops them. The names simee added are listed in [`ADDED`]; removing one deletes its file,
 //!   and the mounts go when the last one does.
 //! - **Its user CA store** (`certs.rs`): `/data/misc/user/0/cacerts-added`, which only apps that
-//!   opt in through their network security config trust.
+//!   opt in through their network security config trust, and Chrome, which reads no other local
+//!   roots (#873).
+//!
+//! HTTPS inspection's CA goes in every store the guest's API level has
+//! ([`sim_core::ca_trust::android_plan`]) through [`Adb::trust_inspection_ca`], which writes only
+//! a store that doesn't already hold it, under a name no other CA there has, and says which files
+//! it wrote; [`Adb::distrust_inspection_ca`] removes exactly those, and only while they are still
+//! the simee CA's. So a CA `cert_install` (or a person, from Settings) put there stays. Without
+//! root nothing can be written: inspection is refused, unless the caller asks for the manual path
+//! (the certificate left in Download for the person to install).
+
+use sim_core::ca_trust::{AndroidPlan, MANUAL_CERT_PATH, Target, android_plan, no_root_refusal};
+use sim_core::cert::{Cert, Store};
 
 use crate::apps::Adb;
+use crate::certs::Listing;
 
 /// The marks the scripts print, so a run is judged by what it says rather than its exit status
 /// (`su` and adb disagree on those across versions).
 pub(crate) const OK: &str = "@simee-ca:ok";
 pub(crate) const NO_ROOT: &str = "@simee-ca:noroot";
 
-/// The system store as the image has it before Android 14 (and as simee's tmpfs covers it).
-pub const SYSTEM_STORE: &str = "/system/etc/security/cacerts";
-/// Conscrypt's own store, which Android 14 and later read.
-pub const APEX_STORE: &str = "/apex/com.android.conscrypt/cacerts";
+pub use sim_core::ca_trust::{APEX_STORE, SYSTEM_STORE};
+
 /// The system-store names simee added to its tmpfs, one per line. It means something only while
 /// that tmpfs is mounted: a reboot drops the tmpfs, and the next install starts the list afresh.
 ///
@@ -83,6 +94,30 @@ fn in_app_namespaces(what: &str) -> String {
            done; \
          fi"
     )
+}
+
+/// What HTTPS inspection gives an Android guest (#873), decided before anything on it changes, so
+/// the caller can record the files before they are written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InspectionTrust {
+    /// The stores, or the manual path.
+    pub plan: AndroidPlan,
+    /// The system-store file inspection writes: `None` when a file there already holds this CA
+    /// (one `cert_install` added), or on the manual path.
+    pub system: Option<String>,
+    /// The user-store file inspection writes: `None` when the user store already holds this CA
+    /// (Settings' or `cert_install`'s), or on the manual path.
+    pub user: Option<String>,
+}
+
+/// The files of `store` in `l` as (name, SHA-256); empty for one that doesn't read as a
+/// certificate, so its name is still taken.
+fn store_shas(l: &Listing, store: Store) -> Vec<(String, String)> {
+    l.files
+        .iter()
+        .filter(|f| f.store == store)
+        .map(|f| (f.name.clone(), Cert::parse(&f.bytes).map(|c| c.sha256).unwrap_or_default()))
+        .collect()
 }
 
 impl Adb {
@@ -172,11 +207,139 @@ impl Adb {
         let out = self.shell(&format!("ls {SYSTEM_STORE}/{name} 2>/dev/null"), self.deadlines.query).unwrap_or_default();
         Ok(out.contains(name))
     }
+
+    /// Where HTTPS inspection's CA `pem` goes on this guest: the stores its API level has, each
+    /// under a free name (`<subject_hash_old>.<n>`, [`sim_core::cert::store_name`]) unless it is
+    /// already there. Without root it is refused with what to do instead, unless `manual`.
+    pub fn plan_inspection_ca(&self, pem: &str, manual: bool) -> Result<InspectionTrust, String> {
+        if !valid_pem(pem) {
+            return Err("not a CA certificate simee can install".into());
+        }
+        let cert = Cert::parse(pem.as_bytes())?;
+        let l = self.ca_listing()?;
+        if l.root && manual {
+            return Err(
+                "this image has a root shell; simee installs the CA itself; omit trust (trust: \"manual\" is for an image without root)"
+                    .into(),
+            );
+        }
+        if !l.root {
+            if !manual {
+                return Err(no_root_refusal());
+            }
+            return Ok(InspectionTrust { plan: AndroidPlan::Manual, system: None, user: None });
+        }
+        let plan = android_plan(self.api_level()?, true);
+        let hash = cert.subject_hash_old();
+        let free = |store: Store| {
+            let (name, already) = sim_core::cert::store_name(&hash, &cert.sha256, &store_shas(&l, store));
+            (!already).then_some(name)
+        };
+        let system = if plan.writes(Target::System) { free(Store::System) } else { None };
+        let user = if plan.writes(Target::User) { free(Store::User) } else { None };
+        Ok(InspectionTrust { plan, system, user })
+    }
+
+    /// Writes what [`Adb::plan_inspection_ca`] decided: the system store (and on Android 14 the
+    /// APEX binds) through [`Adb::trust_ca`], the user store through [`Adb::trust_user_ca`]
+    /// (which tells a running Chrome), or, on the manual path, the certificate at
+    /// [`MANUAL_CERT_PATH`] for the person to install.
+    pub fn trust_inspection_ca(&self, t: &InspectionTrust, pem: &str) -> Result<(), String> {
+        if !valid_pem(pem) {
+            return Err("not a CA certificate simee can install".into());
+        }
+        if t.plan == AndroidPlan::Manual {
+            let out = self.shell(&format!("printf '%s' '{pem}' > {MANUAL_CERT_PATH} && echo {OK}"), self.deadlines.query)?;
+            if !out.contains(OK) {
+                return Err(format!("the simee CA couldn't be left at {MANUAL_CERT_PATH}: {}", out.trim()));
+            }
+            return Ok(());
+        }
+        if let Some(name) = &t.system {
+            self.trust_ca(name, pem)?;
+        }
+        if let Some(name) = &t.user {
+            self.trust_user_ca(name, pem)?;
+        }
+        Ok(())
+    }
+
+    /// Removes what [`Adb::trust_inspection_ca`] wrote: the system-store files `system` and the
+    /// user-store files `user`, each only while it still holds a CA whose SHA-256 is one of
+    /// `shas` (and, in the system store, while simee's list says simee added it), so a file
+    /// someone replaced stays. `manual`: the certificate left at [`MANUAL_CERT_PATH`] goes; a CA
+    /// the person installed from it is theirs to remove. Answers whether a store file went.
+    pub fn distrust_inspection_ca(&self, system: &[String], user: &[String], shas: &[String], manual: bool) -> Result<bool, String> {
+        if manual {
+            self.shell(&format!("rm -f {MANUAL_CERT_PATH}"), self.deadlines.query)?;
+        }
+        if system.is_empty() && user.is_empty() {
+            return Ok(false);
+        }
+        let l = self.ca_listing()?;
+        if !l.root {
+            return Err(format!("{}: the simee CA's files can't be removed", no_root_refusal()));
+        }
+        let ours = |store: Store, name: &str| {
+            store_shas(&l, store).into_iter().find(|(n, _)| n == name).map(|(_, sha)| shas.iter().any(|s| s.eq_ignore_ascii_case(&sha)))
+        };
+        let mut removed = false;
+        for name in system {
+            let listed = l.added.contains(name);
+            // A tmpfs over the store with no list holding the file that is still simee's CA is
+            // simee's too: an install from before the list existed (what `distrust_ca` also
+            // assumes). Without the file, nothing proves whose mount it is.
+            let pre_list = l.overlay && l.added.is_empty();
+            match ours(Store::System, name) {
+                // Still the simee CA, in simee's tmpfs.
+                Some(true) if listed || pre_list => {
+                    self.distrust_ca(name)?;
+                    removed = true;
+                }
+                // Gone already (cert_remove): only simee's list may still name it. Never a
+                // tmpfs or APEX bind simee can't prove is its own.
+                None if listed => self.distrust_ca(name)?,
+                // Replaced, the image's own, or gone with the tmpfs (a reboot).
+                _ => {}
+            }
+        }
+        for name in user {
+            if ours(Store::User, name) == Some(true) {
+                self.distrust_user_ca(name)?;
+                removed = true;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Whether the guest still trusts one of inspection's files: the system-store files `system`
+    /// or user-store files `user` holding a CA whose SHA-256 is one of `shas`. The user store is
+    /// read only as root.
+    pub fn trusts_inspection_ca(&self, system: &[String], user: &[String], shas: &[String]) -> Result<bool, String> {
+        if system.is_empty() && user.is_empty() {
+            return Ok(false);
+        }
+        let l = self.ca_listing()?;
+        let held = |store: Store, names: &[String]| {
+            store_shas(&l, store).iter().any(|(n, sha)| names.contains(n) && shas.iter().any(|s| s.eq_ignore_ascii_case(sha)))
+        };
+        Ok(held(Store::System, system) || held(Store::User, user))
+    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    use sim_core::ca_trust::{AndroidPlan, android_plan};
+
+    use crate::certs::tests::ROOT;
     use crate::testing::AdbRig;
+
+    /// [`ROOT`]'s file name.
+    const NAME: &str = "0297e8ef.0";
+
+    fn sha() -> String {
+        sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("cert").sha256
+    }
 
     const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----\n";
 
@@ -236,5 +399,120 @@ mod tests {
         assert!(adb.trust_ca("1a2b3c4d.0", "-----BEGIN CERTIFICATE-----\n'; reboot; '").is_err());
         assert!(adb.distrust_ca("nope").is_err());
         assert!(!rig.fake.calls().iter().any(|c| c.contains("reboot")));
+    }
+
+    /// Inspection on API 36 (#873): the system store with the APEX binds, and the user store,
+    /// which Chrome reads, told it changed. Off takes back both files.
+    #[test]
+    fn inspection_writes_every_store_and_takes_back_what_it_wrote() {
+        let rig = AdbRig::new("inspect-stores");
+        let adb = rig.adb("emulator-5584");
+        let t = adb.plan_inspection_ca(ROOT, false).expect("plan");
+        assert_eq!(t.plan, android_plan(36, true));
+        assert_eq!((t.system.as_deref(), t.user.as_deref()), (Some("0297e8ef.0"), Some("0297e8ef.0")));
+        adb.trust_inspection_ca(&t, ROOT).expect("trust");
+        assert_eq!((rig.fake.ca_names("ca.ovl"), rig.fake.ca_names("ca.user")), (vec![NAME.to_owned()], vec![NAME.to_owned()]));
+        let log = rig.fake.calls().join("\n");
+        assert!(log.contains("@simee-ca:install system 0297e8ef.0") && log.contains("@simee-ca:install user 0297e8ef.0"), "{log}");
+        assert!(log.contains("am broadcast -a android.security.action.TRUST_STORE_CHANGED"), "Chrome is told: {log}");
+        let (sys, user) = (vec![NAME.to_owned()], vec![NAME.to_owned()]);
+        assert!(adb.trusts_inspection_ca(&sys, &user, &[sha()]).expect("trusts"));
+        assert!(!adb.trusts_inspection_ca(&sys, &user, &["00".repeat(32)]).expect("trusts"), "another CA's SHA");
+        assert!(adb.distrust_inspection_ca(&sys, &user, &[sha()], false).expect("distrust"));
+        assert!(rig.fake.ca_names("ca.ovl").is_empty() && rig.fake.ca_names("ca.user").is_empty() && !rig.fake.ca_trusted());
+        // Before Android 14 nothing is bound over the APEX store.
+        rig.fake.put("sdk", b"33\n");
+        assert_eq!(adb.plan_inspection_ca(ROOT, false).expect("plan").plan, android_plan(33, true));
+    }
+
+    /// A tmpfs over the system store with no added list (a build from before #769 crashed): it
+    /// is simee's, so off removes the CA and the mounts rather than answering "nothing removed".
+    #[test]
+    fn off_removes_what_a_build_from_before_the_added_list_left() {
+        let rig = AdbRig::new("inspect-nolist");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca(NAME, ROOT).expect("trust");
+        rig.fake.forget_ca_added();
+        assert!(rig.fake.ca_names("ca.ovl") == [NAME]);
+        let sys = vec![NAME.to_owned()];
+        assert!(adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"), "answers truthfully");
+        assert!(rig.fake.ca_names("ca.ovl").is_empty(), "the tmpfs is gone");
+        // A tmpfs with a list that doesn't name the file still leaves it (someone else's).
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("another");
+        rig.fake.ca_file("ca.ovl", NAME, ROOT.as_bytes());
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"), "not in a non-empty list");
+        assert!(rig.fake.ca_names("ca.ovl").contains(&NAME.to_owned()));
+    }
+
+    /// Inspection on, `cert_remove` takes the files, then another tool mounts its own tmpfs over
+    /// the store (no list): off leaves that mount alone, and so does `inspect_on`'s undo.
+    #[test]
+    fn off_never_unmounts_a_tmpfs_simee_cannot_prove_its_own() {
+        let rig = AdbRig::new("inspect-foreign");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca(NAME, ROOT).expect("trust");
+        // cert_remove: the file and the last list entry go (and with them simee's mount).
+        adb.distrust_ca(NAME).expect("cert_remove");
+        // A foreign tool's tmpfs, holding its own CA, no simee list.
+        rig.fake.ca_file("ca.ovl", "aaaaaaaa.0", PEM.as_bytes());
+        let sys = vec![NAME.to_owned()];
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"));
+        assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"], "the foreign mount stays");
+        // inspect_on's undo is the same call.
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("undo"));
+        assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"]);
+    }
+
+    /// A CA `cert_install` put in both stores (or a person put in the user store) is inspection's
+    /// already: inspection writes nothing, and off removes nothing. A different CA holding the
+    /// name inspection would take keeps it: inspection takes the next, and off removes only that.
+    #[test]
+    fn inspection_never_takes_a_ca_someone_else_installed() {
+        let rig = AdbRig::new("inspect-owned");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca(NAME, ROOT).expect("cert_install system");
+        adb.trust_user_ca(NAME, ROOT).expect("cert_install user");
+        let t = adb.plan_inspection_ca(ROOT, false).expect("plan");
+        assert_eq!((t.system.as_deref(), t.user.as_deref()), (None, None), "both stores have it");
+        adb.trust_inspection_ca(&t, ROOT).expect("nothing to write");
+        assert!(!adb.distrust_inspection_ca(&[], &[], &[sha()], false).expect("off"));
+        assert_eq!((rig.fake.ca_names("ca.ovl"), rig.fake.ca_names("ca.user")), (vec![NAME.to_owned()], vec![NAME.to_owned()]));
+        // A recorded name whose file someone replaced stays too.
+        adb.distrust_user_ca(NAME).expect("clear");
+        rig.fake.ca_file("ca.user", NAME, b"not the simee CA");
+        let t = adb.plan_inspection_ca(ROOT, false).expect("plan");
+        assert_eq!(t.user.as_deref(), Some("0297e8ef.1"), "the next free name");
+        adb.trust_inspection_ca(&t, ROOT).expect("trust");
+        assert!(adb.distrust_inspection_ca(&[], &["0297e8ef.0".into(), "0297e8ef.1".into()], &[sha()], false).expect("off"));
+        assert_eq!(rig.fake.ca_names("ca.user"), [NAME], "only inspection's file went");
+        assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME], "cert_install's system CA stays");
+    }
+
+    /// `trust: "manual"` on an image with a root shell is refused: simee would install the CA
+    /// itself, which is not what the caller (or the person confirming) was told.
+    #[test]
+    fn manual_trust_is_refused_on_a_root_image() {
+        let rig = AdbRig::new("inspect-manual-root");
+        let adb = rig.adb("emulator-5584");
+        let err = adb.plan_inspection_ca(ROOT, true).expect_err("refused");
+        assert!(err.contains("has a root shell") && err.contains("omit trust"), "{err}");
+        assert!(adb.plan_inspection_ca(ROOT, false).is_ok());
+    }
+
+    /// Without root inspection is refused with what to do, unless the caller asks for the manual
+    /// path: the certificate is left in Download, and off removes only that file.
+    #[test]
+    fn without_root_inspection_is_refused_unless_manual() {
+        let rig = AdbRig::new("inspect-manual");
+        let adb = rig.adb("emulator-5584");
+        rig.fake.no_root();
+        let err = adb.plan_inspection_ca(ROOT, false).expect_err("refused");
+        assert!(err.contains("google_apis") && err.contains("trust: \"manual\""), "{err}");
+        let t = adb.plan_inspection_ca(ROOT, true).expect("manual");
+        assert_eq!((t.plan, t.system, t.user), (AndroidPlan::Manual, None, None));
+        adb.trust_inspection_ca(&adb.plan_inspection_ca(ROOT, true).expect("manual"), ROOT).expect("offered");
+        assert!(rig.fake.ca_offered() && !rig.fake.ca_trusted());
+        assert!(!adb.distrust_inspection_ca(&[], &[], &[sha()], true).expect("withdrawn"), "no store file was simee's");
+        assert!(!rig.fake.ca_offered());
     }
 }

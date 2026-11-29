@@ -570,6 +570,23 @@ impl FakeAdb {
         std::fs::read_to_string(self.log.with_file_name("ca.added")).is_ok_and(|t| !t.trim().is_empty())
     }
 
+    /// What a guest reboot does to the CA stores: simee's tmpfs (and its list) goes, the user
+    /// store stays.
+    pub fn drop_ca_tmpfs(&self) {
+        let _ = std::fs::remove_dir_all(self.log.with_file_name("ca.ovl"));
+        let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
+    }
+
+    /// What a build from before the added list left: the tmpfs holds the CAs, nothing lists them.
+    pub fn forget_ca_added(&self) {
+        let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
+    }
+
+    /// Whether the simee CA was left in the fake guest's Download folder (the manual path).
+    pub fn ca_offered(&self) -> bool {
+        self.log.with_file_name("ca.offered").exists()
+    }
+
     /// Puts the file `name` holding `bytes` in the fake guest's store: `ca.img` (the image's
     /// system store), `ca.user` (the user store) or `ca.off` (system CAs turned off).
     pub fn ca_file(&self, store: &str, name: &str, bytes: &[u8]) {
@@ -1081,6 +1098,10 @@ shell)
         for f in "$d/ca.off"/*; do [ -f "$f" ] && echo "@simee-ca:disabled ${f##*/}"; done
       fi
       echo @simee-ca:ok;;
+    # The manual path (no root): the certificate left in Download is `ca.offered`.
+    "printf '%s' '-----BEGIN CERTIFICATE-----"*"> /sdcard/Download/simee-inspection-ca.crt && echo @simee-ca:ok")
+      touch "$d/ca.offered"; echo @simee-ca:ok;;
+    "rm -f /sdcard/Download/simee-inspection-ca.crt") rm -f "$d/ca.offered";;
     "ls /system/etc/security/cacerts/"*)
       n=${2#ls /system/etc/security/cacerts/}; n=${n%% *}
       if [ -d "$d/ca.ovl" ]; then [ -e "$d/ca.ovl/$n" ] && echo "$n"; else [ -e "$d/ca.img/$n" ] && echo "$n"; fi; true;;

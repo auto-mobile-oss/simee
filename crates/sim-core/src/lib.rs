@@ -3,6 +3,7 @@
 
 pub mod androidmem;
 pub mod body;
+pub mod ca_trust;
 pub mod carplay;
 pub mod cert;
 pub mod compose_inspector;

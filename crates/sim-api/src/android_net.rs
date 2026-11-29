@@ -15,7 +15,7 @@
 //!
 //! - `network_inspect`, `network_flows` (#182): HTTPS inspection through a proxy on the host for
 //!   the AVD, which the guest reaches at 10.0.2.2 through its global HTTP proxy setting, with the
-//!   simee CA in its system store (`sim_android::inspect`). `network_flows` lists that proxy's
+//!   simee CA in its system, APEX and user stores (`sim_android::inspect`, #873). `network_flows` lists that proxy's
 //!   log, so it needs inspection on: the NAT keeps only its live flows.
 //!
 //! `network_env` stays iOS's, and says why in its help: an Android app starts from an intent with
@@ -160,9 +160,10 @@ const HOST_ALIAS: &str = "10.0.2.2";
 
 /// `network_inspect {on: true}` on Android: a proxy for the AVD on the host's loopback (with an
 /// empty profile: the emulator's NAT still shapes), an inspector on it, the simee CA in the
-/// guest's system store (`sim_android::inspect`), then the guest's global HTTP proxy pointed at
-/// it. The device's record is written before the guest changes; anything that fails undoes what
-/// came before.
+/// stores the guest's API level has (`sim_android::inspect`; without root refused, or with
+/// `trust: "manual"` left for the person to install), then the guest's global HTTP proxy pointed
+/// at it. The device's record, naming the files inspection writes, is written before the guest
+/// changes; anything that fails undoes what came before.
 fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let limit = crate::inspect::body_limit(p)?;
     #[cfg(not(feature = "inspect"))]
@@ -177,8 +178,15 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
         // What the guest is given, and the names it is recorded (and later removed) by, come
         // from the same text.
         let pem = ca.pem();
-        let name = sim_netshape::inspect::pem_android_name(pem).ok_or("the simee CA's certificate can't be read")?;
         let sha = sim_netshape::inspect::pem_sha256(pem).ok_or("the simee CA's certificate can't be read")?;
+        let manual = match crate::params::str_param(p, "trust") {
+            None => false,
+            Some("manual") => true,
+            Some(other) => return Err(format!("`trust` takes \"manual\" (on an image without root), not `{other}`")),
+        };
+        // Which stores, and which files in them, before anything changes: refused here without
+        // root unless manual.
+        let trust = adb.plan_inspection_ca(pem, manual)?;
         let key = key(d);
         let path = sim_netshape::write_profile(&format!("android-{}", d.info.udid), &Profile::default())?;
         let port = crate::inspect::with_proxies(|m| -> Result<u16, String> {
@@ -196,12 +204,21 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
         let prior = crate::inspect::read_record(&key);
         let mut rec = crate::inspect::Record::begin(&key, "android", &d.info.udid);
         rec.add_sha(&sha);
-        rec.add_android_name(&name);
+        if let Some(n) = &trust.system {
+            rec.add_android_name(n);
+        }
+        if let Some(n) = &trust.user {
+            rec.add_android_user_name(n);
+        }
+        rec.android_manual |= manual && trust.plan == sim_core::ca_trust::AndroidPlan::Manual;
+        rec.trust_note = trust.plan.note();
         rec.proxy_port = Some(port);
         rec.guest_proxy = Some(guest.clone());
         let undo = |trusted: bool| {
             if trusted {
-                let _ = adb.distrust_ca(&name);
+                let (system, user): (Vec<String>, Vec<String>) =
+                    (trust.system.iter().cloned().collect(), trust.user.iter().cloned().collect());
+                let _ = adb.distrust_inspection_ca(&system, &user, std::slice::from_ref(&sha), rec.android_manual);
             }
             crate::inspect::with_proxies(|m| m.remove(&key));
             crate::inspect::set_owned(&key, false);
@@ -213,7 +230,7 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             undo(false);
             return Err(e);
         }
-        if let Err(e) = adb.trust_ca(&name, pem) {
+        if let Err(e) = adb.trust_inspection_ca(&trust, pem) {
             // A partial install (a mount, then a failure) is undone as well.
             undo(true);
             return Err(e);
@@ -223,14 +240,20 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             undo(true);
             return Err(e);
         }
-        Ok(json!({"inspecting": true, "proxy_port": port, "guest_proxy": guest,
-            "ca": crate::inspect::ca_info(&ca), "trust": "system store (until reboot)", "body_limit": limit}))
+        let mut out = json!({"inspecting": true, "proxy_port": port, "guest_proxy": guest,
+            "ca": crate::inspect::ca_info(&ca), "trust": trust.plan.summary(), "body_limit": limit});
+        if let Some(note) = &rec.trust_note {
+            out["trust_note"] = note.clone().into();
+        }
+        Ok(out)
     }
 }
 
-/// `network_inspect {on: false}` on Android: the guest's proxy setting cleared, every simee CA
-/// its record lists (and the one this host has now) out of its stores, the APEX bind mounts gone
-/// from every app's namespace, the proxy stopped. The record makes this work from any process:
+/// `network_inspect {on: false}` on Android: the guest's proxy setting cleared, the store files
+/// its record says inspection wrote out of its stores while they still hold a simee CA (so a CA
+/// `cert_install` or a person put there stays), the APEX bind mounts gone from every app's
+/// namespace once simee added nothing else, the proxy stopped. After the manual path the
+/// certificate left in Download goes, and the answer says a CA the person installed stays. The record makes this work from any process:
 /// after one that inspected exited, the guest still trusted its CA and pointed at its dead proxy.
 /// Every step runs; the first failure is reported after, and the record stays until all of it
 /// is undone.
@@ -258,37 +281,39 @@ fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
         }
         _ => false,
     };
-    let names = crate::inspect::known_android_names(rec.as_ref());
-    let mut removed = false;
-    let mut left: Vec<String> = Vec::new();
-    for name in &names {
-        match adb.distrust_ca(name) {
-            Ok(()) => removed = true,
-            Err(e) => {
-                failures.push(e);
-                left.push(name.clone());
-            }
+    let (system, user, manual) =
+        rec.as_ref().map(|r| (r.android_names.clone(), r.android_user_names.clone(), r.android_manual)).unwrap_or_default();
+    let shas = crate::inspect::known_shas(rec.as_ref());
+    let removed = match adb.distrust_inspection_ca(&system, &user, &shas, manual) {
+        Ok(removed) => removed,
+        Err(e) => {
+            failures.push(e);
+            false
         }
-    }
+    };
     crate::inspect::with_proxies(|m| m.remove(&key));
     crate::inspect::set_owned(&key, false);
-    match (&rec, failures.is_empty()) {
-        (_, true) => crate::inspect::remove_record(&key),
-        (Some(r), false) => {
-            let _ = crate::inspect::write_record(&key, &crate::inspect::Record { android_names: left, ..r.clone() });
-        }
-        (None, false) => {}
+    // On a failure the record stays as it was: removing is safe to run again.
+    if failures.is_empty() {
+        crate::inspect::remove_record(&key);
     }
     match failures.first() {
-        None => Ok(json!({"inspecting": false, "was_inspecting": was, "ca_removed": removed, "proxy_cleared": cleared,
-            "recovered": rec.is_some() && !was})),
+        None => {
+            let mut out = json!({"inspecting": false, "was_inspecting": was, "ca_removed": removed, "proxy_cleared": cleared,
+                "recovered": rec.is_some() && !was});
+            if manual {
+                out["note"] = sim_core::ca_trust::manual_off_note().into();
+            }
+            Ok(out)
+        }
         Some(_) => Err(format!("network_inspect off: {}", failures.join("; "))),
     }
 }
 
 /// `network_state`'s inspection fields on Android: what [`crate::inspect::state_json`] says, and
 /// for a `stale` record (a simee that exited left the device inspected) the guest's proxy as it
-/// is now and whether the CA is still in the store. A guest proxy no record names isn't simee's,
+/// is now and whether the guest still trusts a CA file inspection wrote, in the system store or
+/// the user store (which a reboot doesn't clear). A guest proxy no record names isn't simee's,
 /// so it isn't reported as stale.
 fn inspect_state(android: &Android, d: &Device) -> Value {
     let key = key(d);
@@ -301,8 +326,9 @@ fn inspect_state(android: &Android, d: &Device) -> Value {
     let current = adb.http_proxy().ok().flatten();
     // Reported when it is the one the record says simee set.
     v["stale"]["guest_proxy"] = current.filter(|c| rec.as_ref().and_then(|r| r.guest_proxy.as_ref()) == Some(c)).into();
-    let names = rec.map(|r| r.android_names).unwrap_or_default();
-    v["stale"]["trusted"] = names.iter().any(|n| adb.trusts_ca(n).unwrap_or(false)).into();
+    let shas = crate::inspect::known_shas(rec.as_ref());
+    let (system, user) = rec.map(|r| (r.android_names, r.android_user_names)).unwrap_or_default();
+    v["stale"]["trusted"] = adb.trusts_inspection_ca(&system, &user, &shas).unwrap_or(false).into();
     v
 }
 
@@ -395,17 +421,20 @@ mod tests {
         assert_eq!((on["inspecting"].clone(), on["body_limit"].clone()), (json!(true), json!(4096)));
         assert!(on["ca"]["subject"].as_str().is_some_and(|s| s.starts_with("simee inspection CA ")), "{on}");
         assert!(on["ca"].get("key").is_none() && !on.to_string().contains("PRIVATE KEY"), "never the key");
+        assert!(on["trust"].as_str().is_some_and(|t| t.contains("user store")) && on.get("trust_note").is_none(), "{on}");
         assert!(adb.ca_trusted());
+        assert_eq!(adb.ca_names("ca.user").len(), 1, "Chrome's store too (#873)");
         assert_eq!(adb.http_proxy(), Some(format!("10.0.2.2:{port}")));
         let state = run(&mut s, "network_state", json!({})).expect("state");
         assert_eq!((state["inspecting"].clone(), state["proxy_port"].clone()), (json!(true), json!(port)));
+        assert!(state.get("trust_note").is_none(), "{state}");
         assert_eq!(run(&mut s, "network_flows", json!({})), Ok(json!([])));
         let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
         assert_eq!(
             (off["inspecting"].clone(), off["was_inspecting"].clone(), off["ca_removed"].clone()),
             (json!(false), json!(true), json!(true))
         );
-        assert!(!adb.ca_trusted() && adb.http_proxy().is_none());
+        assert!(!adb.ca_trusted() && adb.http_proxy().is_none() && adb.ca_names("ca.user").is_empty());
         assert!(run(&mut s, "network_flows", json!({})).is_err(), "the proxy stopped");
         // network_clear ends inspection too.
         run(&mut s, "network_inspect", json!({"on": true})).expect("on again");
@@ -414,18 +443,96 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// An image without `su` (google_play) can't take a system CA: nothing is left changed.
+    /// An image without `su` (google_play) can't take a CA in any store: by default inspection is
+    /// refused with what to do and nothing changes; `trust: "manual"` leaves the certificate for
+    /// the person to install, says how while on, and off says the installed CA stays (#873).
     #[cfg(feature = "inspect")]
     #[test]
-    fn network_inspect_on_an_image_without_root_changes_nothing() {
+    fn network_inspect_on_an_image_without_root_is_refused_unless_manual() {
         let (mut s, root, adb, _emulator) = session_named("inspect-noroot", Emu::Simee, "unrooted");
         let run = |s: &mut Session, method: &str, p: Value| run_on(s, "unrooted", method, p);
         adb.no_root();
         let err = run(&mut s, "network_inspect", json!({"on": true})).expect_err("no su");
-        assert!(err.contains("google_apis"), "{err}");
-        assert!(adb.http_proxy().is_none() && !adb.ca_trusted());
+        assert!(err.contains("google_apis") && err.contains("trust: \"manual\""), "{err}");
+        assert!(adb.http_proxy().is_none() && !adb.ca_trusted() && !adb.ca_offered());
         assert!(run(&mut s, "network_flows", json!({})).is_err(), "no proxy left running");
         assert!(run(&mut s, "network_inspect", json!({"body_limit": 1})).is_err(), "`on` is required");
+        assert!(run(&mut s, "network_inspect", json!({"on": true, "trust": "auto"})).expect_err("unknown").contains("manual"));
+        // The manual path.
+        let on = run(&mut s, "network_inspect", json!({"on": true, "trust": "manual"})).expect("on, manual");
+        assert!(on["trust"].as_str().is_some_and(|t| t.starts_with("manual")), "{on}");
+        let note = on["trust_note"].as_str().expect("a note");
+        assert!(note.contains("/sdcard/Download/simee-inspection-ca.crt") && note.contains("CA certificate"), "{note}");
+        assert!(adb.ca_offered() && !adb.ca_trusted() && adb.http_proxy().is_some());
+        let state = run(&mut s, "network_state", json!({})).expect("state");
+        assert_eq!(state["trust_note"].as_str(), Some(note), "{state}");
+        let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!(off["ca_removed"], json!(false), "{off}");
+        assert!(off["note"].as_str().is_some_and(|n| n.contains("stays trusted until you remove it")), "{off}");
+        assert!(!adb.ca_offered() && adb.http_proxy().is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `trust: "manual"` on an image with a root shell is refused, and nothing changes (#873).
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn network_inspect_manual_trust_is_refused_on_a_root_image() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-manual-root", Emu::Simee, "rooted");
+        let err = run_on(&mut s, "rooted", "network_inspect", json!({"on": true, "trust": "manual"})).expect_err("refused");
+        assert!(err.contains("has a root shell") && err.contains("omit trust"), "{err}");
+        assert!(adb.http_proxy().is_none() && !adb.ca_trusted() && !adb.ca_offered());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A CA `cert_install` put on the device (the simee CA itself, in both stores) is the
+    /// person's: inspection on finds it there and writes nothing, and inspection off leaves it.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn inspection_off_leaves_a_ca_cert_install_put_there() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-certinstall", Emu::Simee, "certinstalled");
+        let run = |s: &mut Session, method: &str, p: Value| run_on(s, "certinstalled", method, p);
+        let ca = crate::inspect::ca().expect("ca");
+        for scope in ["system", "user"] {
+            let out = run(&mut s, "cert_install", json!({"pem": ca.pem(), "scope": scope})).expect("cert_install");
+            assert_eq!(out["already"], json!(false), "{out}");
+        }
+        let (system, user) = (adb.ca_names("ca.ovl"), adb.ca_names("ca.user"));
+        assert_eq!(user.len(), 1);
+        run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        let rec = crate::inspect::read_record("android:certinstalled").expect("record");
+        assert!(rec.android_names.is_empty() && rec.android_user_names.is_empty(), "nothing is inspection's: {rec:?}");
+        let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!(off["ca_removed"], json!(false), "{off}");
+        assert_eq!((adb.ca_names("ca.ovl"), adb.ca_names("ca.user")), (system, user), "both installed CAs stay");
+        let listed = run(&mut s, "certs", json!({})).expect("certs");
+        let sha = ca.sha256();
+        let ours: Vec<&Value> = listed["certs"].as_array().expect("certs").iter().filter(|c| c["sha256"] == json!(sha)).collect();
+        assert!(!ours.is_empty(), "still listed: {listed}");
+        // The other order: inspection writes it, then cert_install finds it and takes it over.
+        run(&mut s, "cert_remove", json!({"fingerprint": sha})).expect("remove");
+        run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        assert_eq!(adb.ca_names("ca.user").len(), 1);
+        let out = run(&mut s, "cert_install", json!({"pem": ca.pem(), "scope": "user"})).expect("cert_install");
+        assert_eq!(out["already"], json!(true), "{out}");
+        run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!(adb.ca_names("ca.user").len(), 1, "cert_install's now");
+        assert!(adb.ca_names("ca.ovl").is_empty(), "the system copy was inspection's");
+        // cert_remove takes both files, the record still names them, and cert_install puts the
+        // CA back under the same names: it is the person's, and off leaves it. Both stores start
+        // empty, so inspection writes (and records) a name in each, the user store's too.
+        run(&mut s, "cert_remove", json!({"fingerprint": sha})).expect("clear");
+        assert!(adb.ca_names("ca.user").is_empty() && adb.ca_names("ca.ovl").is_empty());
+        run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        let rec = crate::inspect::read_record("android:certinstalled").expect("record");
+        assert_eq!((rec.android_names.len(), rec.android_user_names.len()), (1, 1), "{rec:?}");
+        run(&mut s, "cert_remove", json!({"fingerprint": sha})).expect("remove");
+        for scope in ["system", "user"] {
+            let out = run(&mut s, "cert_install", json!({"pem": ca.pem(), "scope": scope})).expect("cert_install");
+            assert_eq!(out["already"], json!(false), "{out}");
+        }
+        run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!(adb.ca_names("ca.user").len(), 1, "the reinstalled user CA stays");
+        assert_eq!(adb.ca_names("ca.ovl").len(), 1, "and the system one");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -457,9 +564,13 @@ mod tests {
         assert_eq!(state["inspecting"], json!(false));
         assert_eq!((state["stale"]["pid"].clone(), state["stale"]["trusted"].clone()), (json!(gone), json!(true)), "{state}");
         assert_eq!(state["stale"]["guest_proxy"], json!(format!("10.0.2.2:{port}")));
+        // A guest reboot drops the system store's tmpfs, not the user-store file Chrome reads.
+        adb.drop_ca_tmpfs();
+        let state = run(&mut s, "network_state", json!({})).expect("state");
+        assert_eq!(state["stale"]["trusted"], json!(true), "the user store still trusts it: {state}");
         // A new process's network_clear (this one holds no proxy for it) cleans up.
         assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
-        assert!(!adb.ca_trusted() && adb.http_proxy().is_none());
+        assert!(!adb.ca_trusted() && adb.http_proxy().is_none() && adb.ca_names("ca.user").is_empty());
         assert!(crate::inspect::read_record(key).is_none(), "the record goes once all of it is undone");
         let state = run(&mut s, "network_state", json!({})).expect("state");
         assert!(state.get("stale").is_none(), "{state}");

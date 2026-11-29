@@ -191,6 +191,10 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                     Store::User => adb.trust_user_ca(&name, &cert.pem())?,
                 }
             }
+            // Inspection may have written this name (or recorded it before cert_remove took the
+            // file away and this reused it): it is cert_install's now, so inspection off leaves
+            // it (#873).
+            crate::inspect::disown_android(&key, store, &name);
             let note = match store {
                 Store::System => "every app trusts it until the device reboots (a tmpfs over the system store)",
                 Store::User => USER_NOTE,

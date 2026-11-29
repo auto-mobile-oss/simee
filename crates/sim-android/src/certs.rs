@@ -19,8 +19,8 @@ use base64::Engine as _;
 use crate::apps::Adb;
 use crate::inspect::{ADDED, APEX_STORE, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
 
-/// The user store's directory.
-pub const USER_STORE: &str = "/data/misc/user/0/cacerts-added";
+use sim_core::ca_trust::TRUST_STORE_CHANGED;
+pub use sim_core::ca_trust::USER_STORE;
 /// Copies of the system CAs a person turned off in Settings.
 pub const DISABLED_STORE: &str = "/data/misc/user/0/cacerts-removed";
 
@@ -122,7 +122,8 @@ impl Adb {
     }
 
     /// Adds the CA `pem` to the guest's user store as the file `name`, owned by the system user
-    /// as Settings leaves it. Apps that trust user CAs see it from their next TLS session.
+    /// as Settings leaves it, and sends [`TRUST_STORE_CHANGED`] (as Settings does) so a running
+    /// Chrome reads the store again. Apps that trust user CAs see it from their next TLS session.
     pub fn trust_user_ca(&self, name: &str, pem: &str) -> Result<(), String> {
         if !valid_name(name) || !valid_pem(pem) {
             return Err("not a CA certificate simee can install".into());
@@ -132,28 +133,34 @@ impl Adb {
             "mkdir -p {d} && chown system:system {d} && chmod 755 {d} || exit 1; \
              printf \"%s\" \"{pem}\" > {d}/{name} && chown system:system {d}/{name} && chmod 644 {d}/{name} || exit 1; \
              restorecon -R {d} 2>/dev/null; \
+             am broadcast -a {TRUST_STORE_CHANGED} >/dev/null 2>&1; \
              [ -e {d}/{name} ] && echo {OK}"
         );
         as_root(self, &format!("install user {name}"), &script).map(|_| ())
     }
 
-    /// Removes the file `name` from the guest's user store.
+    /// Removes the file `name` from the guest's user store, and sends [`TRUST_STORE_CHANGED`]
+    /// when there was one.
     pub fn distrust_user_ca(&self, name: &str) -> Result<(), String> {
         if !valid_name(name) {
             return Err("not a CA file name".into());
         }
         let d = USER_STORE;
-        as_root(self, &format!("remove user {name}"), &format!("rm -f {d}/{name}; [ ! -e {d}/{name} ] && echo {OK}")).map(|_| ())
+        let script = format!(
+            "if [ -e {d}/{name} ]; then rm -f {d}/{name}; am broadcast -a {TRUST_STORE_CHANGED} >/dev/null 2>&1; fi; \
+             [ ! -e {d}/{name} ] && echo {OK}"
+        );
+        as_root(self, &format!("remove user {name}"), &script).map(|_| ())
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A CA (`CN=Example Root CA, O=Example Org, C=US`; its `subject_hash_old` is 0297e8ef).
     #[cfg(unix)]
-    const ROOT: &str = "-----BEGIN CERTIFICATE-----
+    pub(crate) const ROOT: &str = "-----BEGIN CERTIFICATE-----
 MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
 PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
 eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
