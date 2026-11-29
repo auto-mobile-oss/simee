@@ -22,11 +22,11 @@ impl Format {
 
     /// `png`, or `jpeg` (`jpg`).
     pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
+        match name.to_ascii_lowercase().as_str() {
             "png" => Ok(Self::Png),
             "jpeg" | "jpg" => Ok(Self::Jpeg),
             "webp" => Err("format `webp` isn't available yet: there is no pure-Rust lossy WebP encoder; use `jpeg`".into()),
-            other => Err(format!("unknown format `{other}` ({})", Self::NAMES)),
+            _ => Err(format!("unknown format `{name}` ({})", Self::NAMES)),
         }
     }
 
@@ -252,6 +252,8 @@ mod tests {
         assert!(Shape::new(None, Some(0), None, None).expect("0 is full size").is_default(), "as stream_start's max_size");
         assert!(err(None, None, Some("gif"), None).contains("png, jpeg"));
         assert!(err(None, None, Some("webp"), None).contains("WebP"));
+        assert_eq!(Shape::new(None, None, Some("JPEG"), None).expect("upper").format, Format::Jpeg);
+        assert_eq!(Shape::new(None, None, Some("Png"), None).expect("mixed").format, Format::Png);
         assert!(err(None, None, None, Some(80)).contains("lossless"));
         assert!(err(None, None, Some("jpeg"), Some(0)).contains("1-100"));
         assert!(err(None, None, Some("jpeg"), Some(101)).contains("1-100"));

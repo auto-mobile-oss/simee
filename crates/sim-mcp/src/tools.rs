@@ -160,8 +160,10 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "path",
         "The device's screen as an image, returned in the result: full-size PNG by default. For reading the screen, ask for \
          max_size 1024 and format jpeg, a small fraction of the full PNG's bytes (scale (0-1] or max_size shrinks it, quality \
-         1-100 for JPEG). width and height are always the screen's, the units tap and swipe take; a resized image adds \
-         image_width and image_height, so multiply image coordinates by width / image_width",
+         1-100 for JPEG). width and height are the screenshot's own size at full resolution; a resized image adds \
+         image_width and image_height, so multiply image coordinates by width / image_width to get them. tap and swipe take the \
+         units of the `screen` tool, which equal width and height except on a folded Android foldable (screenshot: its outer \
+         screen as scanned out; screen: the size its guest lays out for)",
     ),
     (
         "wait_idle",

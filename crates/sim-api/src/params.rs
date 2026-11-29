@@ -451,7 +451,7 @@ pub fn shaped_png_result(width: u32, height: u32, png: Vec<u8>, p: &Value) -> Re
 /// An encoded screenshot of a `width` x `height` screen, `image` pixels in size, in `format`:
 /// [`png_result`]'s shape, its bytes under the format's name (`png`, `jpeg`). A result adds
 /// `format` when it isn't PNG and `image_width`/`image_height` when the image isn't the screen's
-/// size; `width` and `height` stay the screen's, the units coordinates are given in.
+/// size; `width` and `height` stay the screenshot's full size (not necessarily `screen`'s units).
 pub fn image_result<'a>(
     width: u32,
     height: u32,
@@ -654,7 +654,7 @@ mod tests {
         assert_eq!(passed, json!({"width": 40, "height": 20, "png": STANDARD.encode(&png)}), "the device's PNG untouched");
 
         let half = shaped_png_result(40, 20, png.clone(), &json!({"scale": 0.5, "format": "jpeg", "quality": 70})).expect("jpeg");
-        assert_eq!((half["width"].clone(), half["height"].clone()), (json!(40), json!(20)), "the screen's size, for tap");
+        assert_eq!((half["width"].clone(), half["height"].clone()), (json!(40), json!(20)), "the screenshot's full size");
         assert_eq!(
             (half["image_width"].clone(), half["image_height"].clone(), half["format"].clone()),
             (json!(20), json!(10), json!("jpeg"))

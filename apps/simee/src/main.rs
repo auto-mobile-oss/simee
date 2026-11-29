@@ -901,6 +901,35 @@ fn jpeg_path(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
 }
 
+/// What a `screenshot` command asked of the image's shape.
+struct ShotAsk {
+    scale: Option<f64>,
+    max_size: Option<u64>,
+    jpeg: bool,
+}
+
+/// A server that predates the shaping parameters ignores them and answers with the full-size PNG,
+/// which would be saved as `shot.jpg` with exit 0. A reply that lacks what the request implies
+/// (`format` for JPEG; `image_width` for a `scale` below 1 or a `max_size` under the screen's
+/// longest side) fails instead.
+fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
+    let stale = || {
+        anyhow::anyhow!(
+            "the server answered the screenshot at full size as a PNG, ignoring --scale/--max-size/--format: `simee serve` is older than this CLI; restart it"
+        )
+    };
+    if ask.jpeg && reply["format"].as_str() != Some("jpeg") {
+        return Err(stale());
+    }
+    let longest = reply["width"].as_u64().unwrap_or(0).max(reply["height"].as_u64().unwrap_or(0));
+    let shrinks = ask.scale.is_some_and(|s| s < 1.0 && (longest as f64 * s).round() < longest as f64)
+        || ask.max_size.is_some_and(|m| m > 0 && m < longest);
+    if shrinks && reply.get("image_width").is_none() {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 /// Runs one device command and prints its result to `out` (and an in-device program's stderr to
 /// `err`).
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
@@ -1145,6 +1174,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
+            let ask = ShotAsk {
+                scale,
+                max_size,
+                jpeg: format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("jpeg") || f.eq_ignore_ascii_case("jpg")),
+            };
             let mut params = json!({"device": device, "display": display});
             for (key, value) in
                 [("scale", json!(scale)), ("max_size", json!(max_size)), ("format", json!(format)), ("quality", json!(quality))]
@@ -1154,14 +1188,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
             if path == "-" {
-                let (_, image) = transport.call_binary("screenshot", params)?;
+                let (reply, image) = transport.call_binary("screenshot", params)?;
+                check_shot_reply(&ask, &reply)?;
                 out.write_all(&image.context("the screenshot came back without its image")?)?;
                 out.flush()?;
             } else {
                 // To a file: the process that runs the method writes it, so its bytes never cross
                 // the socket.
                 params["path"] = json!(absolute(&path));
-                drop(call("screenshot", params)?)
+                let reply = call("screenshot", params)?;
+                check_shot_reply(&ask, &reply)?;
             }
         }
         Cmd::Tap { device, x, y, hold, display } => {
@@ -1605,6 +1641,24 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reply without the shape that was asked for (an older server ignoring the parameters) fails.
+    #[test]
+    fn a_screenshot_reply_must_carry_the_shape_asked_for() {
+        let jpeg = ShotAsk { scale: None, max_size: None, jpeg: true };
+        let small = ShotAsk { scale: Some(0.5), max_size: None, jpeg: false };
+        let cap = ShotAsk { scale: None, max_size: Some(1024), jpeg: false };
+        let plain = ShotAsk { scale: None, max_size: None, jpeg: false };
+        let old = json!({"width": 1179, "height": 2556});
+        for (ask, what) in [(&jpeg, "jpeg"), (&small, "scale"), (&cap, "max_size")] {
+            let e = check_shot_reply(ask, &old).expect_err(what).to_string();
+            assert!(e.contains("restart"), "{what}: {e}");
+        }
+        assert!(check_shot_reply(&plain, &old).is_ok());
+        assert!(check_shot_reply(&jpeg, &json!({"width": 10, "height": 20, "format": "jpeg"})).is_ok());
+        assert!(check_shot_reply(&small, &json!({"width": 10, "height": 20, "image_width": 5, "image_height": 10})).is_ok());
+        assert!(check_shot_reply(&cap, &json!({"width": 800, "height": 600})).is_ok(), "already fits");
+    }
 
     /// #409: `--set` goes with every method a command calls, as an absolute path, before or after
     /// the subcommand; a `set` the params already have stays; with no set at all (a test's
