@@ -102,8 +102,9 @@ crate:
   required, choices (`display?(main|carplay)`), ranges (`level(0-100)`), defaults
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
-  `swipe`, `touch`, `stylus` and `pointer`). A quoted single value (`profile?("slim")`) is the one
-  value an optional parameter takes, with no default: leaving `profile` out applies none. A test
+  `swipe`, `touch`, `stylus` and `pointer`). Choices on an optional parameter have no default unless
+  one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
+  `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
   each parses the parameters into, with the key and without), so a default the server doesn't apply
   can't be advertised. A parameter's type comes from its name, in `crates/sim-api/src/schema.rs`; a
@@ -124,11 +125,11 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, `screenshot`. Settings are idempotent;
-  `exec`, `launch`, `push`, `notify`, `network_shape`, `network_inspect`, `console`, `kill`, `export`,
+  `exec`, `launch`, `push`, `notify`, `network_shape`, `network_inspect`, `cert_install`, `console`, `kill`, `export`,
   `audio_capture_start` and `stream_start` are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
-  `reset_keychain`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
+  `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
   `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
@@ -173,7 +174,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read`, `defaults_write`, `reset_keychain` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_inspect`, `network_clear`, `network_env`, `cellular` |
+| `network` | `network_shape`, `network_state`, `network_flows`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `certs`, `cert_install`, `cert_remove` |
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
@@ -209,7 +210,8 @@ reverse):
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
 | `frames`, `frame_stats` | Android, iOS (`frames`: the host-side frame monitor, emu's on Android, the frame callback on iOS; `frame_stats`: Android's `dumpsys gfxinfo`, iOS unavailable until #676) |
-| `network_inspect`, `network_flows` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system CA store on a google_apis image, with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms) |
+| `network_inspect`, `network_flows` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms) |
+| `certs`, `cert_install`, `cert_remove` | Android, iOS (the device's trusted CAs, system and user, and whether it trusts the host's simee inspection CA. Android: the system store apps read and, with root (a google_apis image), the user store; `cert_install` puts a CA in the system store until reboot or in the user store. iOS: the trust store's added roots and the runtime's own; `cert_install` through `simctl keychain add-root-cert` on a booted device. `cert_remove` takes away only what was added; both always confirm, and a read-only client is refused them) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; mute needs API 35) |

@@ -3,7 +3,9 @@
 
 pub mod androidmem;
 pub mod body;
+pub mod ca_trust;
 pub mod carplay;
+pub mod cert;
 pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
@@ -25,6 +27,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
 pub mod hid;
+pub mod hinge;
 pub mod hostfs;
 pub mod hprof;
 pub mod idle;
@@ -62,5 +65,7 @@ pub mod vhal;
 pub mod wear;
 pub mod window;
 pub mod worker;
+pub mod xcode;
+pub mod xcode_host;
 pub mod xr;
 pub mod yuv;
