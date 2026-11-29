@@ -266,10 +266,10 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     })
 }
 
-/// The first console port `boot_many` hands out: `first_port` (default 5554), even and in the
-/// emulators' range.
+/// The first console port `boot_many` hands out: `first_port` (default the first of the range:
+/// 5554, or `SIMEE_EMU_PORTS`'s), even and in the range.
 fn first_port(p: &Value) -> Result<u16, String> {
-    let ports = sim_android::emu_ports();
+    let ports = sim_android::emu_ports()?;
     match opt_u64(p, "first_port") {
         None => Ok(*ports.start()),
         Some(n) => u16::try_from(n)
