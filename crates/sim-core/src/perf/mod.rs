@@ -21,7 +21,7 @@
 //! its directories are made (or repaired to) 0700 and its files 0600 ([`private_dir`],
 //! [`private_file`]). Windows has no modes; the user's profile directory's ACL keeps it theirs.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -85,7 +85,7 @@ pub fn private_file() -> OpenOptions {
 /// can't open a directory as a file, and its renames are journaled).
 pub fn sync_dir(dir: &Path) {
     #[cfg(unix)]
-    let _ = File::open(dir).and_then(|d| d.sync_all());
+    let _ = fs::File::open(dir).and_then(|d| d.sync_all());
     #[cfg(not(unix))]
     let _ = dir;
 }
