@@ -164,7 +164,7 @@ iPhone Duo's inner screen, which the simulator stores a quarter turn from uprigh
 upright (landscape) in the flat view and in 3D, its touches and edge swipes mapped back (#880).
 
 A foldable (#154) gets a hinge bar over the stage's bottom-left corner in 3D: an Open/Close
-toggle and a slider across the body's whole hinge range (`desktop/src/scene/hinge.rs`). Both set
+toggle and a slider across the body's whole hinge range (the logic is `sim_core::hinge`). Both set
 one target angle, and the drawn hinge sweeps to it about the hinge's axis: the half without the
 cover screen holds still and the cover half swings, so the camera never flips; a sweep follows
 the body's motion profile (the iPhone Duo's is its runtime's recorded hand fold, about 0.6 s,
@@ -175,11 +175,19 @@ for half a second), or the live frame until it has been shown; each fades over t
 travel to where it faces away. The angle goes to the device through the API's `fold`: an
 Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
 iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
-nearest posture when the slider is let go. The device's own fold changes move the drawn hinge:
-an Android foldable's angle is polled once a second, an iPhone Duo's screen in use says which
-side of its swap boundary (about 85°) the hinge rests on. Scenes `duo`, `duo-half`, `duo-17` and
+nearest posture when the slider is let go, or once arrow-key steps have paused for 0.4 s (one
+sweep for a run of presses), and the drawn hinge sweeps to that posture (closed at 0°, the book
+at 100°, open at 177°), so the drawn angle and the device's agree. A refused call is tried once
+more before its error shows, and an angle still waiting when 3D turns off or another device is
+selected goes to the device it was meant for. The device's own fold changes sweep the drawn
+hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
+shows it in the focused window, and every half second after an angle went out until two answers
+agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
+which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, colour
+pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
 `foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
-keeps the keyboard on the device. Turning the 3D view off frees its render targets, and the
+keeps the keyboard on the device. Turning the 3D view off frees its render targets and the
+foldable displays' last frames (selecting a body that doesn't fold frees those too), and the
 camera is where you left it when it comes back on.
 
 The toolbar's cube does what ⌘3 does and is pressed while 3D is on. For a device with no body, or

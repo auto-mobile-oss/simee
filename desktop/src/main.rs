@@ -245,6 +245,9 @@ pub struct State {
     fitted_to: Option<(f32, f32)>,
     /// Whether the window shows (not minimised, hidden, or covered where the system says so).
     visible: bool,
+    /// Whether the window has the keyboard focus: a foldable's hinge is asked for its angle only
+    /// while it does (and the 3D view shows it), or after an angle went out (#154).
+    focused: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
     pub stylus: bool,
     /// The stylus's own line to the device while it's on (one console session, samples
@@ -328,19 +331,14 @@ impl State {
     /// screen's ([`DUO_INNER_TURN`]), else none.
     fn live_turn(&self) -> Rotation {
         let raw = self.live.as_ref().and_then(|l| l.shared.size());
-        let duo = self.selected_info().is_some_and(|d| sim_core::duo::folds(&d.device_type_id));
-        if duo && raw == Some(sim_core::duo::INNER_PX) && !self.carplay_shown() { DUO_INNER_TURN } else { Rotation::Deg0 }
+        live_turn_of(self.selected_info().map(|d| d.device_type_id.as_str()), raw, self.carplay_shown())
     }
 
     /// A point on the upright live screen as the device's panel takes it (its pixels as stored),
     /// with the screen edge a drag from the bezel starts on.
-    fn live_point(&self, (x, y): (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
-        let turn = self.live_turn();
-        let Some(raw) = self.live.as_ref().and_then(|l| l.shared.size()).filter(|_| turn != Rotation::Deg0) else {
-            return ((x, y), edge);
-        };
-        let (px, py) = turn.screen_to_panel((f64::from(x), f64::from(y)), raw);
-        ((px as f32, py as f32), edge.map(|e| panel_edge(turn, e)))
+    fn live_point(&self, p: (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
+        let raw = self.live.as_ref().and_then(|l| l.shared.size());
+        live_point_of(self.live_turn(), raw, p, edge)
     }
 
     /// Whether a device screen is shown (live, or a headless scene's).
@@ -618,6 +616,7 @@ fn init() -> State {
         fitted_bleed: [0.0; 2],
         fitted_to: None,
         visible: true,
+        focused: true,
         stylus: false,
         pen: None,
         screen_view: (0.0, 0.0),
@@ -1126,6 +1125,15 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     }
     if let Some(live) = &s.live {
         live.set_visible(visible);
+    }
+}
+
+/// The window gained or lost the keyboard focus; gaining it lets the next poll ask a foldable for
+/// its hinge again.
+fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+    s.focused = focused;
+    if focused {
+        tx.wake_after(Duration::ZERO);
     }
 }
 
@@ -1786,12 +1794,22 @@ fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -
 /// screen's dock is along the frame's bottom, its home edge the frame's right), checked on iOS 27.2.
 pub const DUO_INNER_TURN: Rotation = Rotation::Deg90;
 
-/// The edge of a panel turned `turn` clockwise to show upright that shows as the screen's `edge`.
-fn panel_edge(turn: Rotation, edge: ScreenEdge) -> ScreenEdge {
-    use ScreenEdge::{Bottom, Left, Right, Top};
-    let order = [Top, Right, Bottom, Left];
-    let at = order.iter().position(|e| *e == edge).unwrap_or(0);
-    order[(at + 4 - turn.quarters() as usize) % 4]
+/// How far a live iOS device's frames (`raw` pixels as stored) turn clockwise to show upright: an
+/// iPhone Duo's inner screen's ([`DUO_INNER_TURN`]) unless CarPlay's display is shown, else none.
+/// The main window and a pop-out both ask this.
+pub fn live_turn_of(device_type_id: Option<&str>, raw: Option<(u32, u32)>, carplay: bool) -> Rotation {
+    let duo = device_type_id.is_some_and(sim_core::duo::folds);
+    if duo && raw == Some(sim_core::duo::INNER_PX) && !carplay { DUO_INNER_TURN } else { Rotation::Deg0 }
+}
+
+/// A touch at `p` on a live screen shown upright as the `raw` panel turned `turn` takes it, with
+/// the edge a bezel drag starts on (`sim_core::rotation::Rotation::touch_on_panel`); as it is
+/// before the first frame.
+pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
+    match raw {
+        Some(raw) => turn.touch_on_panel(p, edge, raw),
+        None => (p, edge),
+    }
 }
 
 /// Sends one touch or keystroke input to the device on screen.
@@ -1999,6 +2017,7 @@ fn main() {
             .chrome(panes::CHROME)
             .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
+            .on_focus(on_focus)
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
@@ -2257,7 +2276,10 @@ mod tests {
             rt.frame(1.0 / 60.0);
             assert!(rt.state.hinge.track.as_ref().is_some_and(|k| !k.dragging), "{name}: let go");
             run_for(&mut rt, profile.open.seconds + 0.1);
-            assert!((scene::hinge_angle(&rt.state).expect("drawn") - quarter(0.3)).abs() < 2.0, "{name}: lands where it was let go");
+            // Where it was let go: there for a device that takes any angle, on the posture sent for
+            // one that takes postures (the Duo: 54° is the book).
+            let rest = scene::hinge::resting(profile, quarter(0.3));
+            assert!((scene::hinge_angle(&rt.state).expect("drawn") - rest).abs() < 2.0, "{name}: lands where the device goes: {rest}");
         }
     }
 
@@ -2282,16 +2304,31 @@ mod tests {
         assert!(flat.find("device-pixels").is_some(), "the turned picture");
     }
 
-    /// A drag from an edge of a turned screen starts on the panel's edge that shows there: the
-    /// Duo's inner home edge (the screen's bottom) is its frame's right (`sim_core::body::Screen`).
+    /// The live touch path on an iPhone Duo (#880): `apply` and `edge_touch` send a live device
+    /// `live_point`'s answer, which turns only the Duo's inner screen (not its cover, not CarPlay,
+    /// not another iPhone) and lands an upright touch, and a bezel drag's edge, on the stored panel.
     #[test]
-    fn screen_edges_map_onto_the_turned_panel() {
+    fn live_touches_on_a_duos_inner_screen_land_on_its_stored_panel() {
         use ScreenEdge::{Bottom, Left, Right, Top};
-        assert_eq!([Top, Right, Bottom, Left].map(|e| panel_edge(Rotation::Deg0, e)), [Top, Right, Bottom, Left]);
-        assert_eq!([Top, Right, Bottom, Left].map(|e| panel_edge(DUO_INNER_TURN, e)), [Left, Top, Right, Bottom]);
-        // And a point: the screen's bottom-left corner is the panel's bottom-right.
-        let (w, h) = sim_core::duo::INNER_PX;
-        assert_eq!(DUO_INNER_TURN.screen_to_panel((0.0, f64::from(w) - 1.0), (w, h)), (w - 1, h - 1));
+        let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(inner), false), DUO_INNER_TURN);
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(outer), false), Rotation::Deg0, "the cover is upright");
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(inner), true), Rotation::Deg0, "CarPlay's display");
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), None, false), Rotation::Deg0, "before the first frame");
+        assert_eq!(live_turn_of(Some("iPhone-17"), Some(inner), false), Rotation::Deg0);
+        assert_eq!(live_turn_of(None, Some(inner), false), Rotation::Deg0);
+        // The upright screen is landscape; its corners and edges land on the stored portrait panel.
+        let turn = live_turn_of(Some("iPhone-Duo"), Some(inner), false);
+        let (w, h) = inner;
+        assert_eq!(turn.turned(inner), (h, w));
+        let at = |p, edge| live_point_of(turn, Some(inner), p, edge);
+        assert_eq!(at((0.0, (w - 1) as f32), Some(Bottom)), (((w - 1) as f32, (h - 1) as f32), Some(Right)), "home edge");
+        assert_eq!(at(((h - 1) as f32, 0.0), Some(Top)), ((0.0, 0.0), Some(Left)));
+        assert_eq!(at((0.0, 0.0), Some(Left)), ((0.0, (h - 1) as f32), Some(Bottom)));
+        assert_eq!(at((1426.5, 1003.5), None), ((1003.0, 1426.0), None), "the centre stays the centre");
+        // Unturned (the cover), and before a frame: as they are.
+        assert_eq!(live_point_of(Rotation::Deg0, Some(outer), (10.5, 20.5), Some(Bottom)), ((10.5, 20.5), Some(Bottom)));
+        assert_eq!(live_point_of(turn, None, (10.5, 20.5), None), ((10.5, 20.5), None));
     }
 
     /// One body through the whole fold (#154, owner 2026-11-29): stepping the hinge 0 → 180 → 0

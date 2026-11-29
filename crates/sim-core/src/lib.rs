@@ -25,6 +25,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
 pub mod hid;
+pub mod hinge;
 pub mod hostfs;
 pub mod hprof;
 pub mod idle;

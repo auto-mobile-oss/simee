@@ -13,6 +13,7 @@ use std::sync::Arc;
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
 use sim_core::body::{self, Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
+use sim_core::hinge::{face_source, rigid_inverse};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
 use super::layout::{self, STRIDE};
@@ -284,18 +285,6 @@ impl Job {
     }
 }
 
-/// Where a screen face's picture comes from: its display live, else that display's last frame
-/// when one is kept (`kept`), else, for a display not shown yet this session (an inactive Duo
-/// screen reads black on the device, so there is nothing to fetch), the live display's frame as
-/// a placeholder: never a black face. `None` for any part that isn't a screen.
-pub fn face_source(role: Role, live: Display, kept: &[Display]) -> Option<Display> {
-    match role {
-        Role::Screen(d) if d == live || kept.contains(&d) => Some(d),
-        Role::Screen(_) => Some(live),
-        _ => None,
-    }
-}
-
 /// What the scene draws for the state, for tests: the body and mesh (by address), the framing
 /// placement, the drawn hinge and whether the camera looks from behind.
 #[cfg(test)]
@@ -316,15 +305,6 @@ pub fn facing_back(body: &Body, placement: &Placement) -> bool {
     // The normal's z after the panel's turn: the third column's z, the same for the inverse turn
     // (a rotation's transpose keeps its diagonal).
     m[2][2] * z < 0.0
-}
-
-/// The inverse of a rotation and translation (column-major): the rotation's transpose, and the
-/// translation turned back by it.
-fn rigid_inverse(m: &Mat4) -> Mat4 {
-    // `m[c][r]` is row r of column c; the inverse's column c is the rotation's row c.
-    let t = [m[3][0], m[3][1], m[3][2]];
-    let back = |i: usize| -(m[i][0] * t[0] + m[i][1] * t[1] + m[i][2] * t[2]);
-    [[m[0][0], m[1][0], m[2][0], 0.0], [m[0][1], m[1][1], m[2][1], 0.0], [m[0][2], m[1][2], m[2][2], 0.0], [back(0), back(1), back(2), 1.0]]
 }
 
 /// The floor under a body and the footprint it casts there.
@@ -362,9 +342,11 @@ impl Compositor<State> for Scene {
     fn render(&mut self, f: &mut Frame<'_, State>) {
         let Some(job) = Job::from_state(&f.rt.state) else {
             self.drew = false;
-            // 3D is off: the MSAA, depth and resolve targets (~107 MB at 2x) go until it is on again.
+            // 3D is off (or nothing is selected): the MSAA, depth and resolve targets (~107 MB at
+            // 2x) and the displays' last frames go until it is on again.
             if let Some(gpu) = self.gpu.as_mut() {
                 gpu.targets = None;
+                gpu.cache.clear();
             }
             f.draw_ui();
             return;
@@ -730,6 +712,9 @@ impl Gpu {
         // A foldable keeps each display's last frame for its face while the other is live.
         if job.body.fold.is_some() {
             self.cache_live(device, queue, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
+        } else {
+            // A body that doesn't fold keeps no last frames: a foldable's go with it.
+            self.cache.clear();
         }
         let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return None };
 
