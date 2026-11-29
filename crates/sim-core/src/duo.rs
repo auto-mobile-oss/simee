@@ -550,10 +550,15 @@ pub const POSE_LOG_PREDICATE: &str = "process == \"SpringBoard\" AND (eventMessa
 /// the running SpringBoard's life, `now_s - started_s` seconds rounded up to whole minutes plus one
 /// (the log's own clock and the host's may differ by a moment), but at most [`REST_READ_MAX_S`]
 /// back: a SpringBoard that has been up for days isn't read for days (a day's read takes about six
-/// seconds). Past the cap with no pose in it, the lit screen decides. Reading takes about a second
-/// a few minutes back (iOS 27.2).
+/// seconds). Past the cap with no pose in it, the caller reads the whole life once ([`log_window`])
+/// before the lit screen decides. Reading takes about a second a few minutes back (iOS 27.2).
 pub fn rest_window(now_s: u64, started_s: u64) -> String {
-    format!("{}m", now_s.saturating_sub(started_s).min(REST_READ_MAX_S).div_ceil(60) + 1)
+    log_window(now_s.saturating_sub(started_s).min(REST_READ_MAX_S))
+}
+
+/// `log show --last` for the past `secs` seconds, rounded up to whole minutes plus one.
+pub fn log_window(secs: u64) -> String {
+    format!("{}m", secs.div_ceil(60) + 1)
 }
 
 /// The most of SpringBoard's life [`rest_window`] reads: one hour.
@@ -672,7 +677,8 @@ pub const KEPT_POSES: usize = 32;
 /// Where a device's hinge rests as simee left it, kept beside the display tool so a later
 /// `rotate` (another process too) skips reading SpringBoard's log: one line per device, its UDID,
 /// SpringBoard's pid and start time (a respring or a reboot is another SpringBoard, and its
-/// hinge isn't where this one left it), and the angle, tab-separated.
+/// hinge isn't where this one left it), the angle and when it was written (Unix seconds),
+/// tab-separated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeptPose<'a> {
     pub udid: &'a str,
@@ -689,30 +695,38 @@ impl KeptPose<'_> {
 /// The kept angle for `key` in `kept` ([`poses_with`]'s lines); a line for another SpringBoard of
 /// the same device is no answer.
 pub fn kept_pose(kept: &str, key: &KeptPose) -> Option<f64> {
+    kept_pose_at(kept, key).map(|(angle, _)| angle)
+}
+
+/// [`kept_pose`] with the Unix second it was written: a pose line SpringBoard logged since is newer.
+pub fn kept_pose_at(kept: &str, key: &KeptPose) -> Option<(f64, u64)> {
     let want = key.fields();
     kept.lines()
         .rev()
         .find_map(|line| {
             let parts: Vec<&str> = line.split('\t').collect();
-            let [udid, pid, started, angle] = parts[..] else { return None };
-            ([udid, pid, started] == want.each_ref().map(String::as_str)).then(|| angle.parse::<f64>().ok()).flatten()
+            let [udid, pid, started, angle, at] = parts[..] else { return None };
+            if [udid, pid, started] != want.each_ref().map(String::as_str) {
+                return None;
+            }
+            Some((angle.parse::<f64>().ok()?, at.parse::<u64>().ok()?))
         })
-        .filter(|a| (CLOSED..=OPEN).contains(a))
+        .filter(|(a, _)| (CLOSED..=OPEN).contains(a))
 }
 
 /// `kept` with the device's line dropped and, given `angle`, one for `key` last (the most recently
 /// used), malformed lines dropped, at most [`KEPT_POSES`] lines (the oldest go). `None` forgets the
 /// device: a fold about to move its hinge.
-pub fn poses_with(kept: &str, key: &KeptPose, angle: Option<f64>) -> String {
+pub fn poses_with(kept: &str, key: &KeptPose, angle: Option<f64>, at_s: u64) -> String {
     let mut lines: Vec<String> = kept
         .lines()
         .filter(|line| {
             let parts: Vec<&str> = line.split('\t').collect();
-            parts.len() == 4 && parts[0] != key.udid && !parts[0].is_empty()
+            parts.len() == 5 && parts[0] != key.udid && !parts[0].is_empty()
         })
         .map(|line| format!("{line}\n"))
         .collect();
-    lines.extend(angle.map(|a| format!("{}\t{a}\n", key.fields().join("\t"))));
+    lines.extend(angle.map(|a| format!("{}\t{a}\t{at_s}\n", key.fields().join("\t"))));
     let drop = lines.len().saturating_sub(KEPT_POSES);
     lines.drain(..drop);
     lines.concat()
@@ -1226,6 +1240,7 @@ mod tests {
         assert_eq!(rest_window(1_000 + 5 * 86_400, 1_000), "61m");
         assert_eq!(rest_window(1_000 + 1800, 1_000), "31m");
         assert_eq!(rest_window(900, 1_000), "1m", "a clock behind SpringBoard's start");
+        assert_eq!(log_window(5 * 86_400), "7201m", "the whole life of a SpringBoard up five days");
     }
 
     #[test]
@@ -1239,23 +1254,24 @@ mod tests {
     #[test]
     fn a_kept_pose_belongs_to_one_springboard_of_one_device() {
         let duo = KeptPose { udid: "1F20", springboard: 4242, started_s: 1_700_000_000 };
-        let kept = poses_with("", &duo, Some(BOOK));
+        let kept = poses_with("", &duo, Some(BOOK), 50);
         assert_eq!(kept_pose(&kept, &duo), Some(BOOK));
+        assert_eq!(kept_pose_at(&kept, &duo), Some((BOOK, 50)), "with the time it was written");
         assert_eq!(kept_pose(&kept, &KeptPose { springboard: 5000, ..duo }), None, "a respring");
         assert_eq!(kept_pose(&kept, &KeptPose { started_s: 1_700_000_100, ..duo }), None, "a reused pid");
         assert_eq!(kept_pose(&kept, &KeptPose { udid: "other", ..duo }), None);
         let other = KeptPose { udid: "other", springboard: 1, started_s: 1 };
-        let both = poses_with(&kept, &other, Some(TENT));
+        let both = poses_with(&kept, &other, Some(TENT), 50);
         assert_eq!((kept_pose(&both, &duo), kept_pose(&both, &other)), (Some(BOOK), Some(TENT)));
-        let forgot = poses_with(&both, &duo, None);
+        let forgot = poses_with(&both, &duo, None, 50);
         assert_eq!((kept_pose(&forgot, &duo), kept_pose(&forgot, &other)), (None, Some(TENT)), "a fold forgets its device only");
-        let moved = poses_with(&both, &KeptPose { springboard: 5000, ..duo }, Some(OPEN));
+        let moved = poses_with(&both, &KeptPose { springboard: 5000, ..duo }, Some(OPEN), 50);
         assert_eq!(moved.lines().filter(|l| l.starts_with("1F20\t")).count(), 1, "one line per device");
-        assert_eq!(kept_pose("1F20\t4242\t1700000000\t999\n", &duo), None, "out of range");
+        assert_eq!(kept_pose("1F20\t4242\t1700000000\t999\t50\n", &duo), None, "out of range");
         assert_eq!(kept_pose("garbage\n1F20\t4242\n", &duo), None);
         let mut many = String::new();
         for n in 0..KEPT_POSES + 5 {
-            many = poses_with(&many, &KeptPose { udid: &n.to_string(), springboard: 1, started_s: 1 }, Some(OPEN));
+            many = poses_with(&many, &KeptPose { udid: &n.to_string(), springboard: 1, started_s: 1 }, Some(OPEN), 50);
         }
         assert_eq!(many.lines().count(), KEPT_POSES);
         assert_eq!(kept_pose(&many, &KeptPose { udid: "0", springboard: 1, started_s: 1 }), None, "the oldest went");

@@ -213,8 +213,13 @@ fn poses_path() -> PathBuf {
     sim_netshape::cache_dir().join("duo-poses")
 }
 
-fn kept_pose(sb: &Springboard) -> Option<f64> {
-    duo::kept_pose(&std::fs::read_to_string(poses_path()).unwrap_or_default(), &sb.key())
+/// The kept angle and the Unix second it was written.
+fn kept_pose(sb: &Springboard) -> Option<(f64, u64)> {
+    duo::kept_pose_at(&std::fs::read_to_string(poses_path()).unwrap_or_default(), &sb.key())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Records where the hinge rests (`None`: forgets it, a fold is about to move it).
@@ -233,7 +238,7 @@ fn remember_pose_in(path: &Path, key: &duo::KeptPose<'_>, angle: Option<f64>) {
             Some(f)
         });
     let was = std::fs::read_to_string(path).unwrap_or_default();
-    keep(path, &was, &duo::poses_with(&was, key, angle));
+    keep(path, &was, &duo::poses_with(&was, key, angle, unix_now()));
 }
 
 /// Sends SpringBoard `orientation` with a sweep to where the hinge rests ([`rest`]): the display
@@ -245,8 +250,8 @@ fn turn(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), St
         let (outer, inner) = device.builtin_displays().ok()?;
         duo::lit_rest(outer.lit(), inner?.lit())
     };
-    let now_s = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let angle = rest(kept_pose(&sb), || springboard_log(device, &duo::rest_window(now_s, sb.started_s)), sb.pid, lit)?;
+    let up_s = unix_now().saturating_sub(sb.started_s);
+    let angle = rest(kept_pose(&sb), unix_now(), up_s, |secs| springboard_log(device, &duo::log_window(secs)), sb.pid, lit)?;
     let fold = duo::Fold::turn(angle, orientation);
     let flags = fold.args();
     let (settings, kept) = settings(device, tool, &flags, false)?;
@@ -255,23 +260,39 @@ fn turn(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), St
     Ok(())
 }
 
-/// Where the hinge rests, the cheapest answer first: where simee last left it under this
-/// SpringBoard (`kept`, unless the lit screen contradicts it: another tool folded the device since,
-/// so the entry is dropped and the log read), else the last pose the running SpringBoard (`springboard`) logged over its
-/// life (`show`, about a second; iOS 27.2 logs `fullyClosed` as SpringBoard starts), else the lit
-/// screen (`lit`: with no pose in the log, nothing has swept the hinge off either end). With none
-/// of them the turn is refused rather than guessed (a guess moves the hinge).
+/// Where the hinge rests, the cheapest answer first, `kept` as `(angle, written at)`:
+/// 1. where simee last left it under this SpringBoard, unless the lit screen contradicts it
+///    (another tool folded the device since: the entry is dropped) or SpringBoard logged a pose
+///    since it was written (another tool moved the hinge without crossing a swap boundary: the
+///    newer line wins; `show` reads only the seconds since, which is short);
+/// 2. else the last pose in the past hour of the running SpringBoard's (`springboard`) log
+///    (`show`, about a second; iOS 27.2 logs `fullyClosed` as SpringBoard starts);
+/// 3. else, for a SpringBoard up longer than that hour (`up_s`), its whole life once: slow on a
+///    long-running device (about six seconds a day of uptime), and certain to find a pose;
+/// 4. else the lit screen (`lit`), only once the read covered the whole life: nothing has swept
+///    the hinge off either end. Over a partial read it says nothing (a book at 100° lights the
+///    inner screen, a tent the outer one).
+///
+/// With none of them the turn is refused rather than guessed (a guess moves the hinge). `show`
+/// takes how many seconds back to read; `now_s` is the Unix time.
 fn rest(
-    kept: Option<f64>,
-    show: impl FnOnce() -> Result<String, String>,
+    kept: Option<(f64, u64)>,
+    now_s: u64,
+    up_s: u64,
+    mut show: impl FnMut(u64) -> Result<String, String>,
     springboard: i32,
     lit: impl FnOnce() -> Option<f64>,
 ) -> Result<f64, String> {
     let lit = lit();
-    if let Some(angle) = kept.filter(|&a| !duo::contradicts_lit(a, lit)) {
+    if let Some((angle, at)) = kept.filter(|&(a, _)| !duo::contradicts_lit(a, lit)) {
+        let newer = show(now_s.saturating_sub(at)).ok().and_then(|log| duo::resting_angle(log.lines(), springboard));
+        return Ok(newer.unwrap_or(angle));
+    }
+    if let Some(angle) = duo::resting_angle(show(up_s.min(duo::REST_READ_MAX_S))?.lines(), springboard) {
         return Ok(angle);
     }
-    if let Some(angle) = duo::resting_angle(show()?.lines(), springboard) {
+    let whole_life = up_s <= duo::REST_READ_MAX_S;
+    if !whole_life && let Some(angle) = duo::resting_angle(show(up_s)?.lines(), springboard) {
         return Ok(angle);
     }
     lit.ok_or_else(|| {
@@ -463,21 +484,31 @@ mod tests {
         "15:10:01.000 Df SpringBoard[11248:1] [com.apple.SpringBoard:DevicePose] Hinge stalled at 100.00°; swap boundary 20.0° -> 85.0°";
     const CANCEL_TENT: &str = "15:11:02.000 Df SpringBoard[11248:1] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
 
-    fn no_log() -> Result<String, String> {
-        panic!("a kept pose skips the log")
+    const NOW: u64 = 1_800_000_000;
+    const DAYS_5: u64 = 5 * 86_400;
+
+    /// A log with nothing in it, whatever span is read.
+    fn quiet(_: u64) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    /// `lines` for a read of at least `min_s` seconds back, nothing for a shorter one.
+    fn log_from(min_s: u64, lines: &str) -> impl FnMut(u64) -> Result<String, String> + '_ {
+        move |secs| Ok(if secs >= min_s { lines.to_owned() } else { String::new() })
     }
 
     #[test]
     fn a_duo_rotate_rests_where_simee_left_the_hinge_then_where_springboard_logged_it() {
         // Kept by the last fold or turn under this SpringBoard: no log read at all.
-        assert_eq!(rest(Some(BOOK), no_log, 11248, || Some(OPEN)), Ok(BOOK));
-        assert_eq!(rest(Some(BOOK), no_log, 11248, || None), Ok(BOOK), "no lit verdict: the kept pose stands");
-        assert_eq!(rest(Some(TENT), no_log, 11248, || Some(CLOSED)), Ok(TENT), "the cover lit at a tent is no contradiction");
+        let kept = |a: f64| Some((a, NOW - 5));
+        assert_eq!(rest(kept(BOOK), NOW, 600, quiet, 11248, || Some(OPEN)), Ok(BOOK));
+        assert_eq!(rest(kept(BOOK), NOW, 600, quiet, 11248, || None), Ok(BOOK), "no lit verdict: the kept pose stands");
+        assert_eq!(rest(kept(TENT), NOW, 600, quiet, 11248, || Some(CLOSED)), Ok(TENT), "the cover lit at a tent is no contradiction");
         // `simee fold duo half-opened`, then the kept file is gone: the log's last pose, 100°.
-        assert_eq!(rest(None, || Ok(STALL_BOOK.to_owned()), 11248, || Some(OPEN)), Ok(BOOK), "the log before the lit screen");
+        assert_eq!(rest(None, NOW, 600, |_| Ok(STALL_BOOK.to_owned()), 11248, || Some(OPEN)), Ok(BOOK), "the log before the lit screen");
         // After a tent (cover screen in use, 70°): still 70°, not closed.
         let tent = format!("{STALL_BOOK}\n{CANCEL_TENT}\n");
-        assert_eq!(rest(None, || Ok(tent), 11248, || Some(CLOSED)), Ok(TENT));
+        assert_eq!(rest(None, NOW, 600, |_| Ok(tent.clone()), 11248, || Some(CLOSED)), Ok(TENT));
         assert_eq!(Fold::turn(TENT, Orientation::Portrait).args()[1], "-position=0.3889");
     }
 
@@ -487,18 +518,62 @@ mod tests {
         let closed_since = format!(
             "{STALL_BOOK}\n15:20:00.000 Df SpringBoard[11248:1] [com.apple.SpringBoard:DevicePose] 0.0° (0.00 fold:0.00): fullyClosed\n"
         );
-        let read = std::cell::Cell::new(false);
-        let show = || {
-            read.set(true);
-            Ok(closed_since)
-        };
-        let angle = rest(Some(BOOK), show, 11248, || Some(CLOSED));
-        assert!(read.get(), "the log was read");
-        assert_ne!(angle, Ok(BOOK), "the rotate doesn't sweep to the stale 100");
+        let angle = rest(Some((BOOK, NOW - 3000)), NOW, 600, |_| Ok(closed_since.clone()), 11248, || Some(CLOSED));
+        assert_eq!(angle, Ok(CLOSED), "the rotate doesn't sweep to the stale 100: the log's closed pose");
         // Nothing in the log: the lit screen's own answer, closed.
-        assert_eq!(rest(Some(BOOK), || Ok(String::new()), 11248, || Some(CLOSED)), Ok(CLOSED));
+        assert_eq!(rest(Some((BOOK, NOW)), NOW, 600, quiet, 11248, || Some(CLOSED)), Ok(CLOSED));
         // The other way: kept closed, inner lit.
-        assert_eq!(rest(Some(CLOSED), || Ok(String::new()), 11248, || Some(OPEN)), Ok(OPEN));
+        assert_eq!(rest(Some((CLOSED, NOW)), NOW, 600, quiet, 11248, || Some(OPEN)), Ok(OPEN));
+    }
+
+    #[test]
+    fn a_pose_line_newer_than_the_kept_pose_wins() {
+        // Kept 180 at t, another tool folded to 100° (the inner screen is still lit) at t+5.
+        let newer = format!("{STALL_BOOK}\n");
+        let asked = std::cell::Cell::new(0);
+        let show = |secs: u64| {
+            asked.set(secs);
+            Ok(newer.clone())
+        };
+        assert_eq!(rest(Some((OPEN, NOW - 60)), NOW, 4000, show, 11248, || Some(OPEN)), Ok(BOOK));
+        assert_eq!(asked.get(), 60, "only the time since it was kept is read");
+        // No line since: the kept pose stands. A read that fails leaves it standing too.
+        assert_eq!(rest(Some((OPEN, NOW - 60)), NOW, 4000, quiet, 11248, || Some(OPEN)), Ok(OPEN));
+        assert_eq!(rest(Some((OPEN, NOW - 60)), NOW, 4000, |_| Err("log".to_owned()), 11248, || Some(OPEN)), Ok(OPEN));
+        // Another SpringBoard's line is not newer news.
+        assert_eq!(rest(Some((OPEN, NOW - 60)), NOW, 4000, |_| Ok(newer.clone()), 99, || Some(OPEN)), Ok(OPEN));
+    }
+
+    #[test]
+    fn a_long_running_springboard_with_a_quiet_hour_is_read_over_its_whole_life_before_the_lit_screen() {
+        // Up five days, nothing in the last hour, an older 100° pose (inner screen lit).
+        let older = format!("{STALL_BOOK}\n");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut log = log_from(3601, &older);
+        let show = |secs: u64| {
+            asked.borrow_mut().push(secs);
+            log(secs)
+        };
+        assert_eq!(rest(None, NOW, DAYS_5, show, 11248, || Some(OPEN)), Ok(BOOK), "100, not the lit screen's 180");
+        assert_eq!(*asked.borrow(), [3600, DAYS_5], "the hour, then the whole life");
+        // The whole life holds nothing either: now the lit screen decides.
+        let asked = std::cell::Cell::new(0);
+        let counted = |secs: u64| {
+            asked.set(asked.get() + 1);
+            quiet(secs)
+        };
+        assert_eq!(rest(None, NOW, DAYS_5, counted, 11248, || Some(OPEN)), Ok(OPEN));
+        assert_eq!(asked.get(), 2);
+        // Up less than the hour: that read was the whole life, so no second read.
+        let asked = std::cell::Cell::new(0);
+        let counted = |secs: u64| {
+            asked.set(asked.get() + 1);
+            quiet(secs)
+        };
+        assert_eq!(rest(None, NOW, 3600, counted, 11248, || Some(CLOSED)), Ok(CLOSED));
+        assert_eq!(asked.get(), 1);
+        // A kept pose skips both the hour and the life.
+        assert_eq!(rest(Some((TENT, NOW)), NOW, DAYS_5, quiet, 11248, || Some(CLOSED)), Ok(TENT));
     }
 
     #[test]
@@ -530,11 +605,15 @@ mod tests {
     fn a_fresh_springboard_with_no_pose_rests_where_the_lit_screen_says() {
         // The lines are an earlier boot's SpringBoard (the log outlives it): not this one's hinge.
         let earlier = || Ok(format!("{STALL_BOOK}\n{CANCEL_TENT}\n"));
-        assert_eq!(rest(None, earlier, 30001, || Some(OPEN)), Ok(OPEN), "inner lit: open flat, so the turn doesn't move it");
-        assert_eq!(rest(None, || Ok(String::new()), 30001, || Some(CLOSED)), Ok(CLOSED), "outer lit: closed");
-        let err = rest(None, || Ok(String::new()), 30001, || None).expect_err("both lit");
+        assert_eq!(
+            rest(None, NOW, 600, |_| earlier(), 30001, || Some(OPEN)),
+            Ok(OPEN),
+            "inner lit: open flat, so the turn doesn't move it"
+        );
+        assert_eq!(rest(None, NOW, 600, quiet, 30001, || Some(CLOSED)), Ok(CLOSED), "outer lit: closed");
+        let err = rest(None, NOW, 600, quiet, 30001, || None).expect_err("both lit");
         assert!(err.contains("neither screen alone is lit"), "{err}");
-        assert!(rest(None, || Err("log: not found".to_owned()), 1, || Some(OPEN)).expect_err("no log").contains("not found"));
+        assert!(rest(None, NOW, 600, |_| Err("log: not found".to_owned()), 1, || Some(OPEN)).expect_err("no log").contains("not found"));
     }
 
     #[test]
