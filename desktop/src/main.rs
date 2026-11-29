@@ -1617,7 +1617,8 @@ fn toggle_carplay(s: &mut State) {
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R the resource panel ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if panes::on_key(s, k, tx)
+    if new_device::on_key(s, k, tx)
+        || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
         || popout::on_key(s, k, tx)
         || list::on_key(s, k, tx)
@@ -1955,6 +1956,9 @@ static SCENES: &[Scene] = &[
     ("light-panes-hidden", light_panes_hidden_scene),
     ("new-device", new_device::scene),
     ("new-device-android", new_device::android_scene),
+    ("new-device-type", new_device::type_scene),
+    ("new-device-runtime", new_device::runtime_scene),
+    ("new-device-options", new_device::options_scene),
     ("network", network_scene),
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
