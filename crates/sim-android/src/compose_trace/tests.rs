@@ -4,37 +4,12 @@ use std::time::Duration;
 
 use super::*;
 use crate::apps::Deadlines;
-use crate::testing::write_script;
+use crate::testing::{FAKE_COMPOSE_ADB, write_script};
 
-/// A fake adb for one test, in a directory of its own. It answers `pidof`, the `getprop`s,
-/// `dumpsys package`, each `am broadcast` from the file named for its action's last word
-/// (`START`, `ENABLE_TRACING`, ...; "result=0", as from a missing receiver, without one),
-/// `exec-out ... perfetto` with the file `trace`, `exec-out tail` with `in-process`, and the
-/// n-th `stat` with the file `stat-<n>`.
+/// The compose-trace fake adb ([`FAKE_COMPOSE_ADB`]) for one test, in a directory of its own.
 struct Rig {
     dir: PathBuf,
 }
-
-const FAKE: &str = r#"d="$(dirname "$0")"
-echo "$*" >> "$d/adb.log"
-[ "$1" = "-s" ] && shift 2
-answer() { if [ -e "$d/$1" ]; then cat "$d/$1"; else echo "Broadcast completed: result=0"; fi; }
-case "$1 $2" in
-  "shell pidof -s "*) [ -e "$d/pid" ] && cat "$d/pid" || exit 1;;
-  "shell getprop ro.debuggable") cat "$d/debuggable";;
-  "shell getprop ro.build.version.sdk") cat "$d/sdk";;
-  "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
-  "shell dumpsys package "*) cat "$d/dumpsys";;
-  "shell am broadcast -a "*) a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
-  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
-  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
-  "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;
-  "shell cat /data/local/tmp/simee-compose-trace-"*) [ -e "$d/perfetto.log" ] && cat "$d/perfetto.log";;
-  "shell rm -rf "*|"shell mkdir -p "*) ;;
-  "push "*) [ -e "$d/push-fails" ] && { echo "adb: error: failed to copy" >&2; exit 1; }; echo "1 file pushed";;
-  *) echo "fake adb: unhandled: $*" >&2; exit 2;;
-esac
-"#;
 
 impl Rig {
     fn new(tag: &str) -> Rig {
@@ -42,7 +17,7 @@ impl Rig {
         let dir = PathBuf::from("/tmp").join(format!("sa-ct-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("rig dir");
-        write_script(&dir.join("adb"), FAKE);
+        write_script(&dir.join("adb"), FAKE_COMPOSE_ADB);
         let rig = Rig { dir };
         rig.set("debuggable", "1\n");
         rig.set("sdk", "36\n");
@@ -90,6 +65,8 @@ impl Drop for Rig {
 }
 
 const PLAIN: &str = "dev.simee.composesample.plain";
+/// The frames the views app of the no-Compose fixture drew.
+const VIEWS_FRAMES: u32 = 3;
 const LEGACY: &str = "dev.simee.composesample.legacy";
 const TRACED: &str = "dev.simee.composesample.traced";
 
@@ -109,7 +86,7 @@ fn a_release_app_without_runtime_tracing_gives_passes_and_frames_and_says_why_no
     let got = rig.measure(PLAIN, 4, None).expect("measured");
     let s = &got.summary;
     assert_eq!((got.pid, s.passes, s.updates, s.named, s.exact), (14293, 8, 8, false, true));
-    assert!(s.frames == 18 && s.update_ms > 0.0 && s.nodes.is_empty(), "{s:?}");
+    assert!(s.frames == 8 && s.update_ms > 0.0 && s.nodes.is_empty(), "{s:?}");
     assert_eq!(s.per_frame.len(), 8);
     assert!(s.limits.iter().any(|l| l.contains("doesn't bundle androidx.compose.runtime:runtime-tracing")), "{:?}", s.limits);
     assert!(got.in_process.is_none() && !got.trace.is_empty());
@@ -291,28 +268,33 @@ fn sizes_parse_and_a_file_that_shrank_is_read_whole() {
 }
 
 #[test]
-fn frames_without_compose_sections_are_refused_with_the_likely_reason() {
-    // The Play Store's sign-in page on an API 36 user image: 13 frames in 2 s, drawn with views.
+fn frames_without_compose_sections_measure_as_zero_with_what_that_can_mean() {
+    // The launcher on an API 36 image, swiped: drawn with views.
     let rig = Rig::new("views");
-    rig.set("pid", "2017\n");
+    rig.set("pid", "1048\n");
     rig.set("debuggable", "0\n");
-    rig.fixture("trace", "no-compose-sections-views-app-user-api36.pftrace");
-    let err = rig.measure("com.android.vending", 2, None).expect_err("no sections");
-    assert!(
-        err.starts_with("com.android.vending drew 13 frames and wrote no Compose trace section: it doesn't draw with Compose"),
-        "{err}"
+    rig.fixture("trace", "no-compose-sections-launcher-api36.pftrace");
+    let limit = |rig: &Rig| {
+        let got = rig.measure("com.google.android.apps.nexuslauncher", 2, None).expect("measured");
+        assert_eq!((got.summary.passes, got.summary.updates, got.summary.frames), (0, 0, VIEWS_FRAMES));
+        got.summary.limits.iter().find(|l| l.starts_with("the app drew")).cloned().unwrap_or_default()
+    };
+    let plain = format!(
+        "the app drew {VIEWS_FRAMES} frames and wrote no Compose trace section: it doesn't draw with Compose, or nothing in its Compose UI changed in the window"
     );
-    assert!(err.contains("<profileable android:enabled=\"false\"/>"), "{err}");
-    // The same capture from a release build on a user image older than Android 12.
+    assert_eq!(limit(&rig), plain);
+    // The same capture on a user image older than Android 12, where a release build's sections are dropped.
     rig.set("sdk", "30\n");
-    let err = rig.measure("com.android.vending", 2, None).expect_err("no sections");
-    assert!(err.contains("user image older than Android 12") && err.contains("<profileable android:shell=\"true\"/>"), "{err}");
-    // A debuggable build's sections are recorded there, and so are any build's on userdebug: it isn't Compose.
-    rig.set("dumpsys", "    flags=[ DEBUGGABLE HAS_CODE ]\n    pkgFlags=[ DEBUGGABLE HAS_CODE ]\n");
-    assert!(rig.measure("com.android.vending", 2, None).expect_err("no sections").contains("it doesn't draw with Compose"));
-    rig.set("dumpsys", "    flags=[ HAS_CODE ]\n");
+    let old = limit(&rig);
+    assert!(
+        old.starts_with(&plain)
+            && old.contains("user image (older than Android 12) drops")
+            && old.contains("<profileable android:shell=\"true\"/>"),
+        "{old}"
+    );
+    // A userdebug image of that age records every app's.
     rig.set("debuggable", "1\n");
-    assert!(rig.measure("com.android.vending", 2, None).expect_err("no sections").contains("it doesn't draw with Compose"));
+    assert_eq!(limit(&rig), plain);
 }
 
 #[test]
@@ -335,11 +317,9 @@ fn an_idle_app_measures_as_zero_and_says_so() {
     rig.fixture("trace", "sections-release-compose-1.13-api36.pftrace");
     let got = rig.measure(PLAIN, 4, None).expect("measured");
     assert_eq!((got.summary.frames, got.summary.passes, got.summary.updates), (0, 0, 0));
-    assert!(got.summary.limits.iter().any(|l| l.contains("drew no frame")), "{:?}", got.summary.limits);
-}
-
-#[test]
-fn debuggable_is_read_from_the_flags_line() {
-    assert!(is_debuggable("  Package [x]\n    flags=0x0\n    flags=[ DEBUGGABLE HAS_CODE ]\n"));
-    assert!(!is_debuggable("    flags=[ HAS_CODE ALLOW_BACKUP ]\n    privateFlags=[ NOT_DEBUGGABLE_REALLY ]\n"));
+    assert!(
+        got.summary.limits.iter().any(|l| l == "the app drew no frame in the window: nothing says whether it draws with Compose"),
+        "{:?}",
+        got.summary.limits
+    );
 }

@@ -19,6 +19,8 @@ fn frame(t: u64, vsync: u32, compositions: u32) -> Vec<(u64, u32, String)> {
         lines.push((at(900), PID, format!("E|{PID}")));
     }
     lines.push((at(1000), PID, format!("E|{PID}")));
+    lines.push((at(1100), PID, format!("B|{PID}|Record View#draw()")));
+    lines.push((at(1200), PID, format!("E|{PID}")));
     lines.push((at(3000), PID, format!("E|{PID}")));
     lines
 }
@@ -68,6 +70,8 @@ fn a_composition_outside_a_recomposer_pass_counts_its_own_time() {
         (1_600_000, PID, format!("B|{PID}|{APPLY}")),
         (1_700_000, PID, format!("E|{PID}")),
         (1_800_000, PID, format!("E|{PID}")),
+        (1_850_000, PID, format!("B|{PID}|Record View#draw()")),
+        (1_900_000, PID, format!("E|{PID}")),
         (2_000_000, PID, format!("E|{PID}")),
     ];
     let s = summarize(&system(&lines), None, PID, 1000, 50);
@@ -289,7 +293,7 @@ fn a_real_release_app_without_runtime_tracing() {
     let trace = fixture("sections-release-compose-1.13-api36.pftrace");
     assert!(trace.start.is_some() && !trace.lost && !trace.compressed && trace.track_events.is_empty());
     let s = summarize(&trace, None, 14293, 4000, 50);
-    assert_eq!((s.frames, s.passes, s.updates, s.named, s.exact), (18, 8, 8, false, true));
+    assert_eq!((s.frames, s.passes, s.updates, s.named, s.exact), (8, 8, 8, false, true));
     assert_eq!(s.per_frame.len(), 8);
     assert!(s.per_frame.iter().all(|f| f.updates == 1 && f.update_ms > 0.0 && f.t_ms > 0.0 && f.t_ms < 4000.0), "{:?}", s.per_frame);
     let in_frames: f64 = s.per_frame.iter().map(|f| f.update_ms).sum();
@@ -327,7 +331,7 @@ fn a_real_app_with_its_own_tracer_names_composables_and_what_they_read() {
     let composables: Vec<_> = own.track_events.iter().filter(|e| node_name(&e.name).is_some()).collect();
     assert!(composables.len() == 96 && composables.iter().all(|e| e.pid == Some(4473)));
     let s = summarize(&system, Some(&own), 4473, 4000, 50);
-    assert_eq!((s.passes, s.named, s.frames), (8, true, 18));
+    assert_eq!((s.passes, s.named, s.frames), (8, true, 8));
     let node = |name: &str| s.nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", s.nodes));
     assert_eq!(node("dev.simee.composesample.CounterText").updates, 8);
     // Screen reads the counter it then hands to CounterText: the read is Screen's.
@@ -363,4 +367,34 @@ fn the_apps_own_trace_needs_no_track_descriptor_and_the_captures_does() {
     ]))
     .expect("trace");
     assert!(!summarize(&system(&lines), Some(&stale), PID, 1000, 50).named);
+}
+
+#[test]
+fn a_frame_callback_that_draws_nothing_is_not_a_frame() {
+    // An idle Compose app whose coroutine wakes: the callback runs and nothing is drawn. A
+    // callback that recomposes and then draws nothing still reports its update work.
+    let lines = vec![
+        (1_000_000, PID, format!("B|{PID}|Choreographer#doFrame 1")),
+        (1_005_000, PID, format!("E|{PID}")),
+        (2_000_000, PID, format!("B|{PID}|Choreographer#doFrame 2")),
+        (2_100_000, PID, format!("B|{PID}|{PASS}")),
+        (2_300_000, PID, format!("E|{PID}")),
+        (2_400_000, PID, format!("E|{PID}")),
+        // A draw another thread recorded is not the main thread's frame.
+        (2_500_000, PID, format!("B|{PID}|Choreographer#doFrame 3")),
+        (2_510_000, 701, format!("B|{PID}|Record View#draw()")),
+        (2_520_000, 701, format!("E|{PID}")),
+        (2_600_000, PID, format!("E|{PID}")),
+    ];
+    let s = summarize(&system(&lines), None, PID, 1000, 50);
+    assert_eq!((s.frames, s.passes), (0, 1));
+    assert_eq!(s.per_frame, [Frame { t_ms: 1.0, updates: 0, update_ms: 0.2 }]);
+}
+
+#[test]
+fn a_real_views_app_draws_frames_and_writes_no_compose_section() {
+    // The launcher, swiped: the first 70 ms of its sections in a 2 s capture.
+    let s = summarize(&fixture("no-compose-sections-launcher-api36.pftrace"), None, 1048, 2000, 50);
+    assert_eq!((s.frames, s.passes, s.updates, s.compose_sections), (3, 0, 0, 0));
+    assert!(s.per_frame.is_empty() && s.update_ms == 0.0);
 }

@@ -88,10 +88,10 @@ impl Adb {
         let app_trace = in_process.as_deref().map(perfetto::read).transpose().map_err(|e| format!("the app's own trace: {e}"))?;
         let mut summary = sections::summarize(&system, app_trace.as_ref(), pid, duration_ms, request.top);
         if summary.compose_sections == 0 {
-            if summary.frames > 0 {
-                return Err(self.no_sections(package, summary.frames));
-            }
-            summary.limits.push("the app drew no frame in the window, so nothing says whether its trace sections are recorded".into());
+            summary.limits.push(match summary.frames {
+                0 => "the app drew no frame in the window: nothing says whether it draws with Compose".into(),
+                frames => self.no_sections(frames),
+            });
         }
         match names {
             Names::None(why) => summary.limits.push(why),
@@ -103,29 +103,26 @@ impl Adb {
         Ok(Captured { pid, summary, trace, in_process })
     }
 
-    /// Why an app that drew `frames` frames wrote no Compose section. From Android 12 the system
-    /// records every app's sections unless its manifest opts out (measured on an API 36 `user`
-    /// image: a minified release build's are there). Before that a `user` image records only a
-    /// debuggable app's, or one profileable by the shell (AOSP's `ActivityThread`; not measured:
-    /// the SDK has no `user` image that old).
-    fn no_sections(&self, package: &str, frames: u32) -> String {
+    /// What it means that an app drew `frames` frames and wrote no Compose section: a limit, not a
+    /// refusal, because a Compose app that only redraws (a ripple, on a runtime too old to write
+    /// `AndroidOwner:draw`) looks the same. From Android 12 the system records every app's sections
+    /// unless its manifest opts out (measured on an API 36 `user` image: a minified release
+    /// build's are there). Before that a `user` image records only a debuggable app's, or one
+    /// profileable by the shell (how we read AOSP's `ActivityThread`; not measured, #731).
+    fn no_sections(&self, frames: u32) -> String {
         let prop =
             |name: &str| self.shell(&format!("getprop {name}"), self.deadlines.query).map(|v| v.trim().to_owned()).unwrap_or_default();
         let old_user_build = prop("ro.debuggable") != "1" && prop("ro.build.version.sdk").parse::<u32>().is_ok_and(|sdk| sdk < 31);
-        let debuggable = || self.shell(&format!("dumpsys package {package}"), self.deadlines.query).is_ok_and(|dump| is_debuggable(&dump));
-        if old_user_build && !debuggable() {
-            format!(
-                "{package} drew {frames} frames and wrote no Compose trace section. It is a release build on a user image older \
-                 than Android 12, where the system drops an app's sections unless its manifest has \
-                 <profileable android:shell=\"true\"/>: use a profileable or debuggable build, or a userdebug image (one \
-                 without Play). Or it doesn't draw with Compose"
-            )
+        let dropped = if old_user_build {
+            ", or it is a release build whose sections this user image (older than Android 12) drops: they are recorded for a \
+             debuggable build and for one with <profileable android:shell=\"true\"/>"
         } else {
-            format!(
-                "{package} drew {frames} frames and wrote no Compose trace section: it doesn't draw with Compose (or its manifest \
-                 turns profiling off with <profileable android:enabled=\"false\"/>)"
-            )
-        }
+            ""
+        };
+        format!(
+            "the app drew {frames} frames and wrote no Compose trace section: it doesn't draw with Compose, or nothing in its \
+             Compose UI changed in the window{dropped}"
+        )
     }
 
     /// `am broadcast` of `action` to `package`'s `receiver`, with `extras` (already quoted).
@@ -308,11 +305,6 @@ fn parse_sizes(listed: &str) -> Vec<(String, u64)> {
 /// Where androidx.tracing 2 copies an app's traces on a flush.
 fn in_process_dir(package: &str) -> String {
     format!("/sdcard/Android/media/{package}/perfetto_traces")
-}
-
-/// Whether `dumpsys package <name>` describes a debuggable app (`flags=[ DEBUGGABLE ... ]`).
-fn is_debuggable(dump: &str) -> bool {
-    dump.lines().filter_map(|l| l.trim().strip_prefix("flags=[")).any(|flags| flags.split([' ', ']']).any(|f| f == "DEBUGGABLE"))
 }
 
 #[cfg(all(test, unix))]

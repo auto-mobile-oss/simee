@@ -21,8 +21,12 @@ pub const PASS: &str = "Recomposer:recompose";
 pub const COMPOSE: &str = "Compose:recompose";
 /// The changes of a composition applied to the UI tree.
 pub const APPLY: &str = "Compose:applyChanges";
-/// The framework's frame callback, on the app's main thread (the `view` tag).
+/// The framework's frame callback, on the app's main thread (the `view` tag). Not every callback
+/// draws: a coroutine resuming on Compose's dispatcher runs in one, so an idle Compose app whose
+/// code wakes once a second has one empty callback a second.
 const FRAME: &str = "Choreographer#doFrame";
+/// A window's view tree recorded for drawing, inside the frame callback that drew.
+const DRAW: &str = "Record View#draw()";
 
 /// The tracing-perfetto broadcast (Compose up to 1.12 with runtime-tracing): it loads the Perfetto
 /// SDK in the app, which then serves the `track_event` data source. Sent to [`SDK_RECEIVER`].
@@ -200,7 +204,8 @@ pub struct Summary {
     pub duration_ms: u64,
     /// False when the trace lost events.
     pub exact: bool,
-    /// Frames the app's main thread ran (`Choreographer#doFrame`).
+    /// Frames the app drew: `Choreographer#doFrame` callbacks on its main thread that recorded a
+    /// draw (`Record View#draw()`).
     pub frames: u32,
     /// Recomposer passes.
     pub passes: u32,
@@ -209,8 +214,8 @@ pub struct Summary {
     /// Outermost time in the composition phase (recompose and apply changes), every thread.
     pub update_ms: f64,
     /// Sections the Compose runtime or its UI layer wrote (`Recomposer:`, `Compose:`,
-    /// `AndroidOwner:`), on any thread: zero from an app that drew frames means its sections
-    /// aren't recorded, or it doesn't use Compose.
+    /// `AndroidOwner:`), on any thread: zero from an app that drew frames means it doesn't use
+    /// Compose, or nothing in its Compose UI changed, or its sections aren't recorded.
     pub compose_sections: u32,
     /// Whether per-composable events were found (`nodes` is then every composable that ran).
     pub named: bool,
@@ -280,8 +285,10 @@ pub fn summarize(system: &Trace, in_process: Option<&Trace>, pid: u32, duration_
     summary.updates = units.len() as u64;
 
     let frames: Vec<&Slice> = sections.iter().copied().filter(|s| s.tid == pid && is_frame(&s.name)).collect();
-    summary.frames = frames.len() as u32;
+    let draws: Vec<u64> = sections.iter().filter(|s| s.tid == pid && s.name == DRAW).map(|s| s.start).collect();
     for frame in frames {
+        let drew = draws.partition_point(|&t| t <= frame.end) > draws.partition_point(|&t| t < frame.start);
+        summary.frames += u32::from(drew);
         let updates = units.partition_point(|&t| t <= frame.end) - units.partition_point(|&t| t < frame.start);
         let from = work.partition_point(|s| s.start < frame.start);
         let spent: u64 = work[from..].iter().take_while(|s| s.start <= frame.end).map(|s| s.end - s.start).sum();

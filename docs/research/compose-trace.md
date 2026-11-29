@@ -7,10 +7,16 @@ build, and the device's `perfetto` records them. This note says what is written,
 what it costs, and how simee turns a capture into the result `ui_updates` returns for its source
 `trace` (the shape #721 to #724 share: `sim_core::ui_updates::UiUpdates`).
 
-**Verdict: shipped.** Passes, frames and durations come from any Compose app, debug or minified
-release, with nothing added to it. Per-composable counts come from an app that bundles
-`androidx.compose.runtime:runtime-tracing`; nothing else gives names. Skips aren't visible this
-way at all.
+**Verdict: worth shipping, and built.** Passes, frames and durations come from any Compose app,
+debug or minified release, with nothing added to it. Per-composable counts come from an app that
+bundles `androidx.compose.runtime:runtime-tracing`; nothing else gives names. Skips aren't visible
+this way at all.
+
+**Where it stands.** The reader, the summary and the device capture are in `sim-core` and
+`sim-android`, and the Android backend answers `ui_updates` with the shared result as JSON
+(`crates/sim-api/src/android_ui_updates.rs`). The method's row in the API's table, and with it
+MCP and the CLI, arrive with the shared `ui_updates` work the four sources hang from; until then
+the call is reachable from the backend and from the two examples under "Reproduce".
 
 ## What was measured, and where
 
@@ -18,8 +24,8 @@ way at all.
   load 20 to 130 on 16 cores, other lanes' builds and devices). Counts don't depend on load.
   Times do: each time below says how it was taken, and none is a `docs/benchmarks.md` row.
 - Guests: `emu` on the SDK's arm64 images. API 36 `google_apis` (userdebug,
-  `BE2A.250530.026.F3`), API 36 `google_apis_playstore` (user build, `BE2A.250530.026.D1`), API 33 and API 30 `google_apis`
-  (userdebug). 720x1280, 60 Hz.
+  `BE2A.250530.026.F3`), API 36 `google_apis_playstore` (user build, `BE2A.250530.026.D1`), and
+  API 33 and API 30 `google_apis` (userdebug). 720x1280, 60 Hz.
 - A sample app, [compose-trace/sample](compose-trace/sample): a counter, a `LazyColumn` of 500
   rows and an infinite animation, about 110 lines. Each composable counts its own runs in a
   `SideEffect` and the app prints the counts to logcat, so every capture has the app's own number
@@ -84,10 +90,10 @@ The Settings app on the image writes them with an older runtime that has no `And
 | API 30 userdebug | release, minified | yes |
 | a user image older than Android 12 | release without `<profileable android:shell="true"/>` | not measured |
 
-The last row is how we read AOSP's `ActivityThread`: before Android 12 it allows an app's trace tag only
-when the app is debuggable or profileable by the shell; from Android 12 any app whose manifest
-doesn't say `<profileable android:enabled="false"/>` is allowed. The SDK has no user image that
-old installed here, so it stays unmeasured (#731).
+The last row is how we read AOSP's `ActivityThread`: before Android 12 it allows an app's trace
+tag only when the app is debuggable or profileable by the shell; from Android 12 any app whose
+manifest doesn't say `<profileable android:enabled="false"/>` is allowed. The SDK has no user
+image that old installed here, so it stays unmeasured (#731).
 
 ### Public apps on the image
 
@@ -99,15 +105,24 @@ egg. All four that were captured write the sections:
 
 | App | What was done | Window | Frames | Passes | Compositions recomposed | Time updating |
 | --- | --- | --- | --- | --- | --- | --- |
-| Settings, All apps (`SpaActivity`) | 8 scroll swipes | 8 s | 323 | 281 | 514 | 320.7 ms |
-| Settings, All apps, on the user image | 6 scroll swipes | 6 s | 226 | 200 | 405 | 296.4 ms |
+| Settings, All apps (`SpaActivity`) | 8 scroll swipes | 8 s | 317 | 281 | 514 | 320.7 ms |
+| Settings, All apps, on the user image | 6 scroll swipes | 6 s | 224 | 200 | 405 | 296.4 ms |
 | Easter egg (`landroid`) | left running | 6 s | 348 | 348 | 696 | 140.1 ms |
-| Photo picker | 6 scroll swipes | 6 s | 46 | 19 | 3 | 1.9 ms |
-| SystemUI | shade opened and closed | 6 s | 90 | 1 | 1 | 2.3 ms |
+| Photo picker | 6 scroll swipes | 6 s | 35 | 19 | 3 | 1.9 ms |
+| SystemUI | shade opened and closed | 6 s | 79 | 1 | 1 | 2.3 ms |
 
-The Play Store's sign-in page (user image) drew 62 frames in 6 s and wrote no Compose section: it
-is drawn with views. The launcher and Gmail's welcome page are the same. simee refuses those with
-that reason.
+The launcher, which is drawn with views, drew 110 frames in 5 s of swiping and wrote no Compose
+section. simee answers zeros for it and says what that can mean (below).
+
+### Frames
+
+`Choreographer#doFrame` is not a drawn frame. A coroutine that resumes on Compose's dispatcher
+runs in a frame callback, so an idle Compose app whose code wakes once a second has one callback
+a second that draws nothing (6 in 6 s, 5 µs each, on the idle sample), and the sample's counter
+run has 211 callbacks for 100 drawn frames. `frames` counts the callbacks on the main thread that
+recorded a draw (`Record View#draw()`, the same name from API 30 to 36). The first version of
+this source counted callbacks, and refused an idle Compose app as "drew 5 frames and wrote no
+Compose section"; that is how it was found.
 
 ## Accuracy
 
@@ -127,7 +142,8 @@ A count below N is the app's own: two changes landed in one frame, and Compose r
 
 Scrolling the sample's `LazyColumn` (8 swipes, 8 s): the app counted 140 row compositions; the
 capture has 143 `Compose:recompose` and 140 `Compose:onRemembered`. A lazy list composes each new
-row as its own composition, so `Compose:recompose` counts rows there, plus the root's own.
+row as its own composition, so `Compose:recompose` counts rows there (and 3 compositions that
+weren't rows).
 
 Two things the counts are not:
 - `Recomposer:recompose` is a pass of the Recomposer, and a pass can recompose nothing. The same
@@ -160,8 +176,8 @@ Without the bundled library it still works: push `libtracing_perfetto.so` (from
 `androidx.tracing:tracing-perfetto-binary`'s `jni/<abi>/`, 3.7 MB for arm64) to
 `/sdcard/Android/media/<package>/` and send the broadcast again with `--es path <that file>`. The
 app copies and loads it. Measured on `legacynobin`, debug and release on API 36 and release on
-API 30: exit code 1, names in the capture. simee does this when `SIMEE_TRACING_PERFETTO` names the library or
-its `jni` directory; it doesn't download or ship it (#730).
+API 30: exit code 1, names in the capture. simee does this when `SIMEE_TRACING_PERFETTO` names the
+library or its `jni` directory; it doesn't download or ship it (#730).
 
 **Compose 1.13** (runtime-tracing depends on `androidx.tracing:tracing-wire`, androidx.tracing 2).
 The Perfetto SDK is gone. The app writes a Perfetto trace of its own, in-process, and three
@@ -188,7 +204,7 @@ A fourth broadcast,
 `androidx.compose.runtime.tracing.RecompositionTracingReceiver`, turns on Compose 1.13's
 recomposition tracer: every state read and write becomes an instant event (`State write of
 MutableIntState(value=2)@40499906`) with its call stack. A composable that read a state object
-written earlier in the trace has its cause: simee reports it as
+written earlier in the window has its cause: simee reports it as
 `MutableIntState written at dev.simee.composesample.MainActivityKt.Screen$lambda$2 (MainActivity.kt:253)`,
 the first frame of the write's stack that isn't the runtime's or the platform's.
 
@@ -232,8 +248,8 @@ release build, API 36, host load 23 to 28:
 
 | | Fastest batch, per pair | Median batch, per pair |
 | --- | --- | --- |
-| no capture | 11, 17, 12 ns | 17, 18, 18 ns |
-| under simee's capture | 660, 688, 689 ns | 734, 738, 745 ns |
+| no capture | 12, 17, 11 ns | 18, 18, 17 ns |
+| under simee's capture | 688, 689, 660 ns | 738, 745, 734 ns |
 
 A recomposing frame of the sample writes 17 sections across the app's threads, the Easter egg 51,
 Settings while scrolling 61 (all sections of the app in the capture, over its frames). At 0.74 µs
@@ -262,8 +278,8 @@ the same 100 passes).
 **Capture size and time.** 17 KB/s for the counter (20 changes a second), 170 to 245 KB/s for an
 app recomposing or scrolling every frame. The capture streams to the host over `adb exec-out`.
 The whole call for a 6 s window took 6.4, 6.4 and 6.7 s on an app without runtime-tracing (host
-load 40 to 50) and 7.9 to 10.4 s over four runs on one with its own trace, where six more `adb`
-round trips start, flush and stop the tracer (host load 60). Reading and summarizing a 2.3 MB
+load 40 to 50) and 7.9 to 10.4 s over four runs on one with its own trace, where nine more `adb`
+round trips start, flush, read and stop the tracer (host load 60). Reading and summarizing a 2.3 MB
 capture takes 10 ms or less.
 
 ## Reading the trace
@@ -273,11 +289,11 @@ considered:
 
 | Way | For | Against |
 | --- | --- | --- |
-| `trace_processor_shell` and SQL | complete, tested upstream | a 10 MB download per host from outside the SDK; a process per query |
+| `trace_processor_shell` and SQL | complete, tested upstream | a download per host from outside the SDK; a process per query |
 | `atrace` text output | trivial to parse | no track events, so no names; `atrace` is the legacy front end |
 | read the protobuf directly | no dependency; one capture carries sections and names; the same reader reads the app's own trace | simee owns a reader |
 
-simee reads the protobuf: `sim_core::perfetto` is about 300 lines with no dependency. A Perfetto
+simee reads the protobuf: `sim_core::perfetto` is under 500 lines with no dependency. A Perfetto
 trace is `repeated TracePacket`, and protobuf's wire format can be walked by field number without
 the schema, skipping everything unknown. The reader takes exactly:
 
@@ -294,9 +310,10 @@ Things real captures taught that the format's description doesn't:
   requested duration, not "first snapshot to last".
 - `previous_packet_dropped` is set on the first packet of every writer. It means loss only on a
   later one.
-- `track_event` with `enabled_categories: "*"` pulls in every producer on the device (SurfaceFlinger
-  wrote 54,000 packets into a 14 s capture). The config asks for category `rendering` from the one
-  producer whose name is the package.
+- `track_event` with `enabled_categories: "*"` pulls in every producer on the device: a 14 s
+  capture had 53,639 track events, 2,375 of them the app's, the rest other processes'
+  (SurfaceFlinger's buffer events among them). The config asks for category `rendering` from the one producer whose name is the
+  package.
 - ftrace events begin about 0.3 s after the capture's start (the first event of one 20 s capture
   came 313 ms in): updates in the first few hundred milliseconds of a window can be missed.
 
@@ -306,7 +323,8 @@ described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1
 
 ## What simee does
 
-`ui_updates {device, app, source: "trace", duration_s}` on a running Android app:
+`ui_updates {device, app, source: "trace", duration_s (5, at most 120), top (50)}` on a running
+Android app:
 
 1. `pidof <package>`: the app must be running.
 2. Per-composable tracer: `START` (the app's own trace), then `START_RECOMPOSE_TRACING`, then a
@@ -314,7 +332,8 @@ described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1
    `ENABLE_TRACING` (the Perfetto SDK), pushing the library first when the app says it is missing
    and `SIMEE_TRACING_PERFETTO` names it.
 3. `adb exec-out "echo '<config>' | perfetto -c - --txt -o -"`: the trace is the command's
-   output, and no file is left on the device. The config:
+   output, and no trace file is left on the device (`perfetto`'s messages go to a file under
+   `/data/local/tmp` that is read and removed). The config:
 
    ```text
    buffers { size_kb: 8192 fill_policy: DISCARD }
@@ -332,7 +351,7 @@ described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1
 
 | Field | From |
 | --- | --- |
-| `frames` | `Choreographer#doFrame <vsync>` sections on the main thread |
+| `frames` | `Choreographer#doFrame` callbacks on the main thread that recorded a draw (`Record View#draw()`) |
 | `passes` | `Recomposer:recompose` sections |
 | `updates` | composable runs when the app names them, else `Compose:recompose` sections |
 | `update_ms` | outermost time in `Recomposer:recompose`, `Compose:recompose` and `Compose:applyChanges`, every thread |
@@ -342,13 +361,17 @@ described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1
 | `exact` | `false` when the trace reports loss |
 | `limits` | why there are no names, that times include the tracer's, that causes are obfuscated, that skips aren't counted |
 
-An app that drew frames and wrote no Compose section is refused, with the likely reason for its
-image and build. An app that drew nothing gives zeros and says nothing proves its sections are
-recorded.
+An app that drew frames and wrote no Compose section gets zeros and a limit: it doesn't draw with
+Compose, or nothing in its Compose UI changed (or, on a user image older than Android 12, its
+sections are dropped). It is not refused: a Compose app that only redraws, on a runtime too old
+to write `AndroidOwner:draw` (Settings' is), looks exactly like a views app in the capture. An app
+that drew nothing gives zeros and says nothing shows whether it uses Compose.
 
 ## Limits
 
 - No skips. No names without runtime-tracing in the app.
+- A views app is not told apart from a Compose app in which nothing changed: both are zeros with
+  a limit.
 - `update_ms` is the composition phase. Measure, layout and draw are other sections in the same
   capture (`AndroidOwner:measureAndLayout`, `AndroidOwner:draw`) and are not in the result.
 - The first 0.3 s or so of a window may miss events.
@@ -390,6 +413,10 @@ cargo run -p simee-core --example compose_trace -- --sections capture.pftrace <p
 
 # Through simee's device code, on a running AVD
 cargo run -p simee-android --example compose_trace_device -- <avd> <package> <seconds>
+# The API's `ui_updates` through the Android backend, printing the result
+SIMEE_UI_UPDATES_AVD=<avd> SIMEE_UI_UPDATES_APP=<package> \
+  cargo test -p simee-api --lib ui_updates_on_a_device -- --ignored --nocapture
+# Once the method is in the API's table
 simee ui-updates <device> <package> --source trace --duration 5
 ```
 

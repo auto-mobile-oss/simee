@@ -527,6 +527,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             crate::android_net::call(&android, &d, method, p)
         }
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
+        m if crate::android_ui_updates::METHODS.contains(&m) => crate::android_ui_updates::call(&android, &d, p),
         "settle" => settle(&android, &d, p),
         "profile" => profile(&android, &d, p),
         "location" => {
