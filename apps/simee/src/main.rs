@@ -10,6 +10,7 @@
 mod doctor;
 mod mcp_install;
 mod mcp_safety;
+mod perf_cli;
 mod stream_cli;
 
 use std::io::Write;
@@ -423,6 +424,12 @@ enum Cmd {
     Camera {
         #[command(subcommand)]
         command: CameraCmd,
+    },
+    /// Performance history: series by device, metric and time; records (traces, hangs, audits);
+    /// how long they are kept. The store is `~/.simee/perf` (or `$SIMEE_PERF_DIR`).
+    Perf {
+        #[command(subcommand)]
+        command: perf_cli::PerfCmd,
     },
     /// Publish device screens over WHIP (WebRTC): start, inspect, keep alive and stop streams.
     /// Streams live in a running `simee serve` (never in this process).
@@ -1159,6 +1166,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
+        Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();

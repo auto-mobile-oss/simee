@@ -60,6 +60,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_start" => Danger,
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
+        // The performance store: reads, opening a record on the host, and deleting (retention prunes).
+        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
+        "perf_record_open" => Act,
+        "perf_record_delete" | "perf_retention" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections" | "traffic" | "containers"
         | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env"
@@ -128,10 +132,12 @@ pub enum Group {
     Camera,
     /// The host and the server itself.
     Host,
+    /// Performance history: series, records and their retention.
+    Perf,
 }
 
 impl Group {
-    pub const ALL: [Group; 13] = [
+    pub const ALL: [Group; 14] = [
         Group::Lifecycle,
         Group::Apps,
         Group::Input,
@@ -145,6 +151,7 @@ impl Group {
         Group::Stream,
         Group::Camera,
         Group::Host,
+        Group::Perf,
     ];
 
     /// The name a client picks it by.
@@ -163,6 +170,7 @@ impl Group {
             Group::Stream => "stream",
             Group::Camera => "camera",
             Group::Host => "host",
+            Group::Perf => "perf",
         }
     }
 
@@ -196,6 +204,7 @@ pub fn group(method: &str) -> Option<Group> {
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
+        m if crate::perf::is_method(m) => Perf,
         _ => return None,
     })
 }

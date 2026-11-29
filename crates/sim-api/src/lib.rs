@@ -43,6 +43,7 @@ mod memtools;
 mod methods;
 mod outputs;
 mod params;
+mod perf;
 pub mod prefs;
 mod progress;
 mod schema;
