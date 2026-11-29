@@ -172,7 +172,10 @@ open resting at 177°; others a 0.3 s ease), and a drag retargets it as it goes.
 mesh and the camera's framing are the same at every angle. Between closed and open both
 displays are lit: the live one, and the other showing its last frame (kept once it has been live
 for half a second), or the live frame until it has been shown; each fades over the last 15% of
-travel to where it faces away. The angle goes to the device through the API's `fold`: an
+travel to where it faces away. Through a posture change (a sweep, a `fold` call out, and 3 s after)
+a black live frame doesn't reach the faces: the iPhone Duo blanks both screens for about 1.5 s as
+it swaps them, and each face keeps its last lit frame until the device sends a lit one (#896,
+`sim_core::screen_hold`). Outside a change a black screen shows black. The angle goes to the device through the API's `fold`: an
 Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
 iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
 nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its

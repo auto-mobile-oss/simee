@@ -251,6 +251,7 @@ fn spawn_capture(
             let mut last_seed = None;
             let mut frame_id = 0u64;
             let mut next_check = Instant::now();
+            let mut watched_blank = false;
             while !shared.stop.load(Ordering::Relaxed) {
                 if hidden.load(Ordering::Acquire) {
                     drop((watch, inner_watch));
@@ -337,6 +338,20 @@ fn spawn_capture(
                     if matches!((before, change), (Change::Unverified(_), Change::Contents(_))) {
                         eprintln!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
                     }
+                    // While the window asks (a foldable's posture change in 3D), each frame's verdict
+                    // goes before it does, and once at the ask: blank or lit (sim_core::screen_hold).
+                    let watching = shared.watch_blank.load(Ordering::Relaxed);
+                    if !watching {
+                        shared.blank.store(false, Ordering::Relaxed);
+                    } else if first || fresh || !watched_blank {
+                        let lit = match (&carplay, &inner) {
+                            (Some(_), _) => true,
+                            (None, Some(inner)) if shown == Screen::Inner => sim_coresim::autoreleasepool(|| inner.lit()),
+                            _ => sim_coresim::autoreleasepool(|| main.lit()),
+                        };
+                        shared.blank.store(!lit, Ordering::Relaxed);
+                    }
+                    watched_blank = watching;
                     if first || fresh {
                         changed = fresh;
                         frame_id += 1;
