@@ -443,7 +443,7 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
 /// `p` with Android's name for an app, `package` (adb's, `dumpsys`'s and the `package` the
 /// `mem_*` replies answer with), read as `bundle_id`, the API's one cross-platform name (#802).
 /// Both at once is refused, even when they agree.
-fn package_alias(p: &Value) -> Result<std::borrow::Cow<'_, Value>, String> {
+pub(crate) fn package_alias(p: &Value) -> Result<std::borrow::Cow<'_, Value>, String> {
     let Some(package) = p.get("package").filter(|v| !v.is_null()) else {
         return Ok(std::borrow::Cow::Borrowed(p));
     };
@@ -461,7 +461,7 @@ fn package_alias(p: &Value) -> Result<std::borrow::Cow<'_, Value>, String> {
 
 /// An error that asks for `bundle_id`, from a call that gave none, with what it means on Android:
 /// the package name (`package` is accepted too), and the key the caller gave instead, if one.
-fn bundle_id_hint(err: String, p: &Value) -> String {
+pub(crate) fn bundle_id_hint(err: String, p: &Value) -> String {
     if !err.contains("`bundle_id`") || p.get("bundle_id").is_some_and(|v| !v.is_null()) {
         return err;
     }

@@ -1789,7 +1789,8 @@ fn subject(method: &str, p: &Value) -> String {
         "install" => format!("{} on {device}", get("path")),
         "export" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
-        "mem_leaks" | "mem_heap" => match (str_param(p, "bundle_id"), p.get("pid").and_then(Value::as_u64)) {
+        // `package` is `bundle_id`'s Android alias (#802).
+        "mem_leaks" | "mem_heap" => match (str_param(p, "bundle_id").or(str_param(p, "package")), p.get("pid").and_then(Value::as_u64)) {
             (Some(app), _) => format!("{app} on {device}"),
             (None, Some(pid)) => format!("pid {pid} on {device}"),
             _ => device.to_owned(),
@@ -1949,7 +1950,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         m if crate::prefs::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
-            crate::prefs::call(s.prefs.backend_on(platform, &s.ios)?, platform, &udid, m, p)
+            match platform {
+                // `package` is `bundle_id`'s Android alias here too (#802), as `android::call` reads it.
+                Platform::Android => {
+                    let p = crate::android::package_alias(p)?;
+                    crate::prefs::call(s.prefs.backend_on(platform, &s.ios)?, platform, &udid, m, &p)
+                        .map_err(|e| crate::android::bundle_id_hint(e, &p))
+                }
+                Platform::Ios => crate::prefs::call(s.prefs.backend_on(platform, &s.ios)?, platform, &udid, m, p),
+            }
         }
         m if METHODS.iter().any(|(name, ..)| *name == m) => {
             let (platform, udid) = resolve(s, p)?;
@@ -2036,6 +2045,14 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn a_long_mem_calls_subject_names_its_app_by_bundle_id_or_package() {
+        for key in ["bundle_id", "package"] {
+            assert_eq!(subject("mem_heap", &json!({"device": "phone", key: "com.example.app"})), "com.example.app on phone", "{key}");
+        }
+        assert_eq!(subject("mem_leaks", &json!({"device": "phone", "pid": 42})), "pid 42 on phone");
+    }
 
     #[test]
     fn host_returns_the_snapshot_averages_and_verdict() {

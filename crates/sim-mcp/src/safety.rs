@@ -581,6 +581,9 @@ fn what_it_does(
     let on = targets.iter().map(|(q, r)| label(q, r)).collect::<Vec<_>>().join(", ");
     let on = if on.is_empty() { "the device".to_owned() } else { on };
     let text = |key: &str| args.get(key).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_else(|| "?".into());
+    // The app, by `bundle_id` or `package`, its Android alias (#802).
+    let app =
+        || text(if args.get("bundle_id").is_none_or(Value::is_null) && args.get("package").is_some() { "package" } else { "bundle_id" });
     match tool {
         "delete" => format!("delete the device {on} and everything on it"),
         "erase" => format!("erase {on}: its content and settings are deleted"),
@@ -610,9 +613,9 @@ fn what_it_does(
         "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
                              `records_gb: 0` deletes every record"
             .to_owned(),
-        "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
-        "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
-        "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
+        "uninstall" => format!("uninstall `{}` from {on}, with its data", app()),
+        "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), app()),
+        "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", app(), text("store")),
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) => format!(
             "make {on} trust this host's simee root CA and decrypt its HTTPS: requests' headers and bodies (tokens, cookies) are \
              recorded"

@@ -231,3 +231,23 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
 }
+
+/// A destructive call that names its app by `package`, Android's alias of `bundle_id` (#802),
+/// shows that app in the confirmation, not `?`.
+#[test]
+fn the_confirmation_names_an_app_given_as_package() {
+    for args in [json!({"package": "com.example.app"}), json!({"bundle_id": "com.example.app"})] {
+        let what = what_it_does("uninstall", &args, &[], None, &[]);
+        assert_eq!(what, "uninstall `com.example.app` from the device, with its data", "{args}");
+    }
+    let args = json!({"package": "com.example.app", "store": "settings", "key": "k"});
+    assert_eq!(
+        what_it_does("prefs_delete", &args, &[], None, &[]),
+        "delete the preference `k` in `settings` of `com.example.app` on the device"
+    );
+    let args = json!({"package": "com.example.app", "store": "settings"});
+    assert_eq!(
+        what_it_does("prefs_batch", &args, &[], None, &[]),
+        "delete preference keys of `com.example.app` in `settings` on the device"
+    );
+}
