@@ -640,8 +640,12 @@ pub struct Certs {
     /// Whether a listing has come back for this device.
     pub listed: bool,
     pub rows: Vec<CertRow>,
-    /// Whether the device trusts this host's simee inspection CA, and that CA's name, if made.
+    /// Whether the device trusts this host's simee inspection CA (Android's stores are trust).
     pub inspection_trusted: bool,
+    /// Whether that CA is in the device's stores: on iOS, whose per-root trust settings the API
+    /// doesn't read, this is all it says.
+    pub inspection_present: bool,
+    /// That CA's name, if this host made one.
     pub inspection_name: Option<String>,
     pub notes: Vec<String>,
     /// The file Install reads.
@@ -661,6 +665,7 @@ impl Certs {
         self.listed = true;
         self.rows = cert_rows(v);
         self.inspection_trusted = v["inspection_ca"]["trusted"] == true;
+        self.inspection_present = v["inspection_ca"]["present"] == true || self.inspection_trusted;
         self.inspection_name = v["inspection_ca"]["subject"].as_str().map(str::to_owned);
         self.notes = v["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
     }
@@ -773,10 +778,15 @@ fn chip(key: &str, label: &str, on: bool, t: Theme, press: impl Fn(&mut State) +
 pub fn certificates(d: &Debug, t: Theme) -> El {
     let c = &d.certs;
     let mut col_ = col().key("panel-certificates").w_full().gap(6.0);
-    let (dot, line) = match (&c.inspection_name, c.inspection_trusted) {
-        (_, true) => (tok::accent(4, true), "simee's inspection CA is trusted on this device".to_owned()),
-        (Some(_), false) => (t.text_secondary.alpha(0.5), "simee's inspection CA isn't trusted here (Inspect HTTPS adds it)".to_owned()),
-        (None, false) => (t.text_secondary.alpha(0.5), "No simee inspection CA on this host yet (Inspect HTTPS makes one)".to_owned()),
+    let (dot, line) = match (&c.inspection_name, c.inspection_trusted, c.inspection_present) {
+        (_, true, _) => (tok::accent(4, true), "simee's inspection CA is trusted on this device".to_owned()),
+        (_, false, true) => (tok::accent(4, true), "simee's inspection CA is in this device's trust store".to_owned()),
+        (Some(_), false, false) => {
+            (t.text_secondary.alpha(0.5), "simee's inspection CA isn't trusted here (Inspect HTTPS adds it)".to_owned())
+        }
+        (None, false, false) => {
+            (t.text_secondary.alpha(0.5), "No simee inspection CA on this host yet (Inspect HTTPS makes one)".to_owned())
+        }
     };
     col_ = col_.child(
         row()
@@ -836,7 +846,11 @@ pub fn certificates(d: &Debug, t: Theme) -> El {
         col_ = col_.child(text(st.clone()).key("certs-status").font(type_::LABEL).color(t.text_secondary).wrap());
     }
     if !c.listed {
-        return col_.child(note("certs-loading", "Reading the device's trust stores…", t));
+        // A listing that failed says so above, with Reload in the header: nothing is being read.
+        if c.error.is_none() {
+            col_ = col_.child(note("certs-loading", "Reading the device's trust stores…", t));
+        }
+        return col_;
     }
     let (added, system): (Vec<_>, Vec<_>) = c.rows.iter().enumerate().partition(|(_, r)| r.removable);
     col_ = col_.child(section(&format!("ADDED ({})", added.len()), t).key("certs-added"));
@@ -940,7 +954,8 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                     row("GlobalSign Root CA - R3", "system", "2029-03-18", false, false),
                     row("ISRG Root X1", "system", "2035-06-04", false, false),
                 ],
-                "inspection_ca": {"trusted": true, "subject": "CN=simee inspection CA 1a2b3c4d, O=simee"},
+                "inspection_ca": {"present": true, "trusted": if android { json!(true) } else { Value::Null },
+                    "subject": "CN=simee inspection CA 1a2b3c4d, O=simee"},
                 "notes": if android {
                     json!([r#"apps targeting API 24 and later trust user CAs only when their network security config says <certificates src="user"/>; use scope system for every app"#])
                 } else {
@@ -1041,7 +1056,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             "inspection_ca": {"trusted": true, "subject": "CN=simee"}, "notes": ["n"]});
         let mut c = Certs { path: TextEdit::new("x.pem"), user_scope: true, ..Certs::default() };
         c.listed(&v);
-        assert!(c.listed && c.inspection_trusted && c.notes == ["n"]);
+        assert!(c.listed && c.inspection_trusted && c.inspection_present && c.notes == ["n"]);
+        let mut ios = Certs::default();
+        ios.listed(&json!({"certs": [], "inspection_ca": {"present": true, "trusted": null}}));
+        assert!(ios.inspection_present && !ios.inspection_trusted, "iOS says only that it is there");
         assert_eq!(c.rows.len(), 2);
         assert!(c.rows[0].removable && c.rows[0].simee && c.rows[1].disabled && c.rows[1].expired);
         c.clear();

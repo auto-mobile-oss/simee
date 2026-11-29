@@ -27,6 +27,13 @@ pub const SYSTEM_STORE: &str = "/system/etc/security/cacerts";
 pub const APEX_STORE: &str = "/apex/com.android.conscrypt/cacerts";
 /// The system-store names simee added to its tmpfs, one per line. It means something only while
 /// that tmpfs is mounted: a reboot drops the tmpfs, and the next install starts the list afresh.
+///
+/// It lives in `/data/local/tmp`, which the shell user owns, so anything running as shell (adb, or
+/// an app granted shell's access) can edit it. The worst that does: simee lists one of the image's
+/// own CAs as added, so `cert_remove` (which MCP confirms) may take it out of the tmpfs copy until
+/// reboot, or the tmpfs stays mounted after the last added CA goes. It can't add trust: the store
+/// files only root writes. A root-only location would need its own SELinux label on every image,
+/// so the list stays here (a low risk on an emulator whose shell user can already do more).
 pub const ADDED: &str = "/data/local/tmp/simee-ca.added";
 
 /// A CA file name as Android's stores spell it: eight hex digits, `.` and a number.

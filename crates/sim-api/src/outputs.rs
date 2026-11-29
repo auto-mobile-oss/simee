@@ -380,7 +380,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "android"|"ios", system: number, user: number, certs: [{sha256: string, label: string, subject: string,
             issuer: string, not_before: number, not_after: number, expires: string, expired: boolean, is_ca: boolean,
             store: "system"|"user", removable: boolean, simee: boolean, file?: string, added?: boolean, disabled?: boolean}],
-            inspection_ca: {trusted: boolean, sha256: string|null, subject: string|null, expires: string|null, known_sha256: [string]},
+            inspection_ca: {present: boolean, trusted: boolean|null, sha256: string|null, subject: string|null, expires: string|null, known_sha256: [string]},
             notes: [string], system_store?: string, overlay?: boolean}"#,
     ),
     (

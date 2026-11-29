@@ -624,7 +624,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
          Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee \
-         (a simee inspection CA), user first; and inspection_ca: whether the device trusts this host's simee CA. Android: the \
+         (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
+         trusted (iOS: null, its per-root trust settings aren't read). Android: the \
          store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
          iOS: the roots added to the device's trust store, and its runtime's system roots",
     ),

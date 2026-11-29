@@ -89,15 +89,18 @@ pub(crate) fn entry(c: &Cert, store: Store, removable: bool, simee: &[String], n
 
 /// A listing's result: its entries in order (user first, then what was added to the system
 /// store, then the rest, each by label), how many each store has, and what it says of the
-/// host's inspection CA.
-pub(crate) fn listing(platform: &str, mut certs: Vec<Value>, simee: &[String], notes: Vec<String>) -> Value {
+/// host's inspection CA: `present` (one of its certificates is in the device's stores) and,
+/// where being in a store means trust (`trust_read`: Android's stores), `trusted`. iOS keeps
+/// trust settings per root that simee doesn't read, so there `trusted` is null.
+pub(crate) fn listing(platform: &str, mut certs: Vec<Value>, simee: &[String], notes: Vec<String>, trust_read: bool) -> Value {
     let rank = |v: &Value| (v["store"] != "user", v["removable"] != true, v["label"].as_str().unwrap_or("").to_lowercase());
     certs.sort_by_key(rank);
     let count = |store: &str| certs.iter().filter(|c| c["store"] == store).count();
-    let trusted = certs.iter().any(|c| c["simee"] == true);
+    let present = certs.iter().any(|c| c["simee"] == true);
     let ca = host_ca();
     let inspection = json!({
-        "trusted": trusted,
+        "present": present,
+        "trusted": trust_read.then_some(present),
         "sha256": ca.as_ref().map(|c| c.sha256.clone()),
         "subject": ca.as_ref().map(|c| c.subject.clone()),
         "expires": ca.as_ref().map(Cert::expires),
@@ -111,6 +114,15 @@ pub(crate) fn listing(platform: &str, mut certs: Vec<Value>, simee: &[String], n
         "inspection_ca": inspection,
         "notes": notes,
     })
+}
+
+/// What `cert_remove` adds when the CA it removed (`sha`) is simee's inspection CA and the device
+/// (its inspection key: an iOS UDID, `android:<avd>`) is being inspected by this process.
+pub(crate) fn inspection_note(key: &str, sha: &str) -> Option<&'static str> {
+    (simee_shas(key).iter().any(|s| s.eq_ignore_ascii_case(sha)) && crate::inspect::state(key).0).then_some(
+        "this was simee's inspection CA and inspection is still on: the device no longer trusts it, so its HTTPS fails or \
+         passes through until network_inspect is turned off and on again",
+    )
 }
 
 /// Unix seconds now.
@@ -154,7 +166,7 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                 notes.push(format!("{unreadable} store file(s) didn't read as a certificate"));
             }
             notes.push(USER_NOTE.into());
-            let mut out = listing("android", certs, &simee, notes);
+            let mut out = listing("android", certs, &simee, notes, true);
             out["system_store"] = json!(l.system_dir);
             out["overlay"] = json!(l.overlay);
             Ok(out)
@@ -211,10 +223,8 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                 removed.push(json!({"store": f.store.as_str(), "file": f.name}));
             }
             let mut out = json!({"removed": removed, "sha256": sha, "label": cert.label(), "subject": cert.subject});
-            if simee_shas(&key).contains(&sha) && crate::inspect::state(&key).0 {
-                out["note"] = json!(
-                    "this was simee's inspection CA and inspection is still on: the device no longer trusts it, so its HTTPS fails or passes through until network_inspect is turned off and on again"
-                );
+            if let Some(note) = inspection_note(&key, &sha) {
+                out["note"] = json!(note);
             }
             Ok(out)
         }
@@ -377,6 +387,49 @@ wpI3ow==
         assert!(run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT})).expect_err("no su").contains("google_apis"));
         assert!(!adb.ca_trusted());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Android's stores are its trust: `trusted` follows `present`. iOS's trust store keeps trust
+    /// settings simee doesn't read, so it says only that the CA is there.
+    #[test]
+    fn a_listing_says_trusted_only_where_a_store_means_trust() {
+        let simee = vec!["ab".to_owned()];
+        let row = json!({"sha256": "ab", "label": "simee", "store": "user", "removable": true, "simee": true});
+        let android = super::listing("android", vec![row.clone()], &simee, Vec::new(), true);
+        assert_eq!((android["inspection_ca"]["present"].clone(), android["inspection_ca"]["trusted"].clone()), (json!(true), json!(true)));
+        let ios = super::listing("ios", vec![row], &simee, Vec::new(), false);
+        assert_eq!((ios["inspection_ca"]["present"].clone(), ios["inspection_ca"]["trusted"].clone()), (json!(true), Value::Null));
+        let none = super::listing("android", Vec::new(), &simee, Vec::new(), true);
+        assert_eq!(none["inspection_ca"]["trusted"], json!(false));
+    }
+
+    /// Removing simee's CA warns only while this process inspects the device: a record alone (an
+    /// inspection that ended or crashed) or another CA says nothing.
+    #[test]
+    fn removing_the_inspection_ca_warns_only_while_inspecting() {
+        let key = "android:certnote";
+        let rec = crate::inspect::Record {
+            platform: "android".into(),
+            device: "certnote".into(),
+            pid: 1,
+            ca_sha256: vec![ROOT_SHA.into()],
+            ..Default::default()
+        };
+        crate::inspect::write_record(key, &rec).expect("record");
+        assert_eq!(super::inspection_note(key, ROOT_SHA), None, "not inspecting");
+        #[cfg(feature = "inspect")]
+        {
+            let dir = std::env::temp_dir().join(format!("sa-certnote-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let px = sim_netshape::proxy::Proxy::start(dir.join("p.conf")).expect("proxy");
+            crate::inspect::with_proxies(|m| m.insert(key.into(), px));
+            crate::inspect::start(key, crate::inspect::ca().expect("ca"), 1024).expect("inspect");
+            assert!(super::inspection_note(key, &ROOT_SHA.to_uppercase()).is_some_and(|n| n.contains("inspection is still on")));
+            assert_eq!(super::inspection_note(key, &"0".repeat(64)), None, "another CA");
+            crate::inspect::with_proxies(|m| m.remove(key));
+            std::fs::remove_dir_all(dir).ok();
+        }
+        crate::inspect::remove_record(key);
     }
 
     #[test]

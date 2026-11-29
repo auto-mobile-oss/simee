@@ -494,3 +494,22 @@ fn the_request_detail_stays_inside_a_narrow_window() {
     let detail = info(&rt, "request-detail").expect("the detail").rect;
     assert!(detail[1] + detail[3] <= window_h + 0.5, "the detail is in the window: {detail:?}");
 }
+
+/// A Certificates listing that failed shows its error, not "Reading…" under it: nothing is being
+/// read until Reload (#685).
+#[test]
+fn a_failed_certificates_listing_shows_its_error_not_reading() {
+    for android in [false, true] {
+        let mut s = crate::init();
+        scene(&mut s, PaneId::Certificates, android, true);
+        s.debug.certs.clear();
+        let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        settle(&mut rt);
+        assert!(info(&rt, "certs-loading").is_some(), "a listing on its way says so");
+        rt.state.debug.certs.error = Some("adb: device offline".into());
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(info(&rt, "certs-error").is_some(), "the error shows");
+        assert!(info(&rt, "certs-loading").is_none(), "and nothing claims to be reading");
+    }
+}

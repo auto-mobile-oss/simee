@@ -283,18 +283,38 @@ fn keychain_distrust(d: &Device, sha256: &str) -> Result<bool, String> {
     let sql = format!(
         "DELETE FROM tsettings WHERE hex(sha256) = '{hex}'; SELECT changes(); SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';"
     );
-    let out = std::process::Command::new("/usr/bin/sqlite3").arg(&db).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
+    let out = trust_store_sql(&db, false).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = text.lines().map(str::trim);
     let (changed, left) = (lines.next().unwrap_or("0"), lines.next().unwrap_or("1"));
     if !out.status.success() || left != "0" {
-        return Err(format!("removing the simee CA from {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "removing the root with SHA-256 {sha256} from {}: {}",
+            db.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     // trustd caches the store: a restart reads it again.
     if changed != "0" && d.state() == DeviceState::Booted {
         let _ = d.exec("launchctl", &["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.trustd".to_owned()], &[]);
     }
     Ok(changed != "0")
+}
+
+/// How long a statement on the trust store waits for trustd's lock: a booted device's trustd holds
+/// the database open and writes to it, and without a wait a read or delete then fails with
+/// `database is locked`.
+const TRUST_STORE_BUSY_MS: u32 = 5000;
+
+/// `sqlite3` on the trust store `db` (read-only or not), waiting out trustd's lock; the SQL is the
+/// caller's next argument.
+fn trust_store_sql(db: &Path, readonly: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new("/usr/bin/sqlite3");
+    if readonly {
+        cmd.arg("-readonly");
+    }
+    cmd.arg("-cmd").arg(format!(".timeout {TRUST_STORE_BUSY_MS}")).arg(db);
+    cmd
 }
 
 /// Whether the device's trust store has the root with SHA-256 `sha256` now.
@@ -304,9 +324,7 @@ fn keychain_trusts(d: &Device, sha256: &str) -> bool {
         return false;
     }
     let sql = format!("SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';");
-    std::process::Command::new("/usr/bin/sqlite3")
-        .arg("-readonly")
-        .arg(&db)
+    trust_store_sql(&db, true)
         .arg(sql)
         .output()
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().is_ok_and(|n| n > 0))
@@ -319,12 +337,7 @@ fn added_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
     if !db.is_file() {
         return Ok(Vec::new());
     }
-    let out = std::process::Command::new("/usr/bin/sqlite3")
-        .arg("-readonly")
-        .arg(&db)
-        .arg("SELECT hex(data) FROM tsettings;")
-        .output()
-        .map_err(|e| format!("sqlite3: {e}"))?;
+    let out = trust_store_sql(&db, true).arg("SELECT hex(data) FROM tsettings;").output().map_err(|e| format!("sqlite3: {e}"))?;
     if !out.status.success() {
         return Err(format!("reading {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -345,7 +358,8 @@ fn system_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
     Ok(sim_core::cert::scan(&bytes))
 }
 
-/// `certs` on iOS: the roots added to the device's trust store (removable), then its runtime's.
+/// `certs` on iOS: the roots in the device's trust store (removable), then its runtime's. A
+/// trust-store row's trust settings (`tset`) aren't read: each is listed as there, not as trusted.
 fn certs_list(d: &Device) -> Result<Value, String> {
     use sim_core::cert::Store;
     let simee = crate::certs::simee_shas(&d.info().udid);
@@ -357,7 +371,12 @@ fn certs_list(d: &Device) -> Result<Value, String> {
         Ok(_) => notes.push("no system roots were found in the runtime's certsTable.data".to_owned()),
         Err(e) => notes.push(format!("the runtime's system roots weren't read: {e}")),
     }
-    Ok(crate::certs::listing("ios", certs, &simee, notes))
+    notes.push(
+        "iOS: a root added to the device's trust store carries trust settings simee doesn't read, so the listing says each is \
+         there (and inspection_ca.present), not that TLS trusts it (inspection_ca.trusted is null)"
+            .to_owned(),
+    );
+    Ok(crate::certs::listing("ios", certs, &simee, notes, false))
 }
 
 /// `cert_install` on iOS: the CA as a root in the device's trust store, through `simctl`.
@@ -396,7 +415,11 @@ fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
     if !keychain_distrust(d, &sha)? {
         return Err(format!("the trust store has `{}` but no row matched its SHA-256", cert.label()));
     }
-    Ok(json!({"removed": [{"store": "user"}], "sha256": sha, "label": cert.label(), "subject": cert.subject}))
+    let mut out = json!({"removed": [{"store": "user"}], "sha256": sha, "label": cert.label(), "subject": cert.subject});
+    if let Some(note) = crate::certs::inspection_note(&d.info().udid, &sha) {
+        out["note"] = json!(note);
+    }
+    Ok(out)
 }
 
 /// `network_state`'s inspection fields on iOS: what [`crate::inspect::state_json`] says, and for
@@ -3113,6 +3136,20 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// The trust store is read and written waiting out trustd's lock (a booted device holds it), and
+    /// reads open it read-only.
+    #[test]
+    fn trust_store_statements_wait_for_trustds_lock() {
+        let args = |readonly| {
+            super::trust_store_sql(std::path::Path::new("/d/TrustStore.sqlite3"), readonly)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args(true), ["-readonly", "-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+        assert_eq!(args(false), ["-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+    }
 
     #[test]
     fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {

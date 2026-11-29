@@ -1426,8 +1426,14 @@ fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, 
                     text(&c["label"])
                 )?;
             }
-            let trusted = if r["inspection_ca"]["trusted"] == true { "trusted" } else { "not trusted" };
-            writeln!(out, "simee inspection CA: {trusted}")?;
+            let ca = &r["inspection_ca"];
+            let state = match (&ca["trusted"], ca["present"] == true) {
+                (Value::Bool(true), _) => "trusted",
+                (Value::Bool(false), _) | (_, false) => "not trusted",
+                // iOS: in the trust store, its trust settings unread.
+                (_, true) => "in the trust store",
+            };
+            writeln!(out, "simee inspection CA: {state}")?;
             for note in items(&r["notes"]) {
                 writeln!(err, "simee: {}", text(note))?;
             }
