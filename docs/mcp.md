@@ -128,8 +128,8 @@ crate:
   `audio_capture_start` and `stream_start` are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
-  `reset_keychain`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch` and
-  the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
+  `reset_keychain`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
+  `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may
@@ -215,7 +215,7 @@ reverse):
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
 | `wait_idle`, `appearance`, `privacy`, `content_size`, `dynamic_island`, `backlight`, `keyboard_language`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `logs`, `defaults_read`, `defaults_write`, `crash_reports`, `network_env`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `watch_gesture`, `remote_swipe`, `pointer`, `carplay` | iOS |
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS links come with #445, see [design/device-links.md](design/device-links.md)) |
-| `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` | Android, iOS (the performance store in `~/.simee/perf`, by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` | Android, iOS (the performance store in `~/.simee/perf`, by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` and `perf_retention` always confirm, as `perf_retention` deletes what a shorter retention drops; see [research/perf-store.md](research/perf-store.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |

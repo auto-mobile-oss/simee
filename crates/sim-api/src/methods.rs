@@ -240,7 +240,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
-    ("perf_retention", "raw_h?, mid_d?, long_d?, records_gb?", "Read or set how long performance data is kept; setting prunes"),
+    (
+        "perf_retention",
+        "raw_h?, mid_d?, long_d?, records_gb?",
+        "Read or set how long performance data is kept; setting deletes what the new limits drop (`records_gb: 0` every record)",
+    ),
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?",

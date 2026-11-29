@@ -32,8 +32,10 @@ use crate::tools::{self, VIEW_TOOL};
 /// The tools every client confirms: they delete a device or data that nothing replaces (a file, an
 /// app and its data, a container, the keychain, a preference), kill a process, (for `shutdown`)
 /// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
-/// down and erase as it does, or (`network_inspect`) add a root CA to a device and decrypt its
-/// HTTPS, or take both away. A policy may add tools (`confirm`).
+/// down and erase as it does, (`network_inspect`) add a root CA to a device and decrypt its
+/// HTTPS, or take both away, or delete performance history nothing replaces (`perf_record_delete`
+/// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
+/// at `records_gb: 0`). A policy may add tools (`confirm`).
 pub const CONFIRM: &[&str] = &[
     "delete",
     "erase",
@@ -46,6 +48,8 @@ pub const CONFIRM: &[&str] = &[
     "shutdown",
     "unlink",
     "network_inspect",
+    "perf_record_delete",
+    "perf_retention",
 ];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
@@ -602,6 +606,10 @@ fn what_it_does(
             None => format!("unlink every link of {on}: CoreSimulator may shut each watch down and erase it"),
         },
         "rm" => format!("remove `{}` from the data of {on}: files are deleted", text("path")),
+        "perf_record_delete" => format!("delete the performance record `{}` and its artifact (a trace, a heap dump)", text("id")),
+        "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
+                             `records_gb: 0` deletes every record"
+            .to_owned(),
         "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
