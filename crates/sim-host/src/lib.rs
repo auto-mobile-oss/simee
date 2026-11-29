@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 pub mod admission;
+pub mod farm;
 pub mod parse;
 pub mod ring;
 pub mod sysfs;

@@ -49,6 +49,9 @@ anyhow = "1"
 base64 = "0.23"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env"] }
 png = { version = "0.18", default-features = false }
+# Screenshots as JPEG (sim-core `screenshot`, #200): pure Rust, no dependencies, no unsafe without
+# its `simd` feature (AVX2 only, so no use on Apple silicon). image-webp encodes lossless WebP only.
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 # Camera sources (sim-camera): `image:<path>` JPEG decoding (pure Rust, the decoder the desktop's
 # image stack already uses), `qr:<text>` encoding (Nayuki's reference encoder, no dependencies) and
 # the 8x8 bitmap font the test card and `text:<text>` draw with (public domain, data only).
@@ -230,3 +233,13 @@ strip = true
 inherits = "dev"
 debug = false
 incremental = false
+
+# CI's tests don't run guests either. `ci` inherits dev's opt-level 1 for the VMM crates and not
+# profile.test's 0 (`--profile ci` replaces the test profile): the same override here takes the
+# workspace's test build from 54 s to 39 s on a Linux runner and from 65 s to 48 s on a macOS one.
+[profile.ci.package.simee-emu-vmm]
+opt-level = 0
+[profile.ci.package.simee-emu-hvf]
+opt-level = 0
+[profile.ci.package.simee-emu]
+opt-level = 0

@@ -253,10 +253,17 @@ device was listed, gone right after the server restarted, and listed again withi
 
 ## Not done here: balloon and snapshots
 
-- virtio-balloon with free-page reporting would return idle guests' free pages (the API 36 kernel
-  has page reporting built in, `virtio_balloon.ko` ships in system_dlkm). It needs a virtio-mmio
-  slot the stock board doesn't define for it, so a board change with evidence from stock first,
-  and on macOS returning a range means `hv_vm_unmap` + remap of 16 KiB-aligned runs.
+- virtio-balloon with free page reporting (#197) is in emu behind `-balloon`, off by default: the
+  stock board has no balloon, so it sits in virtio-mmio slot 14, which stock leaves empty. Each
+  range the guest reports free is given back with `GuestRam::discard` (`hv_vm_unmap`, fresh
+  pages, `hv_vm_map`, whole 16 KiB granules) and reads as zeroes when the guest reuses it. Not
+  yet measured on a device: whether the API 36 image loads `virtio_balloon.ko` (it ships in
+  system_dlkm) and how far an idle device's footprint drops. The console's `memory` (and the
+  API's `memory` method, #776) reports the emu process's host RSS, the guest's free, available
+  and total memory from the balloon's stats queue (asked for fresh on each call), and the
+  balloon's size and target; `memory target <MiB>` inflates it (0 deflates), up to the guest's
+  RAM less 256 MiB or a tenth, whichever is more (bounded from boot, before the guest's driver
+  reports `MemTotal`). Without `-balloon`, or in software mode, it reports the host RSS only.
 - Snapshots (save RAM + vCPU + GIC + devices, restore as `MAP_PRIVATE` of the RAM file, which
   would also share clean guest pages between instances) need the renderer's state: the SDK's
   gfxstream refuses `stream_renderer_snapshot` (`docs/roadmap-android.md`). Golden userdata clones

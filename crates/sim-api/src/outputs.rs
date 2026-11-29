@@ -165,6 +165,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [string]}",
     ),
     ("admission_check", "@admission"),
+    (
+        "farm_status",
+        r#"{ceiling: number|null, running: number, devices: [object], queue: [{position: number, pid: number, method: string,
+            subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
+            headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
+            reasons: [string]}], dir: string|null}"#,
+    ),
+    ("farm_ceiling", "{ceiling: number|null}"),
     ("settle", "{settle_s: number, ...@load}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),
@@ -205,8 +213,34 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "perf_retention",
         "{root: string, retention: @perf_retention, changed: boolean, pruned?: {segments: number, segment_bytes: number, records: number, record_bytes: number}}",
     ),
+    // #670: a check's report, a saved baseline, and the list of them.
+    (
+        "perf_check",
+        r#"{verdict: "pass"|"fail"|"not_evaluated", passed: boolean, fail_on: "error"|"warning"|"never",
+            counts: {pass: number, warn: number, fail: number, not_evaluated: number},
+            results: [{rule: string, metric: string, stat: string, op: "<="|"<"|">="|">", severity: "warning"|"error",
+                unit: string|null, value: number|null, limit: number|null, baseline: number|null, delta: number|null,
+                delta_pct: number|null, noise: number|null, score: number|null, samples: number, exact: boolean,
+                verdict: "pass"|"warn"|"fail"|"not_evaluated", reason: string|null}],
+            device: string, app: string|null, platform: "ios"|"android", form_factor: string|null, from: number, to: number,
+            baseline: object|null, record: object|null, record_error?: string}"#,
+    ),
+    (
+        "perf_baseline",
+        r#"{name: string, device: string, app?: string, from: number, to: number, created: number, updated: number,
+            expires: number, expired: boolean, runs: number, weight: number,
+            metrics: {*: {unit?: string, samples: number, stats: {*: number}, spread: {*: number}}}, merged?: boolean, replaced?: boolean}"#,
+    ),
+    (
+        "perf_baselines",
+        r#"{baselines: [{name: string, device: string, app: string|null, from: number, to: number, created: number, updated: number,
+            expires: number, expired: boolean, runs: number, metrics: [string]}]} | {name: string, device: string, metrics: object}"#,
+    ),
     ("screen", "{width: number, height: number}"),
-    ("screenshot", "{width: number, height: number, png?: string, path?: string}"),
+    (
+        "screenshot",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
+    ),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
     (
         "frames",
@@ -339,7 +373,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_state",
         "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
-            inspecting?: boolean, pinned?: [string], inspected_by?: number, stale?: {pid?: number, since_ms?: number,
+            inspecting?: boolean, pinned?: [string], trust_note?: string, inspected_by?: number, stale?: {pid?: number, since_ms?: number,
             ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),
     (
@@ -353,10 +387,27 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
-            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean,
-            proxy_cleared?: boolean, recovered?: boolean}"#,
+            certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
+            ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
     ("network_clear", "null"),
+    (
+        "certs",
+        r#"{platform: "android"|"ios", system: number, user: number, certs: [{sha256: string, label: string, subject: string,
+            issuer: string, not_before: number, not_after: number, expires: string, expired: boolean, is_ca: boolean,
+            store: "system"|"user", removable: boolean, simee: boolean, file?: string, added?: boolean, disabled?: boolean}],
+            inspection_ca: {present: boolean, trusted: boolean|null, sha256: string|null, subject: string|null, expires: string|null, known_sha256: [string]},
+            notes: [string], system_store?: string, overlay?: boolean}"#,
+    ),
+    (
+        "cert_install",
+        r#"{installed: boolean, already: boolean, sha256: string, label: string, subject: string, store: "system"|"user",
+            file?: string, note?: string}"#,
+    ),
+    (
+        "cert_remove",
+        r#"{removed: [{store: "system"|"user", file?: string}], sha256: string, label: string, subject: string, note?: string}"#,
+    ),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),
     ("audio_volume", "null"),
     ("audio_route", "null"),
@@ -388,6 +439,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", "null"),
+    (
+        "memory",
+        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"active", reporting: boolean, balloon_bytes: number,
+            target_bytes: number, reported_bytes: number, released_bytes: number,
+            guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
+    ),
     ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
     (
         "fold",

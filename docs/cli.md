@@ -39,6 +39,8 @@ simee pointer iPad 500 520                   # the iPad's pointer: hover there (
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
 simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
+simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
+simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```
 
@@ -114,6 +116,8 @@ hinge). An image can't boot another family's form factor, and the error says whi
 
 ```bash
 simee screenshot <device> out.png            # full-resolution PNG
+simee screenshot <device> out.jpg --scale 0.5  # half size; a .jpg path is JPEG (--format that disagrees with
+                                              # the extension is written as asked, with a note on stderr)
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
 simee button <device> home|lock              # iOS: side|siri|apple-pay|action; Android: back|recents|

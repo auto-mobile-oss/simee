@@ -105,7 +105,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's defaults). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -147,7 +147,8 @@
           "profile": {
             "description": "iOS only",
             "enum": [
-              "slim"
+              "slim",
+              "automobile"
             ],
             "type": "string"
           },
@@ -463,7 +464,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The device's screen as a PNG image, returned in the result. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
+      "description": "The device's screen as an image, returned in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, a small fraction of the full PNG's bytes (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are the screenshot's own size at full resolution; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width to get them. tap and swipe take the units of the `screen` tool, which equal width and height except on a folded Android foldable (screenshot: its outer screen as scanned out; screen: the size its guest lays out for). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -480,6 +481,22 @@
             ],
             "type": "string"
           },
+          "format": {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          "max_size": {
+            "type": "integer"
+          },
+          "quality": {
+            "type": "integer"
+          },
+          "scale": {
+            "type": "number"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -493,7 +510,16 @@
       "name": "screenshot",
       "outputSchema": {
         "properties": {
+          "format": {
+            "type": "string"
+          },
           "height": {
+            "type": "number"
+          },
+          "image_height": {
+            "type": "number"
+          },
+          "image_width": {
             "type": "number"
           },
           "width": {
@@ -933,7 +959,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app (iOS: args, env, shaped, malloc_stack_logging); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, set?. Toolsets: core, apps.",
+      "description": "Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "args": {
@@ -969,6 +995,10 @@
             "type": "string"
           },
           "shaped": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
+          "ui_trace": {
             "description": "iOS only",
             "type": "boolean"
           }

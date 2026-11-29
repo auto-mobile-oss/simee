@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
+use sim_core::screenshot::Format;
 
 #[derive(Parser)]
 #[command(name = "simee", version, about = "Create, boot and drive iOS simulator and Android emulator devices")]
@@ -115,6 +116,10 @@ enum Cmd {
         /// surface_duo).
         #[arg(long)]
         device: Option<String>,
+        /// iOS: write a named set of daemons off before the first boot (`automobile`: wallpaper,
+        /// widgets and Live Activities, as AutoMobile provisions a simulator; or `slim`).
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Delete a device and its data.
     Delete { device: String },
@@ -142,7 +147,7 @@ enum Cmd {
         /// the efficiency cores doesn't count). Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
-        /// iOS: turn off a named set of daemons once booted (`slim`).
+        /// iOS: turn off a named set of daemons once booted (`slim`, or `automobile`: AutoMobile's defaults).
         #[arg(long)]
         profile: Option<String>,
         /// Android: play the device's audio on the host's default output (silent otherwise).
@@ -180,7 +185,7 @@ enum Cmd {
         /// iOS: which CPU each settle wait judges: `all`, or `foreground`. Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
-        /// iOS: turn off a named set of daemons on each device (`slim`).
+        /// iOS: turn off a named set of daemons on each device (`slim`, or `automobile`: AutoMobile's defaults).
         #[arg(long)]
         profile: Option<String>,
         /// Android: the first console port to hand out (default 5554).
@@ -235,12 +240,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Which UI of a running app updated over a window (Android, Compose): totals, the composables
-    /// that re-ran most, and what the source couldn't see. Drive the app meanwhile.
+    /// Which UI of a running app updated over a window (iOS: SwiftUI views; Android: Compose
+    /// composables): totals, the nodes that re-ran most, and what the source couldn't see. Drive
+    /// the app meanwhile.
     UiUpdates {
         device: String,
-        /// The app's package.
+        /// The app's bundle id (iOS) or package (Android).
         app: String,
+        /// iOS: trace (default; the app launched with --ui-trace) or instruments. Android:
         /// inspector (default: simee's agent, a debuggable app) or trace (the runtime's own trace
         /// sections in a Perfetto capture, any app).
         #[arg(long)]
@@ -248,17 +255,17 @@ enum Cmd {
         /// The window in seconds (default 5; at most 300, or 120 for trace).
         #[arg(long)]
         duration: Option<f64>,
-        /// How many composables to list (default 50).
+        /// How many nodes to list (default 50).
         #[arg(long)]
         top: Option<u64>,
-        /// A minified app's R8 mapping.txt on this host (inspector).
+        /// Android: a minified app's R8 mapping.txt on this host (inspector).
         #[arg(long)]
         mapping: Option<String>,
         /// Print the result as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Turn a named set of daemons off on a booted device (`slim`; Android: packages, `pm disable-user`), or back on with --undo.
+    /// Turn a named set of daemons off on a booted device (`slim`, iOS also `automobile`; Android: packages, `pm disable-user`), or back on with --undo.
     Profile {
         device: String,
         name: String,
@@ -288,14 +295,26 @@ enum Cmd {
     Shutdown { device: String },
     /// Erase all content and settings (device must be shut down).
     Erase { device: String },
-    /// Save the screen as a PNG.
+    /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
         device: String,
-        /// Where to write the PNG; `-` writes it to stdout.
+        /// Where to write the image; `-` writes it to stdout. A `.jpg` or `.jpeg` path is JPEG unless `--format` says otherwise (a note on stderr says so).
         path: String,
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
+        /// Shrink each side by this factor (over 0, at most 1).
+        #[arg(long, conflicts_with = "max_size", value_parser = sim_core::screenshot::parse_scale)]
+        scale: Option<f64>,
+        /// Shrink so the longest side is at most this many pixels (0: full size).
+        #[arg(long)]
+        max_size: Option<u64>,
+        /// `png` (default) or `jpeg`.
+        #[arg(long)]
+        format: Option<String>,
+        /// JPEG quality, 1-100 (default 80).
+        #[arg(long)]
+        quality: Option<u64>,
     },
     /// Tap at a point, in pixels from the top-left of the screen.
     Tap {
@@ -351,7 +370,13 @@ enum Cmd {
     /// Uninstall an app.
     Uninstall { device: String, bundle_id: String },
     /// Launch an app; prints its pid.
-    Launch { device: String, bundle_id: String },
+    Launch {
+        device: String,
+        bundle_id: String,
+        /// iOS: insert the SwiftUI tracer, so `ui_updates` can count the app's view body evaluations.
+        #[arg(long)]
+        ui_trace: bool,
+    },
     /// Terminate an app.
     Terminate { device: String, bundle_id: String },
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
@@ -484,8 +509,15 @@ enum Cmd {
         #[command(subcommand)]
         command: CameraCmd,
     },
+    /// A device's trusted certificate authorities: list them (system and user, and whether the
+    /// device trusts this host's simee inspection CA), install a PEM CA, remove one by fingerprint.
+    Certs {
+        #[command(subcommand)]
+        command: CertsCmd,
+    },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
-    /// how long they are kept. The store is `~/.simee/perf` (or `$SIMEE_PERF_DIR`).
+    /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
+    /// `$SIMEE_PERF_DIR`).
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,
@@ -614,6 +646,35 @@ enum CameraCmd {
     },
 }
 
+/// `simee certs`'s commands.
+#[derive(Subcommand)]
+enum CertsCmd {
+    /// The device's trusted CAs, one per line: store, expiry, the start of the SHA-256, the name,
+    /// and whether it was added, is simee's or has expired.
+    List {
+        device: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trust the CA in a PEM (or DER) file. Android: --scope system (the default: every app,
+    /// until reboot) or user (apps whose network security config trusts user CAs); iOS: user.
+    Install {
+        device: String,
+        path: std::path::PathBuf,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop trusting a CA added to the device, by its SHA-256 (as `list --json` prints it).
+    Remove {
+        device: String,
+        fingerprint: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (`cargo build -p simee
 /// --features tls`); without it the server says so and doesn't start.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
@@ -724,7 +785,16 @@ fn main() -> Result<()> {
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     transport.set = set;
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-    run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock())
+    let ran = run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock());
+    // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
+    match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
+        Err(Ok(exit)) => {
+            eprintln!("{exit}");
+            std::process::exit(exit.code);
+        }
+        Err(Err(e)) => Err(e),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// `simee mcp` on SIGINT or SIGTERM: the servers stop taking tool calls (each is answered
@@ -904,6 +974,43 @@ fn absolute(path: &str) -> String {
     std::path::absolute(path).map_or_else(|_| path.to_owned(), |p| p.display().to_string())
 }
 
+/// Whether a screenshot path names a JPEG file (`.jpg`, `.jpeg`, any case).
+fn jpeg_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+}
+
+/// What a `screenshot` command asked of the image's shape.
+struct ShotAsk {
+    scale: Option<f64>,
+    max_size: Option<u64>,
+    jpeg: bool,
+}
+
+/// A server that predates the shaping parameters ignores them and answers with the full-size PNG,
+/// which would be saved as `shot.jpg` with exit 0. A reply that lacks what the request implies
+/// (`format` for JPEG; `image_width` for a `scale` below 1 or a `max_size` under the screen's
+/// longest side) fails instead.
+fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
+    let stale = || {
+        anyhow::anyhow!(
+            "the server answered the screenshot at full size as a PNG, ignoring --scale/--max-size/--format: `simee serve` is older than this CLI; restart it"
+        )
+    };
+    if ask.jpeg && reply["format"].as_str() != Some("jpeg") {
+        return Err(stale());
+    }
+    let longest = reply["width"].as_u64().unwrap_or(0).max(reply["height"].as_u64().unwrap_or(0));
+    let shrinks = ask.scale.is_some_and(|s| s < 1.0 && (longest as f64 * s).round() < longest as f64)
+        || ask.max_size.is_some_and(|m| m > 0 && m < longest);
+    if shrinks && reply.get("image_width").is_none() {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 /// Runs one device command and prints its result to `out` (and an in-device program's stderr to
 /// `err`).
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
@@ -964,14 +1071,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
                 params["device"] = json!(device);
             }
+            if let Some(profile) = profile {
+                params["profile"] = json!(profile);
+            }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
+            // The device is made either way; stdout stays the UDID alone.
+            if let Some(e) = d["profile"]["preset_error"].as_str() {
+                writeln!(err, "profile {}: {e}", text(&d["profile"]["name"]))?;
+            }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
         Cmd::Boot { device, timeout, env, shaped, settle, settle_timeout, settle_cpu, profile, audio, camera_back, camera_front } => {
@@ -1158,16 +1272,39 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
-        // To stdout: the PNG comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display } if path == "-" => {
-            let (_, png) = transport.call_binary("screenshot", json!({"device": device, "display": display}))?;
-            out.write_all(&png.context("the screenshot came back without its PNG")?)?;
-            out.flush()?;
-        }
-        // To a file: the process that runs the method writes it, so its bytes never cross the
-        // socket.
-        Cmd::Screenshot { device, path, display } => {
-            drop(call("screenshot", json!({"device": device, "path": absolute(&path), "display": display}))?)
+        // To stdout: the image comes back raw (a binary reply from a server), never as base64.
+        Cmd::Screenshot { device, path, display, scale, max_size, format, quality } => {
+            let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
+            let ask = ShotAsk {
+                scale,
+                max_size,
+                jpeg: format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("jpeg") || f.eq_ignore_ascii_case("jpg")),
+            };
+            let mut params = json!({"device": device, "display": display});
+            for (key, value) in
+                [("scale", json!(scale)), ("max_size", json!(max_size)), ("format", json!(format)), ("quality", json!(quality))]
+            {
+                if !value.is_null() {
+                    params[key] = value;
+                }
+            }
+            if path == "-" {
+                let (reply, image) = transport.call_binary("screenshot", params)?;
+                check_shot_reply(&ask, &reply)?;
+                out.write_all(&image.context("the screenshot came back without its image")?)?;
+                out.flush()?;
+            } else {
+                // To a file: the process that runs the method writes it, so its bytes never cross
+                // the socket.
+                params["path"] = json!(absolute(&path));
+                let reply = call("screenshot", params)?;
+                check_shot_reply(&ask, &reply)?;
+                // Viewers and agents go by the extension: say when the bytes disagree with it (#801).
+                let written = if ask.jpeg { Format::Jpeg } else { Format::Png };
+                if let Some(note) = sim_core::screenshot::extension_note(std::path::Path::new(&path), written) {
+                    writeln!(err, "simee: {note}")?;
+                }
+            }
         }
         Cmd::Tap { device, x, y, hold, display } => {
             call("tap", json!({"device": device, "x": x, "y": y, "hold_ms": hold, "display": display}))?;
@@ -1194,8 +1331,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id } => {
-            writeln!(out, "{}", call("launch", json!({"device": device, "bundle_id": bundle_id}))?["pid"])?
+        Cmd::Launch { device, bundle_id, ui_trace } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id});
+            if ui_trace {
+                params["ui_trace"] = json!(true);
+            }
+            writeln!(out, "{}", call("launch", params)?["pid"])?
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::Apps { device, all } => {
@@ -1296,6 +1437,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
+        Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
@@ -1316,6 +1458,75 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
     }
     if input {
         transport.flush();
+    }
+    Ok(())
+}
+
+/// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
+fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+    let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
+    match command {
+        CertsCmd::List { device, json } => {
+            let r = call("certs", json!({"device": device}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            for c in items(&r["certs"]) {
+                let mut flags = String::new();
+                for (key, word) in [("added", "added"), ("simee", "simee"), ("expired", "expired"), ("disabled", "disabled")] {
+                    if c[key] == true {
+                        flags.push_str(&format!(" ({word})"));
+                    }
+                }
+                if c["store"] == "user" && c["simee"] != true {
+                    flags.insert_str(0, " (added)");
+                }
+                let sha = text(&c["sha256"]);
+                writeln!(
+                    out,
+                    "{:<6} {} {} {}{flags}",
+                    text(&c["store"]),
+                    text(&c["expires"]),
+                    &sha[..sha.len().min(16)],
+                    text(&c["label"])
+                )?;
+            }
+            let ca = &r["inspection_ca"];
+            let state = match (&ca["trusted"], ca["present"] == true) {
+                (Value::Bool(true), _) => "trusted",
+                (Value::Bool(false), _) | (_, false) => "not trusted",
+                // iOS: in the trust store, its trust settings unread.
+                (_, true) => "in the trust store",
+            };
+            writeln!(out, "simee inspection CA: {state}")?;
+            for note in items(&r["notes"]) {
+                writeln!(err, "simee: {}", text(note))?;
+            }
+        }
+        CertsCmd::Install { device, path, scope, json } => {
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let pem = sim_core::cert::Cert::parse(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?.pem();
+            let r = call("cert_install", json!({"device": device, "pem": pem, "scope": scope}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            let verb = if r["already"] == true { "already trusted" } else { "installed" };
+            writeln!(out, "{verb}: {} ({}, sha256 {})", text(&r["label"]), text(&r["store"]), text(&r["sha256"]))?;
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+        }
+        CertsCmd::Remove { device, fingerprint, json } => {
+            let r = call("cert_remove", json!({"device": device, "fingerprint": fingerprint}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            let stores: Vec<String> = items(&r["removed"]).iter().map(|x| text(&x["store"])).collect();
+            writeln!(out, "removed: {} ({})", text(&r["label"]), stores.join(", "))?;
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+        }
     }
     Ok(())
 }
@@ -1674,6 +1885,36 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_non_finite_scale_is_refused_before_any_call() {
+        // #799: JSON can't carry NaN or infinity, so they would arrive as no `scale` at all and come
+        // back full size; the command line refuses them with the method's own message.
+        for (value, shown) in [("nan", "NaN"), ("NaN", "NaN"), ("inf", "inf"), ("0", "0"), ("1.5", "1.5")] {
+            let e = Cli::try_parse_from(["simee", "screenshot", "pixel", "a.png", "--scale", value]).err().expect(value).to_string();
+            assert!(e.contains(&format!("`scale` must be over 0 and at most 1 (screenshots only shrink), not {shown}")), "{value}: {e}");
+        }
+        let ok = Cli::try_parse_from(["simee", "screenshot", "pixel", "a.png", "--scale", "0.5"]).expect("a factor");
+        assert!(matches!(ok.command, Cmd::Screenshot { scale: Some(0.5), .. }));
+    }
+
+    /// A reply without the shape that was asked for (an older server ignoring the parameters) fails.
+    #[test]
+    fn a_screenshot_reply_must_carry_the_shape_asked_for() {
+        let jpeg = ShotAsk { scale: None, max_size: None, jpeg: true };
+        let small = ShotAsk { scale: Some(0.5), max_size: None, jpeg: false };
+        let cap = ShotAsk { scale: None, max_size: Some(1024), jpeg: false };
+        let plain = ShotAsk { scale: None, max_size: None, jpeg: false };
+        let old = json!({"width": 1179, "height": 2556});
+        for (ask, what) in [(&jpeg, "jpeg"), (&small, "scale"), (&cap, "max_size")] {
+            let e = check_shot_reply(ask, &old).expect_err(what).to_string();
+            assert!(e.contains("restart"), "{what}: {e}");
+        }
+        assert!(check_shot_reply(&plain, &old).is_ok());
+        assert!(check_shot_reply(&jpeg, &json!({"width": 10, "height": 20, "format": "jpeg"})).is_ok());
+        assert!(check_shot_reply(&small, &json!({"width": 10, "height": 20, "image_width": 5, "image_height": 10})).is_ok());
+        assert!(check_shot_reply(&cap, &json!({"width": 800, "height": 600})).is_ok(), "already fits");
+    }
+
     /// #409: `--set` goes with every method a command calls, as an absolute path, before or after
     /// the subcommand; a `set` the params already have stays; with no set at all (a test's
     /// transport) nothing is added.
@@ -1785,6 +2026,9 @@ mod tests {
             "export",
             "import",
             "ui_updates",
+            "certs",
+            "cert_install",
+            "cert_remove",
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
@@ -1964,7 +2208,41 @@ mod tests {
         // A file is still written by whichever process runs the method, the server here.
         std::fs::remove_file(&file).ok();
         assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", file.to_str().expect("path")]), (Vec::new(), None));
-        assert_eq!(std::fs::read(&file).ok(), Some(png));
+        assert_eq!(std::fs::read(&file).ok(), Some(png.clone()));
+        // Scaled and as JPEG (#200), here and on the server; a .jpg path is JPEG by itself.
+        let (full_w, _) = sim_core::frame::png_size(&png).expect("size");
+        for transport in [&mut local, &mut server] {
+            let (jpeg, failed) = output_bytes(transport, &["screenshot", "pixel", "-", "--format", "jpeg", "--quality", "50"]);
+            assert_eq!(failed, None);
+            assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]), "{jpeg:?}");
+            let (small, failed) = output_bytes(transport, &["screenshot", "pixel", "-", "--max-size", "1"]);
+            assert_eq!(failed, None);
+            assert_eq!(sim_core::frame::png_size(&small).map(|(w, h)| w.max(h)), Some(1), "full width {full_w}");
+        }
+        let jpg = root.join("shot.JPG");
+        assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", jpg.to_str().expect("path")]), (Vec::new(), None));
+        assert!(std::fs::read(&jpg).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
+        let (_, failed) = output_bytes(&mut local, &["screenshot", "pixel", "-", "--format", "webp"]);
+        assert!(failed.expect("refused").contains("WebP"));
+        // A format that disagrees with the extension is written as asked, with a note (#801);
+        // one that agrees, or a path without an image extension, says nothing.
+        let png_path = root.join("odd.png");
+        let shown = png_path.display();
+        for transport in [&mut local, &mut server] {
+            let (out, note, failed) = outputs(transport, &["screenshot", "pixel", png_path.to_str().expect("path"), "--format", "jpeg"]);
+            assert_eq!((out.as_str(), note, failed), ("", format!("simee: writing JPEG to {shown}, whose extension says PNG\n"), None));
+            assert!(std::fs::read(&png_path).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
+            let (_, note, _) = outputs(transport, &["screenshot", "pixel", jpg.to_str().expect("path"), "--format", "png"]);
+            assert!(note.contains("writing PNG to") && note.contains("whose extension says JPEG"), "{note}");
+            assert_eq!(outputs(transport, &["screenshot", "pixel", jpg.to_str().expect("path")]).1, "", "a .jpg is JPEG by itself");
+        }
+        // A path whose directory is missing is named, here and on the server (#801).
+        let missing = root.join("no-such-dir").join("e.png");
+        for transport in [&mut local, &mut server] {
+            let failed = outputs(transport, &["screenshot", "pixel", missing.to_str().expect("path")]).2.expect("refused");
+            let dir = missing.parent().expect("dir").display();
+            assert!(failed.contains(&format!("can't write {}: its directory {dir} doesn't exist", missing.display())), "{failed}");
+        }
         std::fs::remove_file(&socket).ok();
         std::fs::remove_dir_all(root).ok();
     }
@@ -2335,6 +2613,59 @@ mod tests {
         }
         let (_, _, err) = outputs(&mut local, &["boot-many", "pixel", "--profile", "slim"]);
         assert!(err.expect("refused").starts_with("`boot_many` takes `profile` for iOS devices only"));
+        // `create --profile` (#871) is the iOS provisioning step: an AVD isn't made with it.
+        let (out, _, err) =
+            outputs(&mut local, &["create", "fold", "--platform", "android", "--system-image", image, "--profile", "automobile"]);
+        assert_eq!(out, "");
+        assert!(err.expect("refused").starts_with("`create` takes `profile` for iOS devices only"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.
+    #[cfg(unix)]
+    #[test]
+    fn certs_commands_install_list_and_remove_through_the_api() {
+        const ROOT: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
+        let root = android_root("certs");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        assert_eq!(outputs(&mut local, &["create", "pixel", "--platform", "android", "--system-image", image]).0, "pixel\n");
+        let adb = sim_android::testing::fake_adb(&android_backend(&root));
+        let _emulator = sim_android::testing::fake_emulator(&android_backend(&root), "pixel");
+        let pem = root.join("ca.pem");
+        std::fs::write(&pem, ROOT).expect("pem");
+        let (out, note, e) = outputs(&mut local, &["certs", "install", "pixel", pem.to_str().expect("path")]);
+        assert_eq!(e, None);
+        assert_eq!(out, "installed: Example Root CA (system, sha256 f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0)\n");
+        assert!(note.contains("until the device reboots"), "{note}");
+        assert!(adb.ca_trusted());
+        let (out, _, e) = outputs(&mut local, &["certs", "list", "pixel"]);
+        assert_eq!(e, None);
+        assert_eq!(out, "system 2036-11-26 f17c965e96132e56 Example Root CA (added)\nsimee inspection CA: not trusted\n");
+        let (out, _, e) = outputs(
+            &mut local,
+            &[
+                "certs",
+                "remove",
+                "pixel",
+                "F1:7C:96:5E:96:13:2E:56:9F:89:73:DA:92:9C:0C:14:38:0C:63:75:3A:5C:57:9D:C1:F9:D0:B0:3C:61:4B:F0",
+            ],
+        );
+        assert_eq!(e, None);
+        assert_eq!(out, "removed: Example Root CA (system)\n");
+        assert!(!adb.ca_trusted());
         std::fs::remove_dir_all(root).ok();
     }
 

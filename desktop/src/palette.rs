@@ -75,7 +75,7 @@ pub struct Item {
 /// The line under a pane's name: what it is for, or, while it has no data on this platform, why
 /// it's empty (the pane's own empty state, with its issue).
 fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
-    // With no device, Database and Certificates are still empty: they are on both platforms.
+    // With no device, Database is still empty: it is on both platforms.
     match crate::data::placeholder(pane, platform.unwrap_or(Platform::Ios)) {
         Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
         None => registry::about(pane).to_owned(),
@@ -224,7 +224,7 @@ fn input_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Enter => {
             if let Some(item) = items(s).into_iter().nth(s.palette.highlight) {
-                run(s, &item, k.mods.alt);
+                crate::panes::sliding(s, tx, |s| run(s, &item, k.mods.alt));
             }
         }
         _ => return false,
@@ -267,6 +267,18 @@ fn answer(s: &mut State, yes: bool) {
     }
 }
 
+/// A window that shows the confirmation ([`sheet`]): the main window and each pop-out.
+pub trait Asks: 'static {
+    /// Cancel (`false`) or Run (`true`) on the pending question.
+    fn answer(&mut self, yes: bool);
+}
+
+impl Asks for State {
+    fn answer(&mut self, yes: bool) {
+        answer(self, yes);
+    }
+}
+
 // ----- view -------------------------------------------------------------------------------------
 
 fn error_color(dark: bool) -> Color {
@@ -302,11 +314,13 @@ fn row_el(item: &Item, index: usize, on: bool, dark: bool, t: Theme) -> El {
     if item.pinned {
         r = r.child(icon(&icons::STAR, 12.0).color(accent));
     }
-    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press(move |s: &mut State| {
-        if let Some(item) = items(s).into_iter().nth(index) {
-            run(s, &item, false);
-        }
-    })
+    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press_tx(
+        move |s: &mut State, tx: &mut Tx| {
+            if let Some(item) = items(s).into_iter().nth(index) {
+                crate::panes::sliding(s, tx, |s| run(s, &item, false));
+            }
+        },
+    )
 }
 
 fn palette(s: &State, t: Theme) -> El {
@@ -365,8 +379,8 @@ fn palette(s: &State, t: Theme) -> El {
         .child(card)
 }
 
-/// What a destructive tool asks, over the window: Cancel focused, Escape cancels.
-fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
+/// What a tool that asks first asks, over the window: Cancel focused, Escape cancels.
+pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
     let button = |key: &str, label: &str, fill: Color, color: Color| {
         row()
             .key(key.to_owned())
@@ -384,8 +398,8 @@ fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
         .w_full()
         .gap(8.0)
         .child(el().grow(1.0))
-        .child(button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut State| answer(s, false)))
-        .child(button("tool-confirm-yes", "Run", error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)));
+        .child(button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut S| s.answer(false)))
+        .child(button("tool-confirm-yes", "Run", error_color(dark), Color::WHITE).on_press(|s: &mut S| s.answer(true)));
     let card = col()
         .key("tool-confirm-sheet")
         .role("alertdialog")
@@ -398,14 +412,14 @@ fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(format!("{}. This can't be undone.", tool.about)).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(text(tool.question()).key("tool-confirm-body").font(type_::BODY).color(t.text_secondary).wrap())
         .child(buttons);
     col()
         .key("tool-confirm-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(Color::BLACK.alpha(0.45))
         .items_center()
-        .modal(false, |s: &mut State| answer(s, false))
+        .modal(false, |s: &mut S| s.answer(false))
         .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
         .child(el().h(8.0))
         .child(card)
@@ -418,7 +432,7 @@ pub fn overlay(s: &State, t: Theme) -> Vec<El> {
         out.push(palette(s, t));
     }
     if let Some(tool) = &s.palette.pending {
-        out.push(sheet(s, tool, t));
+        out.push(sheet::<State>(tool, s.dark, t));
     }
     out
 }
@@ -580,16 +594,16 @@ mod tests {
         assert!(why.starts_with("Empty for now:") && why.contains("(#179)") && why.contains("Android"), "{why}");
         assert!(detail(&android, PaneId::Memory).contains("(#415)"));
         assert!(detail(&android, PaneId::Database).contains("(#185)"));
-        assert!(detail(&android, PaneId::Certificates).contains("(#685)"));
+        assert_eq!(detail(&android, PaneId::Certificates), registry::about(PaneId::Certificates), "the certificates API exists (#685)");
         assert_eq!(detail(&android, PaneId::Logs), registry::about(PaneId::Logs));
         let mut ios = crate::init();
         crate::demo(&mut ios);
         assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
         assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
         assert!(detail(&ios, PaneId::Database).starts_with("Empty for now:"), "empty on both");
-        // No device: the platform is unknown, and the two that are empty on both still say so.
+        // No device: the platform is unknown, and the one that is empty on both still says so.
         assert!(pane_detail(PaneId::Database, None).contains("(#185)"));
-        assert!(pane_detail(PaneId::Certificates, None).contains("(#685)"));
+        assert_eq!(pane_detail(PaneId::Certificates, None), registry::about(PaneId::Certificates));
         assert_eq!(pane_detail(PaneId::Logs, None), registry::about(PaneId::Logs));
     }
 
@@ -738,5 +752,71 @@ mod tests {
         rt.poll = None;
         press(&mut rt, "tool-erase");
         assert!(rt.state.actions.is_empty() && rt.state.palette.pending.is_none(), "a chip that only says how: nothing to confirm");
+    }
+
+    /// #720: `kill`, `rm` and `clear_container` only select a pane from the Tools pane and the
+    /// palette: no "can't be undone" sheet, the pane at once.
+    #[test]
+    fn a_tool_that_selects_a_pane_asks_nothing() {
+        let mut rt = window(crate::android_scene);
+        rt.poll = None;
+        for (chip, pane) in [("tool-kill", PaneId::Processes), ("tool-rm", PaneId::Storage), ("tool-clear_container", PaneId::Storage)] {
+            press(&mut rt, chip);
+            assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.palette.pending.is_none(), "{chip}: no question");
+            assert_eq!(rt.state.actions, [Action::Pane(pane)], "{chip}");
+            rt.state.actions.clear();
+        }
+        open_with(&mut rt);
+        typed(&mut rt, "kill");
+        assert_eq!(first(&rt), "palette-tool:kill");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.palette.pending.is_none(), "palette: no question");
+        assert_eq!(rt.state.actions, [Action::Pane(PaneId::Processes)], "the palette selects the pane");
+    }
+
+    /// #720: iOS's "Shape every process (reboots)" asks first from the palette and its button, and
+    /// says the device reboots.
+    #[test]
+    fn the_rebooting_shape_asks_first() {
+        let boots = |actions: &[Action]| matches!(actions, [Action::Debug(crate::debug::DebugAction::Api { method: "network_shape", .. })]);
+        let mut rt = window(crate::demo);
+        rt.poll = None;
+        open_with(&mut rt);
+        typed(&mut rt, "shape every process");
+        assert_eq!(first(&rt), "palette-tool:network_shape:boot");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
+        assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.consequence == tools::REBOOTS));
+        let body = |rt: &rune::Runtime<State>| info(rt, "tool-confirm-body").and_then(|e| e.text);
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION), "#811: says it reboots once");
+        press(&mut rt, "tool-confirm-yes");
+        assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
+        rt.state.actions.clear();
+        // Its button in the Network pane.
+        rt.update(|s, _| crate::sidebar::select(s, PaneId::Network, crate::panes::Cause::Key));
+        settle(&mut rt);
+        press(&mut rt, "net-boot");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "the pane's button asks, runs nothing");
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
+        press(&mut rt, "tool-confirm-cancel");
+        assert!(info(&rt, "tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel runs nothing");
+        press(&mut rt, "net-boot");
+        press(&mut rt, "tool-confirm-yes");
+        assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
+        rt.state.actions.clear();
+        // A pin.
+        let tool = Registry::standard()
+            .tools(&Context::of_state(&rt.state).expect("device"))
+            .into_iter()
+            .find(|t| t.id == "network_shape:boot")
+            .expect("tool");
+        rt.update(move |s, _| registry::toggle_favorite(s, &tool));
+        rt.update(|s, _| crate::sidebar::select(s, PaneId::Tools, crate::panes::Cause::Key));
+        settle(&mut rt);
+        press(&mut rt, "pin-net-boot");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "a pin asks, runs nothing");
+        assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
+        press(&mut rt, "tool-confirm-yes");
+        assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
     }
 }

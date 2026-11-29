@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`xcode-select -p`, or `DEVELOPER_DIR`) with at
+- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app` in `/Applications` or `~/Applications`) with at
   least one simulator runtime for iOS; for Android, an SDK system image (`emu -provision` fetches
   one, no Java needed).
   Xcode 26 and 27 both work, and several can be installed side by side: `DEVELOPER_DIR` picks one
@@ -58,10 +58,9 @@ Where std has no Windows spelling of a unix call, `sim_core::hostfs` (positional
 once: std's own on unix, and on Windows a stand-in whose limits are written on it. Code that must
 compile on Windows imports those instead of `std::os::unix`.
 
-The Windows job restores `rust-cache` and never saves it: the repository's Actions cache is over
-its limit, so a Windows entry would evict the Linux and macOS ones, and each run builds its
-dependencies cold (about as long as the Linux job's cold build). Allow `main` to save it
-(`save-if` in `windows.yml`) when there is room.
+The Windows job's `rust-cache` entry is saved by `main` and restored by pull requests, like the
+Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
+with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
 
 ## Support matrix
 
@@ -234,6 +233,15 @@ on macOS too (#637).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
 prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS jobs.
+
+## Coverage
+
+CI's `linux` job runs the tests once, instrumented, and fails under its `--fail-under-lines` floor
+(raise it with coverage, never lower it). Before the report, `scripts/coverage-prune.sh` drops any
+`.profraw` that `llvm-profdata` can't read (#758). A child killed while its profile runtime writes
+at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is named in
+the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
+the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
 
 ## Linters
 

@@ -8,7 +8,7 @@
 //! name, platform?(ios|android); iOS: device_type      `;` starts a platform's parameters
 //! text? | base64?                                      `|` is "one of these"
 //! device, level(0-100)                                 (a-b) is a range; (x) is the default
-//! profile?("slim")                                     a quoted (x) is the one choice, no default
+//! kind?("x")                                           a quoted (x) is the one choice, no default
 //! ```
 //!
 //! [`input_schema`] reads that grammar, so a new method (or a new parameter on one) is described
@@ -36,6 +36,8 @@ enum Ty {
     Strings,
     /// An array of numbers.
     Numbers,
+    /// A document given inline or by path: a string (a path or the text), an object or an array.
+    Doc,
 }
 
 /// The type of the parameter `name` of `method`: the same for every method that takes it, bar the
@@ -49,6 +51,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "metrics" => Strings,
         "last_s" | "step_s" | "raw_h" | "mid_d" | "long_d" => Int,
         "records_gb" => Num,
+        // perf_check, perf_baseline, perf_baselines (#670)
+        "budget" => Doc,
+        "baseline" => Str,
+        "tolerance" | "weight" => Num,
+        "ttl_d" => Int,
         "id" | "app" => Str,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
@@ -60,6 +67,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "address" | "record" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" => Bool,
         "limit" => Int,
+        // launch's SwiftUI tracer, for ui_updates
+        "ui_trace" => Bool,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -75,6 +84,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // boot, boot_many, create and clone's admission, and admission_check (#275)
         "admission" => Str,
         "admission_timeout_s" | "count" => Int,
+        // farm_ceiling (#207)
+        "ceiling" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
         // park, unpark and boot_many's spares (#653)
@@ -86,6 +97,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
+        // screenshot's format (#200): png, jpeg; and JPEG's quality.
+        "format" => Str,
+        "quality" => Int,
         "input" if method == "car_start" => Str,
         "input" => Bool,
         // car_start (#437)
@@ -108,6 +122,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" => Int,
         "bodies" | "reveal" => Bool,
+        // network_inspect on Android without root: "manual" (#873).
+        "trust" => Str,
+        // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.
+        "pem" | "fingerprint" => Str,
         "screenshot" => Bool,
         "booted" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes" | "offline"
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
@@ -124,6 +142,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "charging" | "ac" | "present" => Bool,
         "status" | "health" | "voice" | "data" | "number" => Str,
         "rssi" => Int,
+        // emu's memory report (#776): the balloon's target.
+        "target_mib" => Int,
         "intensity" => Num,
         "values" => Numbers,
         "rules" => Objects,
@@ -209,7 +229,7 @@ fn parse_atom(atom: &str, only: Option<&'static str>) -> Option<Param> {
             param.choices = alts.iter().map(|a| literal(a)).collect();
         } else if alts.len() == 1 && is_choice(body) && !body.trim().starts_with('.') {
             // `timeout_s?(600)` is a default; `name(slim)`, with no `?`, is the one choice there is,
-            // and so is `profile?("slim")`, quoted: optional, with nothing applied when left out.
+            // and so is `kind?("x")`, quoted: optional, with nothing applied when left out.
             if optional && !body.trim().starts_with('"') {
                 param.default = Some(literal(body));
             } else {
@@ -358,6 +378,8 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
         Some(Ty::Numbers) => json!({"type": "array", "items": {"type": "number"}}),
+        // An example a client can copy: a budget as a list of rule lines.
+        Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),
     });
     if !param.choices.is_empty() {
@@ -440,13 +462,21 @@ mod tests {
         assert_eq!(boot["required"], json!(["device"]));
         assert_eq!(boot["properties"]["env"]["type"], "object");
         assert_eq!(boot["properties"]["settle_foreground"]["default"], true);
-        // #223: leaving `profile` out applies none, so the schema names `slim` without defaulting to it.
-        assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &json!(["slim"])));
-        assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], json!(["slim"]));
-        // `profile`'s `name(slim)` has no `?`: the iOS dispatcher requires it, and `slim` is its one value.
+        // #223: leaving `profile` out applies none, so the schema names the profiles without defaulting to one.
+        let profiles = json!(["slim", "automobile"]);
+        assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &profiles));
+        assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], profiles);
+        // #871: `create` writes one before the first boot, as AutoMobile does; no default either.
+        let create = schema("create");
+        assert_eq!((create["properties"]["profile"].get("default"), &create["properties"]["profile"]["enum"]), (None, &profiles));
+        assert_eq!(create["properties"]["profile"]["description"], "iOS only");
+        // `profile`'s `name(slim|automobile)` has no `?`: the dispatcher requires it.
+        // A quoted single value on an optional parameter is its one choice, not a default.
+        let quoted = parse_atom("kind?(\"x\")", None).expect("a parameter");
+        assert_eq!((quoted.optional, quoted.choices, quoted.default), (true, vec![json!("x")], None));
         let profile = schema("profile");
         assert_eq!(profile["required"], json!(["device", "name"]));
-        assert_eq!((profile["properties"]["name"]["enum"].clone(), profile["properties"]["name"].get("default")), (json!(["slim"]), None));
+        assert_eq!((profile["properties"]["name"]["enum"].clone(), profile["properties"]["name"].get("default")), (profiles, None));
         assert_eq!(boot["properties"]["audio"]["default"], false);
         assert_eq!(schema("boot_many")["properties"]["first_port"]["default"], 5554);
         assert_eq!(schema("boot_many")["properties"]["devices"], json!({"type": "array", "items": {"type": "string"}}));
@@ -554,6 +584,7 @@ mod tests {
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
             (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
+            (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| Ok((w, crate::ui_trace::top(p)?)))),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
@@ -565,6 +596,7 @@ mod tests {
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "frames") => text(crate::frames::window(p)),
+            (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
@@ -630,9 +662,12 @@ mod tests {
         };
         other("boot", json!({"audio": true}));
         other("contrast_check", json!({"settle_ms": 10}));
-        // `profile` has no default: leaving it out applies none, and `slim` is the one it may name.
+        // `profile` has no default: leaving it out applies none.
         let boot = schema("boot");
-        assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &json!(["slim"])));
+        assert_eq!(
+            (boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]),
+            (None, &json!(["slim", "automobile"]))
+        );
         #[cfg(target_os = "macos")]
         assert_ne!(
             parsed("boot", Platform::Ios, &json!({})),

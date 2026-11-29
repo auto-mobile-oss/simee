@@ -11,6 +11,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod certs;
 pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
@@ -906,6 +907,27 @@ impl Device {
             return Err(format!("{}'s emu predates the frame monitor: boot it with this build's emu", self.info.name));
         }
         sim_core::frames::Rollup::parse_line(line)
+    }
+
+    /// The device's memory as emu sees it (#776): the emu process's resident memory and, when
+    /// emu runs with `-balloon`, the balloon's size and target and the guest's free, available
+    /// and total memory. `target_mib` first asks the balloon to hold that much (0 lets it all
+    /// go). The console's `memory`; the stock emulator has no such command.
+    pub fn memory(&self, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
+        let command = match target_mib {
+            Some(mib) => sim_core::memory::target_command(mib)?,
+            None => "memory".to_owned(),
+        };
+        let port = self.running_simee("the memory report")?.console_port;
+        let lines = console::send(port, &[command]).map_err(|e| {
+            if e.contains("'memory' is not implemented") {
+                format!("{}'s emu predates the memory report: boot it with this build's emu", self.info.name)
+            } else {
+                e
+            }
+        })?;
+        let line = lines.first().ok_or("emu's `memory` answered nothing")?;
+        sim_core::memory::Report::parse_line(line)
     }
 
     /// Screen size in pixels (the AVD's LCD).

@@ -296,9 +296,11 @@ pub fn on_screen(s: &State) -> Option<PaneId> {
     (crate::panes::shown(s, Side::Inspector) && !s.prefs.current.resources.visible).then(|| selected(s))
 }
 
-/// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed.
+/// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed
+/// or the window is hidden or minimised (#718): a pane that goes is let go as when the sidebar
+/// closes (Preferences releases its feed, Camera its previews), and comes back reloaded.
 pub fn loading(s: &State) -> Option<PaneId> {
-    on_screen(s)
+    on_screen(s).filter(|_| s.visible)
 }
 
 /// Selects `pane` for `cause` and shows the sidebar, in the resource panel's place if that was
@@ -491,6 +493,9 @@ pub fn tab_bar<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32>
             .role("tab")
             .label(pane.name())
             .help(pane.help())
+            // Focusable, so the group's arrows reach the tabs (#718); the group stays one Tab
+            // stop, on the selected tab.
+            .focusable(true)
             .focus_selected(on)
             .w(p.w)
             .min_w(p.w)
@@ -700,7 +705,12 @@ fn network_body(s: &State, t: Theme) -> El {
     if let Some(why) = why_empty(s, PaneId::Network) {
         return no_device(PaneId::Network, &why, t);
     }
-    crate::debug::network_pane::<State>(&s.debug, t)
+    crate::debug::network_pane::<State>(&s.debug, pane_width(s), t)
+}
+
+/// The width a pane body has in the main window: the sidebar's, inside its padding.
+pub fn pane_width(s: &State) -> f32 {
+    crate::panes::shown_width(s, crate::panes::Side::Inspector) - 2.0 * PAD
 }
 
 fn storage_body(s: &State, t: Theme) -> El {
@@ -739,8 +749,15 @@ fn database_body(_: &State, t: Theme) -> El {
     crate::data::database(t)
 }
 
-fn certificates_body(_: &State, t: Theme) -> El {
-    crate::data::certificates(t)
+fn certificates_body(s: &State, t: Theme) -> El {
+    if let Some(why) = why_empty(s, PaneId::Certificates) {
+        return no_device(PaneId::Certificates, &why, t);
+    }
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Certificates, reload::<State>(&s.debug, t), t))
+        .child(crate::data::certificates(&s.debug, t))
 }
 
 fn memory_body(s: &State, t: Theme) -> El {

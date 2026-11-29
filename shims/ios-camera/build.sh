@@ -12,6 +12,8 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 out=${1:-$here/../../target/ios-camera}
+# shellcheck source=../../scripts/xcode-env.sh
+. "$here/../../scripts/xcode-env.sh"
 mkdir -p -- "$out/CameraFixture.app"
 out=$(cd -- "$out" && pwd)
 tmp=$(mktemp -d)

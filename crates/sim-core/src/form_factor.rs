@@ -482,6 +482,10 @@ pub fn runtime_fits_profile(platform: Platform, form_factor: FormFactor, profile
         let tag = runtime.split(';').nth(2).unwrap_or_default();
         return (profile == ANDROID_GLASSES_DEVICE) == is_glasses_tag(tag);
     }
+    // The iPhone Duo exists on iOS 27.1 runtimes and later only.
+    if platform == Platform::Ios && crate::duo::folds(profile) {
+        return crate::duo::runtime_has_duo(runtime);
+    }
     true
 }
 

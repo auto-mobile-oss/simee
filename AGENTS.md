@@ -137,7 +137,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-core` — `platform.rs` (Android vs iOS, Apple and Android sub-platforms),
   `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with
   screen, density, shape, fold and inputs, inference from Apple device types and Android AVD
-  configs), device/runtime models (labelled with platform and form factor) and selection,
+  configs), `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's
+  create-device window), device/runtime models (labelled with platform and form factor) and selection,
   privacy service names, geometry,
   gesture planning, HID usages and buttons (per form factor: the Siri Remote, crown steps, watch
   gestures, orientations and the Purple orientation message), `carplay.rs` (StarkConfig, runtime
@@ -145,9 +146,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
-  framebuffer port is an Apple device's main display), BGRA→RGBA conversion,
+  framebuffer port is an Apple device's main display), `hinge.rs` (a foldable's drawn hinge: motion
+  profiles, postures, the `fold` throttle and when to ask a device its angle; #154), BGRA→RGBA conversion,
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
+  `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
   `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
   std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
@@ -155,13 +158,15 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
-  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `agtrace.rs` (AttributeGraph trace
+  files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
+  and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
   `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `perfetto.rs` (a Perfetto trace's
   ftrace print events and track events, read from the protobuf with no schema and no
   `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
   passes, per-frame work and per-composable counts, and the capture's config;
-  docs/research/compose-trace.md). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  docs/research/compose-trace.md), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
   `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
@@ -257,7 +262,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), the iOS backend's methods (`ios.rs`; on
   non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), server
-  and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
+  and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
   FFI; its one optional dependency set is the off-by-default `tls` feature: rustls on the ring
@@ -292,7 +297,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
   layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
   method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
-  tools, panes, sections and devices by name; destructive tools ask first), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
+  tools, panes, sections and devices by name; destructive tools ask first), `overlays.rs` (dev overlays over the screen, #190: grid, safe area, ruler, magnifier and colour picker; their tools and readout), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
   previews over `simee-camera`'s hub, thumbnail and file drops), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's
@@ -320,7 +325,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab,
   modules, input names, vendor HALs), `tcg-bench.py` (an image under plain QEMU TCG with stock's
   disk layout: the software-mode CPU spike, no KVM or GPU needed).
-- `docs/research/` — `network-shaping.md`, `audio-camera.md`; `docs/automobile-tool-matrix.md`.
+- `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
   `docs/ios-versions.md` (each feature on each iOS and tvOS runtime).

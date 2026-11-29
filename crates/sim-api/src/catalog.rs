@@ -53,6 +53,11 @@ pub fn effect(method: &str) -> Option<Effect> {
     Some(match method {
         "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
+        // A device's trusted CAs (#685): installing one changes what the device trusts, as
+        // `network_inspect` does; removing one takes trust away.
+        "certs" => Read,
+        "cert_install" => Danger,
+        "cert_remove" => Destroy,
         // Read a corpse of the app: nothing on the device changes.
         // `mem_heap` on Android freezes the app for a moment while ART writes the dump and keeps it as a
         // record of simee's own (the perf store's, retention-capped): it observes the app and changes
@@ -61,7 +66,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Observes an app over a window and keeps it as a record of simee's own, as `mem_heap` does.
         // The inspector's agent is a debugger attached to the app for the window (its breakpoints
         // cleared at the end, its file left in the app's code cache for the next one); the trace
-        // source is the system's own `perfetto`. Neither changes what the app or the device does.
+        // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
+        // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
         "ui_updates" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
@@ -74,6 +80,14 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
         "perf_record_open" => Act,
         "perf_retention" | "perf_record_delete" => Destroy,
+        // The farm (#207): its status reads; the ceiling, given one, is set for every process.
+        "farm_status" => Read,
+        "farm_ceiling" => Set,
+        // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
+        // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
+        // baseline overwrites one of the same name.
+        "perf_check" | "perf_baselines" => Read,
+        "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
         | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"
@@ -92,6 +106,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "audio_mute" | "fold" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" => Set,
+        // Reads; with a target, sizes the balloon and reads back what it holds.
+        "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
@@ -126,6 +142,10 @@ pub fn effect(method: &str) -> Option<Effect> {
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
+    }
+    // With no ceiling given, `farm_ceiling` only reads it.
+    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
     }
     effect(method)
 }
@@ -217,7 +237,7 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -230,11 +250,12 @@ pub fn group(method: &str) -> Option<Group> {
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
         | "car_stop" | "battery" | "phone_call" | "sms" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
         "network_shape" | "network_state" | "network_flows" | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
+        "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,

@@ -55,6 +55,10 @@ pub enum Tag {
     PrefsStop,
     /// A memory tool's answer.
     Mem,
+    /// `certs`: the device's trusted CAs.
+    Certs,
+    /// `cert_install` or `cert_remove`: the Certificates pane reports it.
+    CertChange,
     RecordStarted,
     /// `camera_sources`: the catalog and the host camera permission.
     CameraSources,
@@ -103,6 +107,10 @@ pub enum DebugAction {
     Mem(crate::data::Tool, i32),
     /// The Camera pane's controls ([`crate::camera_tool::Op`]).
     Camera(crate::camera_tool::Op),
+    /// Installs the certificate in the file the Certificates pane names.
+    CertInstall,
+    /// Stops trusting the CA with this SHA-256 (its Remove pressed twice).
+    CertRemove(String),
 }
 
 /// Everything the device panes show.
@@ -120,6 +128,8 @@ pub struct Debug {
     pub mem: crate::data::Memory,
     /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
     pub camera: crate::camera_tool::Model,
+    /// The Certificates pane ([`crate::data`]).
+    pub certs: crate::data::Certs,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
@@ -148,6 +158,10 @@ pub struct Debug {
     pub logs: Vec<String>,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
+    /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
+    /// shown beside a chip that retries with `trust: "manual"`. Kept with the device id it came
+    /// from; cleared when inspection turns on or off from here or the device changes.
+    pub inspect_refusal: Option<(String, String)>,
     pub flows: Vec<sim_netshape::proxy::Flow>,
     pub busy: usize,
     /// Each device's contrast, keyboard and mute switches as last set from here, for the devices
@@ -205,7 +219,8 @@ impl Tag {
             | Tag::PrefsStop
             | Tag::Bodies(_)
             | Tag::CameraLinks
-            | Tag::CameraDone => Lane::Quick,
+            | Tag::CameraDone
+            | Tag::CertChange => Lane::Quick,
             Tag::Mem => Lane::Tools,
             Tag::Processes
             | Tag::Connections
@@ -217,7 +232,8 @@ impl Tag {
             | Tag::Flows
             | Tag::Apps
             | Tag::Prefs
-            | Tag::CameraSources => Lane::Slow,
+            | Tag::CameraSources
+            | Tag::Certs => Lane::Slow,
         }
     }
 }
@@ -332,7 +348,9 @@ impl Debug {
             self.prefs.clear();
             self.camera.aim();
             self.mem = crate::data::Memory::default();
+            self.certs.clear();
             self.net_state = Value::Null;
+            self.inspect_refusal = None;
         }
         self.android = android;
     }
@@ -364,7 +382,8 @@ impl Debug {
                 self.read_prefs(udid);
             }
             PaneId::Camera => self.reload_camera(udid),
-            PaneId::Database | PaneId::Certificates | PaneId::Memory => {}
+            PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
+            PaneId::Database | PaneId::Memory => {}
         }
     }
 
@@ -433,7 +452,7 @@ impl Debug {
     /// show: the pane hid, its app changed or its device did. The next watch starts a new feed.
     fn release_prefs(&mut self) {
         // A watch still out is dropped when it lands ([`Debug::drain`]), so the next may go.
-        self.prefs.watching = false;
+        self.prefs.watch = None;
         self.prefs.last_watch = None;
         let (Some(udid), Some(app), Some(cursor)) = (self.for_udid.clone(), self.prefs.app.clone(), self.prefs.cursor.take()) else {
             return;
@@ -509,20 +528,26 @@ impl Debug {
                 // pane shows.
                 let wait = self.prefs.backoff();
                 let at = self.prefs.last_watch.map_or(now, |t| t + wait);
-                if self.prefs.watching || now < at {
-                    return Some(if self.prefs.watching { wait } else { at - now });
+                if self.prefs.watch.is_some() || now < at {
+                    return Some(if self.prefs.watch.is_some() { wait } else { at - now });
                 }
                 let mut p = json!({"bundle_id": app, "wait_ms": 0});
                 if let Some(c) = &self.prefs.cursor {
                     p["cursor"] = json!(c);
                 }
-                self.prefs.watching = true;
                 self.prefs.last_watch = Some(now);
                 self.submit(udid, Tag::PrefsWatch, "prefs_watch", p);
+                self.prefs.watch = Some(self.seq);
                 Some(wait)
             }
             _ => None,
         }
+    }
+
+    /// Whether this window has read the shown device's network state and it says inspection is
+    /// off: the one state an `on` request may start from.
+    fn known_off(&self) -> bool {
+        self.net_state.is_object() && self.net_state["inspecting"] == false
     }
 
     /// Performs one panel action; returns a status line for actions that finish immediately.
@@ -534,6 +559,12 @@ impl Debug {
             }
             DebugAction::Reload => self.reload(udid),
             DebugAction::Camera(op) => return self.camera_do(udid, op),
+            DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
+                // The device's proxy is the user's to change: turn inspection on only from a
+                // state this window has read for this device and that says it is off (#884).
+                // Anything else (not read yet, or on already) changes nothing.
+                return Some("HTTPS inspection: reading the device's state first".into());
+            }
             DebugAction::Api { label, method, params, then } => {
                 self.submit(udid, Tag::Done(label), method, params);
                 if let Some(tag) = then {
@@ -625,6 +656,25 @@ impl Debug {
                 self.mem.error = None;
                 self.submit(udid, Tag::Mem, tool.method(), json!({"pid": pid}));
             }
+            DebugAction::CertInstall => {
+                self.certs.status = None;
+                match crate::data::install_params(&self.certs.path.text, self.android, self.certs.user_scope) {
+                    Ok(params) => {
+                        self.certs.error = None;
+                        self.submit(udid, Tag::CertChange, "cert_install", params);
+                        // Behind it, on the same lane: the listing shows what it did.
+                        self.submit_on(Lane::Quick, udid, Tag::Certs, "certs", json!({}));
+                    }
+                    Err(e) => self.certs.error = Some(e),
+                }
+            }
+            DebugAction::CertRemove(sha) => {
+                self.certs.confirm = None;
+                self.certs.status = None;
+                self.certs.error = None;
+                self.submit(udid, Tag::CertChange, "cert_remove", json!({"fingerprint": sha}));
+                self.submit_on(Lane::Quick, udid, Tag::Certs, "certs", json!({}));
+            }
         }
         None
     }
@@ -650,15 +700,21 @@ impl Debug {
             if tag == Tag::PrefsStop {
                 continue;
             }
-            // A watch for a feed the pane has let go while it ran (it hid, or its app or device
-            // changed) is never applied: its cursor would seed another app's feed. Its feed, if
-            // it started one, is released too.
+            // A watch for a feed the pane has let go while it ran (it hid, the window did, or its
+            // app or device changed) is never applied: its cursor would seed another feed. Only
+            // the watch out now ([`crate::data::Prefs::watch`], its generation) applies, so one
+            // from before a hide and show, or before the app went A, B and back to A, is dropped
+            // too. Its feed, if it started one, is released.
             if tag == Tag::PrefsWatch
-                && (self.pane != Some(PaneId::Preferences) || self.prefs.app != app || self.for_udid.as_deref() != Some(device.as_str()))
+                && (self.pane != Some(PaneId::Preferences)
+                    || self.prefs.app != app
+                    || self.for_udid.as_deref() != Some(device.as_str())
+                    || self.prefs.watch != Some(seq))
             {
                 if let (Ok(v), Some(app)) = (&result, &app)
                     && let Some(cursor) = v["cursor"].as_str()
                     && v["ended"] != true
+                    && self.prefs.cursor.as_deref() != Some(cursor)
                 {
                     self.stop_feed(&device, app, cursor);
                 }
@@ -695,7 +751,7 @@ impl Debug {
                 // The Preferences and Memory panes say so themselves; a failed watch backs off.
                 Err(e) if matches!(tag, Tag::Prefs | Tag::PrefsWatch | Tag::Apps) => {
                     if tag == Tag::PrefsWatch {
-                        self.prefs.watching = false;
+                        self.prefs.watch = None;
                         self.prefs.failures = self.prefs.failures.saturating_add(1);
                     }
                     self.prefs.error = Some(e);
@@ -715,12 +771,25 @@ impl Debug {
                     self.camera.links_error = Some(e);
                     continue;
                 }
+                // The Certificates pane says so itself.
+                Err(e) if matches!(tag, Tag::Certs | Tag::CertChange) => {
+                    self.certs.error = Some(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Mem => {
                     self.mem.running = None;
                     self.mem.error = Some(e);
                     continue;
                 }
                 Err(e) => {
+                    // Only an `on` request's refusal (a failed off carries the same words), and only
+                    // for the device on screen.
+                    if tag == Tag::Done(INSPECT_LABEL)
+                        && e.contains("trust: \"manual\"")
+                        && self.for_udid.as_deref().is_none_or(|u| u == device)
+                    {
+                        self.inspect_refusal = Some((device.clone(), e.clone()));
+                    }
                     status = Some(format!("{tag:?}: {e}"));
                     continue;
                 }
@@ -789,7 +858,30 @@ impl Debug {
                     self.camera.note = value["note"].as_str().map(str::to_owned);
                     status = Some("camera: done".into());
                 }
-                Tag::Done(label) => status = Some(format!("{label}: done")),
+                Tag::Certs => self.certs.listed(&value),
+                Tag::CertChange => {
+                    let what = if value.get("removed").is_some() {
+                        "removed"
+                    } else if value["already"] == true {
+                        "already trusted"
+                    } else {
+                        "installed"
+                    };
+                    let line = format!("{} {what}", value["label"].as_str().unwrap_or("the CA"));
+                    self.certs.status = Some(value["note"].as_str().map_or_else(|| line.clone(), |n| format!("{line}: {n}")));
+                    if what == "installed" {
+                        self.certs.path = rune::TextEdit::default();
+                    }
+                    status = Some(line);
+                }
+                Tag::Done(label) => {
+                    if (label == INSPECT_LABEL || label == INSPECT_OFF_LABEL)
+                        && self.inspect_refusal.as_ref().is_some_and(|(u, _)| *u == device)
+                    {
+                        self.inspect_refusal = None;
+                    }
+                    status = Some(format!("{label}: done"));
+                }
             }
         }
         (changed, status)
@@ -808,6 +900,9 @@ pub trait Queue: 'static {
 
     /// Pins or unpins `tool` (a right-click on it). Only the main window has pins.
     fn pin(&mut self, _tool: &crate::tools::Tool) {}
+
+    /// Asks before `tool` runs ([`crate::tools::Tool::asks_first`]): the window's confirmation.
+    fn ask(&mut self, tool: &crate::tools::Tool);
 }
 
 /// A press that queues `a` for `poll`, which Rune runs again after the press's handlers.
@@ -959,6 +1054,12 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
+/// The label of the action that turns HTTPS inspection on or off.
+const INSPECT_LABEL: &str = "HTTPS inspection";
+/// The label of the action that turns it off (or cleans up a leftover): its failures aren't the
+/// refusal of turning it on.
+const INSPECT_OFF_LABEL: &str = "HTTPS inspection off";
+
 /// One line for HTTPS inspection's state in `network_state`.
 pub fn inspect_summary(v: &Value) -> String {
     if let Some(stale) = v.get("stale").filter(|s| s.is_object()) {
@@ -974,6 +1075,11 @@ pub fn inspect_summary(v: &Value) -> String {
     }
     if v["inspecting"] != true {
         return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
+    }
+    // The manual path (#873): simee can't tell whether the person installed the CA, so say what
+    // decrypts only once they have, never "decrypting" and never "nothing is decrypted".
+    if let Some(note) = v["trust_note"].as_str() {
+        return format!("on: decrypts only what trusts the simee CA, which is trusted only if you installed it from Settings: {note}");
     }
     match v["pinned"].as_array().map_or(0, Vec::len) {
         0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
@@ -997,8 +1103,9 @@ fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
         (false, false) => ("Inspect HTTPS", "Inspect HTTPS", true),
     };
     let summary = inspect_summary(&d.net_state);
+    let label_for_action = if on { INSPECT_LABEL } else { INSPECT_OFF_LABEL };
     let action =
-        DebugAction::Api { label: "HTTPS inspection", method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
+        DebugAction::Api { label: label_for_action, method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
     let chip = row()
         .key("net-inspect")
         .role("button")
@@ -1014,8 +1121,40 @@ fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
         .on_press(act::<S>(action))
         .child(icon(&icons::LOCK, 13.0).color(t.text))
         .child(text(shown).font(type_::LABEL).color(t.text));
-    let line = (inspecting || stale || d.net_state["inspected_by"].is_number())
+    let mut line = (inspecting || stale || d.net_state["inspected_by"].is_number())
         .then(|| text(summary).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate().w_full());
+    // No root shell: the refusal, and the way forward the API offers, as a control.
+    let refusal = d.inspect_refusal.as_ref().filter(|(u, _)| d.for_udid.as_deref() == Some(u.as_str())).map(|(_, why)| why);
+    if let (Some(why), false) = (refusal, inspecting) {
+        let manual = DebugAction::Api {
+            label: INSPECT_LABEL,
+            method: "network_inspect",
+            params: json!({"on": true, "trust": "manual"}),
+            then: Some(Tag::NetState),
+        };
+        line = Some(
+            col()
+                .key("net-inspect-refused")
+                .w_full()
+                .gap(3.0)
+                .child(text(why.clone()).key("net-inspect-refusal").font(type_::MONO_CAPTION).color(t.text).w_full())
+                .child(
+                    row()
+                        .key("net-inspect-manual")
+                        .role("button")
+                        .label("Inspect HTTPS, installing the CA by hand")
+                        .help("Leaves the simee CA in Download for you to install from Settings; it stays trusted after inspection is off until you remove it")
+                        .h(18.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .hover(t.hover)
+                        .on_press(act::<S>(manual))
+                        .child(text("Install the CA by hand").font(type_::LABEL).color(t.text)),
+                ),
+        );
+    }
     (chip, line)
 }
 
@@ -1030,6 +1169,7 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
     for tool in crate::tools::shaping(Some(platform), boot) {
         let Does::Act(Action::Debug(action)) = tool.does.clone() else { continue };
         let pin = tool.clone();
+        let asked = tool.asks_first().then(|| tool.clone());
         buttons = buttons.child(
             row()
                 .key(tool.key.clone())
@@ -1042,7 +1182,10 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
                 .radius(radius::SM)
                 .fill(t.control_off)
                 .hover(t.hover)
-                .on_press(act::<S>(action))
+                .on_press(move |s: &mut S| match &asked {
+                    Some(tool) => s.ask(tool),
+                    None => s.queue(Action::Debug(action.clone())),
+                })
                 .on_secondary_press(move |s: &mut S, _, tx: &mut rune::Tx| {
                     s.pin(&pin);
                     tx.request_poll();
@@ -1105,8 +1248,9 @@ fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
 }
 
 /// The Network pane (#662): its header, shaping at its top, then the requests table
-/// ([`crate::requests::view`]), which scrolls itself both ways.
-pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
+/// ([`crate::requests::view`]), which scrolls itself both ways and fits its columns to `width`,
+/// the pane's.
+pub fn network_pane<S: crate::requests::Streams>(d: &Debug, width: f32, t: Theme) -> El {
     col()
         .key("network-pane")
         .w_full()
@@ -1115,7 +1259,7 @@ pub fn network_pane<S: crate::requests::Streams>(d: &Debug, t: Theme) -> El {
         .child(crate::sidebar::header(PaneId::Network, view_trailing::<S>(d, t), t))
         .child(shaping::<S>(d, t))
         .child(el().w_full().h(1.0).fill(t.separator))
-        .child(crate::requests::view::<S>(&d.requests, d.android, t).grow(1.0).min_h(0.0))
+        .child(crate::requests::view::<S>(&d.requests, d.android, width, t).grow(1.0).min_h(0.0))
 }
 
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
@@ -1209,6 +1353,176 @@ pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_says_decrypting_only_when_the_device_trusts_the_ca() {
+        assert!(inspect_summary(&json!({"inspecting": true, "pinned": []})).starts_with("on: decrypting"));
+        let manual = inspect_summary(&json!({"inspecting": true, "pinned": [], "trust_note": "install it from Settings"}));
+        assert!(!manual.contains("decrypting") && manual.ends_with("install it from Settings"), "{manual}");
+        assert!(manual.contains("only if you installed it") && !manual.contains("nothing is decrypted"), "{manual}");
+        assert!(inspect_summary(&json!({"inspecting": false})).starts_with("off"));
+    }
+
+    /// A refusal for no root shell is kept for the pane (with its retry chip) and cleared when
+    /// inspection turns on.
+    #[test]
+    fn a_no_root_refusal_is_kept_until_inspection_turns_on() {
+        fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+            match (method, params.get("trust")) {
+                ("network_inspect", None) => Err("this image has no root shell; pass trust: \"manual\" to install it yourself".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.net_state = json!({"inspecting": false});
+        let on = |trust: Option<&str>| {
+            let mut params = json!({"on": true});
+            if let Some(t) = trust {
+                params["trust"] = json!(t);
+            }
+            DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params, then: None }
+        };
+        d.perform("A1", on(None));
+        while d.busy > 0 {
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(d.inspect_refusal.as_ref().is_some_and(|(u, e)| u == "A1" && e.contains("no root shell")));
+        d.perform("A1", on(Some("manual")));
+        while d.busy > 0 {
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(d.inspect_refusal.is_none(), "turning it on by hand clears the refusal");
+    }
+
+    /// The refusal belongs to the device that was refused and to an `on` request: a result for
+    /// another device, or a failed off (whose error holds the same words), sets nothing, and a
+    /// success for the device it belongs to clears it.
+    #[test]
+    fn the_refusal_is_tied_to_its_device_and_to_turning_it_on() {
+        fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+            match (method, params.get("trust"), params["on"].as_bool()) {
+                ("network_inspect", None, _) => Err("this image has no root shell; pass trust: \"manual\" to install it yourself".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        fn settle(d: &mut Debug) {
+            drain_until(d, "the request settles", |d| d.busy == 0);
+        }
+        let api =
+            |label: &'static str, on: bool| DebugAction::Api { label, method: "network_inspect", params: json!({"on": on}), then: None };
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.net_state = json!({"inspecting": false});
+        d.for_udid = Some("B".into());
+        // A's refusal arrives while B is selected: dropped.
+        d.perform("A", api(INSPECT_LABEL, true));
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "another device's refusal");
+        // A failed off on the selected device is not a refusal of turning it on.
+        d.perform("B", api(INSPECT_OFF_LABEL, false));
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "a failed off");
+        // B's own refusal is kept, keyed by B.
+        d.perform("B", api(INSPECT_LABEL, true));
+        settle(&mut d);
+        assert_eq!(d.inspect_refusal.as_ref().map(|(u, _)| u.as_str()), Some("B"));
+        // A late success for A leaves B's refusal alone.
+        d.perform(
+            "A",
+            DebugAction::Api {
+                label: INSPECT_LABEL,
+                method: "network_inspect",
+                params: json!({"on": true, "trust": "manual"}),
+                then: None,
+            },
+        );
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_some(), "A's success doesn't clear B's refusal");
+        // Turning it off from here (after it was turned on elsewhere) clears it.
+        d.perform(
+            "B",
+            DebugAction::Api {
+                label: INSPECT_OFF_LABEL,
+                method: "network_inspect",
+                params: json!({"on": false, "trust": "manual"}),
+                then: None,
+            },
+        );
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "a successful off clears the stale refusal");
+    }
+
+    /// What the API was asked, in order, by [`api_log_call`].
+    static ASKED: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// The inspection state [`api_log_call`] answers `network_state` with.
+    static INSPECTING: Mutex<bool> = Mutex::new(false);
+
+    fn api_log_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        ASKED.lock().unwrap().push((method.to_owned(), params.clone()));
+        match method {
+            "network_state" => Ok(json!({"inspecting": *INSPECTING.lock().unwrap()})),
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn asked(method: &str) -> usize {
+        ASKED.lock().unwrap().iter().filter(|(m, _)| m == method).count()
+    }
+
+    /// #884: the desktop changes a device's proxy only when the user turns inspection on there.
+    /// Showing the Network pane, reloading it and aiming at devices read state and never ask for
+    /// inspection; when another client turns it off, the next read shows off and nothing turns it
+    /// back on. An `on` press with no state read for the device does nothing, and one from the
+    /// state that says off goes through, once.
+    #[test]
+    fn the_desktop_turns_inspection_on_only_when_the_user_presses_it() {
+        ASKED.lock().unwrap().clear();
+        *INSPECTING.lock().unwrap() = true;
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), api_log_call);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        drain_until(&mut d, "inspection reads on", |d| d.busy == 0 && d.net_state["inspecting"] == true);
+        // Another client turns it off; the desktop's next reads show it.
+        *INSPECTING.lock().unwrap() = false;
+        d.perform("A", DebugAction::Reload);
+        drain_until(&mut d, "the state reads off", |d| d.busy == 0 && d.net_state["inspecting"] == false);
+        d.aim("B", true);
+        d.perform("B", DebugAction::Reload);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Reload);
+        drain_until(&mut d, "reads settle", |d| d.busy == 0);
+        assert_eq!(asked("network_inspect"), 0, "no read, reload or device switch sets a proxy: {:?}", ASKED.lock().unwrap());
+        assert_eq!(d.net_state["inspecting"], false, "it shows the new state");
+
+        // The press asks, from a state that says off.
+        let on = || DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": true}), then: None };
+        assert!(d.perform("A", on()).is_none());
+        drain_until(&mut d, "the press is answered", |d| d.busy == 0);
+        assert_eq!(asked("network_inspect"), 1, "the user's press");
+    }
+
+    /// #884: the state is per device. After aiming at another device nothing has been read for
+    /// it, and an `on` request (a press queued for the card as it was) is declined.
+    #[test]
+    fn inspection_does_not_turn_on_from_a_state_nobody_read_for_this_device() {
+        ASKED.lock().unwrap().clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), api_log_call);
+        d.aim("A", true);
+        d.net_state = json!({"inspecting": false});
+        d.aim("B", true);
+        let on = DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": true}), then: None };
+        assert!(d.perform("B", on.clone()).is_some_and(|m| m.contains("reading")), "declined, and says why");
+        d.net_state = json!({"inspecting": true});
+        assert!(d.perform("B", on).is_some(), "already on: nothing to ask");
+        assert_eq!(d.busy, 0);
+        assert_eq!(asked("network_inspect"), 0);
+    }
 
     #[test]
     fn byte_formatting() {
@@ -1589,7 +1903,7 @@ mod tests {
             (PaneId::Preferences, &["apps"]),
             (PaneId::Memory, &["processes"]),
             (PaneId::Database, &[]),
-            (PaneId::Certificates, &[]),
+            (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));
             wait_idle(&mut d);
@@ -1600,6 +1914,64 @@ mod tests {
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+    }
+
+    static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the certificate methods: one added CA, an install that works and a removal
+    /// the device refuses.
+    fn cert_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        CERT_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        match method {
+            "certs" => Ok(json!({"certs": [{"sha256": "ab", "label": "Root", "store": "user", "removable": true}],
+                "inspection_ca": {"trusted": false}, "notes": []})),
+            "cert_install" => Ok(json!({"installed": true, "already": false, "label": "Example Root CA", "note": "until reboot"})),
+            "cert_remove" => Err("the device refused".into()),
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// The Certificates pane lists the device's CAs; Install reads the file here and sends its
+    /// certificate (and, on Android, the scope), then lists again; a failure shows in the pane.
+    #[test]
+    fn the_certificates_pane_installs_and_removes_through_the_api() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), cert_call);
+        d.aim("A", true);
+        let take = || std::mem::take(&mut *CERT_CALLS.lock().expect("calls"));
+        d.perform("A", DebugAction::Showing(Some(PaneId::Certificates)));
+        wait_idle(&mut d);
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["certs"]);
+        assert!(d.certs.listed && d.certs.rows.len() == 1 && d.certs.rows[0].removable);
+
+        // No path: nothing is asked for.
+        d.perform("A", DebugAction::CertInstall);
+        wait_idle(&mut d);
+        assert!(take().is_empty());
+        assert!(d.certs.error.as_deref().is_some_and(|e| e.contains("path")));
+
+        let dir = std::env::temp_dir().join(format!("simee-desktop-certs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let pem = dir.join("root.pem");
+        std::fs::write(&pem, crate::data::tests::ROOT_PEM).expect("pem");
+        d.certs.path = rune::TextEdit::new(pem.display().to_string());
+        d.certs.user_scope = true;
+        d.perform("A", DebugAction::CertInstall);
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["cert_install", "certs"]);
+        assert_eq!(calls[0].1["scope"], json!("user"));
+        assert_eq!(calls[0].1["device"], json!("A"));
+        assert!(calls[0].1["pem"].as_str().is_some_and(|p| p.starts_with("-----BEGIN CERTIFICATE-----")));
+        assert_eq!(d.certs.status.as_deref(), Some("Example Root CA installed: until reboot"));
+        assert!(d.certs.error.is_none() && d.certs.path.text.is_empty(), "the field clears once it's installed");
+
+        d.perform("A", DebugAction::CertRemove("ab".into()));
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls[0], ("cert_remove".to_owned(), json!({"fingerprint": "ab", "device": "A"})));
+        assert_eq!(d.certs.error.as_deref(), Some("the device refused"));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Every `logs` call a test's [`logcat_call`] answered: the device it was for and its params.
@@ -1858,6 +2230,66 @@ mod tests {
         assert_eq!(late.len(), 1, "{late:?}");
         assert_eq!((late[0].0.as_str(), late[0].1.as_str()), ("B", "c"));
         assert_eq!(d.prefs.cursor, None, "never applied");
+    }
+
+    /// #718: a watch still out for the same app on the same device when its feed is let go (the
+    /// pane hid and showed again, or the app went A, B and back to A) is never applied when it
+    /// lands after the new feed's first watch went out: only the watch out now (its generation)
+    /// applies, and the old one's feed is released.
+    #[test]
+    fn a_late_watch_for_the_same_app_is_dropped() {
+        static WATCHES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            if method != "prefs_watch" {
+                return Ok(json!([]));
+            }
+            WATCHES.lock().map_err(|e| e.to_string())?.push(p.clone());
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({"cursor": format!("{n}:0"), "events": []}))
+        }
+        let drain = || WATCHES.lock().expect("calls").drain(..).collect::<Vec<_>>();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.perform("A", DebugAction::PrefsApp("a".into()));
+        type Away = fn(&mut Debug);
+        let hide_and_show: Away = |d| {
+            d.perform("A", DebugAction::Showing(None));
+            d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        };
+        let other_app_and_back: Away = |d| {
+            d.perform("A", DebugAction::PrefsApp("b".into()));
+            d.perform("A", DebugAction::PrefsApp("a".into()));
+        };
+        for (i, away) in [hide_and_show, other_app_and_back].into_iter().enumerate() {
+            let now = 100.0 * i as f64;
+            wait_idle(&mut d);
+            drain();
+            // The old feed's watch goes out, the pane lets the feed go and takes it up again, and
+            // the new feed's first watch goes out before the old one's answer is read.
+            assert!(d.due("A", now).is_some());
+            away(&mut d);
+            assert!(d.due("A", now + 1.0).is_some(), "the new feed's watch goes out at once");
+            wait_idle(&mut d);
+            let calls = drain();
+            let firsts: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
+            assert_eq!(firsts.len(), 2, "{calls:?}");
+            assert!(firsts[1].get("cursor").is_none(), "the new feed starts afresh: {calls:?}");
+            // The answers name cursors in the order the calls ran.
+            let n = |p: &Value| calls.iter().position(|c| std::ptr::eq(c, p)).expect("a call");
+            let (old, new) = (n(firsts[0]), n(firsts[1]));
+            let cursor_of = |k: usize| {
+                let base = N.load(std::sync::atomic::Ordering::Relaxed) as usize - calls.len();
+                format!("{}:0", base + k)
+            };
+            assert_eq!(d.prefs.cursor, Some(cursor_of(new)), "case {i}: the new feed's cursor, not the late one's");
+            let stops: Vec<&str> = calls.iter().filter(|p| p["stop"] == true).filter_map(|p| p["cursor"].as_str()).collect();
+            // (Going away also released the feed that ran before: case 1 starts with case 0's.)
+            assert_eq!(stops.last().copied(), Some(cursor_of(old).as_str()), "case {i}: the late answer's feed is released: {stops:?}");
+            assert_eq!(d.prefs.watch, None, "nothing out");
+        }
     }
 
     /// A failing watch backs off (2, 4, 8 … s, at most a minute) rather than calling every 2 s,

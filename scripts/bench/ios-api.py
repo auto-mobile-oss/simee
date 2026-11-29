@@ -70,6 +70,18 @@ atexit.register(cleanup)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
+def xcode_env():
+    """The Xcode simee picks (scripts/xcode-env.sh: a dangling xcode-select falls back to an installed
+    Xcode), for this process and the simee and simctl children it starts."""
+    if sys.platform != 'darwin' or os.environ.get('DEVELOPER_DIR'):
+        return
+    env_sh = os.path.join(REPO, 'scripts', 'xcode-env.sh')
+    out = subprocess.run(['bash', '-c', '. "$1" >&2; printf %s "${DEVELOPER_DIR:-}"', 'bash', env_sh],
+                         stdout=subprocess.PIPE, text=True).stdout
+    if out:
+        os.environ['DEVELOPER_DIR'] = out
+
+
 def simctl(*args, check=True):
     return subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, check=check).stdout.strip()
 
@@ -233,6 +245,7 @@ def main():
         return 0
     if not a.suite:
         p.error('--suite is required (--list names them)')
+    xcode_env()
     if sys.platform != 'darwin' or subprocess.run(['xcrun', 'simctl', 'help'], capture_output=True).returncode:
         print('ios-api.py: skipped: iOS needs macOS with Xcode', file=sys.stderr)
         return 3

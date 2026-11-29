@@ -1373,10 +1373,21 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
+  idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
+  protocol; and any vCPU stall while the guest reports free pages during settle.
+
 - What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
   cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
   the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
   "Overhead"). Neither is a publishable row.
+
+- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
+  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
+  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+  least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
+  (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+
 - The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
   under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
   time under the quiet-host protocol. Only the hot path's microbenchmark exists
@@ -1440,6 +1451,10 @@ Claims that would belong in the README once someone runs them:
 - Host CPU of an idle booted device with and without the virtio-snd card (`EMU_VIRTIO_SND=0`),
   median of 3 boots each on the same host and day (an earlier sample on API 36 showed no
   difference, but its boots and command weren't recorded).
+- Host CPU of an idle booted device with and without Wi-Fi (`EMU_VIRTIO_WIFI=1` and `0`), median
+  of 3 boots each on a quiet host: the AP beacons ten times a second, and Wi-Fi stays off by
+  default until this is measured (#836; two unrecorded samples on a loaded host suggested a few
+  percent of a core more).
 - A farm of SDK emulators on the same host, to compare with the emu farm above.
 - Linux KVM (arm64 host): emu against the SDK emulator on the same host and day, median of at
   least 3 cold boots to `sys.boot_completed`, idle host CPU, RSS per device, launcher frame

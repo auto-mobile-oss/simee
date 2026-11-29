@@ -16,10 +16,20 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
+# `cert`: PEM bodies and certificate fingerprints.
+base64.workspace = true
+# `screenshot`: JPEG screenshots.
+jpeg-encoder.workspace = true
+# `cert`.
+sha2.workspace = true
 png.workspace = true
 serde.workspace = true
 # `perf`: record manifests, their index and the retention file.
 serde_json.workspace = true
+# `xctrace`: an exported table is a small read-only XML tree.
+roxmltree.workspace = true
+# `perf::budget`: budget documents written in TOML.
+toml_edit.workspace = true
 
 # `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

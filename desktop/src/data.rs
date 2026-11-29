@@ -11,8 +11,12 @@
 //! - **Memory:** iOS runs the host's memory tools on a process (`mem_leaks`, `mem_heap`,
 //!   `mem_vmmap`) and shows their summary. Android's tools are #415; keeping the dumps and reports
 //!   as artifacts is #686.
-//! - **Database** (#185) and **Certificates** (#685) have no backend yet: an empty state says
-//!   what's coming, on both platforms.
+//! - **Certificates** (#685): the device's trusted CAs on both platforms (`certs`): whether it
+//!   trusts this host's simee inspection CA, the CAs added to it (each with Remove, which asks
+//!   first: `cert_remove`), then the system's own. Install takes a PEM or DER file's path
+//!   (`cert_install`; on Android, into the system store or the user store).
+//! - **Database** (#185) has no backend yet: an empty state says what's coming, on both
+//!   platforms.
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
@@ -25,7 +29,6 @@ use crate::sidebar::{PaneId, empty_state};
 
 /// The issues the empty states link.
 pub const DATABASE_ISSUE: u32 = 185;
-pub const CERTIFICATES_ISSUE: u32 = 685;
 pub const ANDROID_MEMORY_ISSUE: u32 = 415;
 pub const ARTIFACTS_ISSUE: u32 = 686;
 pub const ANDROID_PREFS_ISSUE: u32 = 179;
@@ -137,8 +140,11 @@ pub struct Prefs {
     pub cursor: Option<String>,
     /// Changes the feed has reported since the app was picked.
     pub changes: usize,
-    /// A watch call is out: the next waits for it.
-    pub watching: bool,
+    /// The watch call out, by its submission number (its generation): the next waits for it, and
+    /// only its answer applies. Releasing the feed (the pane hid, the window did, the app or device
+    /// changed) clears it, so a late answer from before (hide and show, or app A, B, then A again
+    /// while a watch is out) is dropped instead of seeding the new feed with an old cursor.
+    pub watch: Option<u64>,
     /// When the last watch was asked for, in the window's clock; none: the next is due now.
     pub last_watch: Option<f64>,
     /// Watches that failed in a row: the next waits longer ([`Prefs::backoff`]).
@@ -167,7 +173,7 @@ impl Prefs {
 
     /// Applies a `prefs_watch` answer; returns whether the stores should be read again.
     pub fn watched(&mut self, v: &Value) -> bool {
-        self.watching = false;
+        self.watch = None;
         self.failures = 0;
         let events = v["events"].as_array().map_or(0, Vec::len);
         self.changes += events;
@@ -563,11 +569,6 @@ pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
             why: "simee can't list or open app databases yet, on iOS (app containers) or Android (/data/data/<package>/databases).",
             issue: DATABASE_ISSUE,
         }),
-        PaneId::Certificates => Some(Placeholder {
-            what: "The device's trusted CAs and simee's inspection CA, with Install and Remove",
-            why: "simee can't read or change a device's trust store yet, on iOS or Android.",
-            issue: CERTIFICATES_ISSUE,
-        }),
         _ => None,
     }
 }
@@ -592,9 +593,281 @@ pub fn database(t: Theme) -> El {
     placeholder_state(PaneId::Database, Platform::Ios, t)
 }
 
-/// The Certificates pane: #685, on both platforms.
-pub fn certificates(t: Theme) -> El {
-    placeholder_state(PaneId::Certificates, Platform::Ios, t)
+// ----- Certificates -----------------------------------------------------------------------------
+
+/// One CA as `certs` lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CertRow {
+    pub sha256: String,
+    pub label: String,
+    pub subject: String,
+    /// `system` or `user`.
+    pub store: String,
+    pub expires: String,
+    pub expired: bool,
+    /// Added to the device (cert_install, Settings, HTTPS inspection): Remove takes it away.
+    pub removable: bool,
+    /// A simee inspection CA.
+    pub simee: bool,
+    /// An Android system CA turned off in Settings.
+    pub disabled: bool,
+}
+
+/// A `certs` answer's rows, in its order (user first, then what was added, then the system's).
+pub fn cert_rows(v: &Value) -> Vec<CertRow> {
+    let s = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_owned();
+    v["certs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| CertRow {
+            sha256: s(c, "sha256"),
+            label: s(c, "label"),
+            subject: s(c, "subject"),
+            store: s(c, "store"),
+            expires: s(c, "expires"),
+            expired: c["expired"] == true,
+            removable: c["removable"] == true,
+            simee: c["simee"] == true,
+            disabled: c["disabled"] == true,
+        })
+        .collect()
+}
+
+/// The Certificates pane's state, for the device the window shows.
+#[derive(Default)]
+pub struct Certs {
+    /// Whether a listing has come back for this device.
+    pub listed: bool,
+    pub rows: Vec<CertRow>,
+    /// Whether the device trusts this host's simee inspection CA (Android's stores are trust).
+    pub inspection_trusted: bool,
+    /// Whether that CA is in the device's stores: on iOS, whose per-root trust settings the API
+    /// doesn't read, this is all it says.
+    pub inspection_present: bool,
+    /// That CA's name, if this host made one.
+    pub inspection_name: Option<String>,
+    pub notes: Vec<String>,
+    /// The file Install reads.
+    pub path: TextEdit,
+    /// Android: Install puts the CA in the user store, not the system store.
+    pub user_scope: bool,
+    /// The CA whose Remove was pressed once: the second press removes it.
+    pub confirm: Option<String>,
+    /// What the last install or removal did.
+    pub status: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Certs {
+    /// Applies a `certs` answer.
+    pub fn listed(&mut self, v: &Value) {
+        self.listed = true;
+        self.rows = cert_rows(v);
+        self.inspection_trusted = v["inspection_ca"]["trusted"] == true;
+        self.inspection_present = v["inspection_ca"]["present"] == true || self.inspection_trusted;
+        self.inspection_name = v["inspection_ca"]["subject"].as_str().map(str::to_owned);
+        self.notes = v["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+    }
+
+    /// Clears what was shown, keeping the typed path and scope.
+    pub fn clear(&mut self) {
+        let (path, user_scope) = (std::mem::take(&mut self.path), self.user_scope);
+        *self = Certs { path, user_scope, ..Certs::default() };
+    }
+}
+
+/// `cert_install`'s parameters for the file at `path`: its certificate as PEM, read here (so a
+/// server elsewhere reads nothing of this host's), and the scope on Android.
+pub fn install_params(path: &str, android: bool, user_scope: bool) -> Result<Value, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("type the path of a PEM or DER certificate file first".into());
+    }
+    let expanded = match path.strip_prefix("~/") {
+        Some(rest) => std::env::var("HOME").map(|h| format!("{h}/{rest}")).unwrap_or_else(|_| path.to_owned()),
+        None => path.to_owned(),
+    };
+    let bytes = std::fs::read(&expanded).map_err(|e| format!("{path}: {e}"))?;
+    let cert = sim_core::cert::Cert::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let mut p = json!({"pem": cert.pem()});
+    if android {
+        p["scope"] = json!(if user_scope { "user" } else { "system" });
+    }
+    Ok(p)
+}
+
+fn badge(word: &str, color: rune::Color, t: Theme) -> El {
+    text(word.to_owned()).font(type_::MONO_CAPTION).color(color).px(4.0).radius(radius::SM).fill(t.control_off)
+}
+
+fn cert_row(c: &CertRow, i: usize, confirm: bool, t: Theme) -> El {
+    let key = format!("cert-{i}");
+    let mut r = row().key(key.clone()).w_full().h(26.0).gap(6.0).center_y().help(format!("{}\nSHA-256 {}", c.subject, c.sha256)).child(
+        text(c.label.clone()).font(type_::LABEL).color(if c.disabled { t.text_secondary } else { t.text }).grow(1.0).min_w(0.0).truncate(),
+    );
+    if c.simee {
+        r = r.child(badge("simee", tok::accent(0, true), t));
+    }
+    if c.store == "system" && c.removable {
+        r = r.child(badge("added", t.text_secondary, t));
+    }
+    if c.disabled {
+        r = r.child(badge("off", t.text_secondary, t));
+    }
+    let expiry = if c.expired { format!("expired {}", c.expires) } else { c.expires.clone() };
+    r = r.child(
+        text(expiry).font(type_::MONO_CAPTION).color(if c.expired { tok::accent(2, true) } else { t.text_secondary }).w(118.0).min_w(118.0),
+    );
+    // Every row keeps the action's width, so the expiry dates line up.
+    let mut action = row().w(76.0).min_w(76.0).child(el().grow(1.0));
+    if c.removable {
+        let sha = c.sha256.clone();
+        let label = if confirm { "Confirm" } else { "Remove" };
+        action = action.child(
+            row()
+                .key(format!("{key}-remove"))
+                .role("button")
+                .label(format!("{label} {}", c.label))
+                .help(if confirm { "Press again to stop trusting it" } else { "Stop trusting this CA (asks first)" })
+                .h(22.0)
+                .px(6.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if confirm { tok::accent(2, true) } else { t.control_off })
+                .hover(t.hover)
+                .on_press(move |s: &mut State| {
+                    if s.debug.certs.confirm.as_deref() == Some(sha.as_str()) {
+                        s.actions.push(crate::Action::Debug(DebugAction::CertRemove(sha.clone())));
+                    } else {
+                        s.debug.certs.confirm = Some(sha.clone());
+                    }
+                })
+                .child(text(label).font(type_::LABEL).color(if confirm { rune::Color::WHITE } else { t.text })),
+        );
+    }
+    r.child(action)
+}
+
+fn install_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+    if k.key == Key::Enter {
+        s.actions.push(crate::Action::Debug(DebugAction::CertInstall));
+        return true;
+    }
+    false
+}
+
+fn chip(key: &str, label: &str, on: bool, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .checked(on)
+        .h(22.0)
+        .px(6.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(if on { tok::accent(0, true) } else { t.control_off })
+        .hover(t.hover)
+        .on_press(press)
+        .child(text(label.to_owned()).font(type_::LABEL).color(t.text))
+}
+
+/// The Certificates pane: whether simee's inspection CA is trusted, Install, then the device's
+/// CAs (added first, each with Remove) and the notes the listing carries.
+pub fn certificates(d: &Debug, t: Theme) -> El {
+    let c = &d.certs;
+    let mut col_ = col().key("panel-certificates").w_full().gap(6.0);
+    let (dot, line) = match (&c.inspection_name, c.inspection_trusted, c.inspection_present) {
+        (_, true, _) => (tok::accent(4, true), "simee's inspection CA is trusted on this device".to_owned()),
+        (_, false, true) => (tok::accent(4, true), "simee's inspection CA is in this device's trust store".to_owned()),
+        (Some(_), false, false) => {
+            (t.text_secondary.alpha(0.5), "simee's inspection CA isn't trusted here (Inspect HTTPS adds it)".to_owned())
+        }
+        (None, false, false) => {
+            (t.text_secondary.alpha(0.5), "No simee inspection CA on this host yet (Inspect HTTPS makes one)".to_owned())
+        }
+    };
+    col_ = col_.child(
+        row()
+            .key("certs-inspection")
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
+            .child(text(line).font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).wrap()),
+    );
+    // Install: a file's path, the scope on Android, and the button.
+    let mut install = row().key("certs-install").w_full().gap(6.0).center_y().child(
+        rune::text_input(&c.path, type_::MONO_CAPTION)
+            .key("certs-path")
+            .label("Certificate file (PEM or DER)")
+            .placeholder("Path to a .pem, .crt or .cer file", t.text_secondary)
+            .single_line()
+            .color(t.text)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(24.0)
+            .px(4.0)
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .on_edit(|s: &mut State| &mut s.debug.certs.path)
+            .on_input_key(install_key),
+    );
+    if d.android {
+        install = install
+            .child(chip("certs-scope-system", "System", !c.user_scope, t, |s: &mut State| s.debug.certs.user_scope = false))
+            .child(chip("certs-scope-user", "User", c.user_scope, t, |s: &mut State| s.debug.certs.user_scope = true));
+    }
+    install = install.child(
+        row()
+            .key("certs-install-button")
+            .role("button")
+            .label("Install the certificate")
+            .help(if d.android {
+                "System: every app trusts it until the device reboots. User: only apps whose network security config trusts user CAs"
+            } else {
+                "A root in the device's trust store"
+            })
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(tok::accent(0, true))
+            .hover(t.hover)
+            .on_press(act::<State>(DebugAction::CertInstall))
+            .child(text("Install").font(type_::LABEL).color(rune::Color::WHITE)),
+    );
+    col_ = col_.child(install);
+    if let Some(e) = &c.error {
+        col_ = col_.child(text(e.clone()).key("certs-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
+    }
+    if let Some(st) = &c.status {
+        col_ = col_.child(text(st.clone()).key("certs-status").font(type_::LABEL).color(t.text_secondary).wrap());
+    }
+    if !c.listed {
+        // A listing that failed says so above, with Reload in the header: nothing is being read.
+        if c.error.is_none() {
+            col_ = col_.child(note("certs-loading", "Reading the device's trust stores…", t));
+        }
+        return col_;
+    }
+    let (added, system): (Vec<_>, Vec<_>) = c.rows.iter().enumerate().partition(|(_, r)| r.removable);
+    col_ = col_.child(section(&format!("ADDED ({})", added.len()), t).key("certs-added"));
+    if added.is_empty() {
+        col_ = col_.child(note("certs-none-added", "No CAs added to this device", t));
+    }
+    for (i, r) in &added {
+        col_ = col_.child(cert_row(r, *i, c.confirm.as_deref() == Some(r.sha256.as_str()), t));
+    }
+    col_ = col_.child(section(&format!("SYSTEM ({})", system.len()), t).key("certs-system"));
+    for (i, r) in system.iter().take(400) {
+        col_ = col_.child(cert_row(r, *i, false, t));
+    }
+    for (i, n) in c.notes.iter().enumerate() {
+        col_ = col_.child(note(&format!("certs-note-{i}"), n, t));
+    }
+    col_
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -668,6 +941,28 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                 ));
             }
         }
+        PaneId::Certificates => {
+            let row = |label: &str, store: &str, expires: &str, removable: bool, simee: bool| {
+                json!({"sha256": format!("{:064x}", label.len()), "label": label, "subject": format!("CN={label}"), "store": store,
+                    "expires": expires, "expired": false, "removable": removable, "simee": simee})
+            };
+            d.certs.listed(&json!({
+                "certs": [
+                    row("simee inspection CA 1a2b3c4d", if android { "system" } else { "user" }, "2027-12-31", true, true),
+                    row("Example Corp Root CA", "user", "2031-06-30", true, false),
+                    row("DigiCert Global Root G2", "system", "2038-01-15", false, false),
+                    row("GlobalSign Root CA - R3", "system", "2029-03-18", false, false),
+                    row("ISRG Root X1", "system", "2035-06-04", false, false),
+                ],
+                "inspection_ca": {"present": true, "trusted": if android { json!(true) } else { Value::Null },
+                    "subject": "CN=simee inspection CA 1a2b3c4d, O=simee"},
+                "notes": if android {
+                    json!([r#"apps targeting API 24 and later trust user CAs only when their network security config says <certificates src="user"/>; use scope system for every app"#])
+                } else {
+                    json!([])
+                },
+            }));
+        }
         // Android's shows its empty state (#179): no made-up stores.
         PaneId::Preferences if !android => {
             d.prefs.apps = vec![app.into(), "com.example.notes".into(), "com.apple.Preferences".into()];
@@ -691,8 +986,23 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A CA certificate (`CN=Example Root CA, O=Example Org, C=US`).
+    pub(crate) const ROOT_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
 
     #[test]
     fn typed_values_for_prefs_write() {
@@ -737,6 +1047,37 @@ mod tests {
     fn the_picker_lists_the_devices_own_apps_first() {
         let apps = ["com.apple.Preferences", "com.zeta.app", "com.android.settings", "com.alpha.app"].map(String::from);
         assert_eq!(picker_order(&apps), ["com.alpha.app", "com.zeta.app", "com.android.settings", "com.apple.Preferences"]);
+    }
+
+    #[test]
+    fn cert_listings_and_install_params() {
+        let v = json!({"certs": [{"sha256": "ab", "label": "Root", "store": "user", "expires": "2030-01-01", "removable": true, "simee": true},
+            {"sha256": "cd", "label": "Sys", "store": "system", "disabled": true, "expired": true}],
+            "inspection_ca": {"trusted": true, "subject": "CN=simee"}, "notes": ["n"]});
+        let mut c = Certs { path: TextEdit::new("x.pem"), user_scope: true, ..Certs::default() };
+        c.listed(&v);
+        assert!(c.listed && c.inspection_trusted && c.inspection_present && c.notes == ["n"]);
+        let mut ios = Certs::default();
+        ios.listed(&json!({"certs": [], "inspection_ca": {"present": true, "trusted": null}}));
+        assert!(ios.inspection_present && !ios.inspection_trusted, "iOS says only that it is there");
+        assert_eq!(c.rows.len(), 2);
+        assert!(c.rows[0].removable && c.rows[0].simee && c.rows[1].disabled && c.rows[1].expired);
+        c.clear();
+        assert!(!c.listed && c.rows.is_empty() && c.user_scope && c.path.text == "x.pem", "the typed path and scope stay");
+
+        assert!(install_params(" ", true, false).expect_err("empty").contains("path"));
+        assert!(install_params("/nonexistent/ca.pem", true, false).is_err());
+        let dir = std::env::temp_dir().join(format!("simee-desktop-cert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let junk = dir.join("junk.pem");
+        std::fs::write(&junk, "hello").expect("junk");
+        assert!(install_params(junk.to_str().expect("path"), false, false).expect_err("junk").contains("not a certificate"));
+        let pem = dir.join("root.pem");
+        std::fs::write(&pem, ROOT_PEM).expect("pem");
+        let ios = install_params(pem.to_str().expect("path"), false, true).expect("ios");
+        assert!(ios.get("scope").is_none(), "iOS takes no scope");
+        assert_eq!(install_params(pem.to_str().expect("path"), true, false).expect("android")["scope"], json!("system"));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

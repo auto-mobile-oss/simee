@@ -29,7 +29,8 @@
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d); a release
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
+//! overlays-android); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -62,6 +63,7 @@ mod keys;
 mod list;
 mod mark;
 mod new_device;
+mod overlays;
 mod palette;
 mod panes;
 mod popout;
@@ -90,7 +92,7 @@ use std::time::Duration;
 use rune::{AppSpec, NativeSurface, Pixels, Tx, Waker};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::{FormFactor, Kind, Posture, Shape};
-use sim_core::gesture::Phase;
+use sim_core::gesture::{Phase, ScreenEdge};
 use sim_core::hid::{Button, Direction};
 use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
@@ -138,6 +140,8 @@ pub enum Action {
     /// Selects a pane, or goes back from it while it shows ([`sidebar::toggle`]): the toolbar's
     /// Logs button.
     TogglePane(sidebar::PaneId),
+    /// The dev overlays: grid, safe area, ruler, magnifier ([`overlays`], #190).
+    Overlay(overlays::Command),
 }
 
 /// Device input, in device pixels.
@@ -215,6 +219,8 @@ pub struct State {
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
     pub hud_scene: Option<sim_core::frames::Rollup>,
+    /// The dev overlays over the screen ([`overlays`], #190).
+    pub overlays: overlays::Overlays,
     /// Lists devices off the UI thread.
     scanner: Option<scan::Scanner>,
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
@@ -231,6 +237,9 @@ pub struct State {
     outbox: work::Outbox,
     waker: Option<Waker>,
     sized_for: Option<(u32, u32)>,
+    /// The screen's turn the view was last built with: a live iOS device turned half way round
+    /// (landscape-right to landscape-left) keeps its size, and its frames don't rebuild the view.
+    drawn_turn: Rotation,
     /// The bleed the last fit budgeted ([`scene::bleed`]: zero with 3D off or no body), and the
     /// content size it asked the window for (points; none when the window kept its saved frame).
     /// A change of bleed refits the window only while it is still at that size: a window the user
@@ -239,6 +248,9 @@ pub struct State {
     fitted_to: Option<(f32, f32)>,
     /// Whether the window shows (not minimised, hidden, or covered where the system says so).
     visible: bool,
+    /// Whether the window has the keyboard focus: a foldable's hinge is asked for its angle only
+    /// while it does (and the 3D view shows it), or after an angle went out (#154).
+    focused: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
     pub stylus: bool,
     /// The stylus's own line to the device while it's on (one console session, samples
@@ -250,6 +262,9 @@ pub struct State {
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
     pub view3d: scene::Toggle,
+    /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
+    /// ([`scene::Hinge`], #154).
+    pub hinge: scene::Hinge,
     /// The second device standing beside the selected one in the 3D view (a head unit showing
     /// the iPhone's CarPlay screen), when there is one ([`scene::Companion`]).
     pub companion: Option<scene::Companion>,
@@ -299,16 +314,40 @@ impl State {
         self.selected.as_ref().and_then(|u| self.devices.iter().find(|d| &d.udid == u))
     }
 
-    /// The device screen in pixels; the device's configured size (or a phone) until the first frame.
+    /// The device screen in pixels, upright; the device's configured size (or a phone) until the
+    /// first frame.
     pub fn screen_size(&self) -> (u32, u32) {
-        let live = self.live.as_ref().and_then(|l| l.shared.size());
+        let live = self.live_raw().map(|raw| self.live_turn().turned(raw));
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
     }
 
-    /// How far to turn the screen's pixels (as a turned Android device's panel lies) clockwise
-    /// to show them upright.
+    /// How far to turn the screen's pixels (as a turned Android device's panel lies, as an iPhone
+    /// Duo's inner screen is stored, as a turned iOS device's panel lies) clockwise to show them
+    /// upright.
     pub fn screen_rotation(&self) -> Rotation {
+        if self.live.is_some() {
+            return self.live_turn();
+        }
         self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)
+    }
+
+    /// How far a live iOS device's frames turn clockwise to show upright: an iPhone Duo's inner
+    /// screen's stored turn ([`DUO_INNER_TURN`]), then the orientation the device is in, whoever
+    /// turned it (#800; CarPlay's display never turns).
+    fn live_turn(&self) -> Rotation {
+        let oriented = self.live.as_ref().map_or(Rotation::Deg0, |l| l.shared.rotation());
+        live_turn_of(self.selected_info().map(|d| d.device_type_id.as_str()), self.live_raw(), self.carplay_shown()).then(oriented)
+    }
+
+    /// The live iOS framebuffer's size as stored (the panel's, before any turn).
+    fn live_raw(&self) -> Option<(u32, u32)> {
+        self.live.as_ref().and_then(|l| l.shared.panel_size())
+    }
+
+    /// A point on the upright live screen as the device's panel takes it (its pixels as stored),
+    /// with the screen edge a drag from the bezel starts on.
+    fn live_point(&self, p: (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
+        live_point_of(self.live_turn(), self.live_raw(), p, edge)
     }
 
     /// Whether a device screen is shown (live, or a headless scene's).
@@ -446,6 +485,7 @@ impl State {
                 if info.state == DeviceState::Booted {
                     match Live::connect(ctx, &info.udid, self.native.clone(), waker) {
                         Ok(live) => {
+                            live.set_visible(self.visible);
                             self.debug.data_path = Some(live.data_path());
                             self.live = Some(live);
                             self.status = None;
@@ -572,6 +612,7 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         hud_scene: None,
+        overlays: overlays::Overlays::default(),
         scanner: None,
         android: None,
         android_for: None,
@@ -581,14 +622,17 @@ fn init() -> State {
         outbox: work::Outbox::default(),
         waker: None,
         sized_for: None,
+        drawn_turn: Rotation::Deg0,
         fitted_bleed: [0.0; 2],
         fitted_to: None,
         visible: true,
+        focused: true,
         stylus: false,
         pen: None,
         screen_view: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
         view3d,
+        hinge: scene::Hinge::default(),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
         panes: panes::Panes::default(),
@@ -611,6 +655,10 @@ impl debug::Queue for State {
 
     fn pin(&mut self, tool: &tools::Tool) {
         registry::toggle_favorite(self, tool);
+    }
+
+    fn ask(&mut self, tool: &tools::Tool) {
+        palette::confirm(self, tool);
     }
 }
 
@@ -799,6 +847,47 @@ fn foldable_scene(s: &mut State) {
 /// here at a quarter), so the view takes that shape.
 fn folded_scene(s: &mut State) {
     select_running(s, "pixel_fold", (237, 460), Shape::Rectangle);
+}
+
+/// An iPhone Duo unfolded, running: its inner screen as the simulator stores it (2007x2853, a
+/// landscape panel stored portrait), at full size: a quarter would be close enough in shape to
+/// the outer screen to be taken for it (`scene::place` matches exact sizes first).
+fn duo_scene(s: &mut State) {
+    demo(s);
+    s.devices.iter_mut().for_each(|d| d.state = DeviceState::Shutdown);
+    s.devices.push(info("H8", "iPhone Duo", "iPhone-Duo", "iOS-27-2", DeviceState::Booted));
+    s.selected = Some("H8".into());
+    let (w, h) = sim_core::duo::INNER_PX;
+    gradient(s, w, h);
+    // The frames lie as the panel is stored; the view turns them upright (#880).
+    (s.offline_size, s.offline_turn) = ((h, w), DUO_INNER_TURN);
+}
+
+/// The iPhone Duo in the 3D view, half folded (the book posture) from the three-quarter view:
+/// each panel carries its half of the inner screen, and the hinge controls show (#154).
+fn duo_half_scene(s: &mut State) {
+    duo_scene(s);
+    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    scene::rest_hinge(s, sim_core::duo::BOOK as f32);
+}
+
+/// The iPhone Duo folded, the cover live, opened 17° in the 3D view: the cover lit on the cover
+/// half and the inner faces lit behind it (both displays on mid-fold).
+fn duo_17_scene(s: &mut State) {
+    duo_scene(s);
+    gradient(s, sim_core::duo::OUTER_PX.0, sim_core::duo::OUTER_PX.1);
+    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    scene::rest_hinge(s, 17.0);
+}
+
+/// The Pixel Fold half folded in the 3D view: the same hinge path as the Duo's (#154).
+fn foldable_half_scene(s: &mut State) {
+    foldable_scene(s);
+    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    scene::rest_hinge(s, 100.0);
 }
 
 /// A Pixel Tablet in landscape (its natural orientation), at half size.
@@ -1033,7 +1122,8 @@ fn setup(s: &mut State, waker: Waker) {
     }
 }
 
-/// The window went off screen or came back: a hidden window's Android screen reads no frames.
+/// The window went off screen or came back: a hidden window's Android screen reads no frames, and
+/// its iOS device's capture thread parks.
 fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     s.visible = visible;
     if visible && s.prefs.current.frame_rate {
@@ -1042,6 +1132,18 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     }
     if let Some(sc) = &s.screen {
         sc.set_visible(visible);
+    }
+    if let Some(live) = &s.live {
+        live.set_visible(visible);
+    }
+}
+
+/// The window gained or lost the keyboard focus; gaining it lets the next poll ask a foldable for
+/// its hinge again.
+fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+    s.focused = focused;
+    if focused {
+        tx.wake_after(Duration::ZERO);
     }
 }
 
@@ -1148,11 +1250,15 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             continue;
         }
         if let Action::Pane(pane) = action {
-            sidebar::select(s, pane, panes::Cause::Button);
+            panes::sliding(s, tx, |s| sidebar::select(s, pane, panes::Cause::Button));
             continue;
         }
         if let Action::TogglePane(pane) = action {
-            sidebar::toggle(s, pane, panes::Cause::Button);
+            panes::sliding(s, tx, |s| sidebar::toggle(s, pane, panes::Cause::Button));
+            continue;
+        }
+        if let Action::Overlay(c) = action {
+            overlays::apply(s, c);
             continue;
         }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
@@ -1237,10 +1343,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 // Says why when the guest stayed upright (the app in front is portrait-locked).
                 None => android_rotate(s),
             },
-            Action::Fold(posture) => match s.live.as_ref().map(|l| l.udid.clone()) {
-                Some(udid) => apple_fold(s, udid, posture),
-                None => android_action(s, move |d| fold_to(d, posture)),
-            },
+            Action::Fold(posture) => {
+                // The 3D view's hinge goes there by its own motion (#154).
+                let angle = match (&s.live, posture) {
+                    (Some(_), Posture::HalfOpened) => sim_core::duo::BOOK as f32,
+                    _ => posture.angle(),
+                };
+                scene::hinge_follows(s, angle, t);
+                match s.live.as_ref().map(|l| l.udid.clone()) {
+                    Some(udid) => apple_fold(s, udid, posture),
+                    None => android_action(s, move |d| fold_to(d, posture)),
+                }
+            }
             Action::Rotary(ticks) => {
                 s.live.iter().for_each(|l| l.crown(ticks));
                 s.screen.iter().for_each(|sc| sc.wheel(ticks));
@@ -1261,11 +1375,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
     list::note_focus(s);
+    // A dev overlays' snapshot nothing can read any more goes (#190).
+    overlays::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;
@@ -1342,6 +1458,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         .live
         .as_ref()
         .and_then(|l| l.shared.size())
+        .map(|_| s.screen_size())
         .or_else(|| s.screen.as_ref().and_then(android::Screen::device_size))
         .or_else(|| offline_fit_size(s));
     // The flat view keeps its size with 3D off, and 3D face on shows the screen at that size: a
@@ -1366,7 +1483,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // widen or narrow the fit.
         if first {
             if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-                let to = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+                // Held to the display like a refit (#809): a landscape phone's fit is wider than
+                // most displays.
+                let fit = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+                let to = fit_on_display(fit, placement.as_ref());
                 s.fitted_to = Some(to);
                 tx.resize_window(to);
             } else {
@@ -1378,6 +1498,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.fitted_to = Some(to);
             tx.resize_window(to);
         }
+        changed = true;
+    }
+    // A turn the size doesn't show (#800: an iPhone turned from landscape-right to landscape-left
+    // outside the window) redraws the screen turned.
+    let turn = s.screen_rotation();
+    if s.drawn_turn != turn {
+        s.drawn_turn = turn;
         changed = true;
     }
     // The mark turns while a job runs or a device starts or stops: a frame every
@@ -1398,6 +1525,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::ZERO);
         }
     }
+    // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
+    changed |= scene::poll_hinge(s, t, tx);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
@@ -1505,7 +1634,8 @@ fn toggle_carplay(s: &mut State) {
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R the resource panel ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if panes::on_key(s, k, tx)
+    if new_device::on_key(s, k, tx)
+        || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
         || popout::on_key(s, k, tx)
         || list::on_key(s, k, tx)
@@ -1609,7 +1739,8 @@ const CHROME_W: f32 = panes::SIDEBAR_DEFAULT + 32.0 + panes::INSPECTOR_DEFAULT;
 /// tablet's, which stays at [`MAX_WINDOW_W`] and gives the screen what the panes leave: with the
 /// right sidebar's 440-point default (#662, 100 more than the old panel) its screen is 728 points
 /// wide, about 12% smaller than before; narrowed back to 340 it is 828 again, and with the
-/// sidebar hidden (⌘⌥I) it is 1168.
+/// sidebar hidden (⌘⌥I) it is 1168. Panes wider than the defaults never shrink it below those
+/// 728 points (#718): the window widens past the cap instead.
 fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], delta: f32, paired: bool) -> (f32, f32) {
     let chrome = CHROME_W + delta;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
@@ -1619,8 +1750,12 @@ fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool
     // So does a pair (#506): the head unit beside the phone is several screens wide, and the
     // fit would ask for a window about 4000 points across.
     let screen_w = if form_factor == Some(FormFactor::Tablet) || paired {
-        let room = MAX_WINDOW_W - chrome;
-        full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
+        let held = |room: f32| full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]));
+        // Never smaller than at the default panes (#718): a right sidebar widened past about 750
+        // points would leave a sliver of screen, the window far under its minimum height (142
+        // points at 1100); the window grows wider instead, and [`fit_on_display`] still holds it
+        // to the display.
+        held(MAX_WINDOW_W - chrome).max(held(MAX_WINDOW_W - CHROME_W))
     } else {
         full_w
     };
@@ -1672,6 +1807,29 @@ fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -
     (size.0.min(max(dw)), size.1.min(max(dh)))
 }
 
+/// The quarter turn an iPhone Duo's inner screen's frames take to show upright (#880): the
+/// framebuffer holds the landscape panel a quarter turn counter-clockwise from upright (its home
+/// screen's dock is along the frame's bottom, its home edge the frame's right), checked on iOS 27.2.
+pub const DUO_INNER_TURN: Rotation = Rotation::Deg90;
+
+/// How far a live iOS device's frames (`raw` pixels as stored) turn clockwise to show upright: an
+/// iPhone Duo's inner screen's ([`DUO_INNER_TURN`]) unless CarPlay's display is shown, else none.
+/// The main window and a pop-out both ask this.
+pub fn live_turn_of(device_type_id: Option<&str>, raw: Option<(u32, u32)>, carplay: bool) -> Rotation {
+    let duo = device_type_id.is_some_and(sim_core::duo::folds);
+    if duo && raw == Some(sim_core::duo::INNER_PX) && !carplay { DUO_INNER_TURN } else { Rotation::Deg0 }
+}
+
+/// A touch at `p` on a live screen shown upright as the `raw` panel turned `turn` takes it, with
+/// the edge a bezel drag starts on (`sim_core::rotation::Rotation::touch_on_panel`); as it is
+/// before the first frame.
+pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
+    match raw {
+        Some(raw) => turn.touch_on_panel(p, edge, raw),
+        None => (p, edge),
+    }
+}
+
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
     let (x, y, phase) = match input {
@@ -1686,6 +1844,7 @@ fn apply(s: &State, input: Input) {
         Input::Key(_) | Input::Hover(..) | Input::Leave => return,
     };
     if let Some(live) = &s.live {
+        let ((x, y), _) = s.live_point((x, y), None);
         // Edge touches go through the API's worker; while any are still on their way, this one
         // follows them there, so a tap after a bezel swipe can't overtake it. CarPlay's display
         // has no edge gestures: its touches go straight to it.
@@ -1706,7 +1865,8 @@ fn edge_touch(s: &State, x: f32, y: f32, phase: Phase, edge: sim_core::gesture::
     if let Some(live) = s.live.as_ref().filter(|_| s.carplay_shown()) {
         live.touch(x, y, phase);
     } else if let Some(live) = &s.live {
-        s.bezel.send(&live.udid, (x, y), phase, Some(edge));
+        let (at, edge) = s.live_point((x, y), Some(edge));
+        s.bezel.send(&live.udid, at, phase, edge);
     } else if let Some(sc) = &s.screen {
         sc.touch(x, y, phase);
     }
@@ -1729,7 +1889,8 @@ fn screenshot(s: &State) -> Option<String> {
         });
         return None;
     }
-    let frame = match s.live.as_ref().map(Live::capture) {
+    // The framebuffer keeps the panel's orientation: saved turned as the window shows it.
+    let frame = match s.live.as_ref().map(|l| l.capture().map(|f| sim_core::overlay::upright(f, s.screen_rotation()))) {
         Some(Ok(f)) => f,
         Some(Err(e)) => return Some(format!("screenshot failed: {e}")),
         None => {
@@ -1753,6 +1914,10 @@ static SCENES: &[Scene] = &[
     ("android", android_scene),
     ("foldable", foldable_scene),
     ("folded", folded_scene),
+    ("duo", duo_scene),
+    ("duo-half", duo_half_scene),
+    ("duo-17", duo_17_scene),
+    ("foldable-half", foldable_half_scene),
     ("tablet", tablet_scene),
     ("ipad", ipad_scene),
     ("watch", watch_scene),
@@ -1775,6 +1940,9 @@ static SCENES: &[Scene] = &[
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),
     ("hud-3d", hud::scene_3d),
+    // The dev overlays (#190).
+    ("overlays", overlays::scene),
+    ("overlays-android", overlays::scene_android),
     ("screenshot", |s| {
         demo(s);
         shot_preview::demo_shots(s, 2);
@@ -1806,6 +1974,9 @@ static SCENES: &[Scene] = &[
     ("light-panes-hidden", light_panes_hidden_scene),
     ("new-device", new_device::scene),
     ("new-device-android", new_device::android_scene),
+    ("new-device-type", new_device::type_scene),
+    ("new-device-runtime", new_device::runtime_scene),
+    ("new-device-options", new_device::options_scene),
     ("network", network_scene),
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
@@ -1868,6 +2039,7 @@ fn main() {
             .chrome(panes::CHROME)
             .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
+            .on_focus(on_focus)
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
@@ -2054,6 +2226,263 @@ mod tests {
     fn run_for(rt: &mut Runtime<State>, secs: f64) {
         for _ in 0..(secs * 60.0).round() as usize {
             rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// A foldable in the 3D view, open flat: the iPhone Duo's inner screen, the Pixel Fold's.
+    fn duo_3d(s: &mut State) {
+        duo_scene(s);
+        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    }
+
+    fn fold_3d(s: &mut State) {
+        foldable_scene(s);
+        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    }
+
+    fn hinge_el(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen"))
+    }
+
+    fn hinge_target(rt: &Runtime<State>) -> f32 {
+        rt.state.hinge.track.as_ref().map(scene::hinge::Track::target).expect("track")
+    }
+
+    /// One hinge path for every foldable (#154): the toggle and the slider set one target, and the
+    /// drawn hinge sweeps there on its profile's curve along the body's own hinge, for the iPhone
+    /// Duo and the Pixel Fold alike.
+    #[test]
+    fn every_foldable_folds_by_the_same_toggle_slider_and_motion() {
+        for (name, scene) in [("iPhone Duo", duo_3d as fn(&mut State)), ("Pixel Fold", fold_3d)] {
+            let mut rt = polled_runtime(scene);
+            rt.frame(1.0 / 60.0);
+            let (range, profile) =
+                rt.state.hinge.track.as_ref().map(|k| (k.range, k.profile)).unwrap_or_else(|| panic!("{name}: a hinge track"));
+            let open = scene::hinge::opened(profile, range);
+            assert_eq!(scene::hinge_angle(&rt.state), Some(open), "{name}: open, as its inner screen says");
+            assert!(hinge_el(&rt, "hinge-angle").text.is_some_and(|t| t.ends_with("° opened")), "{name}");
+            // The toggle shuts it by the same motion.
+            press(&mut rt, "hinge-toggle");
+            assert_eq!(rt.state.hinge.track.as_ref().map(scene::hinge::Track::target), Some(range.0), "{name}");
+            let sweep = rt.state.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
+            assert!((sweep - profile.close.seconds * f64::from(open / 180.0)).abs() < 1e-6, "{name}: the profile's close");
+            run_for(&mut rt, sweep / 2.0);
+            let mid = scene::hinge_angle(&rt.state).expect("drawn");
+            assert!(mid > range.0 && mid < open, "{name}: on its way, not snapped: {mid}");
+            run_for(&mut rt, sweep);
+            assert_eq!(scene::hinge_angle(&rt.state), Some(range.0), "{name}: shut");
+            assert!(hinge_el(&rt, "hinge-angle").text.is_some_and(|t| t.ends_with("closed")), "{name}");
+            assert!(!rt.state.hinge.track.as_ref().expect("track").moving(rt.state.view3d.view.clock), "{name}: at rest");
+            // And opens it flat again.
+            press(&mut rt, "hinge-toggle");
+            run_for(&mut rt, profile.open.seconds + 0.1);
+            assert_eq!(scene::hinge_angle(&rt.state), Some(open), "{name}");
+            // A drag on the slider moves the target continuously across the whole range.
+            let r = hinge_el(&rt, "hinge-slider").rect;
+            let y = r[1] + r[3] / 2.0;
+            rt.pointer_down(r[0] + r[2] * 0.75, y);
+            rt.frame(1.0 / 60.0);
+            let quarter = |f: f32| range.0 + f * (range.1 - range.0);
+            assert!((hinge_target(&rt) - quarter(0.75)).abs() < 2.0, "{name}: {}", hinge_target(&rt));
+            assert!(rt.state.hinge.track.as_ref().is_some_and(|k| k.dragging));
+            let mut last = hinge_target(&rt);
+            for f in [0.6, 0.45, 0.3] {
+                rt.pointer_move(r[0] + r[2] * f, y);
+                rt.frame(1.0 / 60.0);
+                let now = scene::hinge_angle(&rt.state).expect("drawn");
+                assert!(hinge_target(&rt) < last, "{name}: the target follows the hand");
+                last = hinge_target(&rt);
+                assert!(now > hinge_target(&rt), "{name}: the drawn hinge eases after it: {now} vs {}", hinge_target(&rt));
+            }
+            rt.pointer_up(r[0] + r[2] * 0.3, y);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.hinge.track.as_ref().is_some_and(|k| !k.dragging), "{name}: let go");
+            run_for(&mut rt, profile.open.seconds + 0.1);
+            // Where it was let go: there for a device that takes any angle, on the posture sent for
+            // one that takes postures (the Duo: 54° is the book).
+            let rest = scene::hinge::resting(profile, quarter(0.3));
+            assert!((scene::hinge_angle(&rt.state).expect("drawn") - rest).abs() < 2.0, "{name}: lands where the device goes: {rest}");
+        }
+    }
+
+    /// An iPhone Duo's inner screen is stored a quarter turn from upright: the view turns it
+    /// upright, landscape, and in 3D the body lies as the device does, unrolled, hinge upright
+    /// (#880). Folded, the cover screen shows as it is, on the body unrolled too.
+    #[test]
+    fn the_duo_shows_each_screen_upright_on_a_body_that_turns_with_it() {
+        let mut rt = polled_runtime(duo_3d);
+        rt.frame(1.0 / 60.0);
+        let (w, h) = sim_core::duo::INNER_PX;
+        assert_eq!((rt.state.screen_size(), rt.state.screen_rotation()), ((h, w), DUO_INNER_TURN), "upright: landscape");
+        let body = scene::body_for(&rt.state).expect("the Duo's body");
+        let open = scene::place(&body, rt.state.screen_size(), rt.state.screen_rotation()).expect("placed");
+        assert_eq!((open.display, open.quarters), (sim_core::body::Display::Inner, 0), "unfolded: the body unrolled");
+        let shut = scene::place(&body, sim_core::duo::OUTER_PX, Rotation::Deg0).expect("placed");
+        assert_eq!((shut.display, shut.quarters), (sim_core::body::Display::Outer, 0), "folded: the cover, unrolled");
+        // The flat view draws the stored frame turned upright in a landscape box.
+        let flat = polled_runtime(duo_scene);
+        let [_, _, bw, bh] = hinge_el(&flat, "device-screen").rect;
+        assert!(bw > bh, "a landscape screen: {bw}x{bh}");
+        assert!(flat.find("device-pixels").is_some(), "the turned picture");
+    }
+
+    /// The live touch path on an iPhone Duo (#880): `apply` and `edge_touch` send a live device
+    /// `live_point`'s answer, which turns only the Duo's inner screen (not its cover, not CarPlay,
+    /// not another iPhone) and lands an upright touch, and a bezel drag's edge, on the stored panel.
+    #[test]
+    fn live_touches_on_a_duos_inner_screen_land_on_its_stored_panel() {
+        use ScreenEdge::{Bottom, Left, Right, Top};
+        let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(inner), false), DUO_INNER_TURN);
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(outer), false), Rotation::Deg0, "the cover is upright");
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(inner), true), Rotation::Deg0, "CarPlay's display");
+        assert_eq!(live_turn_of(Some("iPhone-Duo"), None, false), Rotation::Deg0, "before the first frame");
+        assert_eq!(live_turn_of(Some("iPhone-17"), Some(inner), false), Rotation::Deg0);
+        assert_eq!(live_turn_of(None, Some(inner), false), Rotation::Deg0);
+        // The upright screen is landscape; its corners and edges land on the stored portrait panel.
+        let turn = live_turn_of(Some("iPhone-Duo"), Some(inner), false);
+        let (w, h) = inner;
+        assert_eq!(turn.turned(inner), (h, w));
+        let at = |p, edge| live_point_of(turn, Some(inner), p, edge);
+        assert_eq!(at((0.0, (w - 1) as f32), Some(Bottom)), (((w - 1) as f32, (h - 1) as f32), Some(Right)), "home edge");
+        assert_eq!(at(((h - 1) as f32, 0.0), Some(Top)), ((0.0, 0.0), Some(Left)));
+        assert_eq!(at((0.0, 0.0), Some(Left)), ((0.0, (h - 1) as f32), Some(Bottom)));
+        assert_eq!(at((1426.5, 1003.5), None), ((1003.0, 1426.0), None), "the centre stays the centre");
+        // Unturned (the cover), and before a frame: as they are.
+        assert_eq!(live_point_of(Rotation::Deg0, Some(outer), (10.5, 20.5), Some(Bottom)), ((10.5, 20.5), Some(Bottom)));
+        assert_eq!(live_point_of(turn, None, (10.5, 20.5), None), ((10.5, 20.5), None));
+    }
+
+    /// The two turns compose (#800 on #880): a Duo's inner screen is stored a quarter from
+    /// upright and the device turned from anywhere adds its orientation on top, so the window's
+    /// turn, size, touches, bezel edges and saved frames all take the stored turn first, then the
+    /// device's. An ordinary iPhone takes the device's turn alone, and CarPlay's display neither.
+    #[test]
+    fn a_duo_turned_by_its_orientation_takes_both_turns() {
+        use ScreenEdge::{Bottom, Left, Right, Top};
+        use sim_core::hid::Orientation;
+        let inner = sim_core::duo::INNER_PX;
+        let (w, h) = inner;
+        let shown = |id, oriented: Orientation, carplay| live_turn_of(Some(id), Some(inner), carplay).then(oriented.rotation());
+        // Landscape-right on a Duo's inner screen: a half turn from the stored frame, portrait.
+        let turn = shown("iPhone-Duo", Orientation::LandscapeRight, false);
+        assert_eq!(turn, DUO_INNER_TURN.then(Rotation::Deg90));
+        assert_eq!((turn, turn.turned(inner)), (Rotation::Deg180, (w, h)));
+        let at = |p, edge| live_point_of(turn, Some(inner), p, edge);
+        assert_eq!(at((0.0, 0.0), Some(Top)), (((w - 1) as f32, (h - 1) as f32), Some(Bottom)));
+        assert_eq!(at(((w - 1) as f32, 0.0), Some(Right)), ((0.0, (h - 1) as f32), Some(Left)));
+        // Turned back the other way, the stored turn is undone: the stored frame as it is.
+        assert_eq!(shown("iPhone-Duo", Orientation::LandscapeLeft, false), Rotation::Deg0);
+        // Another iPhone, and CarPlay's display (its orientation reads upright there).
+        assert_eq!(shown("iPhone-17", Orientation::LandscapeRight, false), Rotation::Deg90);
+        assert_eq!(shown("iPhone-Duo", Orientation::Portrait, true), Rotation::Deg0);
+        // A saved frame is turned by both: the stored frame's top-left pixel ends where the window
+        // shows it, the screen's bottom-right.
+        let (fw, fh) = (2, 3);
+        let mut rgba = [0, 0, 255, 255].repeat((fw * fh) as usize);
+        rgba[..4].copy_from_slice(&[255, 0, 0, 255]);
+        let shot = sim_core::overlay::upright(sim_core::frame::Frame { width: fw, height: fh, rgba }, turn);
+        assert_eq!((shot.width, shot.height), (fw, fh));
+        assert_eq!(&shot.rgba[shot.rgba.len() - 4..], &[255, 0, 0, 255]);
+    }
+
+    /// One body through the whole fold (#154, owner 2026-11-29): stepping the hinge 0 → 180 → 0
+    /// with the device's screen swapping at its boundary as a Duo's does, the scene draws the same
+    /// body and mesh, frames it the same (no reframe, no camera flip), draws the angle asked for,
+    /// and every screen face of a display that has been shown has a picture (live, or its last
+    /// frame), for the iPhone Duo and the Pixel Fold alike.
+    #[test]
+    fn one_body_and_a_picture_on_every_face_through_the_whole_fold() {
+        for (name, scene, outer, swap) in [
+            ("iPhone Duo", duo_3d as fn(&mut State), (sim_core::duo::OUTER_PX, Rotation::Deg0), 85.0),
+            ("Pixel Fold", fold_3d, ((237, 460), Rotation::Deg0), 30.0),
+        ] {
+            let mut rt = polled_runtime(scene);
+            rt.frame(1.0 / 60.0);
+            let inner = (rt.state.offline_size, rt.state.offline_turn);
+            let first = scene::drawn(&rt.state).expect("drawn");
+            let body = scene::body_for(&rt.state).expect("body");
+            // The scene opened on the inner screen: that display has been shown.
+            let mut kept = vec![scene::place(&body, rt.state.screen_size(), rt.state.screen_rotation()).expect("placed").display];
+            let angles = (0..=36).map(|i| i as f32 * 5.0).chain((0..36).rev().map(|i| i as f32 * 5.0));
+            for angle in angles {
+                // The device shows its cover below the swap and its inner screen above.
+                let ((w, h), turn) = if angle < swap { outer } else { inner };
+                (rt.state.offline_size, rt.state.offline_turn) = ((w, h), turn);
+                let range = rt.state.hinge.track.as_ref().map(|k| k.range).expect("track");
+                let profile = rt.state.hinge.track.as_ref().map(|k| k.profile).expect("track");
+                rt.state.hinge.track = Some(scene::hinge::Track::new("x", range, profile, angle));
+                rt.state.hinge.track.as_mut().expect("track").device = rt.state.selected.clone().expect("selected");
+                rt.frame(1.0 / 60.0);
+                let (b, m, placement, hinge, back) = scene::drawn(&rt.state).expect("drawn");
+                assert_eq!((b, m), (first.0, first.1), "{name} at {angle}: the same body and mesh");
+                assert_eq!((placement.hinge, placement.quarters), (first.2.hinge, first.2.quarters), "{name} at {angle}: framed the same");
+                assert!(!back, "{name} at {angle}: no camera flip");
+                assert_eq!(hinge, scene::hinge::clamp(angle, range), "{name}: drawn at the angle");
+                let live = scene::place(&body, rt.state.screen_size(), rt.state.screen_rotation()).expect("placed").display;
+                if !kept.contains(&live) {
+                    kept.push(live);
+                }
+                for s in &body.screens {
+                    let source = scene::face_source(sim_core::body::Role::Screen(s.display), live, &kept);
+                    assert_eq!(source, Some(s.display), "{name} at {angle}: the {:?} face shows its own frame", s.display);
+                }
+            }
+        }
+    }
+
+    /// Both displays lit mid-fold (owner 2026-11-29): at 17°, 45° and 90° the cover and the inner
+    /// faces each have a picture (their own frame, or the live one before theirs was ever shown)
+    /// and are lit, on the Duo and the Pixel Fold, with the device on either screen.
+    #[test]
+    fn mid_fold_the_cover_and_the_inner_faces_are_both_lit() {
+        use sim_core::body::{Display, Role};
+        for id in ["iPhone-Duo", "pixel_fold"] {
+            let body = sim_core::body::get(id).expect("body");
+            let range = body.fold.expect("folds").hinge.range;
+            let open = scene::hinge::opened(scene::hinge::profile(id), range);
+            for angle in [17.0, 45.0, 90.0] {
+                for live in [Display::Outer, Display::Inner] {
+                    for kept in [vec![], vec![Display::Outer, Display::Inner]] {
+                        for d in [Display::Outer, Display::Inner] {
+                            assert!(scene::face_source(Role::Screen(d), live, &kept).is_some(), "{id} {angle}: {d:?} has a picture");
+                            assert!(scene::hinge::face_light(d, angle, range, open) > 0.5, "{id} {angle}: {d:?} lit");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The hinge controls show only over a foldable in 3D, and the drawn body is the tracked one.
+    #[test]
+    fn the_hinge_controls_are_a_foldables_in_3d_only() {
+        let mut flat = polled_runtime(duo_scene);
+        flat.frame(1.0 / 60.0);
+        assert!(flat.find("hinge-slider").is_none() && flat.state.hinge.track.is_none(), "flat: none");
+        let mut phone = polled_runtime(|s| {
+            demo(s);
+            s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        });
+        phone.frame(1.0 / 60.0);
+        assert!(phone.find("hinge-slider").is_none(), "a phone has no hinge");
+        let mut duo = polled_runtime(duo_3d);
+        duo.frame(1.0 / 60.0);
+        assert!(duo.find("hinge-slider").is_some() && duo.find("hinge-toggle").is_some());
+        // ⌘3 off: gone, and the track with it.
+        duo.state.view3d.on = false;
+        duo.frame(1.0 / 60.0);
+        assert!(duo.find("hinge-slider").is_none() && duo.state.hinge.track.is_none());
+    }
+
+    /// The half-folded scenes rest where they say, by the same track.
+    #[test]
+    fn the_half_folded_scenes_rest_half_open() {
+        for (scene, angle) in [(duo_half_scene as fn(&mut State), sim_core::duo::BOOK as f32), (foldable_half_scene, 100.0)] {
+            let mut rt = polled_runtime(scene);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(scene::hinge_angle(&rt.state), Some(angle));
+            assert!(hinge_el(&rt, "hinge-angle").text.is_some_and(|t| t.ends_with("half-opened")));
         }
     }
 
@@ -2886,6 +3315,20 @@ mod tests {
         assert!(rt.find("device-pixels").is_none());
     }
 
+    /// A half turn keeps the screen's size (landscape-right to landscape-left): the poll still
+    /// redraws, so the screen shows the new turn without waiting for anything else to change.
+    #[test]
+    fn a_turn_that_keeps_the_size_redraws() {
+        let mut rt = polled_runtime(turned_scene);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.drawn_turn, Rotation::Deg90);
+        let size = rt.state.screen_size();
+        assert!(!rt.update_if(|s, tx| poll(s, 1.0, tx)), "nothing changed");
+        rt.state.offline_turn = Rotation::Deg270;
+        assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the poll redraws");
+        assert_eq!((rt.state.drawn_turn, rt.state.screen_size()), (Rotation::Deg270, size));
+    }
+
     /// A drag that starts just below an iPad's screen is a touch from its bottom edge, from the
     /// edge pixel up to where the pointer goes; one on the screen stays an ordinary touch.
     #[test]
@@ -3542,6 +3985,17 @@ mod tests {
         assert!((screen(-100.0) - 828.0).abs() < 0.5, "{}", screen(-100.0));
         let hidden = screen(-crate::panes::INSPECTOR_DEFAULT);
         assert!((hidden - (MAX_WINDOW_W - CHROME_W + crate::panes::INSPECTOR_DEFAULT)).abs() < 0.5, "hidden: {hidden}");
+        // #718: the right sidebar at its widest (1100) would leave a sliver of screen, the window
+        // far under its minimum height; the screen keeps its default size and the window grows
+        // wider instead, by as much as the panes did.
+        let widest = crate::panes::Side::Inspector.range().max - crate::panes::INSPECTOR_DEFAULT;
+        for bezel in [false, true] {
+            let default = fit_window_for((2560, 1600), tablet, bezel, [0.0; 2], 0.0, false);
+            let (w, h) = fit_window_for((2560, 1600), tablet, bezel, [0.0; 2], widest, false);
+            assert_eq!(h, default.1, "bezel {bezel}: as tall as at the defaults");
+            assert!(h >= crate::panes::MIN_WINDOW.1 - 10.0, "bezel {bezel}: {h}");
+            assert!((w - (default.0 + widest)).abs() < 0.5, "bezel {bezel}: wider instead: {w}");
+        }
         let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], false);
         assert_eq!(fit_window_for((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], -100.0, false), (phone.0 - 100.0, phone.1));
     }
@@ -3797,6 +4251,31 @@ mod tests {
         let to = rt.state.fitted_to.expect("refit");
         assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
         panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// #809: a phone shown in landscape is fitted within a small display on its first fit, not
+    /// only on a refit, on iOS and Android.
+    #[test]
+    fn a_landscape_phone_s_first_fit_is_held_to_its_display() {
+        fn landscape_iphone(s: &mut State) {
+            demo(s);
+            s.offline_size = (874, 402);
+        }
+        // A display 1440 by 900 points at 2x.
+        let small = (2880, 1800);
+        for (name, scene) in [("iOS", landscape_iphone as fn(&mut State)), ("Android", turned_scene)] {
+            FIT_OFFLINE.with(|c| c.set(true));
+            let mut rt = polled_runtime(scene);
+            let size = rt.state.screen_size();
+            assert!(size.0 > size.1, "{name}: landscape {size:?}");
+            let unbounded = fit_window(size, Some(FormFactor::Phone), false, scene::fit_bleed(&rt.state), false);
+            assert!(unbounded.0 > 1440.0, "{name}: the unbounded fit passes the display: {unbounded:?}");
+            panes::set_test_placement(Some((800.0, 600.0)), small);
+            rt.frame(1.0 / 60.0);
+            let to = rt.state.fitted_to.expect("the first fit sized the window");
+            panes::set_test_placement(None, DISPLAY);
+            assert!(to.0 <= 1440.0 - 120.0 + 0.01 && to.1 <= 900.0 - 120.0 + 0.01, "{name}: {to:?}");
+        }
     }
 
     #[test]
