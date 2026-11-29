@@ -429,6 +429,14 @@ const NEVER: &[&str] = &[
     "link_status",
     "park",
     "unpark",
+    // The performance store (#664): files on the host, keyed by device id, never the device.
+    "perf_series",
+    "perf_metrics",
+    "perf_records",
+    "perf_record",
+    "perf_record_open",
+    "perf_record_delete",
+    "perf_retention",
 ];
 
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:
@@ -825,6 +833,13 @@ mod tests {
             "stream_status",
             "stream_stop",
             "audio_capture_stop",
+            "perf_series",
+            "perf_metrics",
+            "perf_records",
+            "perf_record",
+            "perf_record_open",
+            "perf_record_delete",
+            "perf_retention",
         ];
         for m in never {
             assert_eq!(before(m), Before::Nothing, "{m}");

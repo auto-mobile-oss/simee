@@ -206,6 +206,13 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
+| `perf_series` | Android, iOS | device, metrics, from?, to?, last_s?, step_s? | A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. See "Performance store" |
+| `perf_metrics` | Android, iOS | device? | Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention |
+| `perf_records` | Android, iOS | device?, kind?, app?, from?, to? | Performance records, oldest first: each manifest with its `dir` and `artifact` paths; `from`/`to` keep records overlapping that window |
+| `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
+| `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
+| `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
+| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and prunes what is now too old, returning `pruned` |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS) | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
@@ -261,7 +268,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `prefs_write` | Android, iOS | device, bundle_id, store, key, value, type(string\|int\|long\|float\|double\|bool\|string_set\|date\|data\|array\|dictionary) | Set one key to a typed value (refused when the value isn't of its type or the store can't hold the type); visible says whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: a running Android app writes its old values back over the file), with a note on why |
 | `prefs_delete` | Android, iOS | device, bundle_id, store, key | Remove one key; visible and app as prefs_write's |
 | `prefs_batch` | Android, iOS | device, bundle_id, store, ops([{key, type, value} \| {key, delete: true}]) | Set and remove several keys of one store, all or nothing: every op is checked first (each key once), then the store is written once or not at all (iOS: a batch refused up front changes nothing, but cfprefsd applies an accepted one key by key, so a reader at that moment can see part of it; if the final synchronize fails after the keys were handed over, the error names them and says some may already be live in the running app) |
-| `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew) |
+| `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms?, stop? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: true with a cursor ends its feed now) |
 | `crash_reports` | iOS | device | Host crash reports for this device |
 | `info` | Android, iOS | device | Paths and identity |
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
@@ -631,6 +638,10 @@ with that cursor returns the changes since, oldest first, and the next cursor:
   cursor starts a new feed.
 - To follow a store from a known state: `prefs_watch` first, then `prefs_read`, then poll with the
   cursor; a change made during the read is in the feed.
+- `stop: true` with a cursor ends that feed now instead of after 5 idle minutes, and answers
+  `{cursor, events: [], ended: true}`; it never starts a feed. Only the cursor's own feed stops (a
+  cursor from an older one stops nothing), and anyone else reading it gets `ended` and starts anew.
+  The desktop's Preferences pane does this when it hides, its app changes or its device does.
 
 ## Streams (`stream_*`)
 
@@ -664,3 +675,43 @@ encoded and the WHIP session is connected (the shape below; the values are place
 - **Input.** `input: true` offers the `simee-input` data channel; its events reach the device's
   `touch`, `key`, `type`, `button`, `rotate`, `fold` and `swipe`, mapped from the stream frame to
   device pixels. docs/streaming.md, "Streams from the API", has the mapping and the limits.
+
+## Performance store (`perf_*`)
+
+simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `~/.simee/perf`:
+
+- **Series**: a compact time-series store per device, queryable by device, metric and time
+  range. Raw samples (about 1 s apart) are kept 24 h, 10 s rollups 7 days and 1 min rollups 90
+  days (`perf_retention` changes them). Every point is `{t, min, max, mean, p95, count}`:
+  a raw sample is a point of count 1 (the series' `raw` says so). Metric names are shared across platforms (`frames.fps`,
+  `frames.long`, `cpu.pct`, `mem.footprint`, `energy.w`, each with its `unit`), and
+  platform-specific detail goes under `native.`.
+- **Records**: a capture artifact (a Perfetto or xctrace trace, an hprof, a memgraph) or a
+  detailed event (a long-frame burst, a hang, an app death, an audit run, a budget breach), each a
+  directory with a `manifest.json` (`id`, `kind`, `device`, `platform`, `app`, `t0`, `t1`, `tool`,
+  `tool_version`, `format`, `bytes`, `path`, `open_with`, `summary`) listed in an append-only
+  `records/index.jsonl`. A record links to the series by `device` and `[t0, t1]`: `perf_series`
+  returns the records that overlap its window, so a spike on a chart leads to what explains it.
+
+Times are Unix milliseconds throughout. `device` is the device's id in the store (a UDID or an AVD
+name), not resolved against the running devices, so history outlives a device. `perf_series` picks
+the coarsest tier whose points are no wider than `step_s`, or a coarser one once that tier no
+longer keeps `from`; raw samples are rolled up to the step and rollups merged (the merged p95 is
+the largest of its parts', an upper bound).
+
+One process writes a device's series (it holds `series/<device>/writer.lock`); others read the
+blocks on disk, which trail the writer by at most 10 s plus a sample interval, and the owning
+process sees the writer's samples not yet on disk too. The writer prunes its device's series and
+the records to the retention, by the host's clock, when it opens and each time an hour closes,
+and refuses a sample more than 60 s past that clock. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
+dumps and traces). What a crash can lose is in the research page. The samplers that write
+the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
+until then the store answers empty. The format, and what it costs, is
+[research/perf-store.md](research/perf-store.md).
+
+```text
+→ {"method": "perf_series", "params": {"device": "Pixel_9", "metrics": ["cpu.pct"], "last_s": 3600, "step_s": 10}}
+← {"id":null,"ok":true,"result":{"device":"Pixel_9","from":…,"to":…,"series":[{"metric":"cpu.pct","unit":"% of a core",
+    "tier":"mid","step_ms":10000,"raw":false,"points":[{"t":…,"min":…,"max":…,"mean":…,"p95":…,"count":10},…]}],"records":[]}}
+```

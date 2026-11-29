@@ -5,8 +5,8 @@
 //! row has quick actions: show the device in the window, stop its stream, shut it down.
 //!
 //! ⌘⌥R, View > Resources or the Resources toggle pinned at the bottom of the device list (#602)
-//! shows and hides it in place of the platform panel: it is the right panel's, never the canvas's
-//! (#641; #603 had opened it in the stage split). Its visibility and sort persist in
+//! shows and hides it in place of the right sidebar's panes ([`crate::sidebar`]): never the
+//! canvas's (#641, #662), and not one of the sidebar's panes (#701). Its visibility and sort persist in
 //! [`crate::settings`].
 //!
 //! Idle cost is near zero: the panel samples at most once every [`INTERVAL`] and only while it
@@ -745,6 +745,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         Sort::Cpu => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.cpu), 10.0, true, tok::accent(0, true), t),
         Sort::Memory => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.memory), 64.0, false, tok::accent(1, true), t),
     };
+    let shown_name = crate::list::resource_name(s, &r.id, &r.name, &r.platform);
     let platform = match r.platform.as_str() {
         "ios" => "iOS",
         "android" => "Android",
@@ -772,7 +773,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         actions = actions.child(b);
     }
     if let Some(stream) = r.stream.clone() {
-        let name = r.name.clone();
+        let name = shown_name.clone();
         actions = actions.child(crate::debug::icon_button(
             format!("resource-stream-{}", r.id),
             &icons::RECORD,
@@ -783,7 +784,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         ));
     }
     if let Some(udid) = known {
-        let (platform, name) = (r.platform.clone(), r.name.clone());
+        let (platform, name) = (r.platform.clone(), shown_name.clone());
         actions = actions.child(crate::debug::icon_button(
             format!("resource-shutdown-{}", r.id),
             &icons::POWER,
@@ -805,7 +806,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text(r.name.clone()).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
+                .child(text(shown_name).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
                 .child(text(platform).font(type_::LABEL).color(t.text_secondary))
                 .child(spark),
         )
@@ -1277,7 +1278,7 @@ mod tests {
         #[test]
         fn the_panel_shows_gauges_and_rows_by_the_chosen_sort() {
             let mut rt = runtime(scene);
-            assert!(rt.find("resources-panel").is_some() && rt.find("debug-panel").is_none(), "in the inspector's place (#641)");
+            assert!(rt.find("resources-panel").is_some() && rt.find("pane-host").is_none(), "in the inspector's place (#641)");
             assert!(rt.find("split").is_none(), "never in the canvas");
             for key in ["gauge-cpu", "gauge-load", "gauge-memory", "gauge-swap", "gauge-disk", "gauge-thermal", "resources-verdict"] {
                 assert!(rt.find(key).is_some(), "{key}");
@@ -1323,7 +1324,7 @@ mod tests {
         #[test]
         fn the_toggle_and_shortcut_show_and_hide_it() {
             let mut rt = runtime(crate::demo);
-            assert!(rt.find("debug-panel").is_some() && rt.find("resources-panel").is_none());
+            assert!(rt.find("pane-host").is_some() && rt.find("resources-panel").is_none());
             press(&mut rt, "resources-toggle");
             assert!(crate::panes::ViewItem::Resources.on(&rt.state));
             assert!(rt.find("resources-panel").is_some());
@@ -1331,14 +1332,13 @@ mod tests {
             let cmd_alt_r = KeyEvent { key: Key::Command('r'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
             rt.key(cmd_alt_r.clone());
             rt.frame(1.0 / 60.0);
-            assert!(!crate::panes::ViewItem::Resources.on(&rt.state) && !rt.state.prefs.current.split.is_open());
-            assert!(rt.find("debug-panel").is_some() && rt.find("resources-panel").is_none());
+            assert!(!crate::panes::ViewItem::Resources.on(&rt.state));
+            assert!(rt.find("pane-host").is_some() && rt.find("resources-panel").is_none());
             // With the inspector hidden, ⌘⌥R brings it back with the panel in it.
             rt.state.prefs.current.inspector.visible = false;
             rt.key(cmd_alt_r);
             rt.frame(1.0 / 60.0);
             assert!(rt.state.prefs.current.inspector.visible && rt.find("resources-panel").is_some());
-            assert!(!rt.state.prefs.current.split.is_open(), "the canvas stays the device's");
             let mut s = crate::init();
             s.prefs.current.resources.visible = true;
             assert!(showing(&s));

@@ -3801,6 +3801,7 @@ dependencies = [
  "getrandom 0.4.3",
  "png 0.18.1",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

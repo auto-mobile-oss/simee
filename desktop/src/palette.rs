@@ -18,10 +18,11 @@ use rune::{Color, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, ic
 use sim_core::fuzzy::{self, Field};
 use sim_core::platform::Platform;
 
-use crate::panes::{Cause, Side as PaneSide, Target};
-use crate::registry::{self, Context, PaneId, Registry, SectionId, Show};
+use crate::panes::Cause;
+use crate::registry::{self, Context, Registry, SectionId};
+use crate::sidebar::PaneId;
 use crate::tools::{self, Tool};
-use crate::{Action, State, icons};
+use crate::{State, icons};
 
 /// Its chord, as the Tools pane's button shows it.
 pub const SHORTCUT: &str = "⌘⇧P";
@@ -71,6 +72,16 @@ pub struct Item {
     pub pinned: bool,
 }
 
+/// The line under a pane's name: what it is for, or, while it has no data on this platform, why
+/// it's empty (the pane's own empty state, with its issue).
+fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
+    // With no device, Database and Certificates are still empty: they are on both platforms.
+    match crate::data::placeholder(pane, platform.unwrap_or(Platform::Ios)) {
+        Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
+        None => registry::about(pane).to_owned(),
+    }
+}
+
 /// Every row the palette could list now, in the order an empty query shows them.
 pub fn candidates(s: &State) -> Vec<Item> {
     let ctx = Context::of_state(s);
@@ -81,18 +92,18 @@ pub fn candidates(s: &State) -> Vec<Item> {
     let mut sections = Vec::new();
     let mut tool_rows = Vec::new();
     if let Some(ctx) = &ctx {
-        for spec in &reg.panes {
+        for &pane in &reg.panes {
             panes.push(Item {
-                target: Pick::Pane(spec.id),
-                key: format!("palette-pane:{}", spec.id),
-                label: spec.label.to_owned(),
-                detail: registry::pane_state(spec, ctx).unwrap_or_else(|| spec.help.to_owned()),
-                hint: spec.shortcut.map_or_else(|| "Pane".to_owned(), |k| format!("Pane · {k}")),
-                icon: spec.icon,
+                target: Pick::Pane(pane),
+                key: format!("palette-pane:{}", pane.id()),
+                label: pane.name().to_owned(),
+                detail: pane_detail(pane, ctx.platform),
+                hint: format!("Pane · {}", pane.shortcuts()),
+                icon: pane.icon(),
                 pinned: false,
             });
         }
-        for slot in reg.layout(ctx, prefs, "device") {
+        for slot in reg.layout(ctx, prefs, PaneId::Tools) {
             sections.push(Item {
                 target: Pick::Section(slot.spec.id),
                 key: format!("palette-section:{}", slot.spec.id),
@@ -138,7 +149,8 @@ pub fn candidates(s: &State) -> Vec<Item> {
 fn score(item: &Item, terms: &[String]) -> Option<u32> {
     let id = match &item.target {
         Pick::Tool(t) => t.id.as_str(),
-        Pick::Section(id) | Pick::Pane(id) => id,
+        Pick::Section(id) => id,
+        Pick::Pane(pane) => pane.id(),
         Pick::Device(udid) => udid,
     };
     let kind = match item.target {
@@ -232,26 +244,12 @@ pub fn run(s: &mut State, item: &Item, alt: bool) {
     match &item.target {
         Pick::Tool(tool) => tools::invoke(s, tool),
         Pick::Section(id) => {
-            show_panel(s);
             registry::reveal(s, id);
-            s.actions.push(Action::Debug(crate::debug::DebugAction::Tab(crate::debug::Tab::Device)));
+            crate::sidebar::select(s, PaneId::Tools, Cause::Key);
         }
-        Pick::Pane(id) => {
-            let Some(spec) = registry::pane(id) else { return };
-            show_panel(s);
-            match spec.show {
-                Show::Tab(tab) => s.actions.push(Action::Debug(crate::debug::DebugAction::Tab(tab))),
-                Show::Stream(view) => crate::split::open(s, view),
-            }
-        }
+        Pick::Pane(pane) => crate::sidebar::select(s, *pane, Cause::Key),
         Pick::Device(udid) => crate::list::activate(s, udid, alt),
     }
-}
-
-/// The panel, shown if it was hidden, and in the resource panel's place no longer.
-fn show_panel(s: &mut State) {
-    crate::panes::show(s, PaneSide::Inspector, Cause::Key);
-    crate::panes::set(s, Target::Resources, false, Cause::Key);
 }
 
 // ----- the confirmation -------------------------------------------------------------------------
@@ -468,9 +466,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::debug::{DebugAction, Tab, api};
+    use crate::Action;
+    use crate::debug::api;
+    use crate::registry::Prefs;
     use crate::registry::testing::{chord, info, key, press, settle, typed, window};
-    use crate::registry::{PANES, Prefs};
 
     fn open_with(rt: &mut rune::Runtime<State>) {
         chord(rt, Key::Command('p'), true, false);
@@ -540,8 +539,8 @@ mod tests {
         for scene in [crate::demo as fn(&mut State), crate::android_scene] {
             let mut rt = window(scene);
             open_with(&mut rt);
-            for pane in PANES {
-                assert!(info(&rt, &format!("palette-pane:{}", pane.id)).is_some(), "{}", pane.id);
+            for pane in PaneId::ALL {
+                assert!(info(&rt, &format!("palette-pane:{}", pane.id())).is_some(), "{}", pane.id());
             }
             assert!(info(&rt, "palette-section:audio").is_some());
             assert!(info(&rt, "palette-list").is_some_and(|l| l.rect[3] > 100.0), "the list has room");
@@ -559,14 +558,60 @@ mod tests {
         assert_eq!(first(&rt), "palette-pane:processes", "the pane before a tool of the same name");
         rt.poll = None;
         key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.actions, [Action::Debug(DebugAction::Tab(Tab::Processes))]);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Processes);
         assert!(rt.state.prefs.current.inspector.visible, "a hidden panel comes back");
-        // A stream pane opens beside the device.
-        rt.state.actions.clear();
+        // The log is a pane of the same sidebar (#662).
         open_with(&mut rt);
         typed(&mut rt, "logs");
         key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.prefs.current.split.shown(), Some(crate::split::View::Logs));
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
+    }
+
+    /// A pane with no data yet says why in its row, from the pane's own empty state, and one with
+    /// data says what it is for (#662).
+    #[test]
+    fn a_pane_says_why_it_has_nothing_yet() {
+        let detail = |s: &State, pane: PaneId| {
+            candidates(s).into_iter().find(|i| i.key == format!("palette-pane:{}", pane.id())).expect("the pane's row").detail
+        };
+        let mut android = crate::init();
+        crate::android_scene(&mut android);
+        let why = detail(&android, PaneId::Preferences);
+        assert!(why.starts_with("Empty for now:") && why.contains("(#179)") && why.contains("Android"), "{why}");
+        assert!(detail(&android, PaneId::Memory).contains("(#415)"));
+        assert!(detail(&android, PaneId::Database).contains("(#185)"));
+        assert!(detail(&android, PaneId::Certificates).contains("(#685)"));
+        assert_eq!(detail(&android, PaneId::Logs), registry::about(PaneId::Logs));
+        let mut ios = crate::init();
+        crate::demo(&mut ios);
+        assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
+        assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
+        assert!(detail(&ios, PaneId::Database).starts_with("Empty for now:"), "empty on both");
+        // No device: the platform is unknown, and the two that are empty on both still say so.
+        assert!(pane_detail(PaneId::Database, None).contains("(#185)"));
+        assert!(pane_detail(PaneId::Certificates, None).contains("(#685)"));
+        assert_eq!(pane_detail(PaneId::Logs, None), registry::about(PaneId::Logs));
+    }
+
+    /// Picking a section while another pane is showing selects the Tools pane, then shows the
+    /// section there (the reveal waits for the pane on the next poll).
+    #[test]
+    fn a_section_is_picked_while_another_pane_shows() {
+        let mut rt = window(crate::demo);
+        rt.update(|s, _| {
+            registry::toggle_hidden(s, "audio");
+            crate::sidebar::select(s, PaneId::Processes, Cause::Key);
+        });
+        settle(&mut rt);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Processes);
+        assert!(info(&rt, "tools-header-audio").is_none());
+        open_with(&mut rt);
+        typed(&mut rt, "audio section");
+        assert_eq!(first(&rt), "palette-section:audio");
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Tools, "the Tools pane comes up");
+        assert!(info(&rt, "tools-header-audio").is_some(), "with the section shown");
     }
 
     #[test]
