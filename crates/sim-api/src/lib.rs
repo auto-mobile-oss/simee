@@ -31,6 +31,7 @@ mod camera;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod camera_device;
 pub mod catalog;
+mod certs;
 mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;

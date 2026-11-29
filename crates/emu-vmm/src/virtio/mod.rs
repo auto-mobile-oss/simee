@@ -1,4 +1,5 @@
 //! virtio devices over the MMIO transport.
+pub mod balloon;
 pub mod blk;
 pub mod console;
 // Wherever the renderer loads: emu's own machine on Apple silicon, and vhost-user on Linux.
@@ -24,6 +25,7 @@ use queue::QueueConfig;
 pub const ID_NET: u32 = 1;
 pub const ID_BLOCK: u32 = 2;
 pub const ID_RNG: u32 = 4;
+pub const ID_BALLOON: u32 = 5;
 
 /// What a device receives when the driver sets DRIVER_OK.
 pub struct Activation {

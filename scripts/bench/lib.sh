@@ -487,6 +487,8 @@ launcher_s() {
 
 ios_env() {
   [ "$(uname -s)" = Darwin ] || bench_skip "iOS needs macOS with Xcode"
+  # shellcheck source=../xcode-env.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/../xcode-env.sh"
   xcrun simctl help >/dev/null 2>&1 || bench_skip "no simctl (Xcode with a simulator runtime)"
 }
 # simee: $BENCH_SIMEE when given (--simee), else this checkout's release build.

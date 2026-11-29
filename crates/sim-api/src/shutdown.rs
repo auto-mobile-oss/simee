@@ -398,10 +398,14 @@ mod tests {
         let server = Server::start(&dir, false);
         server.expect_line("ready");
         assert!(socket.exists(), "it serves on {}", socket.display());
-        let streams = crate::call(&socket, "streams", json!({})).expect("streams");
-        assert_eq!(streams.as_array().map(Vec::len), Some(1), "one stream runs: {streams}");
+        // The boot is the first call: the child says `in-flight` when any call is counted, and an
+        // earlier call stays counted a moment after its reply arrives, so a call made first could
+        // be what it saw, the signal could come before the boot was read, and the exit would
+        // reset its connection with the request unread (#839).
         let reply = boot_in_flight(&socket);
         server.expect_line("in-flight");
+        let streams = crate::call(&socket, "streams", json!({})).expect("streams");
+        assert_eq!(streams.as_array().map(Vec::len), Some(1), "one stream runs: {streams}");
         server.signal(sig);
         let (status, err) = server.exit();
         assert_eq!(status.code(), Some(code), "{status}; stderr:\n{err}");

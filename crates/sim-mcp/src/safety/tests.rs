@@ -267,3 +267,43 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
 }
+
+/// `trust: "manual"` is for an image without root (the API refuses it elsewhere), so its confirmation
+/// says the person installs the CA.
+#[test]
+fn inspection_on_the_manual_path_says_the_person_installs_the_ca() {
+    let safety = Arc::new(Safety::default());
+    let ask = |args: Value| match safety.check(&TwoSets, "agent", "network_inspect", &args) {
+        Verdict::Confirm(c, _) => c.message,
+        _ => panic!("network_inspect must be confirmed"),
+    };
+    let manual = ask(json!({"device": "phone", "on": true, "trust": "manual"}));
+    assert!(manual.contains("for you to install") && manual.contains("stays trusted after inspection is turned off"), "{manual}");
+    assert!(!manual.contains("make `phone` trust"), "simee makes nothing trusted on this path: {manual}");
+    assert!(ask(json!({"device": "phone", "on": true})).contains("trust this host's simee root CA"));
+}
+
+/// A root CA changes what the device trusts as much as inspection does (#685): installing and
+/// removing one are confirmed for every client, whatever its arguments say, and a read-only
+/// client is refused both; listing is a read.
+#[test]
+fn installing_or_removing_a_ca_is_confirmed() {
+    let safety = Arc::new(Safety::default());
+    let install = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "-----BEGIN CERTIFICATE-----"}));
+    let Verdict::Confirm(c, _) = install else { panic!("cert_install must be confirmed") };
+    assert!(c.message.contains("add a root CA") && c.message.contains("system store") && c.message.contains("`phone`"), "{}", c.message);
+    let user = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "x", "scope": "user", "confirm": true}));
+    let Verdict::Confirm(c, _) = user else { panic!("an agent's own confirm: true doesn't skip the question") };
+    assert!(c.message.contains("user CA store"), "{}", c.message);
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "ab"}));
+    let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
+    assert!(c.message.contains("SHA-256 `ab`"), "{}", c.message);
+    assert!(matches!(safety.check(&TwoSets, "agent", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
+    assert!(may_confirm("cert_install") && may_confirm("cert_remove") && !may_confirm("certs"));
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
+    for tool in ["cert_install", "cert_remove"] {
+        let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", tool, &json!({"device": "phone"})) else { panic!("{tool} must be refused") };
+        assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    }
+}
