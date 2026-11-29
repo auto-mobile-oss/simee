@@ -150,6 +150,13 @@ pub struct CheckArgs {
     #[arg(long)]
     pub platform: Option<String>,
     #[arg(long)]
+    /// Fewer samples than this in a rule's window make it not evaluated (default 10).
+    #[arg(long)]
+    pub min_samples: Option<u64>,
+    /// Judge percentiles read from rollups' means (windows older than raw retention).
+    #[arg(long)]
+    pub allow_inexact: bool,
+    #[arg(long)]
     pub json: bool,
 }
 
@@ -176,6 +183,10 @@ pub struct BaselineArgs {
     /// Fold this window into the existing baseline at this weight, in (0, 1].
     #[arg(long)]
     pub weight: Option<f64>,
+    #[arg(long)]
+    /// Start the baseline over, dropping the runs it has folded in.
+    #[arg(long)]
+    pub replace: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -360,17 +371,36 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 )?;
             }
         }
-        PerfCmd::Check(CheckArgs { device, budget, baseline, app, from, to, last, fail_on, tolerance, form_factor, platform, json }) => {
+        PerfCmd::Check(CheckArgs {
+            device,
+            budget,
+            baseline,
+            app,
+            from,
+            to,
+            last,
+            fail_on,
+            tolerance,
+            min_samples,
+            allow_inexact,
+            form_factor,
+            platform,
+            json,
+        }) => {
             let r = call(
                 "perf_check",
                 json!({"device": device, "budget": budget_param(budget)?, "baseline": baseline, "app": app, "from": from, "to": to,
-                    "last_s": last, "fail_on": fail_on, "tolerance": tolerance, "form_factor": form_factor, "platform": platform}),
+                    "last_s": last, "fail_on": fail_on, "tolerance": tolerance, "min_samples": min_samples, "allow_inexact": allow_inexact.then_some(true),
+                    "form_factor": form_factor, "platform": platform}),
             )?;
             if json {
                 print_json(out, &r)?;
             } else {
                 for o in r["results"].as_array().unwrap_or(&empty) {
                     writeln!(out, "{}", outcome_line(o))?;
+                }
+                for n in r["notes"].as_array().unwrap_or(&empty) {
+                    writeln!(out, "note: {}", text(n))?;
                 }
             }
             let c = &r["counts"];
@@ -396,12 +426,12 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 _ => return Err(CheckExit { code: 1, message: format!("check failed: {tally}{recorded}{note}") }.into()),
             }
         }
-        PerfCmd::Baseline(BaselineArgs { device, name, from, to, last, metrics, app, ttl_days, weight, json }) => {
+        PerfCmd::Baseline(BaselineArgs { device, name, from, to, last, metrics, app, ttl_days, weight, replace, json }) => {
             let metrics = (!metrics.is_empty()).then_some(metrics);
             let r = call(
                 "perf_baseline",
                 json!({"device": device, "name": name, "from": from, "to": to, "last_s": last, "metrics": metrics, "app": app,
-                    "ttl_d": ttl_days, "weight": weight}),
+                    "ttl_d": ttl_days, "weight": weight, "replace": replace.then_some(true)}),
             )?;
             if json {
                 return print_json(out, &r);
@@ -506,6 +536,8 @@ mod tests {
             last: Some(60),
             fail_on: None,
             tolerance: None,
+            min_samples: None,
+            allow_inexact: false,
             form_factor: None,
             platform: None,
             json,
@@ -601,6 +633,7 @@ mod tests {
             app: None,
             ttl_days: Some(7),
             weight: Some(0.25),
+            replace: false,
             json: false,
         });
         let (out, calls) = printed(cmd, reply);
