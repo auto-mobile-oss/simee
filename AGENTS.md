@@ -254,7 +254,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
   on-demand gfxstream renderer; `stage.rs` (stage, then apply: `staged/` with `staged.json`,
   one rollback copy per package in `simee/previous/` kept until the next apply or 7 days,
-  `rollback`, `prune`, `history.jsonl`). No hypervisor crate: `sim-api` can link it.
+  `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package
+  `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.
 - `crates/emu-sparse` — hole punching (`punch_hole`, `is_unsupported`) for `emu-sdk`'s sparse
   unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and

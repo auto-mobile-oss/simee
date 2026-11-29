@@ -140,10 +140,16 @@ pub fn installed(sdk_root: &Path) -> Vec<Installed> {
 }
 
 /// The `lib64` to load the renderer from: the SDK's own emulator package when it has one (it is
-/// what the stock emulator uses, and what sdkmanager keeps up to date), else the newest renderer
-/// installed by `emu -provision-renderer`.
+/// what the stock emulator uses, and what sdkmanager keeps up to date), else the renderer
+/// [`CURRENT`] names (the last one installed by `emu -provision-renderer`, which the build-time
+/// rpath follows too), else the newest complete one. Older revisions stay installed for rollback,
+/// so the newest isn't always the current one.
 pub fn find_lib64(sdk_root: &Path) -> Option<PathBuf> {
-    sdk_emulator_lib64(sdk_root).or_else(|| installed(sdk_root).first().map(Installed::lib64))
+    sdk_emulator_lib64(sdk_root).or_else(|| {
+        let all = installed(sdk_root);
+        let current = current_revision(sdk_root);
+        all.iter().find(|i| Some(i.marker.revision) == current).or(all.first()).map(Installed::lib64)
+    })
 }
 
 /// Bytes on disk under `path`, symlinks counted as themselves.

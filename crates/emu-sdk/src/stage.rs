@@ -4,20 +4,26 @@
 //! Layout, all on the SDK's volume so every switch is a rename:
 //!
 //! - `<sdk>/.downloads/staged/<package-path>/<revision>/package/`: the unpacked package, ready to
-//!   apply, with [`STAGED_META`] beside it ([`StagedMeta`]). The metadata is written last, so a
-//!   directory without it is an interrupted stage and is redone.
-//! - `<sdk>/simee/previous/<package-path>/<revision>/package/`: the copy an apply replaced, with
-//!   [`PREVIOUS_META`] ([`PreviousMeta`]). One per package, kept until the next successful apply
-//!   of that package or [`RETENTION_DAYS`] days, whichever is first.
+//!   apply, with [`STAGED_META`] beside it ([`StagedMeta`]). A stage is built in a directory of its
+//!   own (`.tmp-<unique>`) and renamed into place whole, metadata included.
+//! - `<sdk>/simee/previous/<package-path>/<revision>-<unique>/package/`: the copy an apply replaced,
+//!   with [`PREVIOUS_META`] ([`PreviousMeta`]), written before the copy moves in. One per package,
+//!   kept until the next successful apply of that package or [`RETENTION_DAYS`] days, whichever is
+//!   first. Each entry has a name of its own, so a rollback never lands on the entry it restores.
+//! - `<sdk>/.downloads/scratch/<package>/`: what a switch sets aside, deleted when it ends. A run
+//!   that stopped part way leaves its scratch behind; the next one removes it ([`Sdk::prune`] too),
+//!   except a directory marked [`KEPT`] because an undo couldn't put its contents back.
+//! - `<sdk>/simee/locks/<package>.lock`: held while a package is staged, applied or rolled back.
 //! - [`crate::Sdk::history`]: one [`HistoryEntry`] per line for every apply and rollback.
 //!
 //! The renderer keeps its revisions side by side instead (`crate::renderer`).
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Download, Error, Result, Sdk, install_dir, io};
+use crate::{Download, Error, Result, Revision, Sdk, TempDir, install_dir, io};
 
 /// Beside a staged package: what it is and where it came from.
 pub const STAGED_META: &str = "staged.json";
@@ -25,6 +31,9 @@ pub const STAGED_META: &str = "staged.json";
 pub const PREVIOUS_META: &str = "previous.json";
 /// The package directory inside a staged or previous entry.
 pub const PACKAGE_DIR: &str = "package";
+/// In a scratch directory: an undo failed and it holds something to move back by hand, so no
+/// cleanup removes it.
+pub const KEPT: &str = "KEPT";
 /// How long a rollback copy outlives the apply that replaced it, unless another apply of the same
 /// package replaces it first.
 pub const RETENTION_DAYS: u64 = 7;
@@ -64,7 +73,8 @@ impl Staged {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviousMeta {
     pub package: String,
-    /// The replaced install's `Pkg.Revision`, when its `source.properties` names one.
+    /// The replaced install's `Pkg.Revision` ([`normalize_revision`]d), when its
+    /// `source.properties` names one.
     pub revision: Option<String>,
     /// Seconds since the Unix epoch.
     pub replaced_at: u64,
@@ -75,7 +85,7 @@ pub struct PreviousMeta {
 /// A package's rollback copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Previous {
-    /// `<sdk>/simee/previous/<package-path>/<revision>`.
+    /// `<sdk>/simee/previous/<package-path>/<revision>-<unique>`.
     pub dir: PathBuf,
     pub meta: PreviousMeta,
 }
@@ -122,6 +132,21 @@ pub struct Applied {
     pub previous: Option<PathBuf>,
 }
 
+/// Held while a package is staged, applied or rolled back; released on drop. Other processes and
+/// threads that ask for the same package's lock wait for it.
+#[derive(Debug)]
+pub struct PackageLock {
+    file: std::fs::File,
+}
+
+impl Drop for PackageLock {
+    /// Unlocks before the file closes: a child forked meanwhile (any `Command` in the process)
+    /// shares the open file until it execs, and closing alone would leave the lock held by it.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 /// Seconds since the Unix epoch (0 before it).
 pub fn unix_secs(t: SystemTime) -> u64 {
     t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -132,10 +157,25 @@ pub fn past_retention(replaced_at: u64, now: SystemTime) -> bool {
     unix_secs(now).saturating_sub(replaced_at) >= RETENTION.as_secs()
 }
 
-/// `Pkg.Revision` from a package's `source.properties`.
+/// A revision as [`Revision`] prints it, so `36.0.0` from a `source.properties` and `36` from a
+/// repository manifest read the same. `37.0.0 rc1` becomes `37.0.0-rc1`. One that doesn't parse
+/// stays as written.
+pub fn normalize_revision(s: &str) -> String {
+    let s = s.trim();
+    s.replace(" rc", "-rc").parse::<Revision>().map_or_else(|_| s.to_owned(), |r| r.to_string())
+}
+
+/// `Pkg.Revision` from a package's `source.properties`, [`normalize_revision`]d.
 pub fn installed_revision(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("source.properties")).ok()?;
-    text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "Pkg.Revision").map(|(_, v)| v.trim().to_owned())
+    text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "Pkg.Revision").map(|(_, v)| normalize_revision(v))
+}
+
+/// A name no other run, thread or earlier call is using: `<pid>-<nanos>-<n>`.
+pub(crate) fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Writes `value` as JSON to `path` through a temporary file, so a reader never sees half of it.
@@ -159,8 +199,13 @@ fn component(s: &str) -> String {
     if c.is_empty() || c.chars().all(|c| c == '.') { "unknown".to_owned() } else { c }
 }
 
+/// Whether `path`'s last component starts with a dot: a directory being built, never an entry.
+fn hidden(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+}
+
 /// Every directory under `root` (recursively) that holds `meta`, parsed. A directory that holds
-/// it isn't searched further.
+/// it isn't searched further, and hidden ones (stages being built) aren't searched at all.
 fn find_entries<T: for<'de> Deserialize<'de>>(root: &Path, meta: &str) -> Vec<(PathBuf, T)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -170,7 +215,7 @@ fn find_entries<T: for<'de> Deserialize<'de>>(root: &Path, meta: &str) -> Vec<(P
             continue;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        stack.extend(rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+        stack.extend(rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).filter(|p| !hidden(p)));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -193,6 +238,12 @@ fn remove_with_empty_parents(dir: &Path, stop: &Path) {
     }
 }
 
+/// The directories directly inside `dir`.
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+}
+
 /// Renames made so far, undone in reverse when a later step fails.
 #[derive(Default)]
 struct Moves(Vec<(PathBuf, PathBuf)>);
@@ -207,21 +258,17 @@ impl Moves {
         Ok(())
     }
 
-    fn undo(self) {
+    /// Puts every move back, newest first. False when one of them couldn't be (it says which).
+    fn undo(self) -> bool {
+        let mut all = true;
         for (from, to) in self.0.into_iter().rev() {
             if let Err(e) = std::fs::rename(&to, &from) {
                 eprintln!("warning: could not move {} back to {} ({e}); move it by hand", to.display(), from.display());
+                all = false;
             }
         }
+        all
     }
-}
-
-/// A scratch directory under the download cache, removed on drop.
-fn aside(sdk: &Sdk, what: &str) -> Result<crate::TempDir> {
-    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|t| t.subsec_nanos()).unwrap_or(0);
-    let dir = sdk.downloads().join(format!("{what}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-    Ok(crate::TempDir(dir))
 }
 
 impl Sdk {
@@ -235,37 +282,127 @@ impl Sdk {
         self.root.join("simee/previous")
     }
 
+    /// `<sdk>/.downloads/scratch`: one directory per package for what its switches set aside.
+    fn scratch_root(&self) -> PathBuf {
+        self.downloads().join("scratch")
+    }
+
+    /// The lock file of the package whose [`component`] is `slot`.
+    pub(crate) fn lock_path(&self, slot: &str) -> PathBuf {
+        self.root.join("simee/locks").join(format!("{slot}.lock"))
+    }
+
+    fn open_lock(&self, slot: &str) -> Result<std::fs::File> {
+        let path = self.lock_path(slot);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(io(dir))?;
+        }
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(io(&path))
+    }
+
+    /// Takes `package`'s install lock, waiting while another process or thread holds it.
+    /// [`Sdk::stage`], [`Sdk::apply`], [`Sdk::rollback`] and [`Sdk::install`] take it themselves.
+    pub fn lock_package(&self, package: &str) -> Result<PackageLock> {
+        let slot = component(package);
+        let file = self.open_lock(&slot)?;
+        file.lock().map_err(io(&self.lock_path(&slot)))?;
+        Ok(PackageLock { file })
+    }
+
+    /// The lock of the package whose [`component`] is `slot`, if nobody holds it.
+    fn try_lock_slot(&self, slot: &str) -> Option<PackageLock> {
+        let file = self.open_lock(slot).ok()?;
+        file.try_lock().ok()?;
+        Some(PackageLock { file })
+    }
+
+    /// Removes `package`'s scratch directory and the scratch root when they're empty.
+    fn tidy_scratch(&self, package: &str) {
+        let root = self.scratch_root();
+        if std::fs::remove_dir(root.join(component(package))).is_ok() {
+            let _ = std::fs::remove_dir(root);
+        }
+    }
+
+    /// A scratch directory for one switch of `package`, removed on drop.
+    fn aside(&self, package: &str, what: &str) -> Result<TempDir> {
+        let dir = self.scratch_root().join(component(package)).join(format!("{what}-{}", unique()));
+        std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+        Ok(TempDir(dir))
+    }
+
+    /// A rollback entry for `package` (installed at `rel`) at `revision` that no other entry uses.
+    fn new_previous_entry(&self, rel: &Path, revision: Option<&str>) -> PathBuf {
+        self.previous_root().join(rel).join(format!("{}-{}", component(revision.unwrap_or("unknown")), unique()))
+    }
+
     /// Where `package` at `revision` is staged.
     pub fn staged_dir(&self, package: &str, revision: &str) -> PathBuf {
         self.staged_root().join(install_dir(package)).join(component(revision))
     }
 
-    /// Downloads `d` (resuming a partial download), verifies it and unpacks it into its staged
-    /// directory, without touching the installed package. A complete stage of the same archive
-    /// (same sha1) is reused; an interrupted one is redone. The archive is deleted afterwards.
-    pub fn stage(&self, d: &Download) -> Result<Staged> {
-        self.stage_with(d, false, |_| Ok(()))
+    /// Removes what earlier runs on `package` left behind: their scratch directories (except
+    /// [`KEPT`] ones), stages they were building, and rollback entries with no record or no
+    /// package. Only with `package`'s lock held, so nothing it removes is in use.
+    fn sweep(&self, package: &str) -> Vec<PathBuf> {
+        let mut gone = Vec::new();
+        for dir in subdirs(&self.scratch_root().join(component(package))) {
+            if !dir.join(KEPT).exists() {
+                gone.push(dir);
+            }
+        }
+        for dir in subdirs(&self.staged_root().join(install_dir(package))) {
+            if hidden(&dir) {
+                gone.push(dir);
+            }
+        }
+        for dir in subdirs(&self.previous_root().join(install_dir(package))) {
+            let record = read_json::<PreviousMeta>(&dir.join(PREVIOUS_META));
+            if record.as_ref().is_none_or(|m| m.package == package) && !(record.is_some() && dir.join(PACKAGE_DIR).is_dir()) {
+                gone.push(dir);
+            }
+        }
+        gone.retain(|dir| {
+            let _ = std::fs::remove_dir_all(dir);
+            !dir.exists()
+        });
+        for dir in &gone {
+            self.say(&format!("removed {}, left by an earlier run", dir.display()));
+        }
+        self.tidy_scratch(package);
+        gone
     }
 
-    /// [`Sdk::stage`], with `prepare` run on the unpacked package and `allow_flat` as in
-    /// [`Sdk::install_with`].
-    pub(crate) fn stage_with(&self, d: &Download, allow_flat: bool, prepare: impl FnOnce(&Path) -> Result<()>) -> Result<Staged> {
+    /// Downloads `d` (resuming a partial download), verifies it and unpacks it into its staged
+    /// directory, without touching the installed package. A complete stage of the same archive
+    /// (same sha1 and size) is reused; an interrupted one is redone. The archive is deleted
+    /// afterwards. Holds the package's lock while it runs.
+    pub fn stage(&self, d: &Download) -> Result<Staged> {
+        let _lock = self.lock_package(&d.path)?;
+        self.stage_locked(d, false, |_| Ok(()))
+    }
+
+    /// [`Sdk::stage`] with the package's lock already held, `prepare` run on the unpacked package
+    /// and `allow_flat` as in [`Sdk::install_with`].
+    pub(crate) fn stage_locked(&self, d: &Download, allow_flat: bool, prepare: impl FnOnce(&Path) -> Result<()>) -> Result<Staged> {
+        self.sweep(&d.path);
         let dir = self.staged_dir(&d.path, &d.revision.to_string());
         if let Some(meta) = read_json::<StagedMeta>(&dir.join(STAGED_META))
             && meta.sha1 == d.sha1
             && dir.join(PACKAGE_DIR).is_dir()
+            && bytes_under(&dir.join(PACKAGE_DIR)) == meta.bytes
         {
             self.say(&format!("{} r{} already staged", d.path, d.revision));
             return Ok(Staged { dir, meta });
         }
         let (_tmp, top, part) = self.unpack_package(d, allow_flat, prepare)?;
-        // Whatever was here is an interrupted or different stage of this revision.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-        let package = dir.join(PACKAGE_DIR);
+        // Built beside its final place and renamed there whole, so a staged directory is always
+        // complete; a run that stops here leaves a hidden directory that the next one sweeps.
+        let slot = dir.parent().map_or_else(|| self.staged_root(), Path::to_path_buf);
+        let building = TempDir(slot.join(format!(".tmp-{}", unique())));
+        std::fs::create_dir_all(&building.0).map_err(io(&building.0))?;
+        let package = building.0.join(PACKAGE_DIR);
         std::fs::rename(&top, &package).map_err(io(&package))?;
-        // The unpacked package is the cache; a system image archive is close to 2 GB.
-        let _ = std::fs::remove_file(&part);
         let meta = StagedMeta {
             package: d.path.clone(),
             revision: d.revision.to_string(),
@@ -274,7 +411,19 @@ impl Sdk {
             staged_at: unix_secs(SystemTime::now()),
             bytes: bytes_under(&package),
         };
-        write_json(&dir.join(STAGED_META), &meta)?;
+        write_json(&building.0.join(STAGED_META), &meta)?;
+        // Whatever was in place is an interrupted or different stage of this revision.
+        let scratch = self.aside(&d.path, "stage")?;
+        if dir.symlink_metadata().is_ok() {
+            let old = scratch.0.join("old");
+            std::fs::rename(&dir, &old).map_err(io(&dir))?;
+        }
+        std::fs::rename(&building.0, &dir).map_err(io(&dir))?;
+        building.keep();
+        drop(scratch);
+        self.tidy_scratch(&d.path);
+        // The unpacked package is the cache; a system image archive is close to 2 GB.
+        let _ = std::fs::remove_file(&part);
         Ok(Staged { dir, meta })
     }
 
@@ -299,47 +448,79 @@ impl Sdk {
 
     /// The entries directly under `package`'s previous directory, complete or not.
     fn previous_entries(&self, package: &str) -> Vec<Previous> {
-        let slot = self.previous_root().join(install_dir(package));
-        let Ok(rd) = std::fs::read_dir(&slot) else { return Vec::new() };
-        rd.flatten()
-            .filter_map(|e| {
-                let dir = e.path();
+        subdirs(&self.previous_root().join(install_dir(package)))
+            .into_iter()
+            .filter_map(|dir| {
                 let meta = read_json::<PreviousMeta>(&dir.join(PREVIOUS_META))?;
                 (meta.package == package).then_some(Previous { dir, meta })
             })
             .collect()
     }
 
+    /// Undoes `moves` after `e` and returns `e`. When every move went back, `created` (the
+    /// rollback entry made for this switch) and `scratch` are removed. When one didn't, `scratch`
+    /// may hold the only copy of something, so it is marked [`KEPT`], kept and named.
+    fn fail(&self, moves: Moves, scratch: TempDir, created: Option<PathBuf>, e: Error) -> Error {
+        if moves.undo() {
+            if let Some(entry) = created {
+                remove_with_empty_parents(&entry, &self.root.join("simee"));
+            }
+            drop(scratch);
+        } else {
+            let _ = std::fs::write(scratch.0.join(KEPT), "an undo failed: move what is here back by hand, then delete this directory\n");
+            let kept = scratch.keep();
+            eprintln!("warning: {} holds what could not be moved back; it is kept until you move it by hand", kept.display());
+        }
+        e
+    }
+
     /// Moves `staged` into place. A complete install it replaces becomes the package's rollback
     /// copy, and the rollback copy before it is deleted; an incomplete install is discarded. If a
     /// rename fails, every move made so far is undone and the install is as it was. The switch is
     /// recorded in [`Sdk::history`] with `who`, and rollback copies past retention are removed.
+    /// Holds the package's lock while it runs.
     ///
     /// It doesn't check for running devices: callers decide whether the package is in use.
     pub fn apply(&self, staged: &Staged, who: &str) -> Result<Applied> {
+        let _lock = self.lock_package(&staged.meta.package)?;
+        self.apply_locked(staged, who)
+    }
+
+    /// [`Sdk::apply`] with the package's lock already held.
+    pub(crate) fn apply_locked(&self, staged: &Staged, who: &str) -> Result<Applied> {
         let now = SystemTime::now();
         let package = &staged.meta.package;
         let src = staged.package_dir();
         if !src.is_dir() {
             return Err(Error::NotStaged(staged.dir.clone()));
         }
+        self.sweep(package);
         let rel = install_dir(package);
         let dest = self.root.join(&rel);
-        let scratch = aside(self, "apply")?;
+        let to = Some(normalize_revision(&staged.meta.revision));
+        // Listed before this apply makes its own entry.
+        let superseded = self.previous_entries(package);
+        let scratch = self.aside(package, "apply")?;
         let mut moves = Moves::default();
+        let mut created = None;
         let result = (|| {
-            // The rollback copy this apply supersedes, out of the way first.
-            for (i, old) in self.previous_entries(package).iter().enumerate() {
-                moves.mv(&old.dir, &scratch.0.join(format!("previous-{i}")))?;
-            }
             let installed = self.is_installed(&rel);
             let from = installed.then(|| installed_revision(&dest)).flatten();
             let mut kept = None;
             if dest.symlink_metadata().is_ok() {
                 if installed {
-                    let entry = self.previous_root().join(&rel).join(component(from.as_deref().unwrap_or("unknown")));
-                    // An entry without metadata is debris from an interrupted apply.
-                    let _ = std::fs::remove_dir_all(&entry);
+                    let entry = self.new_previous_entry(&rel, from.as_deref());
+                    // The record first: a run that stops before the move leaves an entry with no
+                    // package, which the next run removes; one that stops after it leaves a
+                    // rollback copy that rollback can find.
+                    let meta = PreviousMeta {
+                        package: package.clone(),
+                        revision: from.clone(),
+                        replaced_at: unix_secs(now),
+                        replaced_by: to.clone(),
+                    };
+                    created = Some(entry.clone());
+                    write_json(&entry.join(PREVIOUS_META), &meta)?;
                     moves.mv(&dest, &entry.join(PACKAGE_DIR))?;
                     kept = Some(entry);
                 } else {
@@ -351,23 +532,17 @@ impl Sdk {
         })();
         let (from, kept) = match result {
             Ok(r) => r,
-            Err(e) => {
-                moves.undo();
-                return Err(e);
-            }
+            Err(e) => return Err(self.fail(moves, scratch, created, e)),
         };
-        let to = Some(staged.meta.revision.clone());
-        if let Some(entry) = &kept {
-            let meta =
-                PreviousMeta { package: package.clone(), revision: from.clone(), replaced_at: unix_secs(now), replaced_by: to.clone() };
-            if let Err(e) = write_json(&entry.join(PREVIOUS_META), &meta) {
-                self.say(&format!(
-                    "warning: the replaced {package} at {} has no {PREVIOUS_META} ({e}); delete it by hand",
-                    entry.display()
-                ));
+        // The rollback copies this apply supersedes go last, so a run that stops before here
+        // still has one. One that can't be moved stays, older than the new copy.
+        for (i, old) in superseded.iter().enumerate() {
+            if let Err(e) = std::fs::rename(&old.dir, scratch.0.join(format!("previous-{i}"))) {
+                self.say(&format!("warning: could not remove the older rollback copy {} ({e})", old.dir.display()));
             }
         }
         drop(scratch);
+        self.tidy_scratch(package);
         remove_with_empty_parents(&staged.dir, &self.downloads());
         self.record(&HistoryEntry {
             action: Action::Apply,
@@ -377,59 +552,61 @@ impl Sdk {
             at: unix_secs(now),
             who: who.to_owned(),
         });
-        self.prune_previous(now);
+        self.prune_previous(now, Some(package));
         Ok(Applied { dest, from, to, previous: kept })
     }
 
     /// Puts `package`'s rollback copy back in place. The install it replaces becomes the rollback
     /// copy in turn (so a rollback can itself be undone), with the same undo on failure as
-    /// [`Sdk::apply`], and the switch is recorded with `who`.
+    /// [`Sdk::apply`], and the switch is recorded with `who`. Holds the package's lock while it
+    /// runs.
     pub fn rollback(&self, package: &str, who: &str) -> Result<Applied> {
+        let _lock = self.lock_package(package)?;
         let now = SystemTime::now();
+        self.sweep(package);
         let prev = self.previous(package).ok_or_else(|| Error::NoPrevious(package.to_owned()))?;
         let rel = install_dir(package);
         let dest = self.root.join(&rel);
-        let scratch = aside(self, "rollback")?;
+        let to = prev.meta.revision.as_deref().map(normalize_revision);
+        let scratch = self.aside(package, "rollback")?;
         let mut moves = Moves::default();
-        let incoming = scratch.0.join("incoming");
+        let mut created = None;
         let result = (|| {
-            moves.mv(&prev.dir, &incoming)?;
             let installed = self.is_installed(&rel);
             let from = installed.then(|| installed_revision(&dest)).flatten();
             let mut kept = None;
             if dest.symlink_metadata().is_ok() {
                 if installed {
-                    let entry = self.previous_root().join(&rel).join(component(from.as_deref().unwrap_or("unknown")));
-                    let _ = std::fs::remove_dir_all(&entry);
+                    // A new entry, never `prev.dir`, even at the same revision.
+                    let entry = self.new_previous_entry(&rel, from.as_deref());
+                    let meta = PreviousMeta {
+                        package: package.to_owned(),
+                        revision: from.clone(),
+                        replaced_at: unix_secs(now),
+                        replaced_by: to.clone(),
+                    };
+                    created = Some(entry.clone());
+                    write_json(&entry.join(PREVIOUS_META), &meta)?;
                     moves.mv(&dest, &entry.join(PACKAGE_DIR))?;
                     kept = Some(entry);
                 } else {
                     moves.mv(&dest, &scratch.0.join("incomplete"))?;
                 }
             }
-            moves.mv(&incoming.join(PACKAGE_DIR), &dest)?;
+            moves.mv(&prev.package_dir(), &dest)?;
             Ok((from, kept))
         })();
         let (from, kept) = match result {
             Ok(r) => r,
-            Err(e) => {
-                moves.undo();
-                return Err(e);
-            }
+            Err(e) => return Err(self.fail(moves, scratch, created, e)),
         };
-        let to = prev.meta.revision.clone();
-        if let Some(entry) = &kept {
-            let meta =
-                PreviousMeta { package: package.to_owned(), revision: from.clone(), replaced_at: unix_secs(now), replaced_by: to.clone() };
-            if let Err(e) = write_json(&entry.join(PREVIOUS_META), &meta) {
-                self.say(&format!(
-                    "warning: the replaced {package} at {} has no {PREVIOUS_META} ({e}); delete it by hand",
-                    entry.display()
-                ));
-            }
-        }
         drop(scratch);
-        remove_with_empty_parents(&prev.dir, &self.root.join("simee"));
+        self.tidy_scratch(package);
+        // The restored entry's record goes last; its package has already moved out. Never the
+        // entry this rollback kept.
+        if kept.as_ref() != Some(&prev.dir) {
+            remove_with_empty_parents(&prev.dir, &self.root.join("simee"));
+        }
         self.record(&HistoryEntry {
             action: Action::Rollback,
             package: package.to_owned(),
@@ -443,10 +620,34 @@ impl Sdk {
 
     /// Removes what retention lets go of at `now`: rollback copies replaced
     /// [`RETENTION_DAYS`] or more days ago, and renderer revisions that are neither `current`
-    /// nor its rollback copy within retention (`crate::renderer::expired`). Returns what was
-    /// removed. It doesn't check for running devices: callers decide when it's safe.
+    /// nor its rollback copy within retention (`crate::renderer::expired`). Also removes what
+    /// interrupted runs left behind (scratch directories, half-built stages, rollback entries
+    /// with no package) for every package whose lock is free. Returns what was removed. It doesn't
+    /// check for running devices: callers decide when it's safe.
     pub fn prune(&self, now: SystemTime) -> Vec<PathBuf> {
-        let mut removed = self.prune_previous(now);
+        let mut removed = Vec::new();
+        let mut packages: Vec<String> = self.previous_all().into_iter().map(|p| p.meta.package).collect();
+        packages.extend(self.staged().into_iter().map(|s| s.meta.package));
+        packages.sort();
+        packages.dedup();
+        for package in &packages {
+            if let Some(_lock) = self.try_lock_slot(&component(package)) {
+                removed.extend(self.sweep(package));
+            }
+        }
+        // Scratch directories of packages nothing else names.
+        for slot in subdirs(&self.scratch_root()) {
+            let Some(name) = slot.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let Some(_lock) = self.try_lock_slot(&name) else { continue };
+            for dir in subdirs(&slot).into_iter().filter(|d| !d.join(KEPT).exists()) {
+                if std::fs::remove_dir_all(&dir).is_ok() {
+                    removed.push(dir);
+                }
+            }
+            let _ = std::fs::remove_dir(&slot);
+        }
+        let _ = std::fs::remove_dir(self.scratch_root());
+        removed.extend(self.prune_previous(now, None));
         for r in crate::renderer::expired(&self.root, now) {
             if std::fs::remove_dir_all(&r.dir).is_ok() {
                 self.say(&format!("removed renderer r{}", r.marker.revision));
@@ -456,11 +657,20 @@ impl Sdk {
         removed
     }
 
-    /// Removes rollback copies past retention at `now`.
-    fn prune_previous(&self, now: SystemTime) -> Vec<PathBuf> {
+    /// Removes rollback copies past retention at `now`: `held`'s (whose lock the caller holds) and
+    /// those of packages whose lock is free.
+    fn prune_previous(&self, now: SystemTime, held: Option<&str>) -> Vec<PathBuf> {
         let root = self.root.join("simee");
         let mut removed = Vec::new();
         for p in self.previous_all().into_iter().filter(|p| past_retention(p.meta.replaced_at, now)) {
+            let _lock = if held == Some(p.meta.package.as_str()) {
+                None
+            } else {
+                match self.try_lock_slot(&component(&p.meta.package)) {
+                    Some(l) => Some(l),
+                    None => continue,
+                }
+            };
             remove_with_empty_parents(&p.dir, &root);
             if !p.dir.exists() {
                 self.say(&format!("removed the rollback copy of {} ({})", p.meta.package, p.dir.display()));
@@ -505,11 +715,17 @@ impl Sdk {
 mod tests {
     use super::*;
 
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("emu-sdk-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
     /// A failed rename undoes the ones before it, newest first, so nothing is left half moved.
     #[test]
     fn a_failed_move_puts_earlier_ones_back() {
-        let dir = std::env::temp_dir().join(format!("emu-sdk-moves-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tmp("moves");
         std::fs::create_dir_all(dir.join("a")).expect("a");
         std::fs::create_dir_all(dir.join("b")).expect("b");
         std::fs::write(dir.join("file"), "x").expect("file");
@@ -518,10 +734,70 @@ mod tests {
         moves.mv(&dir.join("b"), &dir.join("x/b")).expect("b moves");
         // A file can't be a directory's parent.
         assert!(moves.mv(&dir.join("x/a"), &dir.join("file/a")).is_err());
-        moves.undo();
+        let all = moves.undo();
         let back = (dir.join("a").is_dir(), dir.join("b").is_dir(), dir.join("x/a").exists(), dir.join("x/b").exists());
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(all);
         assert_eq!(back, (true, true, false, false));
+    }
+
+    /// When an undo can't put something back, the scratch directory (which may hold the only
+    /// rollback copy) is kept and marked, and no later cleanup removes it.
+    #[test]
+    fn a_failed_undo_keeps_the_scratch_directory() {
+        let dir = tmp("undo-fails");
+        let mut sdk = Sdk::new(dir.join("sdk")).expect("sdk");
+        sdk.quiet = true;
+        let scratch = sdk.aside("platform-tools", "apply").expect("aside");
+        let path = scratch.0.clone();
+        std::fs::create_dir_all(path.join("previous-0/package")).expect("copy");
+        std::fs::write(path.join("previous-0/package/adb"), "adb 36\n").expect("adb");
+        // A move whose destination is gone can't be undone.
+        let moves = Moves(vec![(dir.join("was-here"), dir.join("gone"))]);
+        let created = sdk.previous_root().join("platform-tools/36-x");
+        std::fs::create_dir_all(&created).expect("entry");
+        let e = sdk.fail(moves, scratch, Some(created.clone()), Error::NoPrevious("platform-tools".into()));
+        assert!(matches!(e, Error::NoPrevious(_)));
+        let kept = (path.join("previous-0/package/adb").is_file(), path.join(KEPT).is_file(), created.is_dir());
+        // Neither the next run's sweep nor prune removes it.
+        let _lock = sdk.lock_package("platform-tools").expect("lock");
+        sdk.sweep("platform-tools");
+        drop(_lock);
+        sdk.prune(SystemTime::now());
+        let survives = path.join("previous-0/package/adb").is_file();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, (true, true, true), "the scratch and the entry both stay");
+        assert!(survives, "a kept scratch directory survives cleanup");
+    }
+
+    /// The lock is exclusive across open files, so across threads and processes.
+    #[test]
+    fn the_package_lock_excludes_others_until_dropped() {
+        let dir = tmp("lock");
+        let sdk = Sdk::new(dir.join("sdk")).expect("sdk");
+        let lock = sdk.lock_package("system-images;android-36;google_apis;arm64-v8a").expect("lock");
+        let slot = component("system-images;android-36;google_apis;arm64-v8a");
+        assert!(sdk.try_lock_slot(&slot).is_none(), "held");
+        assert!(sdk.try_lock_slot("platform-tools").is_some(), "another package's lock is separate");
+        drop(lock);
+        let free = sdk.try_lock_slot(&slot).is_some();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(free, "released on drop");
+    }
+
+    #[test]
+    fn revisions_read_the_same_however_written() {
+        assert_eq!(normalize_revision("36.0.0"), "36");
+        assert_eq!(normalize_revision(" 36 "), "36");
+        assert_eq!(normalize_revision("37.0.3"), "37.0.3");
+        assert_eq!(normalize_revision("37.0.0 rc1"), "37.0.0-rc1");
+        assert_eq!(normalize_revision("37.0.0-rc1"), "37.0.0-rc1");
+        assert_eq!(normalize_revision("weird"), "weird");
+    }
+
+    #[test]
+    fn unique_names_differ() {
+        assert_ne!(unique(), unique());
     }
 
     #[test]

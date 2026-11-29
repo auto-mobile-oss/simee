@@ -166,6 +166,14 @@ fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 /// A directory removed on drop.
 struct TempDir(PathBuf);
 
+impl TempDir {
+    /// Keeps the directory: it is no longer removed on drop.
+    fn keep(self) -> PathBuf {
+        let mut me = std::mem::ManuallyDrop::new(self);
+        std::mem::take(&mut me.0)
+    }
+}
+
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -332,8 +340,11 @@ impl Sdk {
     /// there leaves the existing install alone). With `allow_flat`, an archive whose files sit at
     /// the top, not under one directory, is the package itself.
     pub(crate) fn install_with(&self, d: &Download, allow_flat: bool, prepare: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
-        let staged = self.stage_with(d, allow_flat, prepare)?;
-        Ok(self.apply(&staged, "install")?.dest)
+        // One lock across both steps: another install of the package can't remove or replace the
+        // stage between them.
+        let _lock = self.lock_package(&d.path)?;
+        let staged = self.stage_locked(d, allow_flat, prepare)?;
+        Ok(self.apply_locked(&staged, "install")?.dest)
     }
 
     /// Downloads and verifies `d`, then unpacks it into a temporary directory under the download
@@ -420,10 +431,12 @@ impl Sdk {
         std::fs::rename(&link, &current).map_err(io(&current))?;
         let now = SystemTime::now();
         if let Some(old) = replaced {
-            renderer::write_previous(
-                &self.root,
-                &renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) },
-            )?;
+            // The switch has happened: a missing record costs the rollback copy its retention
+            // window (prune may take it early), not the install.
+            let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
+            if let Err(e) = renderer::write_previous(&self.root, &meta) {
+                eprintln!("warning: renderer r{} is installed, but r{old} was not recorded as its rollback copy ({e})", d.revision);
+            }
         }
         self.record(&stage::HistoryEntry {
             action: stage::Action::Apply,
@@ -500,8 +513,7 @@ impl Sdk {
     /// accepted when `allow_unmatched`; the caller then checks for the files it needs.
     fn unpack(&self, d: &Download, allow_unmatched: bool, args: impl FnOnce(&Path) -> Vec<OsString>) -> Result<TempDir> {
         self.say(&format!("unpacking {}", d.file_name()));
-        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|t| t.subsec_nanos()).unwrap_or(0);
-        let tmp = TempDir(self.downloads().join(format!("unpack-{}-{nanos}", std::process::id())));
+        let tmp = TempDir(self.downloads().join(format!("unpack-{}", stage::unique())));
         std::fs::create_dir_all(&tmp.0).map_err(io(&tmp.0))?;
         let status = self.run(Command::new(&self.unzip).args(args(&tmp.0)))?;
         if !status.success() && !(allow_unmatched && status.code() == Some(11)) {

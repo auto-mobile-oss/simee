@@ -309,6 +309,11 @@ fn renderer_lookup_preference() {
     symlink_dir(Path::new("37.3.9"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
     let revs: Vec<String> = renderer::installed(&sdk).iter().map(|i| i.marker.revision.to_string()).collect();
     assert_eq!(revs, ["37.3.10", "37.3.9"]);
+    // `current` wins over a newer revision kept for rollback: it is what the rpath follows.
+    assert_eq!(renderer::find_lib64(&sdk), Some(renderer::dir(&sdk, "37.3.9".parse().expect("rev")).join("lib64")));
+    // A `current` that names no complete install falls back to the newest.
+    std::fs::remove_file(renderer::root(&sdk).join(renderer::CURRENT)).expect("rm current");
+    symlink_dir(Path::new("38.0.0"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
     assert_eq!(renderer::find_lib64(&sdk), Some(newest.join("lib64")));
 
     // An emulator package without the renderer doesn't count...
@@ -1059,12 +1064,14 @@ fn stage_apply_and_rollback_keep_one_previous_copy() {
     // Apply: switched, the replaced copy kept with its record, the stage gone.
     let applied = sdk.apply(&staged, "test").expect("apply");
     assert_eq!(applied.dest, sdk.root().join("platform-tools"));
-    assert_eq!((applied.from.as_deref(), applied.to.as_deref()), (Some("36.0.0"), Some("37.0.3")));
+    // `36.0.0` in source.properties reads as `36`, the way the manifest writes it.
+    assert_eq!((applied.from.as_deref(), applied.to.as_deref()), (Some("36"), Some("37.0.3")));
     assert_eq!(adb_of(&sdk), "adb 37.0.3\n");
     let prev = sdk.previous("platform-tools").expect("previous kept");
     assert_eq!(Some(prev.dir.clone()), applied.previous);
-    assert_eq!(prev.dir, sdk.root().join("simee/previous/platform-tools/36.0.0"));
-    assert_eq!((prev.meta.revision.as_deref(), prev.meta.replaced_by.as_deref()), (Some("36.0.0"), Some("37.0.3")));
+    assert_eq!(prev.dir.parent(), Some(sdk.root().join("simee/previous/platform-tools").as_path()));
+    assert!(prev.dir.file_name().expect("name").to_string_lossy().starts_with("36-"), "{}", prev.dir.display());
+    assert_eq!((prev.meta.revision.as_deref(), prev.meta.replaced_by.as_deref()), (Some("36"), Some("37.0.3")));
     assert_eq!(std::fs::read_to_string(prev.package_dir().join("adb")).expect("previous adb"), "adb 36.0.0\n");
     assert!(sdk.staged().is_empty());
     let leftovers: Vec<_> = std::fs::read_dir(sdk.downloads()).expect("ls").flatten().collect();
@@ -1094,7 +1101,7 @@ fn stage_apply_and_rollback_keep_one_previous_copy() {
         history,
         [
             row(stage::Action::Apply, None, "36", "install"),
-            row(stage::Action::Apply, Some("36.0.0"), "37.0.3", "test"),
+            row(stage::Action::Apply, Some("36"), "37.0.3", "test"),
             row(stage::Action::Apply, Some("37.0.3"), "37.1.0", "test"),
             row(stage::Action::Rollback, Some("37.1.0"), "37.0.3", "test"),
             row(stage::Action::Rollback, Some("37.0.3"), "37.1.0", "test"),
@@ -1178,4 +1185,204 @@ fn installed_revision_reads_source_properties() {
     std::fs::write(dir.join("source.properties"), "Pkg.Desc=x\nPkg.Revision = 37.0.3\n").expect("write");
     assert_eq!(stage::installed_revision(&dir).as_deref(), Some("37.0.3"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A `platform-tools` archive whose package has only a `package.xml` (no `source.properties`, so
+/// no known revision), with `adb` holding `adb`.
+#[cfg(unix)]
+fn platform_tools_xml_only(work: &Path, name: &str, adb: &str) -> Download {
+    let zip = work.join(format!("platform-tools-{name}.zip"));
+    let archive = stored_zip(&[("platform-tools/package.xml", b"<x/>".as_slice()), ("platform-tools/adb", adb.as_bytes())]);
+    std::fs::write(&zip, &archive).expect("write zip");
+    Download {
+        path: "platform-tools".into(),
+        revision: "37".parse().expect("revision"),
+        api_level: None,
+        tags: Vec::new(),
+        url: format!("file://{}", zip.display()),
+        size: archive.len() as u64,
+        sha1: sha1_hex(&archive),
+    }
+}
+
+/// Rolling back between two installs with the same revision (here both unknown: `package.xml`
+/// only) keeps the install it replaces, and that copy rolls forward again. Re-applying a revision
+/// over itself keeps the replaced copy too.
+#[cfg(unix)]
+#[test]
+fn rollback_to_the_same_revision_keeps_the_copy_it_replaced() {
+    if !have_tools("rollback_to_the_same_revision_keeps_the_copy_it_replaced", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("stage-same-rev");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    sdk.history = work.join("history.jsonl");
+    let installed = sdk.root().join("platform-tools");
+    std::fs::create_dir_all(&installed).expect("mkdir");
+    std::fs::write(installed.join("package.xml"), "<x/>").expect("package.xml");
+    std::fs::write(installed.join("adb"), "old").expect("adb");
+
+    let applied = sdk.apply(&sdk.stage(&platform_tools_xml_only(&work, "new", "new")).expect("stage"), "test").expect("apply");
+    assert_eq!(applied.from, None, "no source.properties: unknown");
+    assert_eq!(adb_of(&sdk), "new");
+
+    let back = sdk.rollback("platform-tools", "test").expect("rollback");
+    assert_eq!(adb_of(&sdk), "old");
+    let kept = back.previous.expect("the rolled-back install is kept");
+    assert_eq!(std::fs::read_to_string(kept.join("package/adb")).expect("kept adb"), "new", "the copy it kept survives");
+    assert_eq!(sdk.previous("platform-tools").map(|p| p.dir), Some(kept));
+    assert_eq!(sdk.previous_all().len(), 1);
+    sdk.rollback("platform-tools", "test").expect("roll forward");
+    assert_eq!(adb_of(&sdk), "new");
+
+    // The same revision applied over itself (a re-published archive): the replaced copy stays,
+    // and rolling back to it works.
+    std::fs::write(installed.join("source.properties"), "Pkg.Revision=37.0.3\n").expect("props");
+    let d = platform_tools(&work, "37.0.3");
+    sdk.apply(&sdk.stage(&d).expect("stage"), "test").expect("apply");
+    let d2 = platform_tools(&work, "37.0.3");
+    let again = sdk.apply(&sdk.stage(&d2).expect("restage"), "test").expect("re-apply");
+    assert_eq!((again.from.as_deref(), again.to.as_deref()), (Some("37.0.3"), Some("37.0.3")));
+    let prev = again.previous.expect("kept");
+    assert!(prev.join("package/adb").is_file());
+    let back = sdk.rollback("platform-tools", "test").expect("rollback same revision");
+    assert!(back.previous.expect("kept").join("package/adb").is_file(), "the copy it replaced is kept");
+    assert!(!prev.exists(), "the restored entry's directory is gone");
+    assert_eq!(sdk.previous_all().len(), 1);
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// Installs of the same package from several threads at once (each its own stage and apply)
+/// leave one complete install, complete rollback copies and nothing half built: the package lock
+/// serialises them.
+#[cfg(unix)]
+#[test]
+fn concurrent_installs_of_one_package_leave_it_complete() {
+    if !have_tools("concurrent_installs_of_one_package_leave_it_complete", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("stage-concurrent");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    sdk.history = work.join("history.jsonl");
+    sdk.install(&platform_tools(&work, "36.0.0")).expect("install");
+    let d = platform_tools(&work, "37.0.3");
+    let results: Vec<Result<PathBuf>> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(|| sdk.install(&d))).collect();
+        threads.into_iter().map(|t| t.join().expect("thread")).collect()
+    });
+    for r in &results {
+        assert!(r.is_ok(), "{r:?}");
+    }
+    // And the two-call form: a stage another thread applied first is reported as gone, never
+    // applied half removed.
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    let staged = sdk.stage(&d)?;
+                    sdk.apply(&staged, "test")
+                })
+            })
+            .collect();
+        for t in threads {
+            match t.join().expect("thread") {
+                Ok(_) | Err(Error::NotStaged(_)) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+    });
+    assert_eq!(adb_of(&sdk), "adb 37.0.3\n");
+    assert_eq!(stage::installed_revision(&sdk.root().join("platform-tools")).as_deref(), Some("37.0.3"));
+    let prev = sdk.previous_all();
+    assert_eq!(prev.len(), 1, "one rollback copy: {prev:?}");
+    assert!(prev[0].package_dir().join("adb").is_file() && prev[0].package_dir().join("source.properties").is_file());
+    let left: Vec<_> = std::fs::read_dir(sdk.downloads()).expect("ls").flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "no stage, scratch or archive left: {left:?}");
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// What a run that stopped part way leaves (scratch, a half-built stage, a rollback entry whose
+/// move never happened, a directory with no record) is removed by the next run's prune; a
+/// complete rollback copy and a scratch directory kept after a failed undo stay.
+#[test]
+fn prune_removes_what_interrupted_runs_left() {
+    let work = scratch("stage-leftovers");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    let now = SystemTime::now();
+    let entry = |name: &str, package: bool| {
+        let dir = sdk.previous_root().join("platform-tools").join(name);
+        let meta = stage::PreviousMeta {
+            package: "platform-tools".into(),
+            revision: Some("36".into()),
+            replaced_at: stage::unix_secs(now),
+            replaced_by: Some("37".into()),
+        };
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join(stage::PREVIOUS_META), serde_json::to_vec(&meta).expect("json")).expect("meta");
+        if package {
+            std::fs::create_dir_all(dir.join(stage::PACKAGE_DIR)).expect("package");
+            std::fs::write(dir.join("package/adb"), "adb").expect("adb");
+        }
+        dir
+    };
+    let good = entry("36-1-1-0", true);
+    let stranded = entry("36-2-2-0", false);
+    let junk = sdk.previous_root().join("platform-tools/36.0.0");
+    std::fs::create_dir_all(junk.join("package")).expect("junk");
+    let scratch_dir = sdk.downloads().join("scratch/platform-tools/apply-3-3-0/previous-0/package");
+    std::fs::create_dir_all(&scratch_dir).expect("scratch");
+    let other = sdk.downloads().join("scratch/emulator/apply-4-4-0/incomplete");
+    std::fs::create_dir_all(&other).expect("scratch of another package");
+    let kept = sdk.downloads().join("scratch/platform-tools/apply-5-5-0");
+    std::fs::create_dir_all(&kept).expect("kept");
+    std::fs::write(kept.join(stage::KEPT), "").expect("marker");
+    let building = sdk.staged_root().join("platform-tools/.tmp-6-6-0/package");
+    std::fs::create_dir_all(&building).expect("building");
+
+    let removed = sdk.prune(now);
+    let gone = |p: &Path| !p.exists();
+    assert!(good.join("package/adb").is_file(), "a complete rollback copy stays");
+    assert!(kept.join(stage::KEPT).is_file(), "a kept scratch directory stays");
+    assert!(gone(&stranded) && gone(&junk), "{removed:?}");
+    assert!(gone(&sdk.downloads().join("scratch/platform-tools/apply-3-3-0")), "{removed:?}");
+    assert!(gone(&sdk.downloads().join("scratch/emulator")), "{removed:?}");
+    assert!(gone(&sdk.staged_root().join("platform-tools/.tmp-6-6-0")), "{removed:?}");
+    assert_eq!(sdk.previous("platform-tools").map(|p| p.dir), Some(good));
+    // Held by another run: its leftovers aren't touched.
+    let held = sdk.downloads().join("scratch/platform-tools/apply-7-7-0");
+    std::fs::create_dir_all(&held).expect("held");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    sdk.prune(now);
+    assert!(held.is_dir(), "a locked package's scratch is in use");
+    drop(lock);
+    sdk.prune(now);
+    assert!(!held.exists());
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// A renderer install whose rollback record can't be written still succeeds: the switch has
+/// happened, and the history says so.
+#[cfg(unix)]
+#[test]
+fn renderer_install_survives_a_failed_previous_record() {
+    if !have_tools("renderer_install_survives_a_failed_previous_record", &["/usr/bin/zip", "curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("renderer-previous-fails");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    fake_emulator_tree(&work, "r1", true);
+    sdk.install_renderer(&zip_emulator(&work, "r1", "37.3.10")).expect("install");
+    // A non-empty directory where the record goes: renaming the record onto it fails.
+    let record = renderer::root(sdk.root()).join(renderer::PREVIOUS);
+    std::fs::create_dir_all(record.join("x")).expect("block the record");
+    fake_emulator_tree(&work, "r2", true);
+    let inst = sdk.install_renderer(&zip_emulator(&work, "r2", "37.3.11")).expect("installed although the record failed");
+    assert_eq!(renderer::current_revision(sdk.root()), Some(inst.marker.revision));
+    assert_eq!(renderer::previous(sdk.root()), None);
+    assert_eq!(sdk.history_entries().last().and_then(|h| h.to.clone()).as_deref(), Some("37.3.11"));
+    let _ = std::fs::remove_dir_all(work);
 }
