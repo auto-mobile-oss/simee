@@ -118,6 +118,10 @@ pub struct Settings {
     /// Each pop-out's split from those builds, the same way.
     #[serde(rename = "popout_splits", skip_serializing)]
     pub legacy_popout_splits: BTreeMap<String, crate::sidebar::LegacySplit>,
+    /// The main window's framerate HUD (#667) is on ([`crate::hud`]).
+    pub frame_rate: bool,
+    /// Each pop-out's framerate HUD, by the device's UDID or AVD name (absent: off).
+    pub popout_frame_rate: BTreeMap<String, bool>,
     /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
     /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
     pub tool_layout: crate::registry::Prefs,
@@ -149,6 +153,8 @@ impl Default for Settings {
             popout_panes: BTreeMap::new(),
             legacy_split: crate::sidebar::LegacySplit::default(),
             legacy_popout_splits: BTreeMap::new(),
+            frame_rate: false,
+            popout_frame_rate: BTreeMap::new(),
             tool_layout: crate::registry::Prefs::default(),
         }
     }
@@ -168,6 +174,7 @@ impl Settings {
     pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
         self.popouts.retain(|u, _| exists(u));
         self.popout_panes.retain(|u, _| exists(u));
+        self.popout_frame_rate.retain(|u, _| exists(u));
     }
 }
 
@@ -454,6 +461,8 @@ mod tests {
             emu_ports: Some("5700-5798".into()),
             pane: Some(crate::sidebar::PaneId::Network),
             popout_panes: BTreeMap::from([("A".into(), crate::sidebar::Popout { open: true, pane: crate::sidebar::PaneId::Logs })]),
+            frame_rate: true,
+            popout_frame_rate: BTreeMap::from([("A".into(), true), ("B".into(), false)]),
             tool_layout: crate::registry::Prefs {
                 order: vec!["audio".into(), "state".into()],
                 collapsed: vec!["files".into()],
@@ -462,6 +471,24 @@ mod tests {
             },
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn the_framerate_hud_is_kept_per_window_and_off_in_an_older_file() {
+        let dir = TempDir::new();
+        write(&dir.file(), &sample()).unwrap();
+        let store = Store::open(dir.file());
+        assert!(store.current.frame_rate);
+        assert_eq!(store.current.popout_frame_rate.get("A"), Some(&true));
+        assert_eq!(store.current.popout_frame_rate.get("B"), Some(&false));
+        // A file from before the HUD has it off everywhere.
+        std::fs::write(dir.file(), r#"{"version": 1, "last_device": "A"}"#).unwrap();
+        let old = Store::open(dir.file()).current;
+        assert!(!old.frame_rate && old.popout_frame_rate.is_empty());
+        // A gone device's pop-out setting goes with its frame.
+        let mut s = sample();
+        s.prune_popouts(|u| u == "B");
+        assert_eq!(s.popout_frame_rate.keys().collect::<Vec<_>>(), ["B"]);
     }
 
     #[test]

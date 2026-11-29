@@ -1377,6 +1377,12 @@ Claims that would belong in the README once someone runs them:
   cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
   the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
   "Overhead"). Neither is a publishable row.
+- The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
+  under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
+  time under the quiet-host protocol. Only the hot path's microbenchmark exists
+  (`cargo test -p simee-core --release --lib frames::tests::record_cost -- --ignored --nocapture`),
+  which is not a farm number.
+
 - CPU and time per frame of Linux `video:` playback (H.264 through OpenH264, Motion JPEG,
   uncompressed) at 640x480, 720p and 1080p, with and without `nasm`, on a quiet host
   (`crates/sim-camera/src/movie.rs`; docs/camera.md "Video files (Linux)").

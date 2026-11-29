@@ -32,6 +32,10 @@ pub struct FakeEmulator {
     pub loss_fails: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What the fake's `frames stats` answers: a scrolling list's last 5 s, with two long frames.
+pub const FAKE_FRAME_STATS: &str = "fps=59.80 frames=299 window_s=5.000 p50_ms=16.67 p95_ms=17.20 p99_ms=34.10 long=2 \
+                                    idle_s=0.000 idle=0 vsync_hz=60 total=12000 since_s=200.000";
+
 /// Starts a fake emulator for AVD `avd` and advertises it in `android`'s running dir, so the AVD
 /// lists as booted. `screenshot <path>` writes a 2x1 PNG; `car get`/`car list` answer with
 /// vehicle HAL readings.
@@ -104,6 +108,10 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         }
                         ["ping"] => "I am alive!\r\nOK".to_owned(),
                         ["frames"] => "3\r\nOK".to_owned(),
+                        // A scrolling list's last 5 s, with two long frames; a stock console refuses it.
+                        ["frames", "stats", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["frames", "stats", ..] if no_loss => "3\r\nOK".to_owned(),
+                        ["frames", "stats", ..] => FAKE_FRAME_STATS.to_owned() + "\r\nOK",
                         ["rotation"] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["rotation"] => format!("rotation: {}\r\nOK", turned.lock().expect("rotation")),
                         ["fold", "status"] if stock => "KO: Usage: \"fold\"".to_owned(),
@@ -813,6 +821,8 @@ shell)
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
     "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
+    # The foreground app's frame report (#665's Tier B).
+    "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
