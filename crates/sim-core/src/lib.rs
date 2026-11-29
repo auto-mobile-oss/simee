@@ -5,6 +5,7 @@ pub mod androidmem;
 pub mod body;
 pub mod carplay;
 pub mod compose_inspector;
+pub mod compose_trace;
 pub mod console;
 pub mod contrast;
 pub mod debug;
@@ -40,6 +41,7 @@ pub mod park;
 // Not on wasm: the store is files on the host.
 #[cfg(not(target_family = "wasm"))]
 pub mod perf;
+pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
