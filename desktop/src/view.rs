@@ -46,7 +46,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(crate::device_menu::menu(s, t))
         .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
-    root.children(crate::new_device::sheet(s, t))
+    let root = root.children(crate::new_device::sheet(s, t));
+    // The Tools pane's Customize popover, the command palette (#279) and a tool's question, over
+    // everything.
+    root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
 }
 
 /// A toolbar button: an icon (labelled for accessibility), with visible text only for the primary
@@ -757,17 +760,14 @@ pub fn android_tools(s: &State, head: El, t: Theme) -> El {
         toggle_button("log-open", logs.icon(), &logs.help(), false, None, t)
             .on_press(move |s: &mut State| crate::sidebar::select(s, logs, crate::panes::Cause::Button)),
     );
-    let mut c = col()
+    let c = col()
         .key("android-tools-pane")
         .w_full()
         .gap(10.0)
         .child(head)
         .child(crate::debug::facts(s, "android", t))
         .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t)));
-    if let Some(d) = s.selected_info() {
-        c = c.child(crate::tools::list(d, t));
-    }
-    c
+    c.child(crate::tools::pane(s, t))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1053,14 +1053,12 @@ mod tests {
     #[test]
     fn the_android_panel_lists_the_devices_tools() {
         let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
-        let d = rt.state.selected_info().cloned().expect("the Pixel");
-        let sections = crate::tools::sections(&crate::tools::Facts::of(&d));
-        for (group, tools) in &sections {
-            let label = format!("tools-{group:?}").to_lowercase();
+        let ctx = crate::registry::Context::of_state(&rt.state).expect("the Pixel");
+        let sections =
+            crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), crate::sidebar::PaneId::Tools);
+        for slot in &sections {
+            let label = format!("tools-{}", slot.spec.id);
             assert!(info(&rt, &label).is_some(), "{label}");
-            for tool in tools {
-                assert!(info(&rt, &crate::tools::key(tool.method)).is_some(), "{}", tool.method);
-            }
         }
         // Inside the panel, never past its edge.
         let panel = info(&rt, "pane-host").expect("panel").target;
@@ -1086,6 +1084,9 @@ mod tests {
         rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Tools));
         settle(&mut rt);
         rt.state.actions.clear();
+        // The sections above are folded away, so the Apps section's chips are in view.
+        rt.update(|s, _| ["state", "network", "files"].iter().for_each(|id| crate::registry::toggle_collapsed(s, id)));
+        settle(&mut rt);
         press(&mut rt, "tool-processes");
         assert_eq!(rt.state.actions, [Action::Pane(crate::sidebar::PaneId::Processes)]);
         rt.poll = Some(crate::poll);
@@ -1096,6 +1097,9 @@ mod tests {
             [("tool-connections", "net-lte"), ("tool-containers", "panel-storage"), ("tool-prefs_read", "pane-empty-preferences")]
         {
             press(&mut rt, "sidebar-tab-tools");
+            let key = chip.to_owned();
+            rt.update(move |s, _| crate::registry::reveal(s, crate::tools::group_of(&key["tool-".len()..]).id()));
+            settle(&mut rt);
             press(&mut rt, chip);
             assert!(info(&rt, shows).is_some(), "{chip} shows {shows}");
         }

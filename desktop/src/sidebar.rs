@@ -32,6 +32,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sim_core::platform::Platform;
 
 use crate::panes::{Cause, Side};
+use crate::registry::Context;
 use crate::{State, icons};
 
 /// A pane of the sidebar.
@@ -146,21 +147,68 @@ pub struct Pane {
     pub id: &'static str,
     pub name: &'static str,
     pub icon: &'static Icon,
+    /// What the pane is for: its tooltip and the command palette's description of it.
+    pub help: &'static str,
+    /// The platforms that supply its data. On another it still shows, with the reason
+    /// ([`pane_state`]).
+    pub platforms: &'static [Platform],
+    /// Why a device has nothing to show here yet when the platform could (an API level, no root).
+    pub empty: fn(&Context) -> Option<String>,
     /// Its body in the main window, for the device on the stage.
     pub body: fn(&State, Theme) -> El,
     /// Its body in a pop-out, for the pop-out's own device; `None`: the pane is the main window's.
     pub popout: Option<fn(&crate::popout::Window, Theme) -> El>,
 }
 
+const BOTH: &[Platform] = &[Platform::Ios, Platform::Android];
+
+fn no_gap(_: &Context) -> Option<String> {
+    None
+}
+
+/// Why `pane` shows an empty state for this device: a platform it doesn't list, or what its
+/// `empty` says; `None` when it has its data.
+pub fn pane_state(pane: &Pane, ctx: &Context) -> Option<String> {
+    if let Some(p) = ctx.platform
+        && !pane.platforms.contains(&p)
+    {
+        return Some(format!("{} isn't available on {} yet", pane.name, p.label()));
+    }
+    (pane.empty)(ctx)
+}
+
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
 pub static PANES: [Pane; 9] = [
-    Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
-    Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
+    Pane {
+        pane: PaneId::Tools,
+        id: "tools",
+        name: "Tools",
+        icon: &icons::WRENCH,
+        help: "The device's tools: sections to collapse, reorder and hide, and tools to pin",
+        platforms: BOTH,
+        empty: no_gap,
+        body: tools_body,
+        popout: None,
+    },
+    Pane {
+        pane: PaneId::Logs,
+        id: "logs",
+        name: "Logs",
+        icon: &icons::TERMINAL,
+        help: "The device's log",
+        platforms: BOTH,
+        empty: no_gap,
+        body: logs_body,
+        popout: Some(crate::popout::logs_body),
+    },
     Pane {
         pane: PaneId::Network,
         id: "network",
         name: "Network",
         icon: &icons::GLOBE,
+        help: "Shaping, traffic totals and one row per request",
+        platforms: BOTH,
+        empty: no_gap,
         body: network_body,
         popout: Some(crate::popout::network_body),
     },
@@ -169,6 +217,9 @@ pub static PANES: [Pane; 9] = [
         id: "storage",
         name: "Storage",
         icon: &icons::FOLDER,
+        help: "App containers",
+        platforms: BOTH,
+        empty: no_gap,
         body: storage_body,
         popout: Some(crate::popout::storage_body),
     },
@@ -177,20 +228,56 @@ pub static PANES: [Pane; 9] = [
         id: "processes",
         name: "Processes",
         icon: &icons::CPU,
+        help: "Processes, with CPU and memory",
+        platforms: BOTH,
+        empty: no_gap,
         body: processes_body,
         popout: Some(crate::popout::processes_body),
     },
-    Pane { pane: PaneId::Preferences, id: "preferences", name: "Preferences", icon: &icons::SLIDERS, body: preferences_body, popout: None },
-    Pane { pane: PaneId::Database, id: "database", name: "Database", icon: &icons::DATABASE, body: database_body, popout: None },
+    Pane {
+        pane: PaneId::Preferences,
+        id: "preferences",
+        name: "Preferences",
+        icon: &icons::SLIDERS,
+        help: "Shared preferences (Android) and user defaults (iOS), live",
+        platforms: BOTH,
+        empty: no_gap,
+        body: preferences_body,
+        popout: None,
+    },
+    Pane {
+        pane: PaneId::Database,
+        id: "database",
+        name: "Database",
+        icon: &icons::DATABASE,
+        help: "Apps' SQLite databases",
+        platforms: BOTH,
+        empty: no_gap,
+        body: database_body,
+        popout: None,
+    },
     Pane {
         pane: PaneId::Certificates,
         id: "certificates",
         name: "Certificates",
         icon: &icons::CERTIFICATE,
+        help: "Trusted CAs and simee's inspection CA",
+        platforms: BOTH,
+        empty: no_gap,
         body: certificates_body,
         popout: None,
     },
-    Pane { pane: PaneId::Memory, id: "memory", name: "Memory", icon: &icons::MEMORY, body: memory_body, popout: None },
+    Pane {
+        pane: PaneId::Memory,
+        id: "memory",
+        name: "Memory",
+        icon: &icons::MEMORY,
+        help: "The memory tools",
+        platforms: BOTH,
+        empty: no_gap,
+        body: memory_body,
+        popout: None,
+    },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
