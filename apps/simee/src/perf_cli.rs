@@ -10,51 +10,18 @@ use anyhow::Result;
 use clap::Subcommand;
 use serde_json::{Value, json};
 
+/// Each command with flags takes them as its own `Args` type, so clap builds each in a function of
+/// its own: built inline, every command's flags share one stack frame, past what a debug test
+/// thread's 2 MiB holds alongside the rest of `simee`'s commands.
 #[derive(Subcommand)]
 pub enum PerfCmd {
     /// A device's recorded metrics over a window, and the records that overlap it. Raw samples
     /// print as `metric time value`; rollups as `metric time mean min max p95 count`.
-    Series {
-        /// The device's id in the store (a UDID or an AVD name).
-        device: String,
-        /// Metric names (`frames.fps`, `cpu.pct`, `mem.footprint`...).
-        #[arg(required = true)]
-        metrics: Vec<String>,
-        /// From, Unix ms.
-        #[arg(long)]
-        from: Option<i64>,
-        /// To, Unix ms (default now).
-        #[arg(long)]
-        to: Option<i64>,
-        /// The last N seconds (default 900), when --from isn't given.
-        #[arg(long, value_name = "SECONDS")]
-        last: Option<i64>,
-        /// Seconds per point (default: about 600 points over the window).
-        #[arg(long, value_name = "SECONDS")]
-        step: Option<i64>,
-        #[arg(long)]
-        json: bool,
-    },
+    Series(SeriesArgs),
     /// What each device has recorded, and the span of each tier.
-    Metrics {
-        device: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
+    Metrics(MetricsArgs),
     /// Performance records (traces, heap dumps, hangs, audits): one line each.
-    Records {
-        device: Option<String>,
-        #[arg(long)]
-        kind: Option<String>,
-        #[arg(long)]
-        app: Option<String>,
-        #[arg(long)]
-        from: Option<i64>,
-        #[arg(long)]
-        to: Option<i64>,
-        #[arg(long)]
-        json: bool,
-    },
+    Records(RecordsArgs),
     /// One record's manifest, as JSON.
     Record { id: String },
     /// Open a record's artifact in its tool (Perfetto UI, Instruments, Xcode) on this host.
@@ -62,39 +29,94 @@ pub enum PerfCmd {
     /// Delete a record and its artifact.
     Delete { id: String },
     /// Show how long performance data is kept, or set it (setting prunes what is now too old).
-    Retention {
-        /// Hours of raw (1 s) samples.
-        #[arg(long)]
-        raw_h: Option<u32>,
-        /// Days of 10 s rollups.
-        #[arg(long)]
-        mid_d: Option<u32>,
-        /// Days of 1 min rollups (and of records).
-        #[arg(long)]
-        long_d: Option<u32>,
-        /// GB of records at most (the oldest go first).
-        #[arg(long)]
-        records_gb: Option<f64>,
-        #[arg(long)]
-        json: bool,
-    },
+    Retention(RetentionArgs),
     /// Hold a window of a device's metrics to a budget and/or a saved baseline. Prints each rule's
     /// verdict; exits 1 when the check fails and 3 when no rule could be evaluated (CI gates).
     Check(CheckArgs),
     /// Save a window's statistics as a named baseline (replacing one, or folding in with --weight).
     Baseline(BaselineArgs),
     /// Saved baselines (one device's), or one baseline's statistics with --name, as JSON.
-    Baselines {
-        device: Option<String>,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
+    Baselines(BaselinesArgs),
 }
 
-/// `simee perf check`'s arguments: their own type, so clap builds them in a function of their own
-/// (one for every `perf` command overflows a debug test thread's stack).
+/// `simee perf series`'s arguments.
+#[derive(clap::Args)]
+pub struct SeriesArgs {
+    /// The device's id in the store (a UDID or an AVD name).
+    pub device: String,
+    /// Metric names (`frames.fps`, `cpu.pct`, `mem.footprint`...).
+    #[arg(required = true)]
+    pub metrics: Vec<String>,
+    /// From, Unix ms.
+    #[arg(long)]
+    pub from: Option<i64>,
+    /// To, Unix ms (default now).
+    #[arg(long)]
+    pub to: Option<i64>,
+    /// The last N seconds (default 900), when --from isn't given.
+    #[arg(long, value_name = "SECONDS")]
+    pub last: Option<i64>,
+    /// Seconds per point (default: about 600 points over the window).
+    #[arg(long, value_name = "SECONDS")]
+    pub step: Option<i64>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee perf metrics`'s arguments.
+#[derive(clap::Args)]
+pub struct MetricsArgs {
+    pub device: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee perf records`'s arguments.
+#[derive(clap::Args)]
+pub struct RecordsArgs {
+    pub device: Option<String>,
+    #[arg(long)]
+    pub kind: Option<String>,
+    #[arg(long)]
+    pub app: Option<String>,
+    #[arg(long)]
+    pub from: Option<i64>,
+    #[arg(long)]
+    pub to: Option<i64>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee perf retention`'s arguments.
+#[derive(clap::Args)]
+pub struct RetentionArgs {
+    /// Hours of raw (1 s) samples.
+    #[arg(long)]
+    pub raw_h: Option<u32>,
+    /// Days of 10 s rollups.
+    #[arg(long)]
+    pub mid_d: Option<u32>,
+    /// Days of 1 min rollups (and of records).
+    #[arg(long)]
+    pub long_d: Option<u32>,
+    /// GB of records at most (the oldest go first).
+    #[arg(long)]
+    pub records_gb: Option<f64>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee perf baselines`'s arguments.
+#[derive(clap::Args)]
+pub struct BaselinesArgs {
+    pub device: Option<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee perf check`'s arguments.
 #[derive(clap::Args)]
 pub struct CheckArgs {
     /// The device's id in the store (a UDID or an AVD name).
@@ -256,7 +278,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     let empty = Vec::new();
     match command {
-        PerfCmd::Series { device, metrics, from, to, last, step, json } => {
+        PerfCmd::Series(SeriesArgs { device, metrics, from, to, last, step, json }) => {
             let r =
                 call("perf_series", json!({"device": device, "metrics": metrics, "from": from, "to": to, "last_s": last, "step_s": step}))?;
             if json {
@@ -276,7 +298,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 writeln!(out, "record {}", record_line(rec))?;
             }
         }
-        PerfCmd::Metrics { device, json } => {
+        PerfCmd::Metrics(MetricsArgs { device, json }) => {
             let r = call("perf_metrics", json!({"device": device}))?;
             if json {
                 return print_json(out, &r);
@@ -294,7 +316,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 }
             }
         }
-        PerfCmd::Records { device, kind, app, from, to, json } => {
+        PerfCmd::Records(RecordsArgs { device, kind, app, from, to, json }) => {
             let r = call("perf_records", json!({"device": device, "kind": kind, "app": app, "from": from, "to": to}))?;
             if json {
                 return print_json(out, &r);
@@ -315,7 +337,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let r = call("perf_record_delete", json!({"id": id}))?;
             writeln!(out, "deleted {} ({} bytes)", text(&r["deleted"]), r["bytes"])?;
         }
-        PerfCmd::Retention { raw_h, mid_d, long_d, records_gb, json } => {
+        PerfCmd::Retention(RetentionArgs { raw_h, mid_d, long_d, records_gb, json }) => {
             let r = call("perf_retention", json!({"raw_h": raw_h, "mid_d": mid_d, "long_d": long_d, "records_gb": records_gb}))?;
             if json {
                 return print_json(out, &r);
@@ -404,7 +426,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 r["expires"]
             )?;
         }
-        PerfCmd::Baselines { device, name, json } => {
+        PerfCmd::Baselines(BaselinesArgs { device, name, json }) => {
             let r = call("perf_baselines", json!({"device": device, "name": name}))?;
             if json || name.is_some() {
                 return print_json(out, &r);
@@ -454,7 +476,7 @@ mod tests {
             {"metric": "cpu.pct", "raw": true, "points": [{"t": 1000, "mean": 12.5}, {"t": 2000, "mean": 13.0}]},
             {"metric": "frames.fps", "points": [{"t": 0, "mean": 59.5, "min": 58.0, "max": 60.0, "p95": 60.0, "count": 10}]}
         ], "records": [{"id": "trace-1-a", "kind": "trace", "device": "pixel", "app": "com.x", "t0": 1, "t1": 2, "bytes": 5, "artifact": "/p/t"}]});
-        let cmd = PerfCmd::Series {
+        let cmd = PerfCmd::Series(SeriesArgs {
             device: "pixel".into(),
             metrics: vec!["cpu.pct".into(), "frames.fps".into()],
             from: None,
@@ -462,7 +484,7 @@ mod tests {
             last: Some(60),
             step: None,
             json: false,
-        };
+        });
         let (out, calls) = printed(cmd, reply);
         assert_eq!(
             out,
@@ -587,7 +609,7 @@ mod tests {
         assert_eq!(calls[0].1["metrics"], json!(["cpu.pct", "frames.fps"]));
         let list = json!({"baselines": [{"device": "pixel", "name": "main", "from": 1, "to": 2, "runs": 1, "expires": 9,
             "expired": true, "metrics": ["frames.fps"]}]});
-        let (out, _) = printed(PerfCmd::Baselines { device: None, name: None, json: false }, list);
+        let (out, _) = printed(PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false }), list);
         assert_eq!(out, "pixel main  1..2  1 runs  expires 9 EXPIRED  frames.fps\n");
     }
 
@@ -595,7 +617,7 @@ mod tests {
     fn retention_prints_what_is_kept_and_pruned() {
         let reply = json!({"root": "/h/.simee/perf", "retention": {"raw_h": 12, "mid_d": 7, "long_d": 90, "records_gb": 5.0},
             "pruned": {"segments": 3, "segment_bytes": 100, "records": 0, "record_bytes": 0}});
-        let cmd = PerfCmd::Retention { raw_h: Some(12), mid_d: None, long_d: None, records_gb: None, json: false };
+        let cmd = PerfCmd::Retention(RetentionArgs { raw_h: Some(12), mid_d: None, long_d: None, records_gb: None, json: false });
         let (out, calls) = printed(cmd, reply);
         assert_eq!(
             out,
