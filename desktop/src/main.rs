@@ -24,7 +24,12 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, split, split-light, split-stacked,
-//! split-tablet, split-android, android-light); a release build needs `--features tooling` for it.
+//! split-tablet, split-android, android-light, title-menu, title-menu-light, title-menu-open-in,
+//! title-rename, title-rename-light, title-rename-error, row-menu, row-menu-light, confirm-delete,
+//! confirm-delete-light); a release build needs `--features tooling` for it.
+//!
+//! The device's name on the stage opens its actions menu (rename, duplicate, boot or shut down,
+//! erase, delete, …), as a right-click on its row does ([`device_menu`], #608).
 //!
 //! Logs, Network, Storage, Processes and Resources open beside the device in a split of the stage
 //! ([`split`], #603): ⌘⌥L, ⌘⌥N, ⌘⌥D, ⌘⌥P and ⌘⌥R, the View menu, the panel's buttons.
@@ -35,6 +40,7 @@ mod bezel;
 mod controls;
 mod debug;
 mod device;
+mod device_menu;
 mod icons;
 #[cfg(target_os = "macos")]
 mod ios;
@@ -242,6 +248,8 @@ pub struct State {
     /// The window's theme: dark, always, in the live window; the `light` scenes draw the light one
     /// to check the columns' tones and hairlines there (#607).
     pub dark: bool,
+    /// The device's actions menu, its rename field and its confirmations ([`device_menu`]).
+    pub device_menu: device_menu::DeviceMenu,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -486,6 +494,15 @@ impl State {
         }
     }
 
+    /// Lets go of the device on the stage without stopping it (a restart stops and boots it
+    /// itself): an iOS device's connection closes here; an Android screen is handed back, to be
+    /// dropped off the UI thread. The next scan after the job connects it again.
+    fn release_screen(&mut self) -> Option<android::Screen> {
+        drop(self.live.take());
+        self.sized_for = None;
+        self.screen.take()
+    }
+
     /// A device's name for status lines (its UDID or AVD name when it's no longer listed).
     fn device_name(&self, udid: &str) -> String {
         self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), |d| d.name.clone())
@@ -551,6 +568,7 @@ fn init() -> State {
         new_device: new_device::NewDevice::default(),
         split: split::Live::default(),
         dark: true,
+        device_menu: device_menu::DeviceMenu::default(),
     }
 }
 
@@ -972,6 +990,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.debug.start(w.clone());
         s.resources.connect(w.clone());
         s.new_device.connect(w.clone());
+        s.device_menu.connect(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -1067,6 +1086,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A landed admission check queues its boot (or shows its sheet) before the actions run.
     let mut changed = admission::poll(s);
     changed |= new_device::poll(s);
+    changed |= device_menu::poll(s, tx);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1233,9 +1253,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // Each device's job reports on its own: a failure names its device.
     for done in s.jobs.finished() {
-        if let Err(e) = done.result {
+        if let Err(e) = &done.result {
             s.status = Some(format!("{}: {e}", s.device_name(&done.udid)));
         }
+        // What a menu's pick says when it worked; a deleted device leaves the list.
+        device_menu::finished(s, &done);
         s.connect_pending = true;
         s.rescan();
         changed = true;
@@ -1684,6 +1706,16 @@ fn main() {
             ("split-tablet", split_tablet_scene),
             ("split-android", split_android_scene),
             ("android-light", android_light_scene),
+            ("title-menu", device_menu::menu_scene),
+            ("title-menu-light", device_menu::menu_light_scene),
+            ("title-menu-open-in", device_menu::open_in_scene),
+            ("title-rename", device_menu::rename_scene),
+            ("title-rename-light", device_menu::rename_light_scene),
+            ("title-rename-error", device_menu::rename_error_scene),
+            ("row-menu", device_menu::row_menu_scene),
+            ("row-menu-light", device_menu::row_menu_light_scene),
+            ("confirm-delete", device_menu::confirm_scene),
+            ("confirm-delete-light", device_menu::confirm_light_scene),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -2051,7 +2083,12 @@ mod tests {
         assert_eq!(text_of(&rt, "device-platform:A1"), "iOS");
         assert_eq!(text_of(&rt, "device-platform:D4"), "iPadOS");
         assert_eq!(text_of(&rt, "device-platform:E5"), "watchOS");
-        assert_eq!(text_of(&rt, "device-title"), "iPhone 17 · iOS · Phone · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "iPhone 17");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("iPhone 17 · iOS · Phone · Booted"),
+            "the details are the title's tooltip"
+        );
         let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("device-row:D4")).and_then(|e| e.label);
         assert_eq!(row.as_deref(), Some("iPad Pro 11-inch (M4), iPadOS · Tablet"));
     }
@@ -2072,7 +2109,12 @@ mod tests {
     #[test]
     fn android_devices_get_android_controls_and_their_console() {
         let mut rt = runtime(android_scene);
-        assert_eq!(text_of(&rt, "device-title"), "pixel_9 · Android · Phone · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "pixel_9");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("pixel_9 · Android · Phone · Booted"),
+            "the details are the title's tooltip"
+        );
         for key in ["back-button", "home-button", "recents-button", "lock-button", "rotate-button", "android-panel", "log-0", "log-3"] {
             assert!(rt.find(key).is_some(), "{key} rendered");
         }
@@ -2099,7 +2141,12 @@ mod tests {
         assert_eq!(rt.state.actions, vec![Action::Button(Button::DpadCenter)]);
         // Apple's: the crown and side button on a watch, the Siri Remote on a TV.
         let mut rt = runtime(apple_watch_scene);
-        assert_eq!(text_of(&rt, "device-title"), "Apple Watch Series 10 (46mm) · watchOS · Watch · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "Apple Watch Series 10 (46mm)");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("Apple Watch Series 10 (46mm) · watchOS · Watch · Booted"),
+            "the details are the title's tooltip"
+        );
         assert!(rt.find("lock-button").is_none() && rt.find("rotate-button").is_none());
         press(&mut rt, "crown-up");
         press(&mut rt, "side-button");
@@ -2130,7 +2177,12 @@ mod tests {
     #[test]
     fn the_carplay_scene_shows_the_car_display_in_the_iphones_place() {
         let rt = runtime(carplay_scene);
-        assert_eq!(text_of(&rt, "device-title"), "iPhone 17 · iOS · Phone · Booted");
+        assert_eq!(text_of(&rt, "device-title"), "iPhone 17");
+        assert_eq!(
+            device_menu::details(&rt.state).as_deref(),
+            Some("iPhone 17 · iOS · Phone · Booted"),
+            "the details are the title's tooltip"
+        );
         assert!(rt.state.carplay_shown());
         assert_eq!(rt.state.screen_size(), (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT));
         let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
@@ -2340,7 +2392,8 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected.as_deref(), Some("D4"));
         assert_eq!(boots.booted(), ["B2"], "⌥-click selected without booting");
-        assert!(shown(&rt, "device-title").is_some_and(|t| t.ends_with("· Shutdown")), "{:?}", shown(&rt, "device-title"));
+        let details = device_menu::details(&rt.state);
+        assert!(details.as_deref().is_some_and(|t| t.ends_with("· Shutdown")), "{details:?}");
         assert!(rt.find("busy").is_none(), "no booting indicator on D4");
         assert!(rt.find("boot-button").is_some(), "D4 can be booted");
         assert!(rt.find("placeholder").is_some());

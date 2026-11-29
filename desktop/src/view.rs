@@ -35,6 +35,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
+    // The device's actions menu (#608), and the confirmation an erase or delete asks first.
+    let root = root
+        .children(crate::device_menu::rename_error(s, t))
+        .children(crate::device_menu::menu(s, t))
+        .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
     root.children(crate::new_device::sheet(s, t))
 }
@@ -119,7 +124,7 @@ const TOOL_W: f32 = 15.0 + 14.0 + 8.0;
 /// menu.
 const TITLE_MIN: f32 = 140.0;
 
-/// The stage toolbar's device buttons (#588, #591): the device's own, pop out, and the 3D view's
+/// The stage toolbar's device buttons (#588, #591): the device's own, its log, and the 3D view's
 /// face on and flip, as many as fit after the title, the rest in an overflow menu (…) at the
 /// end. The 3D toggle never goes there: it stays beside the device's buttons. The panes'
 /// toggles docked on the stage's edge are outside the toolbar's room (the `controls` row's width),
@@ -142,11 +147,10 @@ impl Toolbar {
                 tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action });
             }
             if d.state == DeviceState::Booted {
-                // The device's log beside it in the stage split (#603).
+                // The device's log beside it in the stage split (#603). Popping out is the title
+                // menu's Open In (#608), and ⌘⇧O.
                 let logs = crate::split::View::Logs;
                 tools.push(Tool { key: "split-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::Split(logs) });
-                let (glyph, label) = crate::popout::STAGE_BUTTON;
-                tools.push(Tool { key: "popout-button".into(), glyph, label: label.into(), action: Action::PopOut(d.udid.clone()) });
             }
         }
         // The 3D view's own: face on (⌘0) and flip (⌘F); orbit, pan and zoom are on the pointer.
@@ -423,7 +427,8 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A
 /// click or Return selects it and boots it when it is shut down; ⌥ selects only ([`crate::list::activate`]).
 /// Its keys name the device ([`row_key`]), never its place: focus follows the device when a
-/// rescan or a boot reorders the list, so Return presses the row the user focused.
+/// rescan or a boot reorders the list, so Return presses the row the user focused. A right-click
+/// opens the device's actions menu, the title's own ([`crate::device_menu`]).
 fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f32>) -> El {
     let d = &s.devices[i];
     let selected = s.selected.as_deref() == Some(d.udid.as_str());
@@ -444,6 +449,11 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
     // The bar's slot is there on every row, so names line up whichever is selected.
     let bar =
         el().key(row_key("device-bar", &d.udid)).w(3.0).h(16.0).radius(1.5).fill(if selected { highlight.bar } else { Color::TRANSPARENT });
+    // The row's name, or the rename field its menu opened (#608).
+    let name = match s.device_menu.renaming(&d.udid, crate::device_menu::Place::Row) {
+        Some(r) => crate::device_menu::rename_field(r, &s.device_menu.name, type_::BODY, s.dark, t).grow(1.0).min_w(0.0),
+        None => text(d.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate(),
+    };
     let mut item = row()
         .key(row_key("device-row", &d.udid))
         .role("button")
@@ -457,7 +467,7 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
         .center_y()
         .radius(radius::SM)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::list::activate(s, &udid, tx.mods().alt))
-        .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| crate::popout::row_menu(s, menu_udid.clone(), press, tx))
+        .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| crate::device_menu::row_menu(s, &menu_udid, press, tx))
         .child(bar)
         .child(
             row()
@@ -469,7 +479,7 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
                 .gap(8.0)
                 .center_y()
                 .child(state_mark)
-                .child(text(d.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate())
+                .child(name)
                 .children(popped)
                 .child(badge),
         );
@@ -529,10 +539,8 @@ pub fn runtime_label(id: &str) -> String {
 /// in the space below it, so the toolbar never covers it.
 fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
-    // A boot from here says Booting before the service or the emulator does.
-    let state = |d: &DeviceInfo| if s.jobs.booting(&d.udid) && d.state != DeviceState::Booted { "Booting" } else { d.state.as_str() };
-    let title = s.selected_info().map_or_else(|| "Select a device".to_string(), |d| format!("{} · {} · {}", d.name, d.label(), state(d)));
-    controls = controls.child(text(title).key("device-title").font(type_::SECTION).color(t.text).grow(1.0).min_w(0.0).truncate());
+    // The device's name and the chevron of its actions menu, or the rename field (#608).
+    controls = controls.child(crate::device_menu::title(s, t));
     let booted = s.selected_info().is_some_and(|d| d.state == DeviceState::Booted);
     let popped = s.selected.as_deref().filter(|u| s.popouts.is_open(u));
     // The selected device's own job only (#558): another device's boot isn't this one's.
@@ -901,9 +909,12 @@ mod tests {
         for b in &buttons {
             assert!(b.rect[0] + b.rect[2] <= stage_right + 0.5, "{:?} runs past the stage: {:?}", b.key, b.rect);
         }
-        let title = info(&rt, "device-title").expect("title");
+        // The title and its menu's chevron (#608) keep their room before the buttons.
+        let title = info(&rt, "title-area").expect("title");
         assert!(title.rect[0] + title.rect[2] <= buttons[0].rect[0], "the title ends before the buttons");
         assert!(title.rect[2] >= TITLE_MIN - 8.0 - 0.5, "the title keeps its room: {:?}", title.rect);
+        let chevron = info(&rt, crate::device_menu::CHEVRON_KEY).expect("the chevron");
+        assert!(chevron.rect[0] + chevron.rect[2] <= buttons[0].rect[0], "the chevron is before the buttons: {:?}", chevron.rect);
         // The menu lists the rest, and a pick does what the button would.
         press(&mut rt, "toolbar-more");
         let items: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "menuitem").filter_map(|e| e.key).collect();
@@ -978,9 +989,11 @@ mod tests {
         let rt = runtime(crowded_toolbar_scene, (1240.0, 870.0));
         let keys: Vec<String> = toolbar(&rt).into_iter().filter_map(|e| e.key).collect();
         assert!(!keys.iter().any(|k| k == "toolbar-more"), "{keys:?}");
-        for k in ["view3d-button", "face-on-button", "flip-button", "popout-button"] {
+        for k in ["view3d-button", "face-on-button", "flip-button", "rotate-button", "screenshot-button"] {
             assert!(keys.iter().any(|x| x == k), "{k}: {keys:?}");
         }
+        // #608: popping out is the title menu's Open In (and ⌘⇧O), not a toolbar button.
+        assert!(!keys.iter().any(|k| k == "popout-button"), "{keys:?}");
     }
 
     /// With no device the toolbar has no device buttons and no 3D toggle; the title says to

@@ -1,9 +1,10 @@
 //! Pop-out windows: any running device leaves the main window for a native window of its own,
 //! sized to its screen, and comes back (#286).
 //!
-//! Pop out from the device list's context menu, the stage toolbar's pop-out button or ⌘⇧O; the
-//! main window then shows the next running device. Pop back in from the pop-out's toolbar, ⌘⇧O
-//! in it, or by closing it: closing returns the device to the main window, it never shuts it
+//! Pop out from the device's actions menu (Open In, on the stage's title or a list row's
+//! right-click, [`crate::device_menu`]) or ⌘⇧O; the main window then shows the next running
+//! device. Pop back in from the pop-out's toolbar, ⌘⇧O in it, Open In › Main Window, or by
+//! closing it: closing returns the device to the main window, it never shuts it
 //! down. Several devices can be out at once, each in its own window.
 //!
 //! The device's connection itself moves, not a copy of it: an iOS device's capture thread and HID
@@ -29,10 +30,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{
-    AppSpec, Cx, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerPress, PopupItem, PopupMenu, SurfaceFit, Tx, Waker,
-    col, el, icon, row, text,
-};
+use rune::{AppSpec, Cx, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, SurfaceFit, Tx, Waker, col, el, icon, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::{Button, Direction};
@@ -655,26 +653,6 @@ fn is_toggle(k: &KeyEvent) -> bool {
     k.key == Key::Command('o') && k.mods.shift && !k.mods.alt
 }
 
-/// A device row's context menu: pop a running device out, or show its window and pop it back in.
-pub fn row_menu(s: &mut State, udid: String, press: PointerPress, tx: &mut Tx) {
-    let running = s.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Booted);
-    let menu = if s.popouts.is_open(&udid) {
-        PopupMenu::new().item(PopupItem::new("popout-focus", "Show Window")).item(PopupItem::new("popout-in", "Pop Back In"))
-    } else {
-        PopupMenu::new().item(PopupItem::new("popout-out", "Pop Out to Window").enabled(running))
-    };
-    tx.popup_menu(menu, press, move |s: &mut State, picked, tx| {
-        let action = match picked {
-            Some("popout-out") => Action::PopOut(udid.clone()),
-            Some("popout-in") => Action::PopIn(udid.clone()),
-            Some("popout-focus") => return focus(s, &udid),
-            _ => return,
-        };
-        s.actions.push(action);
-        tx.request_poll();
-    });
-}
-
 /// Headless scene: the demo with its iPhone out in a window of its own, still selected, so the
 /// stage says where it went and the list marks it. Headless runs open no native windows (Rune's
 /// `open_window`), so the pop-out itself renders in the tests, not in a snapshot.
@@ -684,10 +662,6 @@ pub fn scene(s: &mut State) {
     s.actions.clear();
     s.status = None;
 }
-
-/// The stage toolbar's button for the selected, running device: its icon and label (on the
-/// toolbar or in its overflow menu, it asks for [`Action::PopOut`]).
-pub const STAGE_BUTTON: (&Icon, &str) = (&icons::REVEAL, "Pop out to a window (⌘⇧O)");
 
 /// What a pop-out's 3D toggle says: the view is the main window's (#304, #591).
 pub const FLAT: &str = "Pop-outs are flat: pop back in (⌘⇧O) for the 3D view (⌘3)";
@@ -1261,7 +1235,7 @@ mod tests {
     #[test]
     fn popping_out_and_back_in() {
         let mut main = main_window(two_running);
-        assert!(main.find("popout-button").is_some(), "the stage has the pop-out button");
+        assert!(main.find(crate::device_menu::CHEVRON_KEY).is_some(), "the title's menu has Open In");
         act(&mut main, Action::PopOut("A1".into()));
         assert!(main.state.popouts.is_open("A1"));
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"), "the main window shows the next running device");
@@ -1476,26 +1450,37 @@ mod tests {
         act(&mut main, Action::PopOut("B2".into()));
         assert!(!main.state.popouts.is_open("B2"));
         assert_eq!(main.state.status.as_deref(), Some("Boot iPhone 17 Pro Max to pop it out"));
-        // The menu itself.
+        // The menu itself (#608): a row's right-click opens the device's actions menu, whose
+        // Open In › New Window pops it out, and Main Window brings it back.
         let (x, y) = main.find("device-row:A1").unwrap();
         main.secondary_down(x, y);
         main.secondary_up(x, y);
-        main.frame(1.0 / 60.0);
-        let titles: Vec<String> = main
-            .popup_menu()
-            .expect("a menu")
-            .entries()
-            .iter()
-            .filter_map(|e| match e {
-                rune::PopupEntry::Item(i) => Some(i.title().to_owned()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(titles, ["Pop Out to Window"]);
-        main.resolve_popup(Some("popout-out")).expect("picked");
-        main.frame(1.0 / 60.0);
-        main.frame(1.0 / 60.0);
+        settle(&mut main);
+        assert!(main.find("device-menu").is_some(), "the row's menu");
+        let (x, y) = main.find("device-menu-open-in").unwrap();
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        let (x, y) = main.find("device-menu-own-window").expect("Open In's New Window");
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        settle(&mut main);
         assert!(main.state.popouts.is_open("A1"));
+        assert!(main.find("device-menu").is_none(), "a pick closes the menu");
+        main.update(|s, _| crate::device_menu::toggle(s, "A1", crate::device_menu::Place::Row));
+        settle(&mut main);
+        let (x, y) = main.find("device-menu-open-in").unwrap();
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        assert!(main.find("device-menu-own-window-checked").is_some(), "it's in its own window");
+        let (x, y) = main.find("device-menu-main-window").unwrap();
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        settle(&mut main);
+        assert!(!main.state.popouts.is_open("A1"), "back in the main window");
     }
 
     /// Each window's touches and keys go to its own device, in its own screen's pixels; the main
