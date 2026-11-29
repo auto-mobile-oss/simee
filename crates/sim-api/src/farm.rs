@@ -99,16 +99,16 @@ pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<Strin
 
 /// `a`, held while boots are queued before `ticket`'s.
 pub(crate) fn queued(a: Admission, ticket: Option<&Ticket>) -> Admission {
-    queued_by(a, ticket.map(Ticket::ahead))
+    queued_by(a, ticket.map(|t| (t.farm_dir().to_owned(), t.ahead())))
 }
 
 /// [`queued`] given what the ticket's `ahead` read: a queue that can't be read holds `a` too,
 /// since booting then could start beside the head.
-fn queued_by(mut a: Admission, ahead: Option<io::Result<Vec<Queued>>>) -> Admission {
+fn queued_by(mut a: Admission, ahead: Option<(std::path::PathBuf, io::Result<Vec<Queued>>)>) -> Admission {
     match ahead {
         None => {}
-        Some(Ok(ahead)) => sim_host::farm::hold_for_queue(&mut a, &ahead),
-        Some(Err(e)) => sim_host::farm::hold_for_unread_queue(&mut a, &e),
+        Some((_, Ok(ahead))) => sim_host::farm::hold_for_queue(&mut a, &ahead),
+        Some((dir, Err(e))) => sim_host::farm::hold_for_unread_queue(&mut a, &dir, &e),
     }
     a
 }
@@ -217,11 +217,12 @@ mod tests {
         assert_eq!((free.verdict, free.predicted.admissible), (Verdict::Admit, 1), "a calm host admits");
         // No ticket, or nobody ahead: unchanged.
         assert_eq!(queued_by(one_phone(), None), free);
-        assert_eq!(queued_by(one_phone(), Some(Ok(Vec::new()))), free);
+        assert_eq!(queued_by(one_phone(), Some((std::path::PathBuf::new(), Ok(Vec::new())))), free);
         // An I/O error reading the queue: held, never booted beside the head.
         let err = io::Error::new(io::ErrorKind::PermissionDenied, "denied");
-        let a = queued_by(one_phone(), Some(Err(err)));
+        let a = queued_by(one_phone(), Some((std::path::PathBuf::from("/q"), Err(err))));
         assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
-        assert!(a.reasons[0].starts_with("queue: can't read the boot queue (denied)"), "{:?}", a.reasons);
+        assert!(a.reasons[0].starts_with("queue: can't read the boot queue (denied) in /q;"), "{:?}", a.reasons);
+        assert!(a.reasons[0].contains("permissions"), "{:?}", a.reasons);
     }
 }

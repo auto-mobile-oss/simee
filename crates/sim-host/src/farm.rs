@@ -89,6 +89,8 @@ pub struct Ticket {
     entry: Entry,
     enqueued_ms: u64,
     booting_ms: Option<u64>,
+    /// Already removed (a failed `join`): `Drop` must not take `queue.lock`, which is held.
+    cleaned: bool,
 }
 
 /// `queue.lock`, held exclusively until it drops.
@@ -161,8 +163,16 @@ impl Farm {
         // Nobody else can see the ticket before this: every reader holds `queue.lock` too, and the
         // lock is taken before the text exists.
         lock.lock()?;
-        let mut t = Ticket { farm: self.clone(), seq, path, lock_path, lock, entry, enqueued_ms: now_ms(), booting_ms: None };
-        t.write()?;
+        let mut t =
+            Ticket { farm: self.clone(), seq, path, lock_path, lock, entry, enqueued_ms: now_ms(), booting_ms: None, cleaned: false };
+        if let Err(e) = t.write() {
+            // `queue.lock` is held here, and `Drop` takes it again: clean up directly instead.
+            t.cleaned = true;
+            let _ = fs::remove_file(&t.path);
+            let _ = fs::remove_file(&t.lock_path);
+            let _ = t.lock.unlock();
+            return Err(e);
+        }
         Ok(t)
     }
 
@@ -187,6 +197,10 @@ impl Farm {
         let mut locks: Vec<u64> = Vec::new();
         for e in fs::read_dir(&self.dir)? {
             let e = e?;
+            // Only files are tickets: a directory with a ticket's name is not one.
+            if e.file_type()?.is_dir() {
+                continue;
+            }
             let name = e.file_name();
             let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)) else { continue };
             match rest.strip_suffix(LOCK_SUFFIX) {
@@ -200,7 +214,7 @@ impl Farm {
         for &seq in &texts {
             let text_path = self.dir.join(format!("{PREFIX}{seq:012}"));
             let lock_path = self.dir.join(format!("{PREFIX}{seq:012}{LOCK_SUFFIX}"));
-            let f = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            let f = match OpenOptions::new().read(true).open(&lock_path) {
                 Ok(f) => f,
                 // Text with no lock file: nobody can hold it.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -228,7 +242,7 @@ impl Farm {
         // A lock file with no text: a holder that died between the two, or one being dropped.
         for &seq in locks.iter().filter(|s| texts.binary_search(s).is_err()) {
             let lock_path = self.dir.join(format!("{PREFIX}{seq:012}{LOCK_SUFFIX}"));
-            let Ok(f) = OpenOptions::new().read(true).write(true).open(&lock_path) else { continue };
+            let Ok(f) = OpenOptions::new().read(true).open(&lock_path) else { continue };
             if f.try_lock().is_ok() {
                 let _ = fs::remove_file(&lock_path);
                 let _ = f.unlock();
@@ -271,6 +285,11 @@ impl Ticket {
         self.write()
     }
 
+    /// The queue's directory.
+    pub fn farm_dir(&self) -> &Path {
+        self.farm.dir()
+    }
+
     pub fn entry(&self) -> &Entry {
         &self.entry
     }
@@ -297,6 +316,9 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
         let held = self.farm.lock();
         // The text first: a reader never finds text whose lock file is gone while it is held.
         let _ = fs::remove_file(&self.path);
@@ -404,11 +426,18 @@ pub fn hold_for_queue(a: &mut Admission, ahead: &[Queued]) {
 
 /// Holds `a` when the queue can't be read (`e`): its place is unknown, so it waits rather than
 /// risk booting beside the head.
-pub fn hold_for_unread_queue(a: &mut Admission, e: &io::Error) {
+pub fn hold_for_unread_queue(a: &mut Admission, dir: &Path, e: &io::Error) {
     if a.predicted.devices == 0 {
         return;
     }
-    hold(a, format!("queue: can't read the boot queue ({e}); waiting until it can be read"), 0);
+    hold(
+        a,
+        format!(
+            "queue: can't read the boot queue ({e}) in {}; waiting until it can be read (check the directory's permissions and free space)",
+            dir.display()
+        ),
+        0,
+    );
 }
 
 /// What the queue entry for booting `items` says.
@@ -485,6 +514,33 @@ mod tests {
         assert!(farm.queue().expect("empty").is_empty());
         let names: Vec<_> = fs::read_dir(farm.dir()).expect("dir").map(|e| e.expect("e").file_name()).collect();
         assert_eq!(names, [LOCK], "no ticket file is left behind");
+        fs::remove_dir_all(farm.dir()).ok();
+    }
+
+    #[test]
+    fn a_failed_write_in_join_neither_deadlocks_nor_leaves_a_ticket() {
+        let farm = Farm::at(dir("failwrite"));
+        fs::create_dir_all(farm.dir()).expect("dir");
+        // A directory where the next ticket's text goes: the write fails.
+        let blocked = farm.dir().join(format!("{PREFIX}{:012}", 1));
+        fs::create_dir(&blocked).expect("blocker");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let f = farm.clone();
+        std::thread::spawn(move || {
+            let r = f.join(who("boot", "a")).map(|_| ());
+            tx.send(r).ok();
+        });
+        let r = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("join must return, not deadlock");
+        assert!(r.is_err(), "the write fails");
+        fs::remove_dir(&blocked).expect("blocker still there");
+        let names: Vec<_> = fs::read_dir(farm.dir())
+            .expect("dir")
+            .map(|e| e.expect("e").file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(PREFIX) && n.ends_with(LOCK_SUFFIX))
+            .collect();
+        assert!(names.is_empty(), "no lock file is left: {names:?}");
+        let b = farm.join(who("boot", "b")).expect("a second join succeeds");
+        drop(b);
         fs::remove_dir_all(farm.dir()).ok();
     }
 
@@ -571,6 +627,11 @@ mod tests {
         assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
         child.kill().expect("kill");
         child.wait().expect("wait");
+        // Windows releases a terminated process's LockFileEx locks after an unspecified delay.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !mine.ahead().expect("ahead").is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert!(mine.ahead().expect("ahead").is_empty(), "the killed child's ticket left the queue");
         drop(mine);
         fs::remove_dir_all(farm.dir()).ok();
