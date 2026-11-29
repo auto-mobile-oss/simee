@@ -394,7 +394,8 @@ never held that proxy. The record goes once all of it is undone; what failed sta
 `network_state` reports a record whose process has exited as `stale` (with `trusted`: whether the
 device's store still has one of its CAs) and one held by another live simee process as
 `inspected_by: <pid>`. A pid alone isn't trusted: the record also holds the process's start time,
-so a reused pid reads as stale. Off clears an Android guest proxy only when it still reads as the
+so a reused pid reads as stale. The start times may differ by up to 10 seconds (a clock step
+moves what `ps` derives them from) and still be one process. Off clears an Android guest proxy only when it still reads as the
 one the record (or this process) set, so a person's own proxy at `10.0.2.2:8888` stays, and
 `network_clear` with no record leaves it. The desktop offers **Clean up** for a stale record.
 
@@ -460,12 +461,17 @@ none of them. `since: <seq>` lists only newer flows.
 with `[redacted]` (the name stays): `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
 `Authentication-Info`, `X-Amz-Security-Token`, `DPoP`, and any header whose name has `auth`
 (`X-Authorization`, `X-Auth`), `token`, `secret`, `password`, `session`, `credential`,
-`signature`, `jwt`, `appcheck` (`X-Firebase-AppCheck`) or an API key (`apikey`, `api-key`) in it,
-and any header whose value is a JWT (three base64url parts). The values of secret query
-parameters (`key`, `api_key`, `access_token`, `token`, `code`, `signature`, `sig`, `secret`,
-`password`, `auth`, and names holding `token`, `credential` or `signature`, which covers presigned
-S3 and GCS URLs: `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`), in `url`, `path`, a
-fragment and the `Location`, `Referer` and `Content-Location` headers, read `[redacted]` too.
+`signature`, `jwt`, `appcheck` (`X-Firebase-AppCheck`) or an API key (`apikey`, `api-key`) in it
+(`X-Goog-AuthUser`, an account index, is shown), and any header whose value is a JWT (three
+base64url parts). The values of secret query parameters, in `url`, `path`, a fragment and the
+`Location`, `Referer` and `Content-Location` headers, read `[redacted]` too: `key`, `api_key`,
+`access_token`, `token`, `signature`, `sig`, `secret`, `password`, `auth`, `sid`, `session_id`,
+`ticket`, names holding `token`, `credential`, `session`, `ticket` or `signature` (which covers
+presigned S3 and GCS URLs: `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`), names ending
+in `_key` (except sort, page, cache and similar lookups: `sort_key`, `next_page_key`) and `code`
+(shown only when it reads as a country, locale or status such as `US`, `404` or `en-US` and the
+query has no OAuth parameter such as `state` or `scope`); `author`, `authority` and `authuser`
+aren't `auth`. A query value that is a JWT is redacted whatever its name.
 Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
 `bodies: true` (a listing; refused without `reveal`), the bodies (`request_body`, `response_body`:
 `content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
@@ -474,9 +480,12 @@ In MCP a `reveal` call isn't a read: a read-only client is refused it and any ot
 ([mcp-safety.md](mcp-safety.md)). The desktop passes it: the person at it sees their own app's.
 
 **Bounds.** Each body keeps at most `body_limit` bytes (default 1 MiB, 1 KiB to 16 MiB). One 64
-MiB budget covers every body the proxy holds, the log's and those still arriving (an HTTP/2
-connection's open streams included): a body that finds it spent takes room from the log's oldest
-bodies, and when none are left it stops keeping bytes (`truncated`) but still counts its `size`.
+MiB budget covers every body and every decoded header list the proxy holds (a list counts as
+HTTP/2 counts it: name and value lengths plus 32 per field), the log's and those still arriving
+(an HTTP/2 connection's open streams included): a body that finds it spent takes room from the
+log's oldest bodies, then from its oldest flows' header lists, and when none are left it stops
+keeping bytes (`truncated`) but still counts its `size`; a header list keeps the fields that fit
+and the flow's `inspect_note` says it was cut.
 The log keeps 500 flows. A connection watches at most 256 open HTTP/2 streams (more aren't
 logged) and 64 pipelined HTTP/1.1 requests, and buffers no frame over 1 MiB (past either the
 watching stops and the relay goes on). Bodies may hold secrets: they stay in the proxy's memory,

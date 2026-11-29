@@ -251,7 +251,7 @@ impl H2 {
                 // Request trailers, kept while the list stays within the header list limit.
                 Some(x) => {
                     if crate::hpack::list_size(&x.request_headers) + crate::hpack::list_size(&block.fields) <= crate::hpack::MAX_LIST {
-                        x.request_headers.extend(block.fields);
+                        x.add_request_headers(block.fields);
                     }
                 }
                 None if full => self.skipped += 1,
@@ -262,7 +262,7 @@ impl H2 {
                     x.method = pseudo(&block, ":method").unwrap_or("GET").to_owned();
                     x.path = pseudo(&block, ":path").unwrap_or("/").to_owned();
                     x.authority = pseudo(&block, ":authority").map(|a| crate::proxy::split_host(a, 0).0).unwrap_or_default();
-                    x.request_headers = block.fields;
+                    x.set_request_headers(block.fields);
                     self.streams.insert(stream, x);
                 }
             }
@@ -275,12 +275,12 @@ impl H2 {
             Some(s) => {
                 x.status = Some(s);
                 x.responded = Some(now);
-                x.response_headers = block.fields;
+                x.set_response_headers(block.fields);
             }
             // Trailers.
             None => {
                 if crate::hpack::list_size(&x.response_headers) + crate::hpack::list_size(&block.fields) <= crate::hpack::MAX_LIST {
-                    x.response_headers.extend(block.fields);
+                    x.add_response_headers(block.fields);
                 }
             }
         }
@@ -448,6 +448,35 @@ pub(crate) mod tests {
         c.extend(frame(DATA, 0, 1, b"x"));
         interleaved.client(&c, now);
         assert_eq!(interleaved.stopped, Some("a frame inside a header block"));
+    }
+
+    /// The decoded header lists of open streams are held against the proxy's budget too: a
+    /// connection's streams can't hold more of them than it has, and they go back with the streams.
+    #[test]
+    fn open_streams_header_lists_count_against_the_budget() {
+        let pad = "p".repeat(100);
+        let names = ["x-a", "x-b", "x-c", "x-d", "x-e"];
+        let mut fields = vec![(":method", "GET"), (":path", "/")];
+        fields.extend(names.iter().map(|n| (*n, pad.as_str())));
+        // The pseudo-headers are the exchange's own fields; the list is what the rest make.
+        let one: usize = names.iter().map(|n| n.len() + pad.len() + 32).sum();
+        let budget = Budget::new(3 * one + 100);
+        let mut w = H2::new(16).with_budget(budget.clone());
+        let now = Instant::now();
+        let mut c = PREFACE.to_vec();
+        for i in 0..40u32 {
+            c.extend(frame(HEADERS, END_HEADERS, 2 * i + 1, &block(&fields)));
+        }
+        w.client(&c, now);
+        assert_eq!((w.stopped, w.streams.len()), (None, 40));
+        assert_eq!(budget.used(), 3 * one, "three streams' lists fit; the others' were not kept");
+        let kept = w.streams.values().filter(|x| !x.request_headers.is_empty()).count();
+        assert_eq!(kept, 3);
+        let done = w.close(now);
+        assert_eq!(done.len(), 40);
+        assert!(done.iter().all(|x| x.method == "GET" && x.path == "/"), "a stream without its list still has its request line");
+        drop(done);
+        assert_eq!(budget.used(), 0, "the lists go back with the exchanges");
     }
 
     /// Many streams uploading at once are held to the proxy's budget, streams past the most
