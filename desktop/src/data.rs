@@ -137,8 +137,11 @@ pub struct Prefs {
     pub cursor: Option<String>,
     /// Changes the feed has reported since the app was picked.
     pub changes: usize,
-    /// A watch call is out: the next waits for it.
-    pub watching: bool,
+    /// The watch call out, by its submission number (its generation): the next waits for it, and
+    /// only its answer applies. Releasing the feed (the pane hid, the window did, the app or device
+    /// changed) clears it, so a late answer from before (hide and show, or app A, B, then A again
+    /// while a watch is out) is dropped instead of seeding the new feed with an old cursor.
+    pub watch: Option<u64>,
     /// When the last watch was asked for, in the window's clock; none: the next is due now.
     pub last_watch: Option<f64>,
     /// Watches that failed in a row: the next waits longer ([`Prefs::backoff`]).
@@ -167,7 +170,7 @@ impl Prefs {
 
     /// Applies a `prefs_watch` answer; returns whether the stores should be read again.
     pub fn watched(&mut self, v: &Value) -> bool {
-        self.watching = false;
+        self.watch = None;
         self.failures = 0;
         let events = v["events"].as_array().map_or(0, Vec::len);
         self.changes += events;

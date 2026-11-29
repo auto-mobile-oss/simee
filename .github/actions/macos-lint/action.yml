@@ -15,19 +15,16 @@ runs:
   steps:
     - shell: bash
       run: cargo clippy --locked --all-targets --profile ci -- -D warnings
-    # simee-mcp's off-by-default `tls` feature (#481); macOS is where the TLS code runs for users.
+    # The off-by-default features macOS ships, both on at once (see ci.yml's `linux` job):
+    # simee-mcp's `tls` (#481; macOS is where the TLS code runs for users) and HTTPS inspection
+    # (#182; macOS is where the desktop ships it). `lint-test`'s test list runs the same crates
+    # with them off.
     - shell: bash
-      run: cargo clippy --locked -p simee-mcp --all-targets --features tls --profile ci -- -D warnings
+      run: cargo clippy --locked --workspace --all-targets --features simee/tls,simee/inspect --profile ci -- -D warnings
     # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
     - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
       with:
         tool: cargo-nextest
-    - if: inputs.tests == 'all' || contains(format(' {0} ', inputs.tests), ' simee-mcp ')
+    - if: inputs.tests == 'all' || contains(format(' {0} ', inputs.tests), ' simee-mcp ') || contains(format(' {0} ', inputs.tests), ' simee-netshape ') || contains(format(' {0} ', inputs.tests), ' simee-api ')
       shell: bash
-      run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
-    # HTTPS inspection (#182), off by default: macOS is where the desktop ships it.
-    - shell: bash
-      run: cargo clippy --locked -p simee-netshape -p simee-api --all-targets --features simee-api/inspect --profile ci -- -D warnings
-    - if: inputs.tests == 'all' || contains(format(' {0} ', inputs.tests), ' simee-netshape ') || contains(format(' {0} ', inputs.tests), ' simee-api ')
-      shell: bash
-      run: cargo nextest run --locked -p simee-netshape -p simee-api --features simee-api/inspect --cargo-profile ci --hide-progress-bar
+      run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
