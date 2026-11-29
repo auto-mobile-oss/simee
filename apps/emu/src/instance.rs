@@ -125,6 +125,10 @@ pub struct Instance {
     pub xr: Option<std::sync::Arc<emu_vmm::pipe::xr::Xr>>,
     /// The vehicle HAL channel, for Automotive images only (as stock).
     pub car: Option<std::sync::Arc<emu_vmm::pipe::car::Car>>,
+    /// The virtio-balloon's handle (`-balloon`), shared by the machine and the console's
+    /// `memory`: its size and target and the guest's statistics. Only a hypervisor boot has the
+    /// device; software mode leaves it out.
+    pub balloon: Option<std::sync::Arc<emu_vmm::virtio::balloon::Control>>,
     /// The adb port, bound for the life of the process so a guest reset reboots on it.
     adb: std::sync::Arc<emu_vmm::pipe::adb::AdbListener>,
     _lock: Option<File>,
@@ -303,6 +307,7 @@ impl Instance {
             audio_tap: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
+            balloon: (cfg!(hv) && opts.balloon).then(Default::default),
             adb: std::sync::Arc::new(adb),
             _lock: lock,
             _port_claim: port_claim,
@@ -363,7 +368,7 @@ impl Instance {
             disks: plan.disks,
             disk_fsync: opts.disk_fsync,
             rng: true,
-            balloon: opts.balloon.then(Default::default),
+            balloon: self.balloon.clone(),
             adb: Some(self.adb.clone()),
             gpu: self.gpu_spec(opts),
             boot_props: plan.boot_props,

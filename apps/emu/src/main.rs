@@ -416,6 +416,7 @@ fn boot(
             network: inst.network.clone(),
             audio: inst.audio_tap.clone(),
             fold: fold.clone(),
+            balloon: inst.balloon.clone(),
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;

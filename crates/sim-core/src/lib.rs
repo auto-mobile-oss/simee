@@ -33,6 +33,7 @@ pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
 pub mod mark;
+pub mod memory;
 pub mod net;
 pub mod network;
 pub mod pacing;

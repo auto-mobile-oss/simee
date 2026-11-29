@@ -35,6 +35,8 @@ pub struct ConsoleInfo {
     pub audio: Arc<emu_vmm::audio::tap::Tap>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
+    /// The virtio-balloon's handle (`-balloon`), for `memory`.
+    pub balloon: Option<Arc<emu_vmm::virtio::balloon::Control>>,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
     pub rotation_unknown: bool,
@@ -585,7 +587,80 @@ const HELP: &[(&str, &str)] = &[
     ("xr", "Android XR head pose, room, input mode and pointer (simee)"),
     ("car", "get or set vehicle HAL properties on Automotive images (simee)"),
     ("camera", "list or relink the back and front cameras' sources (simee)"),
+    ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
 ];
+
+/// How long `memory` waits for the guest to answer a request for fresh statistics. Linux's
+/// driver answers from a workqueue at once; a guest that doesn't leaves the last set standing.
+const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// simee extension: `memory` reports the emu process's resident memory and, with `-balloon`, the
+/// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
+/// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
+/// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
+fn memory(balloon: Option<&emu_vmm::virtio::balloon::Control>, args: &[&str], host_rss: Option<u64>) -> String {
+    use emu_vmm::virtio::balloon::stat;
+    use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
+    const USAGE: &str = "KO: usage: memory | memory target <MiB>";
+    let Some(b) = balloon else {
+        return match args {
+            [] => format!("{}\r\nOK", Report::without_balloon(host_rss).to_line()),
+            ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
+            _ => USAGE.into(),
+        };
+    };
+    match args {
+        [] => {}
+        ["target", mib] => {
+            let Ok(mib) = mib.parse::<u64>() else { return USAGE.into() };
+            let pages = match target_pages(mib) {
+                Ok(p) => p,
+                Err(e) => return format!("KO: {e}"),
+            };
+            if let Some(why) = target_refusal(mib, b.snapshot().stat(stat::MEMTOT)) {
+                return format!("KO: {why}");
+            }
+            b.set_target(pages);
+        }
+        _ => return USAGE.into(),
+    }
+    let before = b.snapshot().stats_updates;
+    if b.request_stats() {
+        let deadline = std::time::Instant::now() + FRESH_STATS_WAIT;
+        while b.snapshot().stats_updates == before && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let snap = b.snapshot();
+    let report = Report {
+        host_rss_bytes: host_rss,
+        balloon: if snap.active { Balloon::Active } else { Balloon::Waiting },
+        reporting: snap.reporting,
+        balloon_bytes: u64::from(snap.actual_pages) * PAGE_BYTES,
+        target_bytes: u64::from(snap.target_pages) * PAGE_BYTES,
+        reported_bytes: snap.reported_bytes,
+        released_bytes: snap.released_bytes,
+        guest_total_bytes: snap.stat(stat::MEMTOT),
+        guest_free_bytes: snap.stat(stat::MEMFREE),
+        guest_available_bytes: snap.stat(stat::AVAIL),
+        guest_caches_bytes: snap.stat(stat::CACHES),
+    };
+    format!("{}\r\nOK", report.to_line())
+}
+
+/// This process's resident memory: `/proc/self/status` on Linux, `ps` elsewhere (macOS has no
+/// safe call for it; `ps` reads the same `proc_pidinfo` the kernel keeps). `None` if neither
+/// answers (Windows).
+fn host_rss() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string("/proc/self/status").ok().and_then(|s| sim_core::memory::rss_from_proc_status(&s));
+    }
+    if !cfg!(unix) {
+        return None;
+    }
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
+    out.status.success().then(|| sim_core::memory::rss_from_ps(&String::from_utf8_lossy(&out.stdout))).flatten()
+}
 
 /// `camera list` (each camera's source) and `camera link <back|front> <source>`: a relink takes
 /// effect on the guest's next frame, at the size its camera is open at.
@@ -737,6 +812,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
+        "memory" => memory(info.balloon.as_deref(), &words[1..], host_rss()),
         "fold" if words.get(1) == Some(&"status") => crate::fold::status(info.fold.as_deref()),
         "fold" | "unfold" | "posture" => crate::fold::console(info.fold.as_deref(), words),
         // Stock: rotate the device 90° clockwise. Gravity in device coordinates turns the
@@ -954,6 +1030,7 @@ mod tests {
             network: Arc::default(),
             audio: Arc::default(),
             fold,
+            balloon: None,
             rotation_unknown: false,
         }
     }
@@ -1121,6 +1198,35 @@ mod tests {
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
         assert_eq!(run(&info, "redir list"), "KO: 'redir' is not implemented in simee yet");
+    }
+
+    #[test]
+    fn memory_reports_the_host_and_sizes_the_balloon() {
+        use sim_core::memory::{Balloon, Report};
+        let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
+        // Without -balloon: the host's side only, and no target to set.
+        let plain = parse(&memory(None, &[], Some(300 << 20)));
+        assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
+        assert!(memory(None, &["target", "256"], None).contains("start emu with -balloon"));
+        // A balloon no driver has taken yet: the target is kept for when one does.
+        let b = emu_vmm::virtio::balloon::Control::default();
+        let r = parse(&memory(Some(&b), &[], None));
+        assert_eq!((r.balloon, r.target_bytes, r.guest_free_bytes, r.host_rss_bytes), (Balloon::Waiting, 0, None, None));
+        let r = parse(&memory(Some(&b), &["target", "256"], Some(1 << 30)));
+        assert_eq!((r.target_bytes, r.balloon_bytes, r.host_rss_bytes), (256 << 20, 0, Some(1 << 30)));
+        assert_eq!(b.snapshot().target_pages, 65_536, "4 KiB pages");
+        assert_eq!(parse(&memory(Some(&b), &["target", "0"], None)).target_bytes, 0, "0 lets it all go");
+        for bad in [&["target"][..], &["target", "-1"], &["target", "lots"], &["size"], &["target", "1", "2"]] {
+            assert_eq!(memory(Some(&b), bad, None), "KO: usage: memory | memory target <MiB>", "{bad:?}");
+        }
+        assert!(memory(Some(&b), &["target", "99999999999"], None).contains("past the 16 TiB"));
+        // The console's own command reads this process's memory.
+        let info = console(FormFactor::Phone);
+        let r = parse(&run(&info, "memory"));
+        assert_eq!(r.balloon, Balloon::None);
+        if cfg!(target_os = "linux") {
+            assert!(r.host_rss_bytes.is_some_and(|b| b > 0), "{r:?}");
+        }
     }
 
     /// AutoMobile's `setDeviceState --networkCondition`: a profile's delay and speed, the

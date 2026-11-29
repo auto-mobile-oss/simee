@@ -167,6 +167,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
+                        ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
+                        ["memory", ..] => hardware.lock().expect("hardware").memory(&line),
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -215,7 +217,14 @@ struct Hardware {
     /// (inbound, number, state) per call.
     calls: Vec<(bool, String, &'static str)>,
     acceleration: String,
+    /// The balloon's target in MiB (`memory target`), which the fake's guest follows at once.
+    balloon_mib: u64,
 }
+
+/// The fake guest's memory, as its balloon statistics report it.
+pub const FAKE_GUEST_TOTAL: u64 = 2 << 30;
+/// The fake emu's resident memory, before the balloon gives any back.
+pub const FAKE_HOST_RSS: u64 = 1536 << 20;
 
 impl Default for Hardware {
     fn default() -> Hardware {
@@ -227,11 +236,45 @@ impl Default for Hardware {
             data: "home".into(),
             calls: Vec::new(),
             acceleration: "0:9.80665:0".into(),
+            balloon_mib: 0,
         }
     }
 }
 
 impl Hardware {
+    /// emu's `memory` and `memory target <MiB>`, on a 2 GiB guest with a running balloon and
+    /// free page reporting: what the balloon holds comes out of the guest's free memory and the
+    /// host's resident set.
+    fn memory(&mut self, line: &str) -> String {
+        use sim_core::memory::{Balloon, Report, target_refusal};
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["memory"] => {}
+            ["memory", "target", mib] => match mib.parse::<u64>() {
+                Ok(mib) => match target_refusal(mib, Some(FAKE_GUEST_TOTAL)) {
+                    Some(why) => return format!("KO: {why}"),
+                    None => self.balloon_mib = mib,
+                },
+                Err(_) => return "KO: usage: memory | memory target <MiB>".into(),
+            },
+            _ => return "KO: usage: memory | memory target <MiB>".into(),
+        }
+        let held = self.balloon_mib << 20;
+        let report = Report {
+            host_rss_bytes: Some(FAKE_HOST_RSS - held.min(FAKE_HOST_RSS)),
+            balloon: Balloon::Active,
+            reporting: true,
+            balloon_bytes: held,
+            target_bytes: held,
+            reported_bytes: 512 << 20,
+            released_bytes: (512 << 20) + held,
+            guest_total_bytes: Some(FAKE_GUEST_TOTAL),
+            guest_free_bytes: Some((1 << 30) - held.min(1 << 30)),
+            guest_available_bytes: Some((1280 << 20) - held.min(1280 << 20)),
+            guest_caches_bytes: Some(256 << 20),
+        };
+        format!("{}\r\nOK", report.to_line())
+    }
+
     fn answer(&mut self, line: &str) -> String {
         let ok = "OK".to_owned();
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {

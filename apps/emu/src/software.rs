@@ -157,6 +157,8 @@ pub fn boot(
             audio: inst.audio_tap.clone(),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
+            // Always `None` here (software mode has no balloon): `memory` reports the host's side.
+            balloon: inst.balloon.clone(),
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;

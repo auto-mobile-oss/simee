@@ -713,6 +713,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          11 letters and digits; text is one line (its runs of spaces arrive as one), sent in several parts when long",
     ),
     (
+        "memory",
+        "device, target_mib?",
+        "The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the \
+         emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, \
+         waiting for the guest's driver, or active), reporting (free page reporting on: pages the guest leaves free go back to \
+         the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what \
+         the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, \
+         caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks \
+         the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused at or past all of it; needs \
+         -balloon), then reports; the guest gives memory back under pressure on its own",
+    ),
+    (
         "sensor",
         "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?",
         "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation \
@@ -948,6 +960,7 @@ const ANDROID_ONLY: &[&str] = &[
     "sms",
     "sensor",
     "shake",
+    "memory",
     "xr",
     "vehicle",
     "touchpad",

@@ -1,7 +1,8 @@
 //! The emulator console's hardware controls as typed methods (#160), through
 //! `sim_android::controls`: `battery` (`power`), `cellular` (`gsm signal|voice|data|status`),
 //! `phone_call` (`gsm call|accept|busy|hold|cancel|list`), `sms` (`sms send`), `sensor`
-//! (`sensor set|get|status`) and `shake` (the accelerometer swung and put back). Each reads its
+//! (`sensor set|get|status`) and `shake` (the accelerometer swung and put back); and `memory`
+//! (#776, emu's `memory`: host RSS, guest free memory, the balloon's size and target). Each reads its
 //! parameters before the console is used and answers with what the console reads back, so a
 //! caller sees the state it left, not the one it asked for.
 //!
@@ -17,7 +18,7 @@ use sim_android::controls::{
 use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module answers.
-pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms", "sensor", "shake"];
+pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms", "sensor", "shake", "memory"];
 
 /// Answers one of [`METHODS`] for the device `d`.
 pub(crate) fn call(d: &Device, method: &str, p: &Value) -> Result<Value, String> {
@@ -40,8 +41,39 @@ pub(crate) fn call(d: &Device, method: &str, p: &Value) -> Result<Value, String>
             (None, Some(_)) => Err("give the sensor's `name` to set its `values`".into()),
             (Some(name), v) => d.sensor(name, v.as_deref()).map(|values| json!({"name": name, "values": values})),
         },
+        "memory" => d.memory(target_mib(p)?).map(|r| memory_json(&r)),
         _ => d.shake(&shake_options(p)?, &crate::call_cancelled).map(|()| Value::Null),
     }
+}
+
+/// `memory`'s `target_mib`, checked before the console is reached.
+fn target_mib(p: &Value) -> Result<Option<u64>, String> {
+    match p.get("target_mib") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let mib = v.as_u64().ok_or("target_mib must be a whole number of MiB (0 lets the balloon go)")?;
+            sim_core::memory::target_pages(mib)?;
+            Ok(Some(mib))
+        }
+    }
+}
+
+fn memory_json(r: &sim_core::memory::Report) -> Value {
+    json!({
+        "host_rss_bytes": r.host_rss_bytes,
+        "balloon": r.balloon.name(),
+        "reporting": r.reporting,
+        "balloon_bytes": r.balloon_bytes,
+        "target_bytes": r.target_bytes,
+        "reported_bytes": r.reported_bytes,
+        "released_bytes": r.released_bytes,
+        "guest": {
+            "total_bytes": r.guest_total_bytes,
+            "free_bytes": r.guest_free_bytes,
+            "available_bytes": r.guest_available_bytes,
+            "caches_bytes": r.guest_caches_bytes,
+        },
+    })
 }
 
 /// `shake`'s duration and intensity (by default [`Shake::DEFAULT`]'s), checked before the console
@@ -149,6 +181,11 @@ mod tests {
 
     /// A session over a running AVD `phone` whose emulator is the fake.
     fn fixture(tag: &str) -> Fixture {
+        fixture_with(tag, fake_emulator)
+    }
+
+    /// [`fixture`] with the emulator `emulator` makes.
+    fn fixture_with(tag: &str, emulator: fn(&Android, &str) -> FakeEmulator) -> Fixture {
         let dir = std::path::PathBuf::from("/tmp").join(format!("sa-acontrols-{tag}-{}", std::process::id()));
         let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
@@ -157,7 +194,7 @@ mod tests {
         let mut android = Android::new(emu_avd::Env { sdk_root: Some(dir.join("sdk")), avd_home: dir.join("avd") });
         android.running_dir = Some(dir.join("running"));
         android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
-        let emulator = fake_emulator(&android, "phone");
+        let emulator = emulator(&android, "phone");
         Fixture { s: Session::with_android(android), root: dir, emulator }
     }
 
@@ -232,6 +269,44 @@ mod tests {
             assert!(err.contains(says), "{p}: {err}");
         }
         assert!(console(&f).is_empty());
+    }
+
+    #[test]
+    fn memory_reads_the_host_and_guest_and_sizes_the_balloon() {
+        use sim_android::testing::{FAKE_GUEST_TOTAL, FAKE_HOST_RSS};
+        let mut f = fixture("memory");
+        let read = run(&mut f, "memory", json!({})).expect("read");
+        assert_eq!(read["host_rss_bytes"], json!(FAKE_HOST_RSS));
+        assert_eq!((read["balloon"].clone(), read["reporting"].clone()), (json!("active"), json!(true)));
+        assert_eq!((read["balloon_bytes"].clone(), read["target_bytes"].clone()), (json!(0), json!(0)));
+        assert_eq!(read["guest"]["total_bytes"], json!(FAKE_GUEST_TOTAL));
+        assert_eq!(read["guest"]["free_bytes"], json!(1u64 << 30));
+        let sized = run(&mut f, "memory", json!({"target_mib": 512})).expect("target");
+        assert_eq!((sized["target_bytes"].clone(), sized["balloon_bytes"].clone()), (json!(512u64 << 20), json!(512u64 << 20)));
+        assert_eq!(sized["guest"]["free_bytes"], json!(512u64 << 20), "what the balloon holds is no longer free");
+        assert_eq!(sized["host_rss_bytes"], json!(FAKE_HOST_RSS - (512 << 20)));
+        assert_eq!(run(&mut f, "memory", json!({"target_mib": 0})).expect("let go")["target_bytes"], json!(0));
+        assert_eq!(console(&f), ["memory", "memory target 512", "memory target 0"]);
+        let all = run(&mut f, "memory", json!({"target_mib": 2048})).expect_err("all of it");
+        assert!(all.contains("all of the guest's 2048 MiB"), "{all}");
+        console(&f);
+        for (p, says) in [
+            (json!({"target_mib": -1}), "target_mib must be a whole number of MiB"),
+            (json!({"target_mib": 1.5}), "target_mib must be a whole number of MiB"),
+            (json!({"target_mib": "256"}), "target_mib must be a whole number of MiB"),
+            (json!({"target_mib": 17_000_000}), "past the 16 TiB"),
+        ] {
+            let err = run(&mut f, "memory", p.clone()).expect_err(&p.to_string());
+            assert!(err.contains(says), "{p}: {err}");
+        }
+        assert!(console(&f).is_empty(), "refused before the console");
+    }
+
+    #[test]
+    fn memory_needs_an_emu_that_reports_it() {
+        let mut f = fixture_with("memoryold", sim_android::testing::fake_old_emulator);
+        let err = run(&mut f, "memory", json!({})).expect_err("old emu");
+        assert!(err.contains("predates the memory report"), "{err}");
     }
 
     #[test]
