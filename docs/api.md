@@ -855,7 +855,7 @@ On iOS, if cfprefsd's final synchronize fails after the keys were handed to it, 
 keys sent and says some may already be live in the running app.
 It answers `{store, keys, visible, app, note?}`.
 
-**Watching.** `prefs_watch {device, bundle_id, store?, cursor?, wait_ms?}` works like `logs`'
+**Watching.** `prefs_watch {device, bundle_id, store?, cursor?, wait_ms?, stop?}` works like `logs`'
 `stream`: the first call (no `cursor`) starts a feed of the app's stores (or one) in the process
 that answers (a `simee serve` keeps it between commands) and returns `{cursor, events: []}`. A call
 with that cursor returns the changes since, oldest first, and the next cursor:
