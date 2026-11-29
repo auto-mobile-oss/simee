@@ -64,6 +64,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "screenshot" | "wait_idle" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections" | "traffic" | "containers"
         | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env"
         | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        // A device parked (or unparked) again changes nothing more (#653).
+        "park" | "unpark" => Set,
         // Saved with the device and applied live: linking the same source again changes nothing.
         "camera_link" | "camera_unlink" => Set,
         // Linking the same devices again returns the link they make. CoreSimulator's unpair may shut
@@ -177,7 +179,7 @@ pub fn group(method: &str) -> Option<Group> {
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "screenshot" | "wait_idle" | "contrast_check" | "logs" => Observe,
@@ -248,6 +250,10 @@ mod tests {
         // A rename changes state, as a clone does: never read-only, never in the core toolset.
         assert_eq!((effect("rename"), effect("clone")), (Some(Effect::Act), Some(Effect::Act)));
         assert!(group("rename") == Some(Group::Lifecycle) && !CORE.contains(&"rename"));
+        // A farm's tools, kept out of `core`'s tools/list (#653).
+        for m in ["park", "unpark"] {
+            assert!(group(m) == Some(Group::Lifecycle) && !CORE.contains(&m) && effect(m) == Some(Effect::Set), "{m}");
+        }
         assert_eq!(effect("a_new_method"), None);
     }
 

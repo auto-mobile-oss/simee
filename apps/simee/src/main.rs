@@ -185,9 +185,32 @@ enum Cmd {
         /// Android: the first console port to hand out (default 5554).
         #[arg(long)]
         first_port: Option<u16>,
+        /// iOS: park the last N devices once they settle (warm spares at about 0 CPU; see `park`).
+        #[arg(long, value_name = "N")]
+        park_spare: Option<u64>,
         /// Print the result as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// iOS: park a booted, settled spare (SIGSTOP its processes, never its launchd_sim), so it
+    /// costs the host about nothing until `unpark` or a device command that needs it running
+    /// (`info`, `processes` and screenshots leave it parked). Worth it for a
+    /// spare that idles more than about 5 minutes; tools outside simee hang on it while parked.
+    Park {
+        device: String,
+        /// Park a device that isn't settled (its work stops where it is).
+        #[arg(long)]
+        force: bool,
+    },
+    /// iOS: unpark a device (SIGCONT what `park` stopped) and wait until it is ready.
+    Unpark {
+        device: String,
+        /// Return once continued, without waiting for the device to answer.
+        #[arg(long)]
+        no_ready: bool,
+        /// Seconds to wait for readiness.
+        #[arg(long, default_value_t = 30)]
+        ready_timeout: u64,
     },
     /// Wait until a booted device is quiet (an Android guest: its own processes, over adb); prints how long that took.
     Settle {
@@ -624,6 +647,8 @@ fn main() -> Result<()> {
         Cmd::Mcp { http: None, safety, .. } => {
             safety.install()?;
             mcp_shutdown_on_signal()?;
+            // A long-running process: it keeps parked devices stopped, as `simee serve` does.
+            sim_api::sweep_parked();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
             let served = sim_mcp::serve_stdio(std::sync::Arc::new(sim_mcp::ApiBackend::new()));
@@ -635,6 +660,7 @@ fn main() -> Result<()> {
             safety.install()?;
             let config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             mcp_shutdown_on_signal()?;
+            sim_api::sweep_parked();
             let served = sim_mcp::http::serve(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config);
             sim_api::stop_streams();
             served?;
@@ -940,7 +966,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::BootMany { devices, concurrency, timeout, settle: _, no_settle, settle_timeout, settle_cpu, profile, first_port, json } => {
+        Cmd::BootMany {
+            devices,
+            concurrency,
+            timeout,
+            settle: _,
+            no_settle,
+            settle_timeout,
+            settle_cpu,
+            profile,
+            first_port,
+            park_spare,
+            json,
+        } => {
             let mut params = json!({"devices": devices, "concurrency": concurrency, "timeout_s": timeout});
             // Each only when given: the backend has the defaults (iOS settles; Android has no
             // settle and rejects iOS-only parameters).
@@ -950,6 +988,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 ("settle_foreground", settle_cpu.map(|c| json!(c == SettleCpu::Foreground))),
                 ("profile", profile.map(Value::from)),
                 ("first_port", first_port.map(Value::from)),
+                ("park_spare", park_spare.map(Value::from)),
             ] {
                 if let Some(v) = v {
                     params[key] = v;
@@ -957,6 +996,29 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("boot_many", params)?;
             print_boot_many(&r, devices.len(), json, out, err)?;
+        }
+        Cmd::Park { device, force } => {
+            let r = call("park", json!({"device": device, "force": force}))?;
+            writeln!(out, "{}", park_line(&r))?;
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+            for e in items(&r["errors"]) {
+                writeln!(err, "simee: not stopped: {}", text(e))?;
+            }
+        }
+        Cmd::Unpark { device, no_ready, ready_timeout } => {
+            let r = call("unpark", json!({"device": device, "ready": !no_ready, "ready_timeout_s": ready_timeout}))?;
+            let mut line = String::new();
+            for key in ["device", "parked", "continued", "recovered", "gone", "cont_ms", "parked_s", "answer_ms", "ready_ms"] {
+                if let Some(v) = r.get(key).filter(|v| !v.is_null()) {
+                    line.push_str(&format!("{}{key}={}", if line.is_empty() { "" } else { " " }, text(v)));
+                }
+            }
+            writeln!(out, "{line}")?;
+            if let Some(e) = r["ready_error"].as_str() {
+                writeln!(err, "simee: continued, not ready: {e}")?;
+            }
         }
         Cmd::Settle { device, timeout, settle_cpu } => {
             let mut params = json!({"device": device, "timeout_s": timeout});
@@ -1343,10 +1405,31 @@ fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &m
     for d in items(&r["devices"]).iter().filter(|d| d["settled"] == json!(false)) {
         writeln!(err, "{}", not_settled_line(d))?;
     }
+    if !json {
+        for d in items(&r["devices"]) {
+            if d.get("parked").is_some() {
+                writeln!(out, "parked {}", park_line(&d["parked"]))?;
+            }
+            if let Some(e) = d["park_error"].as_str() {
+                writeln!(err, "simee: {}: {e}", text(&d["device"]))?;
+            }
+        }
+    }
     if r["failed"].as_u64().unwrap_or(0) > 0 {
         anyhow::bail!("{} of {n} devices failed to boot", r["failed"]);
     }
     Ok(())
+}
+
+/// `park`'s result (and a `boot-many --park-spare` device's) as one line.
+fn park_line(r: &Value) -> String {
+    let mut line = format!("device={}", text(&r["device"]));
+    for key in ["stopped", "procs", "passes", "gone", "stop_ms", "settle_check_s"] {
+        if let Some(v) = r.get(key) {
+            line.push_str(&format!(" {key}={v}"));
+        }
+    }
+    line
 }
 
 /// What `boot --settle` and `boot-many` say about a device that booted but didn't settle in time.
@@ -1867,6 +1950,15 @@ mod tests {
         assert!(parse(&["settle", "a", "--settle-cpu", "background"]).is_err());
         assert!(parse(&["boot-many", "a", "--settle", "--no-settle"]).is_err());
         assert!(matches!(parse(&["boot-many", "a", "--first-port", "5600"]), Ok(Cmd::BootMany { first_port: Some(5600), .. })));
+        assert!(matches!(parse(&["boot-many", "a", "b", "--park-spare", "1"]), Ok(Cmd::BootMany { park_spare: Some(1), .. })));
+        assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
+        assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
+        assert!(matches!(parse(&["park", "a", "--force"]), Ok(Cmd::Park { force: true, .. })));
+        assert!(matches!(parse(&["unpark", "a"]), Ok(Cmd::Unpark { no_ready: false, ready_timeout: 30, .. })));
+        assert!(matches!(
+            parse(&["unpark", "a", "--no-ready", "--ready-timeout", "5"]),
+            Ok(Cmd::Unpark { no_ready: true, ready_timeout: 5, .. })
+        ));
         // Android devices boot silent unless `--audio`.
         assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { audio: false, .. })));
         assert!(matches!(parse(&["boot", "a", "--audio"]), Ok(Cmd::Boot { audio: true, .. })));

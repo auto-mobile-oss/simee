@@ -426,8 +426,12 @@ fn call_set(params: &Value) -> Option<&Value> {
 
 /// The device `query` names (a UDID, a name, `booted`) in the device set `set`, by the API's own
 /// lookup (a device has a different UDID in each set); `None` is the default lookup.
+///
+/// Passive (`sim_api::PASSIVE`): it runs before a confirmation is asked and for every call a
+/// device-limited client makes, so it never unparks a parked device (#653); `info` answers from
+/// the host either way.
 fn resolve_in(backend: &dyn Backend, query: &str, set: Option<&Value>) -> Result<Resolved, String> {
-    let mut params = json!({"device": query});
+    let mut params = json!({"device": query, sim_api::PASSIVE: true});
     if let Some(set) = set {
         params["set"] = set.clone();
     }
