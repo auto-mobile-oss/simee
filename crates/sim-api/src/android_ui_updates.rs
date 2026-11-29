@@ -83,12 +83,44 @@ fn mapping(p: &Value) -> Result<Option<Mapping>, String> {
     Mapping::parse(&text).map(Some).map_err(|e| format!("mapping {path}: {e}"))
 }
 
+/// The source to measure with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Inspector,
+    Trace,
+}
+
+/// What a call measures, read before the device is asked: a front end and the schema's defaults
+/// test go through the same reader as the server.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Options {
+    pub(crate) source: Source,
+    pub(crate) window: Duration,
+    pub(crate) top: usize,
+}
+
+/// `source`, `duration_s` and `top`, each checked against the source's limits.
+pub(crate) fn options(p: &Value) -> Result<Options, String> {
+    let (source, max) = match str_param(p, "source").unwrap_or("inspector") {
+        "inspector" => (Source::Inspector, MAX_SECONDS),
+        "trace" => (Source::Trace, TRACE_MAX_SECONDS),
+        "instruments" => {
+            return Err(format!(
+                "source `instruments` is xctrace's SwiftUI template, for iOS devices; an Android app's sources are: {}",
+                SOURCES.join(", ")
+            ));
+        }
+        other => return Err(format!("unknown source `{other}` for an Android device; its sources are: {}", SOURCES.join(", "))),
+    };
+    Ok(Options { source, window: window(p, max)?, top: top(p)? })
+}
+
 /// `ui_updates {device, app, source?, duration_s?, top?, mapping?}` for a running Android device.
 pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let app = need_str(p, "app")?;
-    match str_param(p, "source").unwrap_or("inspector") {
-        "inspector" => {
-            let (window, top) = (window(p, MAX_SECONDS)?, top(p)?);
+    let Options { source, window, top } = options(p)?;
+    match source {
+        Source::Inspector => {
             // A minified app: the agent hooks the runtime under the app's names, and the counts
             // are named through the same file.
             let mapping = mapping(p)?;
@@ -106,23 +138,15 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
             crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", span(called, wall_ms(), &capture), &mut result);
             Ok(result)
         }
-        "trace" => {
-            let (window, top) = (window(p, TRACE_MAX_SECONDS)?, top(p)?);
+        Source::Trace => {
             let tracing_lib = std::env::var_os(TRACING_LIB_VAR).filter(|v| !v.is_empty()).map(PathBuf::from);
             let request = Request { package: app, duration: window, top, tracing_lib: tracing_lib.as_deref() };
-            let called = wall_ms();
             let captured = d.adb(android)?.compose_trace(&request)?;
             let mut result = trace_result(app, &captured.summary);
-            let t0 = called;
-            let t1 = t0.saturating_add(captured.summary.duration_ms as i64).min(wall_ms().max(called));
-            crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", (t0, t1), &mut result);
+            let span = trace_span(captured.started_ms, captured.summary.duration_ms, wall_ms());
+            crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", span, &mut result);
             Ok(result)
         }
-        "instruments" => Err(format!(
-            "source `instruments` is xctrace's SwiftUI template, for iOS devices; an Android app's sources are: {}",
-            SOURCES.join(", ")
-        )),
-        other => Err(format!("unknown source `{other}` for an Android device; its sources are: {}", SOURCES.join(", "))),
     }
 }
 
@@ -144,6 +168,13 @@ fn span(called: i64, returned: i64, capture: &Capture) -> (i64, i64) {
     let t0 = (called + capture.attach.as_millis() as i64).min(returned);
     let window = (capture.report.window_ns / 1_000_000) as i64;
     (t0, t0.saturating_add(window).min(returned))
+}
+
+/// A trace window's `[t0, t1]` in Unix ms: from when `perfetto` started (after the app's tracer
+/// was turned on, not when the call came in) for the window's length, within the call.
+fn trace_span(started: i64, duration_ms: u64, returned: i64) -> (i64, i64) {
+    let returned = returned.max(started);
+    (started, started.saturating_add(i64::try_from(duration_ms).unwrap_or(i64::MAX)).min(returned))
 }
 
 /// One inspector window in the shared shape. `mapped`: its names came through a mapping file.
@@ -473,6 +504,16 @@ mod tests {
         assert_eq!(span(1_000, 2_000, &c), (1_200, 2_000));
         assert_eq!(span(1_000, 1_100, &c), (1_100, 1_100));
         assert_eq!(span(1_000, 900, &c), (1_000, 1_000));
+    }
+
+    #[test]
+    fn a_trace_span_starts_when_perfetto_did_and_stays_inside_the_call() {
+        // perfetto started at 1_500 (after the tracers were turned on), a 5 s window, back at 7_000.
+        assert_eq!(trace_span(1_500, 5_000, 7_000), (1_500, 6_500));
+        // A window longer than the host saw never ends after the call returned.
+        assert_eq!(trace_span(1_500, 5_000, 3_000), (1_500, 3_000));
+        assert_eq!(trace_span(1_500, 5_000, 1_000), (1_500, 1_500));
+        assert_eq!(trace_span(1_500, u64::MAX, 9_000), (1_500, 9_000));
     }
 
     #[test]

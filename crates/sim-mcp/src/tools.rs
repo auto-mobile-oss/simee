@@ -40,6 +40,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "import",
     "mem_leaks",
     "mem_heap",
+    // A window of up to 300 s (inspector) or 120 s (trace), plus attaching or capturing.
+    "ui_updates",
     "stream_start",
 ];
 

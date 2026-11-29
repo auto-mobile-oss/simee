@@ -255,6 +255,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `mem_vmmap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set? | A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed |
 | `mem_history` | iOS | device, bundle_id \| pid, address, raw?, timeout_s?(120) | The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds the report as printed |
 | `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120) | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed |
+| `ui_updates` | Android | device, app, source?(inspector\|trace), duration_s?(5), top?(50); Android: mapping? | Which composables of a running app re-ran over a window (the caller drives the app meanwhile): totals, the nodes that re-ran most with file, line, updates, skips, time and causes where the source sees them, and `limits`. Source inspector (default, at most 300 s) or trace (at most 120 s); each window is kept as a `ui_updates` record. See [UI updates](#ui-updates-ui_updates) |
 | `containers` | Android, iOS | device, sizes?; iOS: set?; Android: root? | App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts adbd and drops the device's adb forwards and open shells |
 | `ls` | Android, iOS | device, path?; iOS: set?; Android: root? | List a directory under the device data dir (Android: in an app's container) |
 | `read` | Android, iOS | device, path; iOS: set?; Android: root? | Read a file (base64; Android: at most 128 MiB) |
@@ -762,6 +763,28 @@ alone.
 - **Not measured.** These were written against the sources and the parsers' real or documented
   samples, tested on a fake adb, without an Android device or emulator: the timings, output sizes
   and the exact refusals of each image type are the research's open device checks (#698).
+
+## UI updates (`ui_updates`)
+
+`ui_updates {device, app, source?, duration_s?, top?, mapping?}` measures a running app for
+`duration_s` seconds (5 by default) and answers which parts of its UI updated: `frames`, `passes`
+(recomposition passes), `updates`, `skips`, `update_ms`, the `top` nodes (50) that re-ran most,
+each `{name, file, line, updates, skips, total_ms, causes}`, `truncated` (nodes not listed),
+`per_frame` and `limits`, what the source couldn't see. A field the source can't measure is null,
+never 0. Every window is kept as a `ui_updates` record of the [performance store](#performance-store-perf_)
+over the time `[t0, t1]` the window covered; `record` is its id, or null with the reason in
+`limits`. Android's sources, both for Compose:
+
+- **`inspector`** (the default; at most 300 s): simee's agent attached to the app's runtime counts
+  every restartable composable's updates and skips. It needs a debuggable app (or root). A
+  minified app is read through its R8 `mapping.txt`, given as `mapping`. No times or causes.
+  [research/compose-inspector.md](research/compose-inspector.md).
+- **`trace`** (at most 120 s): the Compose runtime's own trace sections in a Perfetto capture,
+  with nothing added to the app: passes, frames, per-frame work and update time from any Compose
+  app, and per-composable counts, times and causes when the app bundles `runtime-tracing`. No
+  skips. The window opens when `perfetto` starts, after the app's own tracer is turned on.
+  `SIMEE_TRACING_PERFETTO` names a `libtracing_perfetto.so` to push to an app that bundles
+  Compose up to 1.12's tracer without it. [research/compose-trace.md](research/compose-trace.md).
 
 ## App preferences (`prefs_*`)
 

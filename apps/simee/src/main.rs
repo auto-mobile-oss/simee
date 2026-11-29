@@ -235,6 +235,29 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Which UI of a running app updated over a window (Android, Compose): totals, the composables
+    /// that re-ran most, and what the source couldn't see. Drive the app meanwhile.
+    UiUpdates {
+        device: String,
+        /// The app's package.
+        app: String,
+        /// inspector (default: simee's agent, a debuggable app) or trace (the runtime's own trace
+        /// sections in a Perfetto capture, any app).
+        #[arg(long)]
+        source: Option<String>,
+        /// The window in seconds (default 5; at most 300, or 120 for trace).
+        #[arg(long)]
+        duration: Option<f64>,
+        /// How many composables to list (default 50).
+        #[arg(long)]
+        top: Option<u64>,
+        /// A minified app's R8 mapping.txt on this host (inspector).
+        #[arg(long)]
+        mapping: Option<String>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Turn a named set of daemons off on a booted device (`slim`; Android: packages, `pm disable-user`), or back on with --undo.
     Profile {
         device: String,
@@ -1073,6 +1096,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
+        Cmd::UiUpdates { device, app, source, duration, top, mapping, json } => {
+            let r = call("ui_updates", ui_updates_params(&device, &app, source, duration, top, mapping))?;
+            if json {
+                writeln!(out, "{r}")?;
+            } else {
+                for line in ui_updates_lines(&r) {
+                    writeln!(out, "{line}")?;
+                }
+                for limit in items(&r["limits"]) {
+                    writeln!(err, "simee: {}", text(limit))?;
+                }
+            }
+        }
         Cmd::Profile { device, name, undo } => {
             let r = call("profile", json!({"device": device, "name": name, "undo": undo}))?;
             let changed = if undo { ("enabled", &r["enabled"]) } else { ("disabled", &r["disabled"]) };
@@ -1546,6 +1582,69 @@ fn frames_line(r: &Value) -> String {
     )
 }
 
+/// The `ui_updates` method's parameters for `simee ui-updates`: only what was given, so the server's
+/// defaults apply to the rest.
+fn ui_updates_params(
+    device: &str,
+    app: &str,
+    source: Option<String>,
+    duration: Option<f64>,
+    top: Option<u64>,
+    mapping: Option<String>,
+) -> Value {
+    let mut params = json!({"device": device, "app": app});
+    for (key, value) in [
+        ("source", source.map(Value::from)),
+        ("duration_s", duration.map(Value::from)),
+        ("top", top.map(Value::from)),
+        ("mapping", mapping.map(Value::from)),
+    ] {
+        if let Some(value) = value {
+            params[key] = value;
+        }
+    }
+    params
+}
+
+/// `simee ui-updates` without `--json`: a line of totals, then a line per listed node. What a
+/// source can't measure (null) prints as `-`.
+fn ui_updates_lines(r: &Value) -> Vec<String> {
+    let or_dash = |v: &Value| if v.is_null() { "-".to_owned() } else { text(v) };
+    let mut lines = vec![format!(
+        "{} {} over {} ms: frames={} passes={} updates={} skips={} update_ms={}{}",
+        text(&r["app"]),
+        text(&r["source"]),
+        r["duration_ms"],
+        or_dash(&r["frames"]),
+        or_dash(&r["passes"]),
+        or_dash(&r["updates"]),
+        or_dash(&r["skips"]),
+        or_dash(&r["update_ms"]),
+        if r["exact"].as_bool() == Some(false) { " (not exact)" } else { "" },
+    )];
+    for n in items(&r["nodes"]) {
+        let place = match (n["file"].as_str(), n["line"].as_u64()) {
+            (Some(file), Some(line)) => format!(" ({file}:{line})"),
+            (Some(file), None) => format!(" ({file})"),
+            _ => String::new(),
+        };
+        lines.push(format!(
+            "  {:>6} updates  {:>6} skips  {:>9} ms  {}{place}",
+            or_dash(&n["updates"]),
+            or_dash(&n["skips"]),
+            or_dash(&n["total_ms"]),
+            text(&n["name"])
+        ));
+    }
+    if let Some(more) = r["truncated"].as_u64().filter(|n| *n > 0) {
+        lines.push(format!("  ... {more} more"));
+    }
+    if let Some(record) = r["record"].as_str() {
+        lines.push(format!("record={record}"));
+    }
+    lines
+}
+
 /// `simee fold`'s line for the `fold` method's answer: the posture and angle, and the screen and
 /// its size when simee's emulator (or an iPhone Duo, naming its screen in use) says them; the
 /// stock emulator's answer to a fold or unfold is only which was asked.
@@ -1685,6 +1784,7 @@ mod tests {
             "clone",
             "export",
             "import",
+            "ui_updates",
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
@@ -1701,6 +1801,41 @@ mod tests {
         assert!(
             matches!(parse(&["frames", "a", "--watch", "--window", "2"]), Ok(Cmd::Frames { watch: true, window: Some(w), .. }) if w == 2.0)
         );
+    }
+
+    #[test]
+    fn ui_updates_sends_what_was_given_and_prints_nulls_as_dashes() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::UiUpdates { device, app, source, duration, top, mapping, json }) =
+            parse(&["ui-updates", "Pixel", "com.example.app", "--source", "trace", "--duration", "2.5"])
+        else {
+            panic!("ui-updates parses");
+        };
+        assert!(!json);
+        assert_eq!(
+            ui_updates_params(&device, &app, source, duration, top, mapping),
+            json!({"device": "Pixel", "app": "com.example.app", "source": "trace", "duration_s": 2.5})
+        );
+        assert_eq!(ui_updates_params("d", "a", None, None, Some(3), None), json!({"device": "d", "app": "a", "top": 3}));
+        let trace = json!({
+            "app": "com.example.app", "source": "trace", "duration_ms": 2500, "exact": true, "frames": 150, "passes": 140,
+            "updates": 210, "skips": null, "update_ms": 41.5, "truncated": 4, "record": "r-1",
+            "nodes": [{"name": "Counter", "file": "Main.kt", "line": 12, "updates": 140, "skips": null, "total_ms": 30.25}],
+        });
+        assert_eq!(
+            ui_updates_lines(&trace),
+            [
+                "com.example.app trace over 2500 ms: frames=150 passes=140 updates=210 skips=- update_ms=41.5",
+                "     140 updates       - skips      30.25 ms  Counter (Main.kt:12)",
+                "  ... 4 more",
+                "record=r-1",
+            ]
+        );
+        let inspector = json!({
+            "app": "a", "source": "inspector", "duration_ms": 5000, "exact": false, "frames": null, "passes": null, "updates": 0,
+            "skips": 0, "update_ms": null, "truncated": 0, "record": null, "nodes": [],
+        });
+        assert_eq!(ui_updates_lines(&inspector), ["a inspector over 5000 ms: frames=- passes=- updates=0 skips=0 update_ms=- (not exact)"]);
     }
 
     #[test]

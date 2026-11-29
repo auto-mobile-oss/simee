@@ -62,8 +62,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "limit" => Int,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
-        // ui_updates on Android (#743): the app's R8 mapping.txt on the host
+        // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
+        // many nodes to list (#775)
         "mapping" => Str,
+        "duration_s" => Num,
+        "top" => Int,
         // link, unlink, links and link_status (docs/design/device-links.md)
         "link" => Str,
         "active" => Bool,
@@ -550,6 +553,7 @@ mod tests {
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
+            (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.

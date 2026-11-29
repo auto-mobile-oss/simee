@@ -495,6 +495,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
          counts. raw adds the report as printed",
     ),
+    // UI updates over a window (#663): which composables of a running app re-ran, how often.
+    (
+        "ui_updates",
+        "device, app, source?(inspector|trace), duration_s?(5), top?(50); Android: mapping?",
+        "Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and \
+         the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, \
+         and what the source can't see (limits). Android, Compose: source inspector (default; simee's agent in the app's \
+         runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
+         mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, \
+         frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, \
+         at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits)",
+    ),
     (
         "containers",
         "device, sizes?; iOS: set?; Android: root?",
@@ -954,6 +966,7 @@ const ANDROID_ONLY: &[&str] = &[
     "car_start",
     "car_stop",
     "mem_meminfo",
+    "ui_updates",
 ];
 
 /// The platforms whose devices `method` works on.
