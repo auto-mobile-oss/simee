@@ -5,7 +5,8 @@
 //! It holds the panes' widths and visibility, the device list's organization (collapsed groups,
 //! hidden devices and tools, order, favorites), the last selected device, the window's frame,
 //! each popped-out device window's frame ([`crate::popout`]), the stage split of the main window
-//! and of each pop-out ([`crate::split`]) and the screenshot folder. It is read once at start; changes are written a
+//! and of each pop-out ([`crate::split`]), the Tools pane's section order, collapsed and hidden
+//! sections and pinned tools ([`crate::registry`]) and the screenshot folder. It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
 //! to a temporary file beside it that is then renamed over it, so a crash never leaves half a
 //! file.
@@ -92,6 +93,9 @@ pub struct Settings {
     pub split: crate::split::Prefs,
     /// Each pop-out's split, by the device's UDID or AVD name.
     pub popout_splits: BTreeMap<String, crate::split::Prefs>,
+    /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
+    /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
+    pub tool_layout: crate::registry::Prefs,
 }
 
 impl Default for Settings {
@@ -113,6 +117,7 @@ impl Default for Settings {
             resources: crate::resources::Prefs::default(),
             split: crate::split::Prefs::default(),
             popout_splits: BTreeMap::new(),
+            tool_layout: crate::registry::Prefs::default(),
         }
     }
 }
@@ -414,6 +419,12 @@ mod tests {
                     ..Default::default()
                 },
             )]),
+            tool_layout: crate::registry::Prefs {
+                order: vec!["audio".into(), "state".into()],
+                collapsed: vec!["files".into()],
+                hidden: vec!["location".into()],
+                favorites: vec!["screenshot".into(), "location:tokyo".into()],
+            },
             ..Settings::default()
         }
     }

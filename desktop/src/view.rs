@@ -42,7 +42,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(crate::device_menu::menu(s, t))
         .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
-    root.children(crate::new_device::sheet(s, t))
+    let root = root.children(crate::new_device::sheet(s, t));
+    // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
+    // question, over everything.
+    root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
 }
 
 /// A toolbar button: an icon (labelled for accessibility), with visible text only for the primary
@@ -800,12 +803,11 @@ fn empty_panel(s: &State, t: Theme) -> El {
 pub const LOG_TAIL: usize = 4;
 
 /// An Android device's panel (#562, #641): the same as iOS's ([`crate::debug::panel_with`]), its
-/// Device section being the tools simee has for it, from the API's method table
-/// ([`crate::tools`]), each opening its panel section or the Logs stream, or running where it can;
-/// and the last lines of its guest log, whose full view is the Logs stream beside the device.
+/// Device pane being the Tools pane ([`crate::tools::pane`]) with the tools simee has for it, from
+/// the API's method table, each opening its panel pane or the Logs stream, or running where it
+/// can; and the last lines of its guest log, whose full view is the Logs stream beside the device.
 fn android_panel(s: &State, t: Theme) -> El {
     let mut facts = col().w_full().gap(4.0);
-    let mut device = col().w_full().gap(10.0).child(text("TOOLS").font(type_::SECTION).color(t.text_secondary));
     if let Some(d) = s.selected_info() {
         let (w, h) = s.screen_size();
         for (key, line) in
@@ -813,7 +815,6 @@ fn android_panel(s: &State, t: Theme) -> El {
         {
             facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
         }
-        device = device.child(crate::tools::list(d, t));
     }
     let logs = crate::split::View::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
@@ -821,7 +822,7 @@ fn android_panel(s: &State, t: Theme) -> El {
             .on_press(move |s: &mut State| crate::split::toggle(s, logs)),
     );
     let log = col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t));
-    crate::debug::panel_with(s, t, "android-panel", facts, device, Some(log))
+    crate::debug::panel_with(s, t, "android-panel", facts, Some(log))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1105,13 +1106,13 @@ mod tests {
     #[test]
     fn the_android_panel_lists_the_devices_tools() {
         let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
-        let d = rt.state.selected_info().cloned().expect("the Pixel");
-        let sections = crate::tools::sections(&crate::tools::Facts::of(&d));
-        for (group, tools) in &sections {
-            let label = format!("tools-{group:?}").to_lowercase();
+        let ctx = crate::registry::Context::of_state(&rt.state).expect("the Pixel");
+        let sections = crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), "device");
+        for slot in &sections {
+            let label = format!("tools-{}", slot.spec.id);
             assert!(info(&rt, &label).is_some(), "{label}");
-            for tool in tools {
-                assert!(info(&rt, &crate::tools::key(tool.method)).is_some(), "{}", tool.method);
+            for tool in &slot.tools {
+                assert!(info(&rt, &tool.key).is_some(), "{}", tool.id);
             }
         }
         // Inside the panel, never past its edge.
