@@ -222,6 +222,19 @@ enum Cmd {
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
     },
+    /// The device's frame rate, intervals and long frames from the always-on frame monitor (#665).
+    Frames {
+        device: String,
+        /// The window for intervals and long frames, in seconds (at most 10; default 5).
+        #[arg(long)]
+        window: Option<f64>,
+        /// Print a line every second until interrupted.
+        #[arg(long)]
+        watch: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Turn a named set of daemons off on a booted device (`slim`; Android: packages, `pm disable-user`), or back on with --undo.
     Profile {
         device: String,
@@ -1041,6 +1054,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{line}")?;
         }
+        Cmd::Frames { device, window, watch, json } => {
+            let mut params = json!({"device": device});
+            if let Some(w) = window {
+                params["window_s"] = json!(w);
+            }
+            loop {
+                let r = call("frames", params.clone())?;
+                if json {
+                    writeln!(out, "{r}")?;
+                } else {
+                    writeln!(out, "{}", frames_line(&r))?;
+                }
+                out.flush()?;
+                if !watch {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
         Cmd::Profile { device, name, undo } => {
             let r = call("profile", json!({"device": device, "name": name, "undo": undo}))?;
             let changed = if undo { ("enabled", &r["enabled"]) } else { ("disabled", &r["disabled"]) };
@@ -1500,6 +1532,20 @@ fn form_factors_text(rows: &Value) -> String {
     out
 }
 
+/// `simee frames`' line for the `frames` method's answer: `idle` for a still screen, else the
+/// rate; then the window's long frames, jank level and p95 interval.
+fn frames_line(r: &Value) -> String {
+    let rate = if r["idle"].as_bool() == Some(true) { "idle".to_owned() } else { format!("{:.1} fps", r["fps"].as_f64().unwrap_or(0.0)) };
+    let p95 = r["interval_p95_ms"].as_f64().map_or_else(|| "-".to_owned(), |v| format!("{v:.1} ms"));
+    format!(
+        "{rate}  long={} ({}) over {:.0} s  p95={p95}  frames={}",
+        r["long"],
+        r["jank"].as_str().unwrap_or("?"),
+        r["window_s"].as_f64().unwrap_or(0.0),
+        r["frames"]
+    )
+}
+
 /// `simee fold`'s line for the `fold` method's answer: the posture and angle, and the screen and
 /// its size when simee's emulator (or an iPhone Duo, naming its screen in use) says them; the
 /// stock emulator's answer to a fold or unfold is only which was asked.
@@ -1634,6 +1680,7 @@ mod tests {
             "stylus",
             "boot_many",
             "settle",
+            "frames",
             "profile",
             "clone",
             "export",
@@ -1641,6 +1688,19 @@ mod tests {
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
+    }
+
+    #[test]
+    fn frames_lines_say_idle_for_a_still_screen() {
+        let moving =
+            json!({"fps": 59.8, "idle": false, "long": 2, "jank": "some", "window_s": 5.0, "interval_p95_ms": 17.24, "frames": 299});
+        assert_eq!(frames_line(&moving), "59.8 fps  long=2 (some) over 5 s  p95=17.2 ms  frames=299");
+        let still = json!({"fps": 0.0, "idle": true, "long": 0, "jank": "none", "window_s": 5.0, "interval_p95_ms": null, "frames": 0});
+        assert_eq!(frames_line(&still), "idle  long=0 (none) over 5 s  p95=-  frames=0");
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(
+            matches!(parse(&["frames", "a", "--watch", "--window", "2"]), Ok(Cmd::Frames { watch: true, window: Some(w), .. }) if w == 2.0)
+        );
     }
 
     #[test]

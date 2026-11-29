@@ -942,6 +942,26 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
+/// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
+/// frame monitor started if it isn't running, and the last second of the running ones written.
+pub(crate) fn record_frames(s: &mut Session, unix_ms: u64, sink: &dyn sim_core::frames::SeriesSink) -> usize {
+    let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
+    let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
+    let mut written = 0;
+    for udid in booted {
+        match crate::frames::ios::running(&udid, 1.0) {
+            Some(r) => {
+                sink.append(&udid, unix_ms, &r.samples());
+                written += 1;
+            }
+            None => {
+                let _ = crate::frames::ios::start(&udid, s.opener(), s.set().ok().flatten());
+            }
+        }
+    }
+    written
+}
+
 /// The simulators to resolve a `device` across platforms with: what selection reads of each.
 pub fn selection_infos(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     s.ctx()?.selection_infos().map_err(err)
@@ -2120,6 +2140,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "screenshot" => screenshot(s, p),
         "wait_idle" => wait_idle(s, p),
+        "frames" => {
+            let window = crate::frames::window(p)?;
+            let device = s.device(p)?;
+            if device.state() != DeviceState::Booted {
+                return Err(format!("{} isn't booted", device.info().name));
+            }
+            let udid = device.info().udid;
+            let r = crate::frames::ios::rollup(&udid, window, s.opener(), s.set()?)?;
+            Ok(crate::frames::rollup_json(&udid, sim_core::platform::Platform::Ios, crate::frames::IOS_SOURCE, &r))
+        }
+        "frame_stats" => {
+            let device = s.device(p)?;
+            Err(format!("{}: unavailable: {}", device.info().name, crate::frames::IOS_STATS_UNAVAILABLE))
+        }
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
