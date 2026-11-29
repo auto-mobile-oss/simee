@@ -20,7 +20,8 @@ packed() {
   printf '%s\t%s\t%s\n' "$1-zstd" "$(du -sm "$RUNNER_TEMP/pack.tar.zst" | cut -f1)" "$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1fs", b - a }')" | tee -a "$OUT/sizes-mb.tsv"
   rm -f "$RUNNER_TEMP/pack.tar.zst"
 }
-mapfile -t commits < <(git rev-list --first-parent --reverse -n "$((N + 1))" HEAD~1)
+# main's commits: this branch's own (subject "ci-speed: ...") sit on top of them.
+mapfile -t commits < <(git log --first-parent --format='%H %s' -n 40 HEAD | grep -v '^[0-9a-f]* ci-speed: ' | head -n "$((N + 1))" | cut -d' ' -f1 | tac)
 tree() { git restore --source="$1" --staged --worktree -- . ':!.ci-speed' ':!.github'; }
 prev=
 i=0
