@@ -4,7 +4,8 @@
 //! colour matching's rounding (255 reads 254), so a frame can be compared pixel by pixel.
 //!
 //! Shared by `sim-camera`'s and `emu-vmm`'s end-to-end tests (`#[path]`), which only compile it
-//! where `video:` plays (macOS).
+//! where `video:` plays (macOS and Linux). AVFoundation's colour matching rounds a channel (255
+//! reads 254); the Linux reader returns the pixels written, which is within the same tolerance.
 #![allow(dead_code, reason = "each test uses its own part of it")]
 
 use std::path::{Path, PathBuf};

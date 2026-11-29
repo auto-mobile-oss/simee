@@ -46,16 +46,22 @@ pub fn open(source: &SourceSpec) -> Result<Box<dyn Source>> {
     })
 }
 
-/// A video file, looped at its own frame rate: decoded with AVFoundation on macOS.
+/// A video file, looped at its own frame rate: decoded with AVFoundation on macOS, by `movie.rs`
+/// on Linux.
 #[cfg(target_os = "macos")]
 fn open_video(path: &Path) -> Result<Box<dyn Source>> {
     crate::avf::open_video(path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn open_video(path: &Path) -> Result<Box<dyn Source>> {
+    crate::movie::open(path)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn open_video(path: &Path) -> Result<Box<dyn Source>> {
     Err(Error::Unsupported(format!(
-        "video:{}: video files are decoded with AVFoundation, so they play on macOS only; here, use image: for a still, or play the file into a v4l2loopback camera and use webcam:",
+        "video:{}: video files play on macOS (AVFoundation) and Linux only; here, use image: for a still",
         path.display()
     )))
 }
@@ -582,11 +588,15 @@ mod tests {
         );
     }
 
-    /// Video files are decoded with AVFoundation; elsewhere `video:` says so and what to use.
-    #[cfg(not(target_os = "macos"))]
+    /// A missing video file is an I/O error naming it on the hosts that play `video:` (macOS and
+    /// Linux), and Unsupported, saying where it plays, on the rest.
     #[test]
-    fn video_needs_macos() {
-        let err = open(&SourceSpec::Video("/tmp/clip.mp4".into())).err();
-        assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains("video:/tmp/clip.mp4") && m.contains("macOS")), "{err:?}");
+    fn a_video_file_that_is_not_there_says_so_or_where_video_plays() {
+        let err = open(&SourceSpec::Video("/tmp/clip-that-is-not-there.mp4".into())).err();
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert!(matches!(&err, Some(Error::Io(m)) if m.contains("/tmp/clip-that-is-not-there.mp4")), "{err:?}");
+        } else {
+            assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains("macOS") && m.contains("Linux")), "{err:?}");
+        }
     }
 }

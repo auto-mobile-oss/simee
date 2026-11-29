@@ -17,8 +17,9 @@ doctest = false
 
 [features]
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
-# C++ source, which needs a C++ compiler). Off by default; macOS has VideoToolbox without it.
-openh264 = ["sim-encode/openh264"]
+# C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
+# Off by default; macOS has VideoToolbox and AVFoundation without it.
+openh264 = ["sim-encode/openh264", "sim-camera/openh264"]
 
 [dependencies]
 base64.workspace = true

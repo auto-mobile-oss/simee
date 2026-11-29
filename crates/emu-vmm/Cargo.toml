@@ -15,6 +15,11 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/src"]
 [lib]
 doctest = false
 
+[features]
+# H.264 `video:` files on Linux (`simee-camera`'s `openh264`: OpenH264 built from its C++ source).
+# Off by default; macOS decodes with AVFoundation.
+openh264 = ["sim-camera/openh264"]
+
 [dependencies]
 anyhow.workspace = true
 emu-fdt.workspace = true
