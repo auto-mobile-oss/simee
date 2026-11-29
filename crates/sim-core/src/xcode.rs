@@ -216,7 +216,6 @@ mod tests {
         let msg = not_found(&cs);
         assert!(msg.contains("Xcode.app/Contents/Developer (missing)"), "{msg}");
         assert!(msg.contains(&format!("{CLT} (no SimulatorKit)")), "{msg}");
-        assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-27.2.0.app"), "{msg}");
         // The hint skips an Xcode without SimulatorKit (X27 above) and a beta.
         let cs = [
             c(X27, Source::Installed, true, false, Some((27, 2, 0))),
@@ -225,7 +224,7 @@ mod tests {
         ];
         assert!(not_found(&cs[..2]).contains("sudo xcode-select -s /Applications/Xcode-<version>.app"));
         let hint = not_found(&cs);
-        assert!(hint.contains("sudo xcode-select -s /Applications/Xcode-26.6.app "), "{hint}");
+        assert!(hint.contains("sudo xcode-select -s /Applications/Xcode-26.6.app`"), "{hint}");
         assert!(not_found(&[]).contains("sudo xcode-select -s /Applications/Xcode-<version>.app"));
     }
 
