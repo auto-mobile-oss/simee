@@ -12,6 +12,7 @@
 pub mod apps;
 pub mod audio;
 pub mod compose_inspector;
+pub mod compose_trace;
 pub mod console;
 pub mod controls;
 pub mod dhu;

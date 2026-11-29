@@ -36,6 +36,8 @@ enum Ty {
     Strings,
     /// An array of numbers.
     Numbers,
+    /// A document given inline or by path: a string (a path or the text), an object or an array.
+    Doc,
 }
 
 /// The type of the parameter `name` of `method`: the same for every method that takes it, bar the
@@ -49,6 +51,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "metrics" => Strings,
         "last_s" | "step_s" | "raw_h" | "mid_d" | "long_d" => Int,
         "records_gb" => Num,
+        // perf_check, perf_baseline, perf_baselines (#670)
+        "budget" => Doc,
+        "baseline" => Str,
+        "tolerance" | "weight" => Num,
+        "ttl_d" => Int,
         "id" | "app" => Str,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
@@ -360,6 +367,8 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
         Some(Ty::Numbers) => json!({"type": "array", "items": {"type": "number"}}),
+        // An example a client can copy: a budget as a list of rule lines.
+        Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),
     });
     if !param.choices.is_empty() {
@@ -566,6 +575,7 @@ mod tests {
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "frames") => text(crate::frames::window(p)),
+            (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

@@ -295,14 +295,13 @@ fn no_page_shows_markdown_or_html_as_text() {
 
 #[test]
 fn every_in_site_anchor_lands_on_a_heading() {
-    // `#3d-device-view` and the roadmap's `#1-boot-to-adb--done` went nowhere: Rune's export
-    // drops an id that starts with a digit, so the heading had none.
+    // `#3d-device-view` and the roadmap's `#1-boot-to-adb--done` land on their headings: Rune's
+    // export keeps an id that starts with a digit (rune#2656).
     let anchors = |md: &str| content::headings(md).into_iter().map(|h| h.anchor).collect::<Vec<_>>();
     for doc in DOCS {
         let body = doc.body();
         for a in anchors(&body) {
-            let id =
-                a.starts_with(|c: char| c.is_ascii_alphabetic()) && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            let id = !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
             assert!(id, "{}: heading anchor {a} isn't an id the static page keeps", doc.slug);
         }
         for event in Parser::new_ext(&body, Options::ENABLE_TABLES) {
@@ -316,10 +315,10 @@ fn every_in_site_anchor_lands_on_a_heading() {
             assert!(anchors(&to.body()).iter().any(|x| x == anchor), "{}: {dest_url} lands on no heading of {target}", doc.slug);
         }
     }
-    assert_eq!(content::site_anchor("3d-device-view"), "h-3d-device-view");
+    assert_eq!(content::site_anchor("3d-device-view"), "3d-device-view");
     assert_eq!(content::site_anchor("performance-notes"), "performance-notes");
-    assert_eq!(site_url("#3d-device-view", "docs"), "#h-3d-device-view");
-    assert_eq!(site_url("roadmap-android.md#1-boot-to-adb--done", "docs"), "/docs/roadmap-android/#h-1-boot-to-adb--done");
+    assert_eq!(site_url("#3d-device-view", "docs"), "#3d-device-view");
+    assert_eq!(site_url("roadmap-android.md#1-boot-to-adb--done", "docs"), "/docs/roadmap-android/#1-boot-to-adb--done");
     // GitHub keeps its own anchors.
     assert_eq!(site_url("research/x.md#1-a", "docs"), "https://github.com/kaeawc/simee/blob/main/docs/research/x.md#1-a");
 }
@@ -345,10 +344,10 @@ fn every_github_link_names_a_path_in_the_repository() {
 
 #[test]
 fn the_static_page_keeps_links_and_long_code_in_the_line() {
-    // Rune's export makes every element flex and only a text's own children inline: a link in a
-    // paragraph stood on a line of its own, and a long code span widened a phone's page.
+    // A long code span widened a phone's page. A link in a paragraph stays in the line through
+    // Rune's own export CSS (every descendant of a text inline, rune#2655): no override here.
     let template = include_str!("../index.html");
-    assert!(template.contains("[data-rune-static] .t a span { display: inline; position: static; }"));
+    assert!(!template.contains(".t a span"), "the rune#2655 workaround is gone");
     assert!(template.contains("[data-rune-static] .t { overflow-wrap: break-word; }"));
 }
 

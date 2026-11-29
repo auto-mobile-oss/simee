@@ -189,7 +189,7 @@ impl Adb {
 
     /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
     /// passes that on: a failure with no output is "no process (yet)", not an error.
-    fn pid(&self, package: &str) -> Result<Option<u32>, String> {
+    pub(crate) fn pid(&self, package: &str) -> Result<Option<u32>, String> {
         let command = format!("pidof -s {package}");
         match self.run(&["shell", &command], self.deadlines.query)? {
             (true, text) => Ok(parse_pid(&text)),

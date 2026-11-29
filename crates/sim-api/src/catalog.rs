@@ -72,6 +72,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
         "farm_ceiling" => Set,
+        // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
+        // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
+        // baseline overwrites one of the same name.
+        "perf_check" | "perf_baselines" => Read,
+        "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
         | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"

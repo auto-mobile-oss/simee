@@ -257,6 +257,8 @@ pub struct Window {
     /// lanes of its own), and the sidebar as the hub last heard it.
     pub panel: crate::sidebar::Popout,
     pub menu: bool,
+    /// A tool that asks first, waiting on its answer ([`crate::palette::sheet`]).
+    pub confirm: Option<crate::tools::Tool>,
     pub debug: crate::debug::Debug,
     synced: Option<crate::sidebar::Popout>,
     /// Hidden or minimised: its Network requests stream asks for nothing.
@@ -274,6 +276,23 @@ pub struct Window {
 impl crate::debug::Queue for Window {
     fn queue(&mut self, a: Action) {
         self.actions.push(a);
+    }
+
+    /// Its Network pane's rebooting shape: the same question as the main window's, over this one.
+    fn ask(&mut self, tool: &crate::tools::Tool) {
+        self.confirm = Some(tool.clone());
+    }
+}
+
+impl crate::palette::Asks for Window {
+    fn answer(&mut self, yes: bool) {
+        use crate::tools::Does;
+        let Some(tool) = self.confirm.take().filter(|_| yes) else { return };
+        match tool.does {
+            Does::Act(a) => self.actions.push(a),
+            Does::Pane(pane) => self.actions.push(Action::Pane(pane)),
+            Does::Nothing => self.status = Some(tool.help()),
+        }
     }
 }
 
@@ -945,13 +964,10 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     let tabs_w = cx.layout_with("sidebar-tabs", |r| r[2].floor());
     let main = row().key("popout-main").w_full().grow(1.0).min_h(0.0).child(col().grow(1.0).min_w(0.0).h_full().child(below));
     let main = if w.panel.open { main.child(sidebar(w, tabs_w, t)) } else { main };
-    root.child(bar).child(main).children(crate::sidebar::tab_menu::<Window>(
-        &crate::sidebar::PaneId::ALL,
-        w.panel.pane,
-        tabs_w,
-        w.menu && w.panel.open,
-        t,
-    ))
+    root.child(bar)
+        .child(main)
+        .children(crate::sidebar::tab_menu::<Window>(&crate::sidebar::PaneId::ALL, w.panel.pane, tabs_w, w.menu && w.panel.open, t))
+        .children(w.confirm.as_ref().map(|tool| crate::palette::sheet::<Window>(tool, true, t)))
 }
 
 /// The pop-out's sidebar (`popout-sidebar`, #662): the main window's tab bar over the selected
@@ -1013,7 +1029,7 @@ pub fn network_body(w: &Window, t: Theme) -> El {
     if let Some(why) = why_empty(w) {
         return no_device(PaneId::Network, &why, t);
     }
-    crate::debug::network_pane::<Window>(&w.debug, t)
+    crate::debug::network_pane::<Window>(&w.debug, PANEL_W - 2.0 * crate::sidebar::PAD, t)
 }
 
 /// The pop-out's Storage pane.
@@ -1469,6 +1485,44 @@ mod tests {
         assert_eq!(main.state.selected.as_deref(), Some("A1"), "back as the main window's device");
         assert!(main.find("device-popped:A1").is_none());
         assert!(main.find("device-screen").is_some());
+    }
+
+    /// #720: the pop-out's Network pane asks before the rebooting shape runs, as the main
+    /// window's does: Cancel runs nothing, Run queues the shape on the window's own device.
+    #[test]
+    fn a_pop_outs_rebooting_shape_asks_first() {
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.poll = None;
+        win.key(cmd_alt('n'));
+        win.frame(1.0 / 60.0);
+        let press = |win: &mut Runtime<Window>, key: &str| {
+            let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
+            win.pointer_down(x, y);
+            win.pointer_up(x, y);
+            win.frame(1.0 / 60.0);
+        };
+        press(&mut win, "net-boot");
+        assert!(win.find("tool-confirm-sheet").is_some() && win.state.actions.is_empty(), "asked, not run");
+        assert!(win.state.confirm.as_ref().is_some_and(|t| t.consequence == crate::tools::REBOOTS));
+        // #811: the pop-out's sheet says it reboots once, as the main window's does.
+        let body = win.elements().into_iter().find(|e| e.key.as_deref() == Some("tool-confirm-body") && !e.exiting).and_then(|e| e.text);
+        assert_eq!(body.as_deref(), Some(crate::tools::REBOOTED_SHAPE_QUESTION));
+        press(&mut win, "tool-confirm-cancel");
+        assert!(win.find("tool-confirm-sheet").is_none() && win.state.actions.is_empty(), "Cancel runs nothing");
+        press(&mut win, "net-boot");
+        press(&mut win, "tool-confirm-yes");
+        assert!(
+            matches!(&win.state.actions[..], [Action::Debug(crate::debug::DebugAction::Api { method: "network_shape", .. })]),
+            "{:?}",
+            win.state.actions
+        );
+        // A preset that doesn't reboot runs at once.
+        win.state.actions.clear();
+        press(&mut win, "net-lte");
+        assert!(win.find("tool-confirm-sheet").is_none() && win.state.actions.len() == 1, "{:?}", win.state.actions);
     }
 
     /// #662: a pop-out has a sidebar of its own, closed until its user opens it. Its keys, toggle

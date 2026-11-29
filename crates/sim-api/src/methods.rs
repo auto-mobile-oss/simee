@@ -92,7 +92,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that \
          isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While \
          parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that \
-         needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, \
+         needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), \
          and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
          stopped, procs, passes, gone and stop_ms",
     ),
@@ -260,6 +260,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "raw_h?, mid_d?, long_d?, records_gb?",
         "Read or set how long performance data is kept; setting deletes what the new limits drop (`records_gb: 0` every record)",
     ),
+    // Budgets, baselines and regression checks over the store (#670, perf.rs).
+    (
+        "perf_check",
+        "device, budget | baseline, app?, from?, to?, last_s?, fail_on?(error|warning|never), tolerance?, form_factor?, platform?(ios|android)",
+        "Hold a window of a device's recorded metrics to a budget (TOML or JSON, inline or a path) and/or a saved baseline: \
+         each rule's value, limit, baseline delta and verdict (pass, warn, fail, not_evaluated with why), and an overall verdict; \
+         a failed check is kept as a budget_breach record over the window",
+    ),
+    (
+        "perf_baseline",
+        "device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight?",
+        "Save a window's statistics per metric, with their noise, as a named baseline perf_check compares with; replaces one of \
+         the same name, or folds the window in at `weight` (0-1] while it is unexpired; trusted for `ttl_d` days",
+    ),
+    ("perf_baselines", "device?, name?", "List saved baselines (one device's), or one baseline's statistics with `name`"),
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?",
@@ -2093,6 +2108,52 @@ pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
 
+    /// `call` boards a call that needs its device running for as long as it runs, on its main
+    /// path (an Android `apps` here, held in a fake adb until released), and leaves once it ends:
+    /// what keeps a park in this process from freezing it midway.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_that_reaches_its_device_is_aboard_while_it_runs() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-aboard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        let avd = "aboardprobe";
+        android.create(avd, "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let _emulator = sim_android::testing::fake_emulator(&android, avd);
+        let tools = root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&tools).expect("platform-tools");
+        let release = tools.join("release");
+        sim_android::testing::write_script(
+            &tools.join("adb"),
+            &format!("while [ ! -f '{}' ]; do sleep 0.02; done\nexit 1\n", release.display()),
+        );
+        let mut s = Session::with_android(android);
+        assert!(!crate::park::BOARD.flying("apps", avd));
+        // The call runs here (a session stays on its thread); a watcher releases adb once it
+        // sees the call aboard, or after its deadline.
+        let watcher = {
+            let release = release.clone();
+            std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while !crate::park::BOARD.flying("apps", avd) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let aboard = crate::park::BOARD.flying("apps", avd);
+                std::fs::write(&release, "").expect("release");
+                aboard
+            })
+        };
+        let _ = call(&mut s, "apps", &json!({"device": avd, "platform": "android"}));
+        assert!(watcher.join().expect("watcher"), "aboard while it runs");
+        assert!(!crate::park::BOARD.flying("apps", avd), "left once it ended");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn host_returns_the_snapshot_averages_and_verdict() {
         let h = call(&mut Session::default(), "host", &Value::Null).expect("host");
@@ -3659,7 +3720,7 @@ pub(crate) mod tests {
 
     /// A value of the type the schema gives a parameter, to get past its "missing" error.
     fn dummy(schema: &Value) -> Value {
-        if let Some(first) = schema["enum"].get(0) {
+        if let Some(first) = schema["enum"].get(0).or(schema["examples"].get(0)) {
             return first.clone();
         }
         match schema["type"].as_str() {

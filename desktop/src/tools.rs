@@ -10,8 +10,9 @@
 //! - [`from_methods`]: the API's method table ([`sim_api::METHODS`]) as it stands: every method
 //!   that works on the device's platform, less the window's own (listing, creating, booting, the
 //!   host), so a new method shows up on its own. Each is put in a group by its name
-//!   ([`group_of`]); one that no group names goes under More, never nowhere. Android's Tools pane
-//!   lists them all, as chips. iOS's lists its controls; the other methods are for the palette.
+//!   ([`group_of`]); one that no group names goes under More, never nowhere. Both platforms' Tools
+//!   panes list them as chips in the same sections; iOS's controls come first, and a method one of
+//!   them already is isn't listed again.
 //!
 //! A tool does one of three things when pressed ([`Does`]): it selects the sidebar's pane that
 //! shows it ([`crate::sidebar`]: `processes` Processes, `connections` and the shaping methods
@@ -20,8 +21,8 @@
 //! `shake`, the demo `status_bar`, the contrast, keyboard and mute switches); or it only says what
 //! it is and how to reach it (`simee <method>`), for methods that need a target. A tool this
 //! device can't use (an API level gate, an image without root, a form factor it isn't) is dimmed
-//! with the reason ([`why_not`]). One that destroys something asks first ([`Tool::destructive`],
-//! [`invoke`]).
+//! with the reason ([`why_not`]). One that runs and destroys something or reboots the device asks
+//! first ([`Tool::asks_first`], [`invoke`]); one that only selects a pane has nothing to confirm.
 
 use rune::tok::{Theme, radius, type_};
 use rune::{Align, Color, El, Icon, Key, KeyEvent, Side, Tx, col, icon, row, text};
@@ -97,7 +98,18 @@ const WINDOW_METHODS: &[&str] = &[
     "shutdown",
 ];
 
-/// The methods that destroy something on the device: from the palette or a pin they ask first.
+/// What the question says of a tool that destroys something.
+pub const UNDONE: &str = "This can't be undone.";
+/// What the question says of a tool that reboots the device.
+pub const REBOOTS: &str = "It reboots: its apps quit and it is unusable until it is back.";
+/// What the rebooting network shape's confirmation says, in the palette, its pane button, its pin
+/// and a pop-out alike (#811: once, not twice).
+#[cfg(test)]
+pub const REBOOTED_SHAPE_QUESTION: &str =
+    "Shape every process of the device. It reboots: its apps quit and it is unusable until it is back.";
+
+/// The methods that destroy something on the device: the ones a press runs ask first, from the
+/// pane, the palette or a pin; the rest select a pane or say how to reach them, and don't ask.
 const DESTRUCTIVE: &[&str] = &["erase", "uninstall", "rm", "clear_container", "kill", "terminate", "reset_keychain"];
 
 /// The group `method` goes in, by its name.
@@ -289,8 +301,12 @@ pub struct Tool {
     pub look: Look,
     pub does: Does,
     pub why_not: Option<String>,
-    /// Asks before it runs ([`invoke`]).
+    /// Asks before it runs ([`invoke`]): it destroys something or reboots the device. Only a tool
+    /// that acts asks; one that selects a pane or only says how to reach it has nothing to confirm.
     pub destructive: bool,
+    /// What the question says the tool does past its description ([`Tool::destructive`],
+    /// [`Tool::reboots`]).
+    pub consequence: &'static str,
     /// Its section lists it; otherwise only the palette has it.
     pub listed: bool,
 }
@@ -299,7 +315,7 @@ impl PartialEq for Tool {
     fn eq(&self, o: &Tool) -> bool {
         (&self.id, &self.key, &self.label, &self.about, self.pane, self.section, self.icon.name, self.look, &self.does, &self.why_not)
             == (&o.id, &o.key, &o.label, &o.about, o.pane, o.section, o.icon.name, o.look, &o.does, &o.why_not)
-            && (self.destructive, self.listed) == (o.destructive, o.listed)
+            && (self.destructive, self.consequence, self.listed) == (o.destructive, o.consequence, o.listed)
     }
 }
 
@@ -319,6 +335,7 @@ impl Tool {
             does: Does::Nothing,
             why_not: None,
             destructive: false,
+            consequence: "",
             listed: true,
         }
     }
@@ -343,9 +360,28 @@ impl Tool {
         self
     }
 
+    /// It destroys something: it asks first, saying it can't be undone.
     pub fn destructive(mut self) -> Tool {
-        self.destructive = true;
+        (self.destructive, self.consequence) = (true, UNDONE);
         self
+    }
+
+    /// It reboots the device: it asks first, saying so.
+    pub fn reboots(mut self) -> Tool {
+        (self.destructive, self.consequence) = (true, REBOOTS);
+        self
+    }
+
+    /// What its confirmation says: its description, then what it does past that ([`REBOOTS`],
+    /// [`UNDONE`]), each said once (#811).
+    pub fn question(&self) -> String {
+        format!("{}. {}", self.about, self.consequence)
+    }
+
+    /// It asks before it runs: it is destructive and a press runs it (a pane's tool only shows
+    /// the pane, which destroys nothing).
+    pub fn asks_first(&self) -> bool {
+        self.destructive && matches!(self.does, Does::Act(_))
     }
 
     /// A press does something (the rest only say how to reach them).
@@ -362,7 +398,7 @@ impl Tool {
             (None, Does::Act(Action::Debug(DebugAction::ToggleContrast | DebugAction::ToggleHardwareKeyboard))) if can => {
                 format!("{about}: press to flip it (the device's state isn't read: it flips what was last set from here)")
             }
-            (None, Does::Act(_)) if self.destructive => format!("{about}: asks first. Right-click to pin it"),
+            (None, Does::Act(_)) if self.asks_first() => format!("{about}: asks first. Right-click to pin it"),
             (None, Does::Act(_)) if matches!(self.look, Look::Chip) => format!("{about}: press to run it"),
             (None, Does::Act(_)) => format!("{about}. Right-click to pin it"),
             (None, Does::Nothing) => format!("{about} (simee {} …)", self.id.split(':').next().unwrap_or(&self.id).replace('_', "-")),
@@ -396,7 +432,7 @@ pub fn shaping(platform: Option<Platform>, boot_injected: bool) -> Vec<Tool> {
     // Only where a restart is what changes it: iOS, with nothing injected at boot yet.
     if !android && !boot_injected {
         let mut t = Tool::new("network_shape:boot", "net-boot", "Shape every process (reboots)")
-            .about("Shape every process of the device: it reboots")
+            .about("Shape every process of the device")
             .section("shaping", &icons::POWER)
             .look(Look::Wide)
             .acts(DebugAction::Api {
@@ -404,7 +440,8 @@ pub fn shaping(platform: Option<Platform>, boot_injected: bool) -> Vec<Tool> {
                 method: "network_shape",
                 params: json!({"inject": "boot", "proxy": false}),
                 then: Some(Tag::NetState),
-            });
+            })
+            .reboots();
         t.pane = PaneId::Network;
         out.push(t);
     }
@@ -539,14 +576,18 @@ pub fn curated(ctx: &Context) -> Vec<Tool> {
     out
 }
 
-/// The API's methods for the device's platform. Android lists them all; iOS's are for the palette
-/// (its controls are the pane's), and the ones its controls already are are left out.
+/// The API's methods for the device's platform, as chips in their groups' sections: the same on
+/// iOS and Android. A method a Tools pane control already is (iOS's `memory_warning`, or
+/// `biometric` whose variants are the Biometrics buttons) is left out, so it is listed once.
 pub fn from_methods(ctx: &Context) -> Vec<Tool> {
     let Some(platform) = ctx.platform else { return Vec::new() };
-    let controls = if platform == Platform::Ios { curated(ctx) } else { Vec::new() };
+    let controls: Vec<Tool> = curated(ctx).into_iter().filter(|c| c.pane == PaneId::Tools).collect();
     let mut out: Vec<(Group, Tool)> = Vec::new();
     for &(method, _, description) in sim_api::METHODS {
-        if WINDOW_METHODS.contains(&method) || !sim_api::platforms(method).contains(&platform) || controls.iter().any(|c| c.id == method) {
+        if WINDOW_METHODS.contains(&method)
+            || !sim_api::platforms(method).contains(&platform)
+            || controls.iter().any(|c| c.id.split(':').next() == Some(method))
+        {
             continue;
         }
         let group = group_of(method);
@@ -555,8 +596,9 @@ pub fn from_methods(ctx: &Context) -> Vec<Tool> {
             Tool::new(method, crate::tools::key(method), method).about(about(description)).look(Look::Chip).section(group.id(), glyph);
         tool.does = does(method);
         tool.why_not = why_not(method, &ctx.facts);
-        tool.destructive = DESTRUCTIVE.contains(&method);
-        tool.listed = platform == Platform::Android;
+        if DESTRUCTIVE.contains(&method) && matches!(tool.does, Does::Act(_)) {
+            tool = tool.destructive();
+        }
         out.push((group, tool));
     }
     out.sort_by_key(|(g, _)| *g);
@@ -576,7 +618,7 @@ pub fn invoke(s: &mut State, tool: &Tool) {
         s.status = Some(why.clone());
         return;
     }
-    if tool.destructive && tool.runnable() {
+    if tool.asks_first() {
         crate::palette::confirm(s, tool);
         return;
     }
@@ -840,11 +882,13 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
         .anchored(CUSTOMIZE_KEY, Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut State| s.tool_ui.customizing = false)
         .child(text("Sections").font(type_::SECTION).color(t.text_secondary));
+    // The sections scroll, so the pins and the reset button stay in the window however many there are.
+    let mut sections = col().w_full().gap(6.0);
     for slot in reg.layout(&ctx, prefs, PaneId::Tools) {
         let id = slot.spec.id;
         let color = if slot.hidden { t.text_secondary.alpha(0.6) } else { t.text };
         let eye = if slot.hidden { &icons::EYE_OFF } else { &icons::EYE };
-        card = card.child(
+        sections = sections.child(
             row()
                 .key(format!("customize-row-{id}"))
                 .w_full()
@@ -874,6 +918,7 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
                 )),
         );
     }
+    card = card.child(sections.scroll(rune::ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).max_h(440.0));
     card = card.child(text("Pinned tools").font(type_::SECTION).color(t.text_secondary).pt(4.0));
     let pinned = reg.favorites(&ctx, prefs);
     if pinned.is_empty() {
@@ -1028,9 +1073,10 @@ mod tests {
         }
     }
 
-    /// iOS keeps every control it had, under the keys it had; its other methods are the palette's.
+    /// iOS keeps every control it had, under the keys it had; its other methods are chips in the
+    /// same sections as Android's (#720).
     #[test]
-    fn ios_keeps_its_controls_and_the_palette_has_the_rest() {
+    fn ios_keeps_its_controls_and_lists_its_methods_as_android_does() {
         let c = ctx(Platform::Ios);
         let curated: Vec<Tool> = curated(&c).into_iter().filter(|t| t.pane == PaneId::Tools).collect();
         let keys: Vec<&str> = curated.iter().map(|t| t.key.as_str()).collect();
@@ -1063,11 +1109,18 @@ mod tests {
         ] {
             assert!(keys.contains(&k), "{k}");
         }
-        assert_eq!(ids(Platform::Ios), ["overlays", "accessibility", "hardware", "audio", "biometrics", "status-bar", "location"]);
+        let ios = ids(Platform::Ios);
+        assert_eq!(ios[..8], ["overlays", "accessibility", "hardware", "audio", "biometrics", "status-bar", "location", "dev-overlays"]);
+        assert!(ios.contains(&"state") && ios.contains(&"files") && ios.contains(&"notifications"), "{ios:?}");
         let all = Registry::standard().tools(&c);
-        assert!(all.iter().any(|t| t.id == "push" && !t.listed), "an iOS method with no control: for the palette");
-        assert!(!all.iter().any(|t| t.id == "memory_warning" && !t.listed), "a control isn't also a chip");
-        assert_eq!(all.iter().filter(|t| t.id == "memory_warning").count(), 1);
+        let push = all.iter().find(|t| t.id == "push").expect("push");
+        assert!(push.listed && push.section == "notifications" && push.look == Look::Chip && push.key == "tool-push", "{push:?}");
+        assert_eq!(all.iter().filter(|t| t.id == "memory_warning").count(), 1, "a control isn't also a chip");
+        // A method whose variants are controls (the Biometrics buttons, the Location presets, the
+        // overlays, the text size steps) isn't listed again as a bare chip.
+        for m in ["biometric", "location", "ca_debug", "content_size", "status_bar", "audio_mute"] {
+            assert!(!all.iter().any(|t| t.id == m && t.look == Look::Chip), "{m}");
+        }
         // Android has the groups its methods fall in, the same pane.
         let android = ids(Platform::Android);
         assert!(
@@ -1076,18 +1129,68 @@ mod tests {
         );
     }
 
+    /// #720: both platforms' Tools panes are built from the method table the same way: every
+    /// method of the platform (less the window's own and those a control already is) is a chip in
+    /// its group's section, with the same key, look and press on each.
+    #[test]
+    fn both_platforms_list_the_method_table_the_same_way() {
+        for platform in [Platform::Ios, Platform::Android] {
+            let c = ctx(platform);
+            let controls: Vec<Tool> = curated(&c).into_iter().filter(|t| t.pane == PaneId::Tools).collect();
+            let slots = Registry::standard().layout(&c, &Prefs::default(), PaneId::Tools);
+            let listed: Vec<&Tool> = slots.iter().flat_map(|s| &s.tools).filter(|t| t.look == Look::Chip).collect();
+            let mut got: Vec<&str> = listed.iter().map(|t| t.id.as_str()).collect();
+            let mut want: Vec<&str> = sim_api::METHODS
+                .iter()
+                .map(|m| m.0)
+                .filter(|m| {
+                    sim_api::platforms(m).contains(&platform)
+                        && !WINDOW_METHODS.contains(m)
+                        && !controls.iter().any(|t| t.id.split(':').next() == Some(*m))
+                })
+                .collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want, "{platform:?}: every method, once, in the pane");
+            for t in listed {
+                assert_eq!(t.section, group_of(&t.id).id(), "{platform:?} {}", t.id);
+                assert_eq!((t.key.clone(), &t.does), (key(&t.id), &does(&t.id)), "{platform:?} {}", t.id);
+            }
+        }
+        // A method on both platforms is the same chip on each.
+        let on = |p| from_methods(&ctx(p)).into_iter().find(|t| t.id == "screenshot").expect("screenshot");
+        assert_eq!(on(Platform::Ios), on(Platform::Android));
+    }
+
     #[test]
     fn destructive_tools_are_flagged_and_gated_tools_say_why() {
         let c = ctx(Platform::Ios);
         let reg = Registry::standard();
         let tool = |c: &Context, id: &str| reg.tools(c).into_iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id}"));
-        assert!(tool(&c, "reset_keychain").destructive && tool(&c, "reset_keychain").runnable());
-        assert!(!tool(&c, "memory_warning").destructive);
-        let android = ctx(Platform::Android);
-        for m in ["erase", "uninstall", "rm", "clear_container", "kill"] {
-            assert!(tool(&android, m).destructive, "{m}");
+        assert!(tool(&c, "reset_keychain").asks_first() && tool(&c, "reset_keychain").consequence == UNDONE);
+        assert!(!tool(&c, "memory_warning").asks_first());
+        // #720: the iOS action that reboots the device asks first, and says it reboots.
+        let boot = tool(&c, "network_shape:boot");
+        assert!(boot.asks_first() && boot.consequence == REBOOTS, "{boot:?}");
+        // #811: its question says it reboots once.
+        assert_eq!(boot.question(), REBOOTED_SHAPE_QUESTION);
+        assert_eq!(boot.question().matches("reboot").count(), 1, "{}", boot.question());
+        assert!(boot.help().contains("asks first"));
+        assert!(!tool(&c, "network_shape:lte").asks_first());
+        // #720: a destructive method that only selects a pane or says how to reach it doesn't ask:
+        // there is nothing to confirm.
+        // Android has all five; iOS has those its method table lists.
+        for p in [Platform::Ios, Platform::Android] {
+            for m in ["erase", "uninstall", "rm", "clear_container", "kill"] {
+                let found = reg.tools(&ctx(p)).into_iter().find(|t| t.id == m);
+                let Some(t) = (if p == Platform::Android { Some(found.unwrap_or_else(|| panic!("Android {m}"))) } else { found }) else {
+                    continue;
+                };
+                assert!(!t.asks_first() && !t.destructive, "{p:?} {m}");
+            }
         }
-        assert!(!tool(&android, "screenshot").destructive);
+        assert!(!tool(&ctx(Platform::Android), "screenshot").destructive);
+        let android = ctx(Platform::Android);
         // #562: tools the device can't use are dimmed with the reason.
         let old =
             Context { facts: Facts { api: Some(34), tag: Some("google_apis".into()), form_factor: Some(FormFactor::Phone) }, ..android };
@@ -1284,7 +1387,7 @@ mod tests {
         let slots = registry::layout(&next);
         let order: Vec<(&str, bool, bool)> = slots.iter().map(|s| (s.spec.id, s.collapsed, s.hidden)).collect();
         assert_eq!(
-            order,
+            order[..8],
             [
                 ("overlays", false, false),
                 ("accessibility", false, false),
@@ -1293,6 +1396,7 @@ mod tests {
                 ("audio", true, false),
                 ("status-bar", false, false),
                 ("location", false, true),
+                ("dev-overlays", false, false),
             ]
         );
         assert_eq!(next.prefs.current.tool_layout.favorites, ["memory_warning"]);
