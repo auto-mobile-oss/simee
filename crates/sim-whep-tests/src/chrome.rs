@@ -5,6 +5,7 @@
 //! is killed by the PID this struct spawned, and its profile directory removed, on drop.
 
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -68,8 +69,8 @@ pub fn find() -> Option<PathBuf> {
         .or_else(|| MAC_APPS.iter().map(PathBuf::from).find(|p| p.is_file()))
 }
 
-/// The browser process and what it leaves behind: killed by the PID that was spawned, profile
-/// directory removed, when dropped.
+/// The browser process and what it leaves behind: its process group (the PID that was spawned,
+/// and the helpers it started) killed, profile directory removed, when dropped.
 struct Process {
     child: Child,
     profile: PathBuf,
@@ -85,6 +86,11 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        // The group first: the browser's helpers outlive it when it is killed alone. Its id is the
+        // child's PID (`process_group(0)`), and nothing else is in it.
+        if let Some(group) = i32::try_from(self.child.id()).ok().and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.profile);
@@ -110,6 +116,9 @@ impl Chrome {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
+            // Its own process group, so the whole browser (zygote, GPU and renderer processes)
+            // can be killed with it.
+            .process_group(0)
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
         let pipe = child.stderr.take();
@@ -213,5 +222,35 @@ impl Page {
     /// Closes the tab.
     pub fn close(&self) -> Result<(), cdp::Error> {
         lock(&self.cdp).call(None, "Target.closeTarget", json!({ "targetId": self.target_id })).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shell standing in for the browser: it starts a helper (as a browser starts renderers) and
+    /// waits for it. Dropping the `Process` must take the helper too, which killing the shell's PID
+    /// alone does not.
+    #[test]
+    fn dropping_the_process_kills_its_helpers_as_well() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 300 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("spawn sh");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("the helper's pid");
+        let helper = line.trim().parse::<i32>().ok().and_then(rustix::process::Pid::from_raw).expect("a pid");
+        assert!(rustix::process::test_kill_process(helper).is_ok(), "the helper runs");
+        drop(Process { child, profile: std::env::temp_dir().join("simee-chrome-test-never-made"), stderr: Arc::default() });
+        // The helper is the dead shell's orphan until init reaps it: wait for the kill to land.
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while rustix::process::test_kill_process(helper).is_ok() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(rustix::process::test_kill_process(helper).is_err(), "the helper is gone");
     }
 }

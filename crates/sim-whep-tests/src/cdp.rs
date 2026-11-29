@@ -4,12 +4,15 @@
 //!
 //! Only the test thread talks to Chromium; a call holds the connection until its reply arrives.
 
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tungstenite::protocol::WebSocket;
 use tungstenite::{Error as WsError, Message};
+
+/// How long the TCP connect and the WebSocket handshake may take.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a command may wait for its reply.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,12 +65,23 @@ impl Cdp {
     /// Connects to `ws://127.0.0.1:<port>/devtools/browser/<id>` (what Chromium prints as
     /// `DevTools listening on`).
     pub fn connect(url: &str) -> Result<Cdp> {
+        Self::connect_within(url, HANDSHAKE_TIMEOUT)
+    }
+
+    /// [`Cdp::connect`] with `timeout` for the TCP connect and again for the handshake.
+    fn connect_within(url: &str, timeout: Duration) -> Result<Cdp> {
         let host = url
             .strip_prefix("ws://")
             .and_then(|r| r.split('/').next())
             .ok_or_else(|| Error::Connection(format!("not a ws:// URL: {url}")))?;
-        let stream = TcpStream::connect(host).map_err(|e| Error::Connection(format!("{host}: {e}")))?;
+        let addr =
+            host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| Error::Connection(format!("can't resolve {host}")))?;
+        let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| Error::Connection(format!("{host}: {e}")))?;
         stream.set_nodelay(true).ok();
+        // The handshake reads before `call` ever sets a deadline: bound it here, so an endpoint
+        // that accepts and never answers fails the test instead of hanging it.
+        stream.set_read_timeout(Some(timeout)).map_err(|e| Error::Connection(e.to_string()))?;
+        stream.set_write_timeout(Some(CALL_TIMEOUT)).map_err(|e| Error::Connection(e.to_string()))?;
         let (socket, _) = tungstenite::client(url, stream).map_err(|e| Error::Connection(format!("handshake with {url}: {e}")))?;
         let mut cdp = Cdp { socket, next_id: 1, log: Vec::new() };
         cdp.set_read_timeout(Some(CALL_TIMEOUT));
@@ -238,6 +252,17 @@ mod tests {
             Routed::Event(Event { session: None, method: "Target.targetCreated".into(), params: Value::Null })
         );
         assert_eq!(route(&json!({"hello": 1})), Routed::Other);
+    }
+
+    #[test]
+    fn an_endpoint_that_accepts_and_never_answers_fails_the_handshake_in_time() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("ws://{}/devtools/browser/x", listener.local_addr().expect("addr"));
+        let started = Instant::now();
+        let error = Cdp::connect_within(&url, Duration::from_millis(300)).err().expect("no answer is an error");
+        assert!(matches!(error, Error::Connection(_)), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert!(Cdp::connect_within("http://127.0.0.1:1/", Duration::from_millis(300)).is_err(), "not a ws:// URL");
     }
 
     #[test]

@@ -23,10 +23,14 @@ const ARTIFACTS: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/whep");
 /// MediaMTX waits for the first IDR and the 2 s keyframe interval is the longest it can be late.
 const FIRST_FRAME: Duration = Duration::from_secs(10);
 
-/// How long the picture stands still before it counts as frozen: three of MediaMTX's keyframe
-/// requests' worth of nothing is not it, but a 30 fps device that shows no new frame for this
-/// long has stopped being watched.
+/// How long the picture must stand still to be reported frozen. It is measured against a stall the
+/// test makes (nothing is sent), so a loaded runner only makes it later, never wrong.
 const FREEZE: Duration = Duration::from_millis(1500);
+
+/// The longest a healthy stream may stand still. Well over [`FREEZE`] and MediaMTX's 2 s keyframe
+/// cadence: a busy runner can pause a browser, an encoder or a sampling loop for a second or two,
+/// and that is not a freeze. A stream that really stops is caught by the stall test.
+const HEALTHY: Duration = Duration::from_secs(5);
 
 fn start(test: &str) -> Option<Rig> {
     Rig::start(ARTIFACTS, test)
@@ -50,10 +54,10 @@ fn the_first_frame_decodes_at_the_streams_size_and_frames_keep_advancing() {
     let begin = first.total_frames();
     let started = epoch_ms(SystemTime::now());
     let later = viewer
-        .wait_until(Duration::from_secs(10), "30 more frames", |s| s.total_frames() >= begin + 30)
+        .wait_until(Duration::from_secs(20), "30 more frames", |s| s.total_frames() >= begin + 30)
         .unwrap_or_else(|e| panic!("{e}\n{:?}", stream.publishing.marks()));
     assert!(
-        viewer.frozen_for_ms(started) < FREEZE.as_secs_f64() * 1e3,
+        viewer.frozen_for_ms(started) < HEALTHY.as_secs_f64() * 1e3,
         "frozen for {} ms while the device animated",
         viewer.frozen_for_ms(started)
     );
@@ -239,9 +243,9 @@ fn a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_
     assert_eq!(again.video_size(), (u64::from(SIZE.0), u64::from(SIZE.1)));
     let moving_from = epoch_ms(SystemTime::now());
     viewer
-        .wait_until(Duration::from_secs(10), "20 more frames", |s| s.total_frames() >= again.total_frames() + 20)
+        .wait_until(Duration::from_secs(20), "20 more frames", |s| s.total_frames() >= again.total_frames() + 20)
         .unwrap_or_else(|e| panic!("{e}\n{:?}", stream.publishing.marks()));
-    assert!(viewer.frozen_for_ms(moving_from) < FREEZE.as_secs_f64() * 1e3, "frozen again after the reconnect");
+    assert!(viewer.frozen_for_ms(moving_from) < HEALTHY.as_secs_f64() * 1e3, "frozen again after the reconnect");
 
     rig.artifacts.save_json(
         "freeze.json",

@@ -150,7 +150,7 @@ change the version and the four hashes there, nothing else. The job sets `SIMEE_
 which turns a skipped MediaMTX test (no binary, no DTLS backend) into a failure, so a broken
 download can't go green; a `MEDIAMTX_BIN` that names no file always fails.
 
-The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome for Testing from `scripts/chrome-fetch.sh`, and macOS's `lint-test` job runs them too, as `simee-whep-tests` is in `.config/macos-tests.txt` ("Chromium playback tests" below).
+The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome for Testing from `scripts/chrome-fetch.sh`, and macOS's `lint-test` job runs them in a step of their own ("Chromium playback tests" below). Both run only when `scripts/ci-scope.py`'s `streaming` output is true, and on main.
 
 The archive is not cached with `actions/cache`: the download, check and unpack take about 1.4 s,
 a cache restore costs about that, and the repository's Actions cache is full. The job's build
@@ -731,7 +731,7 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 
 | Test | What it checks |
 | --- | --- |
-| `the_first_frame_decodes_at_the_streams_size_and_frames_keep_advancing` | The first decoded frame inside a 10 s budget; the video element and `inbound-rtp` both report the stream's 360x640; `totalVideoFrames` rises by 30 while a 30 fps device animates, with no freeze of 1.5 s or more, no corrupted frames, a keyframe decoded and under 2% of packets lost |
+| `the_first_frame_decodes_at_the_streams_size_and_frames_keep_advancing` | The first decoded frame inside a 10 s budget; the video element and `inbound-rtp` both report the stream's 360x640; `totalVideoFrames` rises by 30 while a 30 fps device animates, with no freeze of 5 s or more, no corrupted frames, a keyframe decoded and under 2% of packets lost |
 | `a_change_on_the_device_reaches_the_pixels_the_browser_shows` | A still blue screen is blue in the canvas sample; the device draws orange everywhere and the sample turns orange within 5 s (116 ms on the first run), and blue again |
 | `a_late_joiner_on_a_still_screen_decodes_a_keyframe` | After 3 s of heartbeats only, a second viewer decodes its first frame inside the budget, on an IDR encoded after it asked to join, at the stream's size and showing the screen's colour |
 | `the_stages_from_start_to_first_decoded_frame_are_in_order_and_inside_the_budget` | Five runs (`SIMEE_WHEP_RUNS`) of requested, first encoded frame, WHIP connected, WHEP connected, first decoded frame (the first three are `stream_status`'s own stage names): in order, p95 of the total inside the budget; p50, p95 and max per stage |
@@ -758,6 +758,23 @@ directory per test: `inbound-rtp.json` (every snapshot's `inbound-rtp` report an
 frame counters, with the bitrate between samples), `pixel-change.json`, the late and early viewers'
 `inbound-rtp` series, `freeze.json`, `stages.json` and `stages.txt` (the table). CI uploads them as
 `whep-linux` (the `mediamtx` job) and `whep-macos` (`lint-test`).
+
+**CI cost and scope.** A browser to download and about a minute of video is too much for every
+pull request, so both jobs run the tests only when `scripts/ci-scope.py changes` prints
+`streaming=true` (and on main, manual runs and when it can't scope): a change to a workspace crate
+the tests build or run (`simee-whep-tests`, `simee-rtc`, `simee-encode`, `simee-core`,
+`simee-emu-avd`, `simee-android`, `simee-coresim`, derived from the manifests), to `tests/mediamtx/`,
+to the MediaMTX and Chrome fetch scripts, to `Cargo.lock`, to `.config/`, or to what every job reads
+(`ci.yml`, the actions, `Cargo.toml`). Docs, the desktop and other crates leave it false. On macOS
+the tests are a step of their own after the crate list (the list still names the crate: `ci-scope.py
+check` requires it), so another crate's flaky test neither stops them nor is stopped by them. The
+~200 MB Chrome archive is restored from one cache entry per pinned version and platform (the
+`.github/actions/chrome` action; saved from main only, so pull requests don't add 200 MB each) and
+checked against its SHA-256 either way. On Linux nextest runs them one at a time with a 60 s slow
+period and three terminations' patience (`.config/nextest.toml`), and the `ci` profile retries a
+failed test once (reported as flaky), so a hung browser costs minutes, not the job's budget. The
+DevTools handshake has its own 10 s timeout and a killed browser takes its whole process group
+(renderers, GPU process) with it.
 
 **What the first runs showed** (this crate's first runs: Linux VM, 4 vCPUs, MediaMTX v1.19.2,
 Chrome 158, OpenH264 on the dev profile, 2026-11-29, a host not held quiet, so these are
