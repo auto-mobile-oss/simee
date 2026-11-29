@@ -181,7 +181,9 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `create` | Android, iOS | name, platform?(ios\|android), form_factor?, admission?(ignore\|refuse); iOS: device_type, runtime, set?; Android: system_image, device?(pixel_fold\|surface_duo) | Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails fast, creating nothing, unless the verdict is admit |
 | `delete` | Android, iOS | device; iOS: set? | Delete a device |
 | `boot` | Android, iOS | device, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: audio?(false), camera_back?, camera_front? | Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s) |
-| `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
+| `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), park_spare?, set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
+| `park` | iOS | device, force?(false), set? | Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns stopped, procs, passes, gone and stop_ms |
+| `unpark` | iOS | device, ready?(true), ready_timeout_s?(30), set? | Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms (null without ready) or ready false with ready_error |
 | `admission_check` | Android, iOS | platform(ios\|android), form_factor?(phone), count?(1) | Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (on an idle sampler the check takes one sample, or two 250 ms apart where Linux counts throttle events, and judges that with the kernel's own load average; `host_basis` says so) (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`. See [Admission](#admission) |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard |
 | `profile` | Android, iOS | device, name(slim), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image); Android returns once the guest has written the package state, about 10 s after the change (`persist` is `deadline` or `blind` when that wasn't verified). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured) |
@@ -348,6 +350,90 @@ says what an agent needs to choose and call it. The rest is here.
 - `launch`: `restart` false brings a running app to the front (Android: `am start -S` otherwise); it returns the pid, and on
   Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
   `mem_leaks` and `mem_history` read.
+
+## Parking (`park`, `unpark`)
+
+`park` stops a settled iOS spare so it costs the host about nothing, and `unpark` gives it back in
+seconds instead of a boot (#653; measured in [#474's research](https://github.com/kaeawc/simee/issues/474), the
+farm's view in [farm.md](farm.md#parking-spares)).
+
+- **What stops.** Every descendant of the device's `launchd_sim`, by SIGSTOP. `launchd_sim` itself
+  keeps running, so CoreSimulatorService still answers (`simctl list`, `getenv`, boot status) for
+  this device and every other. A park reads a fresh process table per pass and repeats until a
+  pass finds nothing new (at most 10).
+- **The record.** Each process is written to `<simee state>/parked/<UDID>.json` (pid and start
+  time, from `proc_pidinfo`) before it is signalled: `$SIMEE_STATE_DIR`, else
+  `~/Library/Application Support/simee`. Any simee process can unpark from it, the next server
+  included.
+- **Safety.** Only a process that a fresh read, made just before its signal, shows with the
+  recorded start time and a parent inside the device's tree is signalled. A pid reused by another
+  process is never signalled. Nothing is signalled by name.
+- **The sweeper.** `launchd_sim` still starts on-demand jobs while the tree is stopped (2 in 60
+  minutes on iOS 27.2). A `simee serve` or `simee mcp` stops them every 5 s while any device is
+  parked, and starts doing so for parks it finds when it starts. A park run in a CLI process with
+  no server gets its own passes only, and its `note` says so. A sweep trusts a ledger only while
+  its root is still the device's `launchd_sim` (the same start time, the name `launchd_sim`, a
+  command line naming the UDID); any other ledger (the device shut down or rebooted, or a file
+  that names another process) is dropped and nothing is signalled.
+- **Refusals.** `park` refuses a device that isn't booted. Without `force` it also waits up to 30 s
+  for the device to settle (`settle`'s rule: foreground CPU under 10 % of a core for 10 s) and
+  refuses one that doesn't. A device parked already isn't checked again. The result has
+  `settle_check_s`.
+- **Never mid-call.** Every call in this process that needs its device running is tracked while
+  it runs, and `park` (and `boot_many`'s `park_spare`) refuses a device one is using, `busy:`
+  naming the methods. A call that starts while a park runs waits for it (at most 60 s), then
+  finds the record and unparks. Calls from another process aren't seen: park through the
+  server the farm's clients use.
+- **A park that fails midway** (a full disk on a later save, the device shutting down) continues
+  what it stopped before it returns the error and keeps no record of it; an earlier park's
+  processes stay parked and recorded.
+- **`unpark`** continues each recorded process whose start time still matches, then any
+  descendant of the running `launchd_sim` still in state T, which covers a lost record. It removes
+  the record. `gone` counts recorded processes that have exited, `skipped` those no longer in the
+  tree (left alone), `recovered` the strays it found stopped. A record whose root isn't the
+  device's running `launchd_sim` is not trusted (`stale_record: true`): only the running tree is
+  continued.
+- **Readiness.** SIGCONT takes about 70-90 ms, but the device isn't ready then: simee's own
+  screenshot answers from the host even while the device is stopped, and an app launch took about
+  5 s after a resume against 1 s unparked. With `ready` (the default) `unpark` checks that no
+  process of the tree is still in state T (a SIGCONT that failed), waits for an in-device answer
+  (the app list, on a service connection of its own) and then for the resume burst to end: the
+  tree's foreground CPU under 25 % of a core for 2 s, with nothing in T. `answer_ms` and
+  `ready_ms` time each from the SIGCONT. When `ready_timeout_s` (30) runs out, the result has
+  `ready: false` and `ready_error`, and the device is continued all the same. The in-device call
+  can't be cancelled: one that times out goes on, and the next readiness check on that device
+  joins it rather than starting another.
+- **What a call on a parked device does first** (`sim_core::park::before`):
+  - **Unparks and waits for readiness:** every method that needs the device's processes (launch,
+    terminate, input, exec, install, uninstall, apps, logs, settle, the preference and storage
+    methods, and the rest), then runs. Its result gains `unparked: true` (`{"unparked": true}`
+    for one that returns nothing). `shutdown` and `erase` unpark without waiting; `delete`
+    unparks, shuts the device down, then deletes it.
+  - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
+    (CoreSimulatorService, libproc, the display's last frame), leave it parked; an object result
+    gains `parked: true`.
+  - **Never looks:** `devices`, `devices_usage`, the listings, `park`, `unpark`, `boot_many`, and
+    the methods named by a stream's or a capture's id (`stream_status`, `stream_stop`,
+    `audio_capture_stop`).
+  - When no device is parked, the check is one directory read.
+- **Passive calls.** A call with `"_passive": true` (`sim_api::PASSIVE`) never unparks: the reads
+  above still answer, and a method that needs the device is refused, saying it is parked. The MCP
+  server's resource reads and subscriptions, its confirmations' and device policies' lookups send
+  it, so nothing the agent didn't ask for unparks a device, and a declined confirmation leaves it
+  parked.
+- **`devices`** gives every simulator `parked`, read from its processes (most of its tree in state
+  T), not from the record alone, and `parked_since` (ISO 8601 UTC) when a record says when. The
+  process table is read only when some record exists; with none, every simulator is `parked:
+  false`.
+- **`boot_many {park_spare: n}`** parks the last `n` devices of the list as soon as they settle
+  (it needs `settle`). Each entry gets `parked` (what `park` returns) or `park_error`, and the
+  result counts `parked`. Parking at settle is deliberate: `boot_many` returns with its spares at
+  about 0 CPU, and the post-boot deferred burst (about 10 minutes after boot) lands in the first
+  lease's unpark instead, inside its readiness wait. To keep it out of the lease, boot without
+  `park_spare` and `park` the spares about 10 minutes later.
+- **Outside simee, a parked device hangs.** `simctl io`, `simctl launch`, `xcodebuild test`, and
+  AutoMobile talk to the device's own services and wait until it is unparked. Unpark before a
+  lease hands the device to them.
 
 ## Admission
 
