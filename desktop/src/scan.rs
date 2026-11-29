@@ -220,6 +220,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// #659: a window scoped by serial keeps its AVD's row through a shutdown, a restart on
+    /// another port and a boot: an AVD seen running on a listed serial stays the window's. An AVD
+    /// it never saw on one, or one only the owner runs, is never listed.
+    #[test]
+    fn a_scoped_avd_keeps_its_row_through_shutdown_restart_and_boot() {
+        let root = std::env::temp_dir().join(format!("desktop-scan-lifecycle-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nPkg.Revision=7\nSystemImage.TagId=google_apis\n")
+            .expect("props");
+        let mut android =
+            sim_android::Android::new(sim_android::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("lane-avds") });
+        android.running_dir = Some(root.join("running"));
+        for name in ["lane", "owners"] {
+            android.create(name, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        }
+        std::fs::create_dir_all(root.join("running")).expect("running dir");
+        let ad = root.join(format!("running/pid_{}.ini", std::process::id()));
+        // The owner's emulator: an advertisement counts only while its process lives, and init does.
+        let owners = root.join("running/pid_1.ini");
+        let run = |at: &std::path::Path, name: &str, port: u16| {
+            std::fs::write(at, format!("port.serial={port}\navd.name={name}\nemulator=simee\n")).expect("advertisement")
+        };
+        let mut scope = scope::Scope::parse(None, None, Some("emulator-5700,emulator-5702")).expect("parses");
+        let mut rows = |scope: &mut scope::Scope| -> Vec<(String, DeviceState)> {
+            scan(Err("no simulator service"), &android, scope, None).devices.into_iter().map(|d| (d.udid, d.state)).collect()
+        };
+        run(&owners, "owners", 5554);
+        assert!(rows(&mut scope).is_empty(), "nothing on a listed serial yet: the owner's AVD isn't listed");
+        run(&ad, "lane", 5700);
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Booted)]);
+        std::fs::remove_file(&ad).expect("shut down");
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Shutdown)], "shut down, still the window's");
+        run(&ad, "lane", 5702);
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Booted)], "restarted on the next port");
+        std::fs::remove_file(&ad).expect("shut down");
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Shutdown)]);
+        run(&ad, "lane", 5700);
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Booted)], "booted again");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Scans run on the scanner's thread; one that finds nothing new isn't posted and doesn't
     /// wake the window, an asked-for one is, and it resolves what the window selected.
     #[test]
