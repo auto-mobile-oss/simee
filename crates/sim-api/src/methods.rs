@@ -3096,6 +3096,8 @@ pub(crate) mod tests {
         fail: Option<String>,
         /// `(when, who)`: as `when` begins booting, another call brings `who` up.
         goes_live: Option<(&'static str, &'static str)>,
+        /// Boots that have returned (held ones once released).
+        returned: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeFleet {
@@ -3127,6 +3129,7 @@ pub(crate) mod tests {
             } else {
                 std::thread::sleep(Duration::from_millis(ms));
             }
+            self.returned.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -3331,11 +3334,17 @@ pub(crate) mod tests {
         hooks
     }
 
-    /// Waits until `fleet` has shut down `n` devices (or 10 s), then a little longer for any more.
+    /// Releases `fleet`'s held boots and waits until every boot begun has returned and `n`
+    /// devices are shut down (or 10 s), then a little longer for any more: the caller's thread
+    /// decides what to shut down just after its boot returns.
     fn shut_after_release(fleet: &FakeFleet, n: usize) -> Vec<String> {
         fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while fleet.shut.lock().expect("shut").len() < n && std::time::Instant::now() < deadline {
+        let waiting = || {
+            fleet.returned.load(std::sync::atomic::Ordering::Acquire) < fleet.begun.lock().expect("begun").len()
+                || fleet.shut.lock().expect("shut").len() < n
+        };
+        while waiting() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -3394,7 +3403,7 @@ pub(crate) mod tests {
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("cancelled");
         assert_eq!(err, "boot was cancelled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
         assert!(fleet.shut.lock().expect("shut").is_empty());
-        assert_eq!(shut_after_release(&fleet, 1), Vec::<String>::new());
+        assert_eq!(shut_after_release(&fleet, 0), Vec::<String>::new());
     }
 
     #[test]

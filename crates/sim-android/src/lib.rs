@@ -2815,10 +2815,14 @@ esac
         let ad = std::fs::read_to_string(&me).expect("fake ad");
         let console = Running::parse(&format!("pid_{}.ini", std::process::id()), &ad).expect("parse").console_port;
         let run = f.android.running_dir.clone().expect("running");
+        // Each fake advertises itself only as it prints its boot line. The four share one console
+        // and the fake adb says every device booted, so an advertisement up during the boot let
+        // adb's fallback (a second in) take `slow` as booted 0.5 s early: on a loaded runner that
+        // came before f3 started (#795).
         let launch = |d: &Device, _port: u16| {
             let took = if d.info.udid == "slow" { 1.5 } else { 0.2 };
             sh(&format!(
-                "printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; sleep {took}; \
+                "sleep {took}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
                  echo 'emu: boot completed in {took}s'; sleep 3",
                 d.info.udid,
                 run.display()
