@@ -191,6 +191,19 @@ pub fn resting(profile: &Profile, angle: f32) -> f32 {
     }
 }
 
+/// The posture one step from `from` toward `toward` (the next one that way, however small the
+/// step asked for): what a keyboard or VoiceOver step on a device that only takes postures means.
+/// `None` at the end of the list in that direction, or when `toward` is `from`.
+pub fn step_posture(postures: &[(&'static str, f32)], from: f32, toward: f32) -> Option<f32> {
+    let up = toward > from;
+    let beyond = |a: f32| if up { a > from + 1e-3 } else { a < from - 1e-3 };
+    if (toward - from).abs() < 1e-3 {
+        return None;
+    }
+    let angles = postures.iter().map(|p| p.1).filter(|&a| beyond(a));
+    if up { angles.min_by(f32::total_cmp) } else { angles.max_by(f32::total_cmp) }
+}
+
 /// Where open rests for `profile` in `range`.
 pub fn opened(profile: &Profile, range: (f32, f32)) -> f32 {
     clamp(profile.opened, range)
@@ -543,6 +556,25 @@ pub fn rigid_inverse(m: &Mat4) -> Mat4 {
 
 #[cfg(test)]
 mod tests {
+    /// One step moves one posture in its direction, from each posture and from between two.
+    #[test]
+    fn a_step_on_a_posture_device_moves_one_posture() {
+        let p = &DUO_POSTURES;
+        assert_eq!(step_posture(p, 177.0, 172.0), Some(100.0));
+        assert_eq!(step_posture(p, 100.0, 95.0), Some(0.0));
+        assert_eq!(step_posture(p, 0.0, -5.0), None, "nothing below closed");
+        assert_eq!(step_posture(p, 0.0, 5.0), Some(100.0));
+        assert_eq!(step_posture(p, 100.0, 105.0), Some(177.0));
+        assert_eq!(step_posture(p, 177.0, 180.0), None, "nothing above opened");
+        assert_eq!(step_posture(p, 130.0, 135.0), Some(177.0), "from between: the next one that way");
+        assert_eq!(step_posture(p, 130.0, 125.0), Some(100.0));
+        assert_eq!(step_posture(p, 100.0, 100.0), None);
+        let with_laptop = [("closed", 0.0), ("laptop", 110.0), ("tent", 270.0)];
+        assert_eq!(step_posture(&with_laptop, 0.0, 5.0), Some(110.0));
+        assert_eq!(step_posture(&with_laptop, 110.0, 115.0), Some(270.0));
+        assert_eq!(step_posture(&with_laptop, 270.0, 265.0), Some(110.0));
+    }
+
     use super::*;
 
     const BOOK: (f32, f32) = (0.0, 180.0);

@@ -175,8 +175,10 @@ for half a second), or the live frame until it has been shown; each fades over t
 travel to where it faces away. The angle goes to the device through the API's `fold`: an
 Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
 iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
-nearest posture when the slider is let go, or once arrow-key steps have paused for 0.4 s (one
-sweep for a run of presses), and the drawn hinge sweeps to that posture (closed at 0°, the book
+nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its
+way (closed, book, open), and a run of presses sends the last once they pause for 0.4 s. A Duo
+whose posture isn't known when 3D comes on (inner screen: the book or open) gets the first release
+whatever it is. The drawn hinge sweeps to that posture (closed at 0°, the book
 at 100°, open at 177°), so the drawn angle and the device's agree. A refused call is tried once
 more before its error shows, and an angle still waiting when 3D turns off or another device is
 selected goes to the device it was meant for. The device's own fold changes sweep the drawn

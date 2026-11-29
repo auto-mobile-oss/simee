@@ -702,6 +702,10 @@ pub struct Hinge {
     inbox: Arc<Mutex<Inbox>>,
     /// It moved at the last poll, so the next one draws where it landed.
     moving: bool,
+    /// The posture a device that only takes postures was last sent (the toolbar's, or this
+    /// view's), by device: all the desktop knows of the device's own posture while its screen
+    /// says only which side of the swap it is on. Kept when the view lets go of its track.
+    known: Option<(String, f32)>,
 }
 
 /// The device a track's angles go to through the API's `fold`, and how it takes them.
@@ -743,6 +747,22 @@ fn folding(s: &State) -> Option<(body::HingeAxis, &'static hinge::Profile, Place
 /// the profile's open rests.
 fn rest_angle(axis: &body::HingeAxis, profile: &hinge::Profile, placement: &Placement) -> f32 {
     if placement.hinge >= body::HingeAxis::FLAT { hinge::opened(profile, axis.range) } else { placement.hinge }
+}
+
+/// Where a new track rests and what the throttle takes the device to be at. A device that reports
+/// its angle is where its screen says (`rest`). One that only takes postures is certain on its
+/// outer screen (shut), and on its inner one only when it was sent a posture there (`known`): the
+/// track then rests on that posture. Otherwise its posture is unknown (the book and open look
+/// alike), the track rests open and nothing is seeded, so a release always sends.
+fn seed_rest(profile: &hinge::Profile, placement: &Placement, rest: f32, known: Option<f32>, swap: Option<f32>) -> (f32, Option<f32>) {
+    let hinge::Sync::Postures(_) = profile.sync else { return (rest, Some(rest)) };
+    if placement.display == Display::Outer {
+        return (rest, Some(rest));
+    }
+    match known.filter(|a| swap.is_none_or(|w| *a >= w)) {
+        Some(a) => (a, Some(a)),
+        None => (rest, None),
+    }
 }
 
 /// The view's hinge track, when it is the selected device's.
@@ -795,10 +815,22 @@ pub fn set_hinge(s: &mut State, angle: f32, now: f64) {
 /// not one per press.
 pub fn step_hinge(s: &mut State, angle: f32, now: f64) {
     let Some(k) = s.hinge.track.as_mut() else { return };
-    let Some(to) = k.go(angle, now) else { return };
     match k.profile.sync {
-        hinge::Sync::Angles => s.hinge.throttle.want(to),
-        hinge::Sync::Postures(_) => s.hinge.throttle.want_after(to, now + hinge::STEP_SETTLE),
+        hinge::Sync::Angles => {
+            if let Some(to) = k.go(angle, now) {
+                s.hinge.throttle.want(to);
+            }
+        }
+        hinge::Sync::Postures(postures) => {
+            // One step is one posture that way (or the nearest to a bigger jump, when that is
+            // farther): the drawn hinge sweeps there, and the device gets it once steps settle.
+            let from = k.target();
+            let Some(next) = hinge::step_posture(postures, from, angle) else { return };
+            let to = if (angle > from && angle > next) || (angle < from && angle < next) { hinge::resting(k.profile, angle) } else { next };
+            if let Some(to) = k.sweep(to, now) {
+                s.hinge.throttle.want_after(to, now + hinge::STEP_SETTLE);
+            }
+        }
     }
 }
 
@@ -815,6 +847,11 @@ pub fn release_hinge(s: &mut State, now: f64) {
 /// The toolbar's fold buttons (which send their own posture): the drawn hinge sweeps there (a
 /// posture device's rest for it), and the device's reports wait for that posture to land.
 pub fn hinge_follows(s: &mut State, angle: f32, now: f64) {
+    if let (Some((_, profile, _)), Some(device)) = (folding(s), s.selected.clone())
+        && let hinge::Sync::Postures(_) = profile.sync
+    {
+        s.hinge.known = Some((device, hinge::resting(profile, angle)));
+    }
     let Some(k) = s.hinge.track.as_mut() else { return };
     if let Some(to) = k.sweep(hinge::resting(k.profile, angle), now) {
         s.hinge.throttle.note(to, now);
@@ -852,7 +889,7 @@ fn drop_hinge(s: &mut State) {
     if let (Some(angle), Some(dest)) = (s.hinge.throttle.pending(), &s.hinge.dest) {
         flush_fold(dest, angle, s.api, s.hinge.inbox.clone());
     }
-    s.hinge = Hinge::default();
+    s.hinge = Hinge { known: s.hinge.known.take(), ..Hinge::default() };
 }
 
 /// `poll` at clock `t`, after the view's step: the selected foldable's track (made at the angle
@@ -871,9 +908,14 @@ pub fn poll_hinge(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         drop_hinge(s);
         let device = s.selected.clone().unwrap_or_default();
         let rest = rest_angle(&axis, profile, &placement);
+        let known = s.hinge.known.as_ref().filter(|(d, _)| *d == device).map(|(_, a)| *a);
+        let (rest, seed) = seed_rest(profile, &placement, rest, known, profile.swap);
         s.hinge.track = Some(hinge::Track::new(&device, range, profile, rest));
-        // The device is where its screen says: going back there sends nothing.
-        s.hinge.throttle.seen(rest);
+        // Where the device is for certain, going back there sends nothing; where it isn't, the
+        // first angle always goes.
+        if let Some(at) = seed {
+            s.hinge.throttle.seen(at);
+        }
     }
     if s.hinge.dest.is_none() {
         s.hinge.dest = dest_for(s, profile);
@@ -922,7 +964,12 @@ pub fn poll_hinge(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if let Some(angle) = s.hinge.throttle.take(t) {
         match s.hinge.dest.clone() {
-            Some(dest) if send_fold(s, &dest, angle) => s.hinge.poller.sent(),
+            Some(dest) if send_fold(s, &dest, angle) => {
+                s.hinge.poller.sent();
+                if let hinge::Sync::Postures(_) = dest.sync {
+                    s.hinge.known = Some((dest.device, angle));
+                }
+            }
             // No device to send to (a headless scene): the view's angle stands.
             _ => {
                 s.hinge.throttle.done(true);
@@ -1643,9 +1690,9 @@ mod tests {
         /// 177°. Nothing goes while the hand holds it, and no later report moves it elsewhere.
         #[test]
         fn letting_go_on_a_duo_sweeps_the_drawn_hinge_to_the_posture_sent() {
-            // From open (where the scene rests): back to open sends nothing, the device is there.
+            // The scene rests open but the device's posture isn't known: even open goes.
             for (from, at, posture, angle) in
-                [(170.0, 60.0, Some("half-opened"), 100.0), (170.0, 40.0, Some("closed"), 0.0), (90.0, 150.0, None, 177.0)]
+                [(170.0, 60.0, Some("half-opened"), 100.0), (170.0, 40.0, Some("closed"), 0.0), (90.0, 150.0, Some("opened"), 177.0)]
             {
                 let device = format!("duo-release-{at}");
                 let mut rt = duo(&device);
@@ -1672,33 +1719,94 @@ mod tests {
             }
         }
 
-        /// Arrow keys on a Duo: the drawn hinge steps with each press, and once the steps settle
-        /// one posture goes (the one the last step is nearest) and the drawn hinge lands on it.
+        /// A keyboard or VoiceOver step on a Duo moves one posture its way (closed, book, open):
+        /// the drawn hinge sweeps there with the step and, once steps settle, that posture goes.
         #[test]
-        fn arrow_steps_on_a_duo_send_one_posture_once_they_settle() {
+        fn one_step_on_a_duo_moves_one_posture_each_way() {
+            // (the posture the device is at, the step, where it goes, the posture sent)
+            let cases = [
+                (177.0, -1.0, 100.0, Some("half-opened")),
+                (100.0, -1.0, 0.0, Some("closed")),
+                (0.0, -1.0, 0.0, None),
+                (0.0, 1.0, 100.0, Some("half-opened")),
+                (100.0, 1.0, 177.0, Some("opened")),
+                (177.0, 1.0, 177.0, None),
+            ];
+            for (n, (at, dir, to, sent)) in cases.into_iter().enumerate() {
+                let device = format!("duo-step-{n}");
+                let mut rt = duo(&device);
+                // The device is at `at` (a posture it was sent): the first one in a different place sends.
+                rt.state.hinge.track.as_mut().expect("a track").sweep(at, 0.0);
+                rt.state.hinge.throttle.seen(at);
+                run(&mut rt, 1.0);
+                assert_eq!(target(&rt), at, "{n}: starts at the posture");
+                let now = rt.state.view3d.view.clock;
+                step_hinge(&mut rt.state, at + dir * hinge::STEP, now);
+                assert_eq!(target(&rt), to, "{n}: one step is one posture");
+                run(&mut rt, hinge::STEP_SETTLE + 0.1);
+                assert_eq!(target(&rt), to, "{n}: and stays there");
+                let want: Vec<_> = sent.map(|p| json!({"device": device, "posture": p})).into_iter().collect();
+                assert_eq!(wait_calls(&device, want.len()), want, "{n}");
+                run(&mut rt, 1.0);
+                assert_eq!((drawn(&rt), calls(&device).len()), (to, want.len()), "{n}: one sweep, one call");
+            }
+        }
+
+        /// Presses in a run each move a posture; one sweep ends it and the last posture is sent once.
+        #[test]
+        fn a_run_of_steps_on_a_duo_sends_the_last_posture_once() {
             let device = "duo-steps";
             let mut rt = duo(device);
-            assert_eq!(target(&rt), 177.0, "open, where it rests");
-            for _ in 0..10 {
+            for _ in 0..2 {
                 let (now, at) = (rt.state.view3d.view.clock, target(&rt));
                 step_hinge(&mut rt.state, at - hinge::STEP, now);
                 rt.frame(0.1);
             }
-            assert_eq!(target(&rt), 127.0, "each step moved the drawn hinge");
+            assert_eq!(target(&rt), 0.0, "open, book, closed");
             assert!(calls(device).is_empty(), "nothing while stepping");
             run(&mut rt, hinge::STEP_SETTLE + 0.1);
-            assert_eq!(target(&rt), 100.0, "settled on the book");
-            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "half-opened"})]);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "closed"})]);
             run(&mut rt, 1.0);
-            assert_eq!((drawn(&rt), calls(device).len()), (100.0, 1), "one sweep for ten presses");
-            // Steps that settle back on the posture the device is at send nothing again.
-            for _ in 0..2 {
-                let (now, at) = (rt.state.view3d.view.clock, target(&rt));
-                step_hinge(&mut rt.state, at + hinge::STEP, now);
-                rt.frame(0.1);
-            }
+            assert_eq!((drawn(&rt), calls(device).len()), (0.0, 1));
+        }
+
+        /// The Duo is at the book when 3D comes on (sent from the toolbar with 3D off): dragging
+        /// the slider to 160° and letting go sends opened, not nothing.
+        #[test]
+        fn a_duo_at_the_book_when_3d_comes_on_opens_from_the_slider() {
+            let device = "duo-book-on";
+            let mut s = crate::init();
+            crate::duo_scene(&mut s);
+            s.api = record;
+            s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
+            s.hinge.known = Some(("H8".into(), 100.0));
+            s.view3d.on = true;
+            let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let sync = rt.state.hinge.track.as_ref().expect("a track").profile.sync;
+            rt.state.hinge.dest = Some(Dest { device: device.into(), android: false, sync });
+            run(&mut rt, 0.5);
+            assert_eq!(target(&rt), 100.0, "drawn at the posture it was sent");
+            let (x, y) = drag(&mut rt, 100.0, 160.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
             run(&mut rt, 1.0);
-            assert_eq!((drawn(&rt), calls(device).len()), (100.0, 1));
+            assert_eq!(drawn(&rt), 177.0);
+        }
+
+        /// A Duo whose posture isn't known when 3D comes on (inner screen: the book or open) gets
+        /// whatever the slider ends at, even the posture the view rests at.
+        #[test]
+        fn a_duo_of_unknown_posture_is_sent_the_first_release() {
+            let device = "duo-unknown";
+            let mut rt = duo(device);
+            let (x, y) = drag(&mut rt, 170.0, 160.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
         }
 
         /// A device that takes any angle gets them as a drag goes; the last angle still waiting
