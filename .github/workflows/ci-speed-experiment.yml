@@ -24,7 +24,8 @@ env:
 
 jobs:
   # More test threads than CPUs on macOS, over the tests lint-test runs: the first run on a fresh
-  # runner (what CI's is), then repeats at 6 and 9 threads to see whether any test fails.
+  # runner (what CI's is), then 3 and 6 threads in turn, with sim-core's tests held to one per CPU
+  # (.config/nextest.toml's `compute` group).
   macos:
     runs-on: macos-26
     timeout-minutes: 45
@@ -79,12 +80,12 @@ jobs:
         run: |
           # shellcheck disable=SC2046
           t tests-cold-threads-6 cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads 6 $(cat "$RUNNER_TEMP/packages")
-      - name: "the tests: 6 and 9 test threads, three times each"
+      - name: "the tests: 3 and 6 test threads, twice each"
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
         run: |
-          for n in 1 2 3; do
-            for threads in 9 6; do
+          for n in 1 2; do
+            for threads in 3 6; do
               # shellcheck disable=SC2046
               t "tests-threads-$threads $n" cargo nextest run --locked --cargo-profile ci --hide-progress-bar --no-fail-fast --test-threads "$threads" $(cat "$RUNNER_TEMP/packages")
             done
@@ -93,3 +94,47 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           { echo '### macos job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # The same on Linux, under coverage: 4 threads, then 8 three times.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: helpers
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/t" <<'EOF'
+          #!/bin/bash
+          # t <label> <command...>: run it, print and record wall, user and system seconds.
+          label=$1; shift
+          /usr/bin/time -f "TIME $label wall=%e user=%U sys=%S" -o "$RUNNER_TEMP/time.txt" "$@"
+          rc=$?
+          tail -1 "$RUNNER_TEMP/time.txt" | sed "s/\$/ rc=$rc/" | tee -a "$RUNNER_TEMP/times.txt"
+          exit 0
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/t"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: "coverage: 8 threads (with the build), 4, then 8 three times"
+        run: |
+          t cov-threads-8-first cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast --test-threads 8
+          t cov-threads-4 cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast
+          for n in 1 2 3; do
+            t "cov-threads-8 $n" cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --no-fail-fast --test-threads 8
+          done
+      - name: times
+        if: ${{ !cancelled() }}
+        run: |
+          { echo '### linux job times'; echo '```text'; cat "$RUNNER_TEMP/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

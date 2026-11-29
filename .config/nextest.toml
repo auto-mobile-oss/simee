@@ -15,11 +15,21 @@ success-output = "immediate"
 # and a minute before a test counts as slow. Overrides in the default profile apply to every profile.
 [test-groups]
 whep-browser = { max-threads = 1 }
+compute = { max-threads = "num-cpus" }
 
 [[profile.default.overrides]]
 filter = 'package(simee-whep-tests)'
 test-group = 'whep-browser'
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
+# a socket, a timer or a child process. CI runs two tests per CPU (`--test-threads` in ci.yml):
+# that halves the time the waiting kind takes and would double these, whose slowest take 10 to
+# 20 s unoptimized and are killed at 30. So of these, one per CPU at most; with nextest's default
+# of one test per CPU this changes nothing.
+[[profile.default.overrides]]
+filter = 'package(simee-core)'
+test-group = 'compute'
 
 [profile.ci]
 fail-fast = false
