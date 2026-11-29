@@ -57,13 +57,13 @@ fn the_pane_table_is_in_order_and_complete() {
         assert_eq!(pane.digit(), char::from_digit(i as u32 + 1, 10));
     }
     let names: Vec<&str> = PaneId::ALL.map(PaneId::name).to_vec();
-    assert_eq!(names, ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory"]);
+    assert_eq!(names, ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera"]);
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
     assert_eq!(PaneId::Network.shortcuts(), "⌘⌥3, ⌘⌥N");
     assert_eq!(PaneId::named("resources"), None, "Resources isn't a pane (#701)");
     // A pop-out hosts the panes it can load for its own device.
     let hosted: Vec<PaneId> = PANES.iter().filter(|p| p.popout.is_some()).map(|p| p.pane).collect();
-    assert_eq!(hosted, [PaneId::Logs, PaneId::Network, PaneId::Storage, PaneId::Processes]);
+    assert_eq!(hosted, [PaneId::Logs, PaneId::Network, PaneId::Storage, PaneId::Processes, PaneId::Camera]);
 }
 
 /// Wide: every tab named. Narrower: only the selected one. Narrower still: as many as fit beside
@@ -154,6 +154,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Certificates, _) => &["pane-empty-certificates", "pane-empty"],
             (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
+            (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
         }
     };
     for pane in PaneId::ALL {
@@ -225,7 +226,8 @@ fn the_canvas_never_hosts_data_views() {
 #[test]
 fn the_keys_pick_panes() {
     let mut rt = runtime(crate::demo, (1340.0, 870.0));
-    for (i, pane) in PaneId::ALL.into_iter().enumerate() {
+    // The tenth pane (Camera) has no digit chord: its tab and the … menu pick it.
+    for (i, pane) in PaneId::ALL.into_iter().enumerate().filter(|(_, p)| p.digit().is_some()) {
         rt.key(cmd_alt(char::from_digit(i as u32 + 1, 10).expect("a digit")));
         rt.frame(1.0 / 60.0);
         assert_eq!(on_screen(&rt.state), Some(pane), "⌘⌥{}", i + 1);

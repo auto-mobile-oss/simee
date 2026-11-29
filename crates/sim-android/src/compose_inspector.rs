@@ -20,7 +20,7 @@ use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use sim_core::compose_inspector::{self as report, Report};
+use sim_core::compose_inspector::{self as report, Report, RuntimeNames};
 
 use crate::apps::{Adb, package_name, shell_quote};
 
@@ -291,7 +291,23 @@ impl Adb {
         window: Duration,
         agent: &mut dyn FnMut(Abi) -> Result<PathBuf, String>,
     ) -> Result<Capture, String> {
+        self.compose_inspect_with(package, window, None, agent)
+    }
+
+    /// [`Adb::compose_inspect`] for an app whose Compose runtime R8 renamed: `runtime` gives the
+    /// composer and its two methods under the app's names (from its mapping file,
+    /// [`report::runtime_names`]), and the agent hooks exactly that class. The report keeps the
+    /// app's names; [`report::retrace`] gives the source ones back.
+    pub fn compose_inspect_with(
+        &self,
+        package: &str,
+        window: Duration,
+        runtime: Option<&RuntimeNames>,
+        agent: &mut dyn FnMut(Abi) -> Result<PathBuf, String>,
+    ) -> Result<Capture, String> {
         let package = package_name(package)?;
+        // Checked before anything reaches the device.
+        let runtime_fields = runtime.map(RuntimeNames::agent_fields).transpose()?.unwrap_or_default();
         let query = self.deadlines.query;
         let (processes, system) = app_processes(&self.shell("ps -A -o PID,USER,NAME", query)?, package);
         if processes.is_empty() {
@@ -352,7 +368,9 @@ impl Adb {
         };
         let attach = |command: &str, to: &[(u32, String)]| {
             let option = shell_quote(&format!("{dir}/{name}={command},{dir}/{command}-"));
-            format!("for p in {}; do cmd activity attach-agent $p {option}$p.txt; done", pids(to))
+            // `start` names a renamed runtime after its file: `start,<file>,<class>,<start>,<skip>`.
+            let extra = if command == "start" && !runtime_fields.is_empty() { shell_quote(&runtime_fields) } else { String::new() };
+            format!("for p in {}; do cmd activity attach-agent $p {option}$p.txt{extra}; done", pids(to))
         };
         let read = |command: &str, from: &[(u32, String)]| {
             in_app(&format!("cd {dir} && for p in {}; do echo == $p; cat {command}-$p.txt 2>/dev/null; done; true", pids(from)))
@@ -386,10 +404,12 @@ impl Adb {
         }
         if counted.is_empty() {
             let _ = self.shell(&in_app(&format!("rm -f {dir}/*.txt {dir}/*.tmp")), query);
-            let hint = if errors.iter().any(|e| e.contains("no Compose runtime found")) {
-                " (the app has composed nothing yet, isn't a Compose app, or is minified: R8 renames the runtime, and reading such an app needs its mapping file)"
-            } else {
+            let hint = if !errors.iter().any(|e| e.contains("no Compose runtime found")) {
                 ""
+            } else if runtime.is_some() {
+                " (the app has composed nothing yet, or the mapping file is not this build's: the composer it names is not loaded)"
+            } else {
+                " (the app has composed nothing yet, isn't a Compose app, or is minified: R8 renames the runtime, and reading such an app needs its mapping file, the `mapping` parameter)"
             };
             return Err(format!("the agent could not count in {package}: {}{hint}", errors.join("; ")));
         }
@@ -600,10 +620,44 @@ mod tests {
         assert_eq!(
             err,
             "the agent could not count in com.example.app: com.example.app: no Compose runtime found; com.example.app:remote: no Compose runtime found \
-             (the app has composed nothing yet, isn't a Compose app, or is minified: R8 renames the runtime, and reading such an app needs its mapping file)"
+             (the app has composed nothing yet, isn't a Compose app, or is minified: R8 renames the runtime, and reading such an app needs its mapping file, the `mapping` parameter)"
         );
         // The reports it left are removed.
         assert!(g.rig.fake.calls().last().is_some_and(|c| c.contains("rm -f")));
+    }
+
+    #[test]
+    fn a_minified_apps_runtime_is_named_to_the_agent_on_start_only() {
+        let g = guest("insp-r8", &["pushed"]);
+        let names = RuntimeNames { class: "Luo;".into(), start: "U".into(), skip: "P".into() };
+        g.adb.compose_inspect_with("com.example.app", Duration::ZERO, Some(&names), &mut fake_agent(&g.dir)).expect("capture");
+        let calls = g.rig.fake.calls();
+        let dir = "/data/user/0/com.example.app/code_cache/simee";
+        let name = agent_name(Abi::Arm64);
+        let start = calls.iter().find(|c| c.contains("=start,")).expect("start");
+        assert!(
+            start.contains(&format!("cmd activity attach-agent $p '{dir}/{name}=start,{dir}/start-'$p.txt',Luo;,U,P'; done")),
+            "{start}"
+        );
+        let stop = calls.iter().find(|c| c.contains("=stop,")).expect("stop");
+        assert!(stop.contains("stop-'$p.txt; done"), "{stop}");
+
+        // With names given, a runtime the agent can't find points at the mapping.
+        let g = guest("insp-r8-none", &["pushed", "nocompose"]);
+        let err =
+            g.adb.compose_inspect_with("com.example.app", Duration::ZERO, Some(&names), &mut fake_agent(&g.dir)).expect_err("an error");
+        assert!(
+            err.ends_with(
+                "(the app has composed nothing yet, or the mapping file is not this build's: the composer it names is not loaded)"
+            ),
+            "{err}"
+        );
+        // A name the agent can't take is refused before the device is asked anything.
+        let g = guest("insp-r8-bad", &[]);
+        let bad = RuntimeNames { class: "La b;".into(), ..names };
+        let err = g.adb.compose_inspect_with("com.example.app", Duration::ZERO, Some(&bad), &mut fake_agent(&g.dir)).expect_err("an error");
+        assert_eq!(err, "the mapping's composer class name `La b;` can't be passed to the agent");
+        assert!(g.rig.fake.calls().is_empty());
     }
 
     #[test]

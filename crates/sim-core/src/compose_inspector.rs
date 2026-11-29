@@ -197,6 +197,86 @@ pub fn merge(reports: &[Report]) -> Report {
     out
 }
 
+/// The composer classes the agent can hook, in the order a mapping file is searched: the one
+/// Compose 1.13+ composes with, the one before it, and 1.13's alternative.
+const COMPOSERS: &[&str] =
+    &["androidx.compose.runtime.GapComposer", "androidx.compose.runtime.ComposerImpl", "androidx.compose.runtime.LinkComposer"];
+
+/// The Compose runtime's names in an app R8 minified: what the agent's `start` takes after its file
+/// (`start,<file>,<class>,<start>,<skip>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeNames {
+    /// The composer's class signature in the app, `Luo;`.
+    pub class: String,
+    /// `startRestartGroup(int)`'s name in the app, `U`.
+    pub start: String,
+    /// `skipToGroupEnd()`'s name in the app, `P`.
+    pub skip: String,
+}
+
+impl RuntimeNames {
+    /// The fields the agent's `start` command takes after its file, `,Luo;,U,P`. The agent splits
+    /// on commas and keeps 200 and 64 bytes, so a name that can't pass that way is refused.
+    pub fn agent_fields(&self) -> Result<String, String> {
+        for (what, name, cap) in [("class", &self.class, 200), ("start", &self.start, 64), ("skip", &self.skip, 64)] {
+            if name.is_empty() || name.len() >= cap || name.contains(|c: char| c == ',' || c == '\'' || c.is_whitespace() || c.is_control())
+            {
+                return Err(format!("the mapping's composer {what} name `{name}` can't be passed to the agent"));
+            }
+        }
+        Ok(format!(",{},{},{}", self.class, self.start, self.skip))
+    }
+}
+
+/// Where the agent finds the Compose runtime in an app built with `mapping`: the first composer
+/// class the mapping has with both restart-group methods, under their minified names.
+pub fn runtime_names(mapping: &crate::r8::Mapping) -> Result<RuntimeNames, String> {
+    for class in COMPOSERS {
+        let Some(obfuscated) = mapping.obfuscated_class(class) else { continue };
+        let start = mapping.obfuscated_method(class, "startRestartGroup", &["int"]);
+        let skip = mapping.obfuscated_method(class, "skipToGroupEnd", &[]);
+        if let (Some(start), Some(skip)) = (start, skip) {
+            return Ok(RuntimeNames { class: crate::r8::descriptor(obfuscated), start: start.to_owned(), skip: skip.to_owned() });
+        }
+    }
+    Err(format!(
+        "the mapping file has no Compose composer with startRestartGroup and skipToGroupEnd (looked for {}): is it this build's mapping, and is the app a Compose app?",
+        COMPOSERS.iter().map(|c| c.rsplit('.').next().unwrap_or(c)).collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// `report` with its names given back through the app's mapping: each node's class, method,
+/// signature, file and line retraced from the minified ones (its line through the residual line
+/// ranges, as R8's `retrace` does), and the runtime's classes by their source names. Nodes that
+/// retrace to one composable are one node; a node the mapping doesn't know keeps its names.
+pub fn retrace(report: &Report, mapping: &crate::r8::Mapping) -> Report {
+    let mut out = report.clone();
+    out.runtime = report.runtime.iter().map(|c| mapping.original_class(c).map_or_else(|| c.clone(), str::to_owned)).collect();
+    for node in &mut out.nodes {
+        let class = class_name(&node.class);
+        if node.method.is_empty() {
+            // A lambda known only by its class.
+            if let Some(original) = mapping.original_class(&class) {
+                node.file = mapping.source_file(original);
+                node.class = crate::r8::descriptor(original);
+            }
+            continue;
+        }
+        let signature = (!node.signature.is_empty()).then_some(node.signature.as_str());
+        // The innermost frame at the method's first line is the composable whose code is there.
+        let Some(frame) = mapping.retrace(&class, &node.method, (node.line > 0).then_some(node.line), signature).into_iter().next() else {
+            continue;
+        };
+        node.class = frame.class_signature();
+        node.signature = frame.signature();
+        node.method = frame.method;
+        node.file = frame.file;
+        node.line = frame.line.unwrap_or(0);
+    }
+    // `merge` of one report keeps its flags and totals and combines only the nodes.
+    merge(std::slice::from_ref(&out))
+}
+
 /// The name a person reads for a composable, from its class signature and method.
 ///
 /// - A top-level function (a `…Kt` file class): the function, `Counter`.
@@ -359,6 +439,70 @@ mod tests {
         assert_eq!(twelve.len(), 7, "the seven children of Screen and Screen itself, less TapButton");
         assert!(r.nodes.iter().all(|n| n.source_file().is_none() && n.source_line().is_none()));
         assert!(r.nodes.iter().any(|n| n.file.starts_with("r8-map-id-")));
+    }
+
+    const RELEASE_MAPPING: &str = include_str!("../testdata/compose-sample-release-mapping.txt");
+
+    #[test]
+    fn the_runtimes_minified_names_come_from_the_mapping() {
+        let mapping = crate::r8::Mapping::parse(RELEASE_MAPPING).expect("mapping");
+        let names = runtime_names(&mapping).expect("names");
+        assert_eq!(names, RuntimeNames { class: "Luo;".into(), start: "U".into(), skip: "P".into() });
+        assert_eq!(names.agent_fields(), Ok(",Luo;,U,P".into()));
+        // Without GapComposer, the next composer the mapping has.
+        let link = crate::r8::Mapping::parse(&RELEASE_MAPPING.replace("runtime.GapComposer", "runtime.Other")).expect("mapping");
+        assert_eq!(runtime_names(&link).expect("names"), RuntimeNames { class: "Lwp;".into(), start: "a".into(), skip: "b".into() });
+        let none = crate::r8::Mapping::parse("a.B -> c:\n    void startRestartGroup(int) -> d\n").expect("mapping");
+        assert_eq!(
+            runtime_names(&none),
+            Err("the mapping file has no Compose composer with startRestartGroup and skipToGroupEnd (looked for GapComposer, ComposerImpl, LinkComposer): is it this build's mapping, and is the app a Compose app?".into())
+        );
+        let bad = RuntimeNames { class: "La,b;".into(), start: "U".into(), skip: "P".into() };
+        assert_eq!(bad.agent_fields(), Err("the mapping's composer class name `La,b;` can't be passed to the agent".into()));
+        assert!(RuntimeNames { skip: String::new(), ..names.clone() }.agent_fields().is_err());
+        assert!(RuntimeNames { start: "x".repeat(64), ..names }.agent_fields().is_err());
+    }
+
+    /// The release build's real report read through the mapping: the sample's composables by
+    /// name, with their file and line, and the counts the debug build had.
+    #[test]
+    fn an_r8_build_retraced_through_its_mapping_has_names_files_and_lines() {
+        let mapping = crate::r8::Mapping::parse(RELEASE_MAPPING).expect("mapping");
+        let minified = parse(RELEASE_R8).expect("parse");
+        let r = retrace(&minified, &mapping);
+        assert_eq!(r.runtime, ["androidx.compose.runtime.GapComposer"]);
+        assert_eq!(r.nodes.len(), minified.nodes.len());
+        assert_eq!((r.events, r.window_ns, r.full_env, r.lambdas_by_class), (minified.events, minified.window_ns, false, false));
+        let at = |name: &str| {
+            let n = by_name(&r, name);
+            (n.starts, n.skips, n.source_file(), n.source_line())
+        };
+        assert_eq!(at("Screen"), (12, 0, Some("MainActivity.kt"), Some(68)));
+        assert_eq!(at("CounterLabel"), (12, 2, Some("MainActivity.kt"), Some(108)));
+        assert_eq!(at("StaticLabel"), (12, 12, Some("MainActivity.kt"), Some(118)));
+        assert_eq!(at("StableLabel"), (12, 12, Some("MainActivity.kt"), Some(123)));
+        assert_eq!(at("UnstableLabel"), (12, 0, Some("MainActivity.kt"), Some(128)));
+        assert_eq!(at("TapButton"), (24, 24, Some("MainActivity.kt"), Some(93)));
+        assert_eq!(at("AnimationSlot"), (12, 10, Some("MainActivity.kt"), Some(133)));
+        assert_eq!(at("Pulse"), (236, 0, Some("MainActivity.kt"), Some(140)));
+        assert_eq!(at("PulseBar"), (236, 0, Some("MainActivity.kt"), Some(153)));
+        let screen = by_name(&r, "Screen");
+        assert_eq!(
+            (screen.class.as_str(), screen.signature.as_str()),
+            ("Ldev/simee/composesample/MainActivityKt;", "(Landroidx/compose/runtime/Composer;I)V")
+        );
+        // What the mapping doesn't know keeps the app's names and stays without a file.
+        let unknown = r.nodes.iter().find(|n| n.class == "Lt00;" && n.method == "b").expect("t00.b");
+        assert_eq!((unknown.starts, unknown.skips, unknown.source_file()), (45, 2, None));
+        assert!(r.nodes.iter().any(|n| n.class == "Lfc;"));
+        // Two minified methods that are one composable are one node.
+        let twice = "simee-compose-inspector 1\nstatus ok\nruntime Luo;\nenv full\nlambdas merged\nnode fn 2 1 1 Lt00; k (FLuo;I)V -\nnode fn 3 0 2 Lt00; j (Luo;I)V -\nnode lambda 4 0 0 Lso0; - - -\nend\n";
+        let r = retrace(&parse(twice).expect("parse"), &mapping);
+        let bar = by_name(&r, "PulseBar");
+        assert_eq!((bar.starts, bar.skips, bar.line), (5, 1, 153));
+        // A lambda known only by its class gets the class's source name and file.
+        let lambda = r.nodes.iter().find(|n| n.lambda).expect("lambda");
+        assert_eq!((lambda.class.as_str(), lambda.source_file()), ("Ldev/simee/composesample/Unstable;", Some("MainActivity.kt")));
     }
 
     #[test]

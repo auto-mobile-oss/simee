@@ -215,7 +215,7 @@ impl Popped {
     }
 
     /// The device stopped: shut down (here or elsewhere), or its emulator went away.
-    fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.info.state != DeviceState::Booted || self.screen.as_ref().is_some_and(|sc| !sc.alive())
     }
 
@@ -1138,6 +1138,10 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    // Its Camera pane captures only while it is on screen in a window on screen, with its device
+    // running (every poll says so, so a stopped device or a hidden window releases the cameras).
+    let running = w.device.as_ref().filter(|d| !d.offline() && !d.stopped()).map(|d| d.info.udid.clone());
+    w.debug.camera_tick(running.as_deref(), !w.hidden);
     // Its Network pane, every few seconds while on screen in a window on screen.
     if !w.hidden
         && let Some(udid) = w.udid().map(str::to_owned)

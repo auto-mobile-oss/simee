@@ -4026,6 +4026,7 @@ dependencies = [
  "signal-hook",
  "simee-android",
  "simee-api",
+ "simee-camera",
  "simee-core",
  "simee-coresim",
  "simee-debug",
