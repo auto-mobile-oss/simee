@@ -55,7 +55,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "budget" => Doc,
         "baseline" => Str,
         "tolerance" | "weight" => Num,
-        "ttl_d" => Int,
+        "ttl_d" | "min_samples" => Int,
+        "allow_inexact" => Bool,
+        "replace" if method == "perf_baseline" => Bool,
         "id" | "app" => Str,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
@@ -574,6 +576,7 @@ mod tests {
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
+            (_, "perf_check") => text(crate::perf::check_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

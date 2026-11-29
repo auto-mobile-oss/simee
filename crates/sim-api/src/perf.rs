@@ -65,7 +65,20 @@ pub(crate) fn host_store() -> Result<Store, String> {
 
 /// Runs `method` on the host's store.
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
-    call_in(&host_store()?, method, p, now_ms(), &mut open_with_host)
+    call_with_load(&host_store()?, method, p, now_ms(), &mut open_with_host, &host_load)
+}
+
+/// The host's 1-minute load over its CPUs, now: what a check and a baseline record of the host.
+fn host_load() -> Option<f64> {
+    let s = sim_host::sample();
+    s.load.map(|l| l.one / s.cpus.max(1) as f64)
+}
+
+fn opt_bool(p: &Value, key: &str) -> Result<bool, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or(format!("`{key}` is true or false")),
+    }
 }
 
 /// The artifact's name in a `ui_updates` record's directory.
@@ -195,8 +208,20 @@ fn budget_doc(v: &Value) -> Result<Document, String> {
     }
 }
 
+/// `perf_check`'s `min_samples` (default [`budget::MIN_SAMPLES`]) and `allow_inexact`.
+pub(crate) fn check_options(p: &Value) -> Result<(u64, bool), String> {
+    let min_samples = match opt_i64(p, "min_samples")? {
+        None => budget::MIN_SAMPLES,
+        Some(n) => u64::try_from(n).ok().filter(|n| *n >= 1).ok_or("`min_samples` is 1 or more")?,
+    };
+    Ok((min_samples, opt_bool(p, "allow_inexact")?))
+}
+
 /// `perf_baseline`'s `ttl_d` (default [`baseline::DEFAULT_TTL_D`]) and `weight` (in (0, 1]).
 pub(crate) fn baseline_options(p: &Value) -> Result<(u32, Option<f64>), String> {
+    if p.get("weight").is_some_and(|w| !w.is_null()) && p.get("replace").and_then(Value::as_bool) == Some(true) {
+        return Err("`weight` folds a window in and `replace` starts over: pass one".into());
+    }
     let ttl_d = match opt_i64(p, "ttl_d")? {
         None => baseline::DEFAULT_TTL_D,
         Some(d) => u32::try_from(d).ok().filter(|d| *d >= 1).ok_or("`ttl_d` is 1 or more")?,
@@ -310,12 +335,26 @@ fn open_with_host(command: &[String]) -> Result<(), String> {
 }
 
 /// Runs `method` on `store` at `now` (Unix ms); `run` runs a command that opens a record.
+#[cfg(test)]
 pub(crate) fn call_in(
     store: &Store,
     method: &str,
     p: &Value,
     now: i64,
     run: &mut dyn FnMut(&[String]) -> Result<(), String>,
+) -> Result<Value, String> {
+    call_with_load(store, method, p, now, run, &|| None)
+}
+
+/// [`call_in`], with `load` reading the host's 1-minute load over its CPUs (checks and baselines
+/// record it).
+pub(crate) fn call_with_load(
+    store: &Store,
+    method: &str,
+    p: &Value,
+    now: i64,
+    run: &mut dyn FnMut(&[String]) -> Result<(), String>,
+    load: &dyn Fn() -> Option<f64>,
 ) -> Result<Value, String> {
     match method {
         "perf_series" => {
@@ -431,7 +470,13 @@ pub(crate) fn call_in(
                 })?),
                 None => None,
             };
+            let (min_samples, allow_inexact) = check_options(p)?;
             let rules = match (p.get("budget").filter(|b| !b.is_null()), &saved) {
+                (Some(_), _) if p.get("tolerance").is_some_and(|t| !t.is_null()) => {
+                    return Err("`tolerance` is for a check against a baseline alone: with a `budget`, write the factor in its rules \
+                                (`frames.fps p50 >= 0.9x baseline`)"
+                        .into());
+                }
                 (Some(b), _) => budget_doc(b)?.rules_for(app, form_factor)?,
                 (None, Some(b)) => {
                     let tolerance = opt_f64(p, "tolerance")?.unwrap_or(budget::DEFAULT_TOLERANCE);
@@ -455,7 +500,9 @@ pub(crate) fn call_in(
             metrics.sort();
             metrics.dedup();
             let series = read_series(store, device, &metrics, span, now)?;
-            let report = budget::check(&rules, &series, Against { baseline: saved.as_ref(), platform, now }, fail_on);
+            let host_load = load();
+            let at = Against { baseline: saved.as_ref(), platform, now, app, min_samples, allow_inexact, host_load };
+            let report = budget::check(&rules, &series, at, fail_on);
             let mut v = serde_json::to_value(&report).map_err(err)?;
             v["device"] = json!(device);
             v["app"] = json!(app);
@@ -464,6 +511,24 @@ pub(crate) fn call_in(
             v["from"] = json!(span.0);
             v["to"] = json!(span.1);
             v["baseline"] = saved.as_ref().map_or(Value::Null, |b| baseline_summary(b, now));
+            v["host_load"] = json!(host_load);
+            v["host_loaded"] = json!(budget::loaded(host_load));
+            let mut notes = Vec::new();
+            if budget::loaded(host_load) {
+                notes.push(format!(
+                    "the host was loaded ({:.2} runnable tasks a CPU): baseline rules weren't judged, and an absolute breach may be the host's",
+                    host_load.unwrap_or(0.0)
+                ));
+            }
+            if let Some(b) = saved.as_ref().filter(|b| b.runs < 3) {
+                notes.push(format!(
+                    "baseline `{}` has {} run{}: its noise is what one window shows, not how runs differ; fold in 3 or more with perf_baseline's `weight`",
+                    b.name,
+                    b.runs,
+                    if b.runs == 1 { "" } else { "s" }
+                ));
+            }
+            v["notes"] = json!(notes);
             v["record"] = Value::Null;
             if report.verdict == budget::Verdict::Fail {
                 match record_breach(store, device, platform, app, span, &v) {
@@ -490,7 +555,9 @@ pub(crate) fn call_in(
                 metrics = store.metrics(device).map_err(err)?.into_keys().collect();
             }
             let series = read_series(store, device, &metrics, span, now)?;
+            let replace = opt_bool(p, "replace")?;
             let mut run = Baseline::new(name, device, app, span, now, ttl_d);
+            run.host_load = load();
             for (m, (points, raw)) in &series {
                 if let Some(mb) = MetricBaseline::of(&stats::Window::new(points, *raw), budget::metric_unit(m)) {
                     run.metrics.insert(m.clone(), mb);
@@ -507,6 +574,14 @@ pub(crate) fn call_in(
             let old = store.baselines().load(device, name).map_err(err)?;
             let (saved, merged) = match (&old, weight) {
                 (Some(o), Some(w)) if !o.expired(now) => (o.merge(run, w), true),
+                // One window would replace what the runs so far learned of their noise.
+                (Some(o), None) if !o.expired(now) && !replace => {
+                    return Err(format!(
+                        "`{device}` already has baseline `{name}` ({} run{}): pass `weight` to fold this window in, or `replace: true` to start over",
+                        o.runs,
+                        if o.runs == 1 { "" } else { "s" }
+                    ));
+                }
                 _ => (run, false),
             };
             store.baselines().save(&saved).map_err(err)?;
@@ -839,6 +914,8 @@ mod tests {
         assert_eq!(same["verdict"], "pass", "{same:#}");
         assert_eq!(same["results"][0]["rule"], "frames.fps p50 >= 0.9x baseline error");
         assert_eq!(same["baseline"]["name"], "main");
+        assert!(same["notes"][0].as_str().is_some_and(|n| n.contains("has 1 run") && n.contains("3 or more")), "{same:#}");
+        assert_eq!(same["host_loaded"], false);
         let worse = check(ON.0, ON.1, NOW);
         assert_eq!(worse["verdict"], "fail", "{worse:#}");
         assert!(worse["results"][0]["delta_pct"].as_f64().is_some_and(|d| d < -20.0));
@@ -863,8 +940,17 @@ mod tests {
         assert!((50.0..54.0).contains(&p50), "{p50}");
         assert!(merged["metrics"]["frames.fps"]["spread"]["p50"].as_f64().is_some_and(|e| e > 5.0));
         // Without a weight a recording replaces it.
-        let replaced = call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1, "ttl_d": 2}), NOW)
-            .expect("replace");
+        // Without a weight, one window doesn't silently replace what the runs learned: it takes `replace`.
+        let again = json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1, "ttl_d": 2});
+        let e = call(s, "perf_baseline", again.clone(), NOW).expect_err("an existing baseline");
+        assert!(e.contains("already has baseline `main` (2 runs)") && e.contains("`replace: true`"), "{e}");
+        let mut p = again.clone();
+        p["replace"] = json!(true);
+        p["weight"] = json!(0.5);
+        assert!(call(s, "perf_baseline", p, NOW).expect_err("both").contains("pass one"));
+        let mut p = again;
+        p["replace"] = json!(true);
+        let replaced = call(s, "perf_baseline", p, NOW).expect("replace");
         assert_eq!((replaced["runs"].as_u64(), replaced["replaced"].as_bool()), (Some(1), Some(true)));
 
         // Two days on, the baseline has expired: its rules aren't evaluated, and nothing is recorded.
@@ -888,6 +974,76 @@ mod tests {
         assert!(call(s, "perf_baselines", json!({"device": "pixel", "name": "x"}), NOW).expect_err("none").contains("no baseline"));
         let e = call(s, "perf_check", json!({"device": "pixel", "baseline": "main", "tolerance": 1.5}), NOW).expect_err("tolerance");
         assert!(e.contains("`tolerance` is a fraction"), "{e}");
+    }
+
+    #[test]
+    fn a_loaded_host_judges_no_regression_and_says_so() {
+        let t = toggled("loaded");
+        let s = &t.0;
+        let quiet = |p: Value| call_with_load(s, "perf_baseline", &p, NOW, &mut |_| Ok(()), &|| Some(0.3));
+        let b = quiet(json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1})).expect("baseline");
+        assert_eq!(b["host_load"], 0.3, "the baseline keeps the host's load");
+        let busy = |p: Value| call_with_load(s, "perf_check", &p, NOW, &mut |_| Ok(()), &|| Some(2.0));
+        let v = busy(json!({"device": "pixel", "baseline": "main", "from": ON.0, "to": ON.1})).expect("check");
+        assert_eq!(
+            (v["verdict"].as_str(), v["host_loaded"].as_bool(), v["host_load"].as_f64()),
+            (Some("not_evaluated"), Some(true), Some(2.0))
+        );
+        assert!(v["results"][0]["reason"].as_str().is_some_and(|r| r.contains("loaded")), "{v:#}");
+        assert!(v["notes"][0].as_str().is_some_and(|n| n.contains("the host was loaded")), "{v:#}");
+        assert!(v["record"].is_null(), "no breach recorded for the host's slowdown");
+    }
+
+    #[test]
+    fn a_check_needs_enough_samples_and_no_stray_tolerance() {
+        let t = store("few");
+        let s = &t.0;
+        let mut w = s.writer("pixel").expect("writer");
+        for i in 0..3 {
+            w.push("frames.fps", T0 + i * 1000, 40.0).expect("push");
+        }
+        w.flush().expect("flush");
+        drop(w);
+        let p = json!({"device": "pixel", "budget": ["frames.fps p50 >= 55"], "from": T0, "to": T0 + 10_000});
+        let v = call(s, "perf_check", p.clone(), NOW).expect("check");
+        assert_eq!(v["verdict"], "not_evaluated", "{v:#}");
+        assert!(v["results"][0]["reason"].as_str().is_some_and(|r| r.contains("too few samples")));
+        assert!(v["record"].is_null());
+        let mut lowered = p.clone();
+        lowered["min_samples"] = json!(3);
+        assert_eq!(call(s, "perf_check", lowered, NOW).expect("lowered")["verdict"], "fail");
+        let mut bad = p.clone();
+        bad["min_samples"] = json!(0);
+        assert!(call(s, "perf_check", bad, NOW).expect_err("zero").contains("`min_samples` is 1 or more"));
+        let mut stray = p;
+        stray["tolerance"] = json!(0.2);
+        assert!(call(s, "perf_check", stray, NOW).expect_err("tolerance").contains("for a check against a baseline alone"));
+    }
+
+    /// docs/api.md's example budget and commands work as written (the CLI's are these calls).
+    #[test]
+    fn the_documented_example_runs() {
+        let doc = include_str!("../../../docs/api.md");
+        let start = doc.find("```toml\n# perf-budget.toml").expect("the example budget") + "```toml\n".len();
+        let budget = &doc[start..start + doc[start..].find("```").expect("its end")];
+        assert!(doc.contains("simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.example.app --last 60s"));
+        let t = toggled("docs");
+        let s = &t.0;
+        call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1}), NOW).expect("baseline");
+        let p = json!({"device": "pixel", "budget": budget, "baseline": "main", "app": "com.example.app", "from": OFF.0, "to": OFF.1});
+        let v = call(s, "perf_check", p, NOW).expect("the documented check");
+        assert_eq!(v["verdict"], "pass", "{v:#}");
+        let p = json!({"device": "pixel", "budget": budget, "baseline": "main", "app": "com.example.app", "from": ON.0, "to": ON.1});
+        let v = call(s, "perf_check", p, NOW).expect("the documented check");
+        assert_eq!(v["verdict"], "fail", "{v:#}");
+        let fps: Vec<&str> = v["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .filter(|o| o["metric"] == "frames.fps")
+            .filter_map(|o| o["verdict"].as_str())
+            .collect();
+        assert_eq!(fps, ["fail", "fail"], "its absolute and its baseline fps rules");
     }
 
     #[test]
