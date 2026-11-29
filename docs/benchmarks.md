@@ -1373,6 +1373,12 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
+  under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
+  time under the quiet-host protocol. Only the hot path's microbenchmark exists
+  (`cargo test -p simee-core --release --lib frames::tests::record_cost -- --ignored --nocapture`),
+  which is not a farm number.
+
 - Where a cold-cache boot's other 3.4 s over a warm one goes (renderer init is 1.2 s of its
   4.6 s): likely the guest's own pipelines compiling through MoltenVK, which
   `-provision-renderer`'s guest-less warm-up can't reach.

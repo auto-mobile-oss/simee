@@ -162,6 +162,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("screenshot", "{width: number, height: number, png?: string, path?: string}"),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
     (
+        "frames",
+        "{device: string, platform: string, source: string, fps: number, frames: number, window_s: number, interval_p50_ms: number|null, \
+            interval_p95_ms: number|null, interval_p99_ms: number|null, long: number, jank: string, idle_s: number, idle: boolean, \
+            vsync_hz: number, total: number, since_s: number}",
+    ),
+    (
+        "frame_stats",
+        "{device: string, platform: string, source: string, age_ms: number, package: string, total_frames: number, janky_frames: number, \
+            janky_pct: number, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
+            high_input_latency: number, slow_ui_thread: number, slow_bitmap_uploads: number, slow_draw_commands: number, \
+            deadline_missed: number}",
+    ),
+    (
         "stream_start",
         "{stream_id: string, whip_resource: string, lease_ttl_s: number, device: string, input?: boolean, input_note?: string}",
     ),

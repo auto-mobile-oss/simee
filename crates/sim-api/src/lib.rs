@@ -32,6 +32,7 @@ mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
 mod forward;
+pub mod frames;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]

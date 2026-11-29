@@ -15,6 +15,7 @@ pub mod fold;
 pub mod form_factor;
 pub mod frame;
 pub mod framebuffer;
+pub mod frames;
 pub mod fuzzy;
 pub mod geometry;
 pub mod gesture;

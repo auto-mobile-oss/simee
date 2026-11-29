@@ -581,7 +581,7 @@ const HELP: &[(&str, &str)] = &[
     ("touchpad", "touch the touchpad at x y, display glasses (simee)"),
     ("pen", "a stylus on the screen at x y: hover, down, move, up, leave (simee)"),
     ("clipboard", "get or set the guest clipboard (simee)"),
-    ("frames", "number of frames presented (simee)"),
+    ("frames", "number of frames presented; frames stats [window_s]: rate, intervals, long frames (simee)"),
     ("xr", "Android XR head pose, room, input mode and pointer (simee)"),
     ("car", "get or set vehicle HAL properties on Automotive images (simee)"),
     ("camera", "list or relink the back and front cameras' sources (simee)"),
@@ -844,9 +844,18 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
                 Err(e) => format!("KO: {e}"),
             }
         }
-        "frames" => match &info.display {
-            Some(d) => format!("{}\r\nOK", d.frames()),
-            None => "KO: no display".to_string(),
+        // `frames`: the frame count; `frames stats [window_s]`: the frame monitor's rollup (#665),
+        // one `key=value` line (`sim_core::frames::Rollup::to_line`).
+        "frames" => match (&info.display, &words[1..]) {
+            (None, _) => "KO: no display".to_string(),
+            (Some(d), []) => format!("{}\r\nOK", d.frames()),
+            (Some(d), ["stats", rest @ ..]) if rest.len() <= 1 => {
+                match rest.first().map_or(Ok(sim_core::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
+                    Ok(w) if w > 0.0 && w.is_finite() => format!("{}\r\nOK", d.frame_rollup(w).to_line()),
+                    _ => format!("KO: usage: frames stats [window_s], window_s in (0, {}]", sim_core::frames::MAX_WINDOW_S),
+                }
+            }
+            _ => "KO: usage: frames | frames stats [window_s]".to_string(),
         },
         "avd" => match words.get(1).copied() {
             Some("name") => format!("{}\r\nOK", info.avd_name),
@@ -1624,6 +1633,15 @@ mod tests {
         assert_eq!(reply, format!("{} (2x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((2, 1)));
         assert_eq!(run(&info, "frames"), "1\r\nOK");
+        // The frame monitor's rollup, as `sim-android` parses it.
+        let stats = run(&info, "frames stats 2");
+        let line = stats.strip_suffix("\r\nOK").expect("one line and OK");
+        let r = sim_core::frames::Rollup::parse_line(line).expect("parses");
+        assert_eq!((r.total, r.frames), (1, 1));
+        assert!(run(&info, "frames stats").ends_with("\r\nOK"));
+        for bad in ["frames stats 0", "frames stats x", "frames stats 1 2", "frames nope"] {
+            assert!(run(&info, bad).starts_with("KO: usage"), "{bad}");
+        }
         // A posted frame is read back through the renderer, once for the stream and the shot.
         let posted = Arc::new(emu_vmm::display::FrameStore::default());
         info.display = Some(posted.clone());

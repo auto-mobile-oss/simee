@@ -540,6 +540,7 @@ mod tests {
             })),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
+            (_, "frames") => text(crate::frames::window(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

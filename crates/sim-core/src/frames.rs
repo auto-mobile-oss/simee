@@ -1,0 +1,625 @@
+//! The always-on frame monitor (#665): how often a device presents frames, how evenly, and how
+//! many came late, from the host-side timestamps of the frames simee already sees. Android's
+//! emu stamps each frame the guest posts (its `FrameStore`); on iOS it is the framebuffer's frame
+//! callback. Nothing runs in the device, and nothing is read from it.
+//!
+//! A [`FrameMonitor`] keeps the last [`RING`] presentation times in a buffer it allocates once:
+//! [`FrameMonitor::record`] is two stores and an add, with no allocation, lock or syscall of its
+//! own. [`FrameMonitor::rollup`] reads them back over a short window (at most [`MAX_WINDOW_S`])
+//! into a [`Rollup`]: frames per second over the last second, interval percentiles, long frames
+//! and idle time, sorting on the stack.
+//!
+//! **Long frames.** An interval is a long frame when it is over [`LONG_FACTOR`] vsync intervals
+//! while the screen keeps changing: at most [`STALL_MAX_MS`], and next to an interval of at most
+//! [`BURST_GAP_MS`] (the frame before it or after it was part of an animation). A gap with no
+//! animation on either side is a still screen, not jank: a caret blinking every 500 ms is idle,
+//! and so is the wait before the first frame after a tap. The [`Jank`] levels that colour it are
+//! shared by the framerate HUD (#667) and the budgets (#670).
+//!
+//! **Idle.** A screen that presented nothing in the last second reads [`Rollup::idle`], not
+//! `0 fps`; `idle_s` is the window's time outside animations.
+//!
+//! **Series.** [`Rollup::samples`] names the metrics the time-series store (#664) records
+//! (`frames.fps`, `frames.interval_p95_ms`, `frames.long`, `frames.idle_s`), and [`SeriesSink`] is
+//! the narrow seam a store plugs in through.
+//!
+//! The console line ([`Rollup::to_line`], [`Rollup::parse_line`]) is how emu serves a rollup on
+//! its console (`frames stats [window_s]`) to `sim-android`, and so to the API and the desktop.
+
+use std::sync::OnceLock;
+use std::time::Instant;
+
+/// Presentation times a monitor keeps: 10 s at 200 frames per second.
+pub const RING: usize = 2048;
+/// The default rollup window, in seconds.
+pub const DEFAULT_WINDOW_S: f64 = 5.0;
+/// The longest rollup window, in seconds: what [`RING`] holds at the fastest panels.
+pub const MAX_WINDOW_S: f64 = 10.0;
+/// An interval over this many vsync intervals is a long frame (within an animation).
+pub const LONG_FACTOR: f64 = 1.5;
+/// An interval at most this long belongs to an animation: the frames on either side of a long
+/// frame next to one were moving.
+pub const BURST_GAP_MS: f64 = 100.0;
+/// The longest interval that still counts as a (very) long frame; longer is a still screen.
+pub const STALL_MAX_MS: f64 = 1000.0;
+/// The refresh rate assumed when the device doesn't say (both platforms' default).
+pub const DEFAULT_VSYNC_HZ: f64 = 60.0;
+/// The HUD turns amber at this many long frames in its window (#667, shared with #670's budgets).
+pub const JANK_WARN: u32 = 1;
+/// The HUD turns red at this many.
+pub const JANK_BAD: u32 = 5;
+
+/// Metric names in the time-series store (#664), the same on both platforms.
+pub const FPS: &str = "frames.fps";
+pub const INTERVAL_P95_MS: &str = "frames.interval_p95_ms";
+pub const LONG: &str = "frames.long";
+pub const IDLE_S: &str = "frames.idle_s";
+/// Every metric [`Rollup::samples`] gives, in its order.
+pub const METRICS: [&str; 4] = [FPS, INTERVAL_P95_MS, LONG, IDLE_S];
+
+const NS_PER_S: f64 = 1e9;
+const NS_PER_MS: f64 = 1e6;
+
+/// Nanoseconds on this process's monotonic clock (since its first call): the time base a monitor
+/// is fed with outside tests.
+pub fn now_ns() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// The last [`RING`] presentation times of one display, oldest overwritten first.
+#[derive(Clone, Debug)]
+pub struct FrameMonitor {
+    /// Presentation times in ns, a ring: the next one goes at `head`.
+    times: Box<[u64]>,
+    head: usize,
+    /// How many of `times` hold a frame (at most [`RING`]).
+    len: usize,
+    /// Every frame recorded.
+    total: u64,
+    /// When the monitor started watching (ns).
+    started: u64,
+    vsync_hz: f64,
+}
+
+/// A window of a monitor's frames, read back.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Rollup {
+    /// Frames presented in the last second (over the time watched, when that is shorter).
+    pub fps: f64,
+    /// Frames presented in the window.
+    pub frames: u32,
+    /// The window's length in seconds: the one asked for, or how long the monitor has watched
+    /// if that is shorter.
+    pub window_s: f64,
+    /// Percentiles of the window's frame intervals within animations, in ms; `None` with fewer
+    /// than two such frames.
+    pub interval_p50_ms: Option<f64>,
+    pub interval_p95_ms: Option<f64>,
+    pub interval_p99_ms: Option<f64>,
+    /// Long frames in the window (see the module docs).
+    pub long: u32,
+    /// Seconds of the window outside animations.
+    pub idle_s: f64,
+    /// Nothing was presented in the last second: a still screen.
+    pub idle: bool,
+    /// The refresh rate long frames are judged against.
+    pub vsync_hz: f64,
+    /// Every frame the monitor has seen.
+    pub total: u64,
+    /// Seconds the monitor has watched.
+    pub since_s: f64,
+}
+
+/// How many long frames a window had, as the HUD colours it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Jank {
+    /// None: green.
+    Smooth,
+    /// At least [`JANK_WARN`]: amber.
+    Some,
+    /// At least [`JANK_BAD`]: red.
+    Bad,
+}
+
+impl Jank {
+    pub fn of(long: u32) -> Jank {
+        match long {
+            n if n >= JANK_BAD => Jank::Bad,
+            n if n >= JANK_WARN => Jank::Some,
+            _ => Jank::Smooth,
+        }
+    }
+}
+
+/// Where per-second rollups go: the time-series store (#664) implements it, and whoever holds a
+/// monitor calls [`SeriesSink::append`] with [`Rollup::samples`] of a 1 s window once a second.
+/// It is the only thing the monitors know of the store.
+pub trait SeriesSink: Send + Sync {
+    /// The samples of device `device` (its UDID or AVD name) at `unix_ms`.
+    fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]);
+}
+
+impl FrameMonitor {
+    /// A monitor for a display refreshing at `vsync_hz` (≤ 0: [`DEFAULT_VSYNC_HZ`]), watching
+    /// from `now_ns`. Its only allocation.
+    pub fn new(vsync_hz: f64, now_ns: u64) -> FrameMonitor {
+        let vsync_hz = if vsync_hz > 0.0 && vsync_hz.is_finite() { vsync_hz } else { DEFAULT_VSYNC_HZ };
+        FrameMonitor { times: vec![0; RING].into_boxed_slice(), head: 0, len: 0, total: 0, started: now_ns, vsync_hz }
+    }
+
+    /// A frame was presented at `t_ns`. A time before the last one recorded (a clock that went
+    /// back) is taken as the last one's.
+    #[inline]
+    pub fn record(&mut self, t_ns: u64) {
+        let last = if self.len == 0 { 0 } else { self.times[(self.head + RING - 1) % RING] };
+        self.times[self.head] = t_ns.max(last);
+        self.head = (self.head + 1) % RING;
+        self.len = (self.len + 1).min(RING);
+        self.total += 1;
+    }
+
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    pub fn vsync_hz(&self) -> f64 {
+        self.vsync_hz
+    }
+
+    /// Judges long frames against `hz` from now on (a display whose rate became known).
+    pub fn set_vsync_hz(&mut self, hz: f64) {
+        if hz > 0.0 && hz.is_finite() {
+            self.vsync_hz = hz;
+        }
+    }
+
+    /// The `i`th newest time (0: the newest); `i < len`.
+    fn newest(&self, i: usize) -> u64 {
+        self.times[(self.head + RING - 1 - i) % RING]
+    }
+
+    /// The frames of the last `window_s` seconds (clamped to (0, [`MAX_WINDOW_S`]]) at `now_ns`.
+    /// Allocates nothing: the intervals are sorted on the stack.
+    pub fn rollup(&self, now_ns: u64, window_s: f64) -> Rollup {
+        let window_s = if window_s.is_finite() && window_s > 0.0 { window_s.min(MAX_WINDOW_S) } else { DEFAULT_WINDOW_S };
+        let since = now_ns.saturating_sub(self.started);
+        let span = ((window_s * NS_PER_S) as u64).min(since);
+        let from = now_ns.saturating_sub(span);
+        let second = 1_000_000_000u64.min(since);
+        // Frames in the window, newest first; and in the last second.
+        let mut n = 0;
+        while n < self.len && self.newest(n) > from {
+            n += 1;
+        }
+        let mut last_second = 0u32;
+        while (last_second as usize) < self.len && self.newest(last_second as usize) > now_ns.saturating_sub(second) {
+            last_second += 1;
+        }
+        // Intervals ending at each frame in the window, oldest first: interval k is from frame
+        // k to frame k + 1 of the window (the frame before the window starts the first one, when
+        // the ring still has it).
+        let mut ivs = [0f64; RING];
+        let first = if n < self.len { n + 1 } else { n };
+        let count = first.saturating_sub(1);
+        for (k, iv) in ivs.iter_mut().take(count).enumerate() {
+            let (a, b) = (self.newest(first - 1 - k), self.newest(first - 2 - k));
+            *iv = b.saturating_sub(a) as f64 / NS_PER_MS;
+        }
+        let ivs = &ivs[..count];
+        let long_ms = LONG_FACTOR * 1000.0 / self.vsync_hz;
+        let mut active = [0f64; RING];
+        let (mut na, mut long, mut busy_ms) = (0usize, 0u32, 0f64);
+        for (k, &iv) in ivs.iter().enumerate() {
+            let near = |j: Option<usize>| j.and_then(|j| ivs.get(j)).is_some_and(|&x| x <= BURST_GAP_MS);
+            let animating = iv <= BURST_GAP_MS || (iv <= STALL_MAX_MS && (near(k.checked_sub(1)) || near(Some(k + 1))));
+            if !animating {
+                continue;
+            }
+            if iv > long_ms {
+                long += 1;
+            }
+            // Only the part of an interval inside the window is busy time.
+            let start_in = if k == 0 && n < self.len { (self.newest(n - 1).saturating_sub(from)) as f64 / NS_PER_MS } else { iv };
+            busy_ms += iv.min(start_in);
+            active[na] = iv;
+            na += 1;
+        }
+        let active = &mut active[..na];
+        active.sort_unstable_by(f64::total_cmp);
+        let pct = |p: f64| (na >= 1).then(|| active[((p * na as f64).ceil() as usize).clamp(1, na) - 1]);
+        let window = span as f64 / NS_PER_S;
+        let elapsed = second as f64 / NS_PER_S;
+        Rollup {
+            fps: if elapsed > 0.0 { f64::from(last_second) / elapsed } else { 0.0 },
+            frames: n as u32,
+            window_s: window,
+            interval_p50_ms: pct(0.50),
+            interval_p95_ms: pct(0.95),
+            interval_p99_ms: pct(0.99),
+            long,
+            idle_s: (window - busy_ms / 1000.0).max(0.0),
+            idle: last_second == 0,
+            vsync_hz: self.vsync_hz,
+            total: self.total,
+            since_s: since as f64 / NS_PER_S,
+        }
+    }
+}
+
+/// `-` for a missing value on the console line.
+fn opt(v: Option<f64>) -> String {
+    v.map_or_else(|| "-".to_owned(), |v| format!("{v:.2}"))
+}
+
+impl Rollup {
+    /// How the HUD colours its long frames.
+    pub fn jank(&self) -> Jank {
+        Jank::of(self.long)
+    }
+
+    /// The store's samples of this rollup, named by [`METRICS`]. A missing p95 is 0.
+    pub fn samples(&self) -> [(&'static str, f64); 4] {
+        [(FPS, self.fps), (INTERVAL_P95_MS, self.interval_p95_ms.unwrap_or(0.0)), (LONG, f64::from(self.long)), (IDLE_S, self.idle_s)]
+    }
+
+    /// One `key=value` line, as emu's `frames stats` answers: `fps`, `frames`, `window_s`,
+    /// `p50_ms`, `p95_ms`, `p99_ms` (`-` when unknown), `long`, `idle_s`, `idle` (0 or 1),
+    /// `vsync_hz`, `total`, `since_s`.
+    pub fn to_line(&self) -> String {
+        format!(
+            "fps={:.2} frames={} window_s={:.3} p50_ms={} p95_ms={} p99_ms={} long={} idle_s={:.3} idle={} vsync_hz={} total={} since_s={:.3}",
+            self.fps,
+            self.frames,
+            self.window_s,
+            opt(self.interval_p50_ms),
+            opt(self.interval_p95_ms),
+            opt(self.interval_p99_ms),
+            self.long,
+            self.idle_s,
+            u8::from(self.idle),
+            self.vsync_hz,
+            self.total,
+            self.since_s,
+        )
+    }
+
+    /// Parses [`Rollup::to_line`]'s line. Unknown keys are skipped (a newer emu may add some);
+    /// a missing or malformed known key is an error naming it.
+    pub fn parse_line(line: &str) -> Result<Rollup, String> {
+        let get = |key: &str| -> Result<&str, String> {
+            line.split_whitespace()
+                .find_map(|kv| kv.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+                .ok_or_else(|| format!("frame stats: no `{key}` in `{line}`"))
+        };
+        let num = |key: &str| -> Result<f64, String> {
+            let v = get(key)?;
+            v.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("frame stats: bad `{key}={v}`"))
+        };
+        let maybe = |key: &str| -> Result<Option<f64>, String> { if get(key)? == "-" { Ok(None) } else { num(key).map(Some) } };
+        Ok(Rollup {
+            fps: num("fps")?,
+            frames: num("frames")? as u32,
+            window_s: num("window_s")?,
+            interval_p50_ms: maybe("p50_ms")?,
+            interval_p95_ms: maybe("p95_ms")?,
+            interval_p99_ms: maybe("p99_ms")?,
+            long: num("long")? as u32,
+            idle_s: num("idle_s")?,
+            idle: num("idle")? != 0.0,
+            vsync_hz: num("vsync_hz")?,
+            total: num("total")? as u64,
+            since_s: num("since_s")?,
+        })
+    }
+}
+
+/// Tier B (#665): an Android app's own frame report, `dumpsys gfxinfo <package>`: what its
+/// renderer measured of each frame since the stats were last reset (or the app started). Read only
+/// while something asks for it; the host-side [`Rollup`] is the always-on tier.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AppFrameStats {
+    pub package: String,
+    pub total_frames: u64,
+    pub janky_frames: u64,
+    pub janky_pct: f64,
+    pub p50_ms: Option<f64>,
+    pub p90_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub missed_vsync: u64,
+    pub high_input_latency: u64,
+    pub slow_ui_thread: u64,
+    pub slow_bitmap_uploads: u64,
+    pub slow_draw_commands: u64,
+    pub deadline_missed: u64,
+}
+
+impl AppFrameStats {
+    /// Parses `dumpsys gfxinfo <package>`'s summary (the first process's, when it lists more).
+    /// `None` when it has no `Total frames rendered:` line (the app isn't running or never drew).
+    pub fn parse_gfxinfo(package: &str, out: &str) -> Option<AppFrameStats> {
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        let at = lines.iter().position(|l| l.starts_with("Total frames rendered:"))?;
+        // The first process's block: up to the next `** Graphics info` header.
+        let block: Vec<&str> = lines[at..].iter().take_while(|l| !l.starts_with("** Graphics info")).copied().collect();
+        let field = |name: &str| block.iter().find_map(|l| l.strip_prefix(name)).map(str::trim);
+        let count = |name: &str| field(name).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let ms = |name: &str| field(name).and_then(|v| v.strip_suffix("ms")).and_then(|v| v.trim().parse::<f64>().ok());
+        let janky_pct = field("Janky frames:")
+            .and_then(|v| v.split_once('(').and_then(|(_, p)| p.split_once('%')).and_then(|(p, _)| p.trim().parse().ok()))
+            .unwrap_or(0.0);
+        Some(AppFrameStats {
+            package: package.to_owned(),
+            total_frames: count("Total frames rendered:"),
+            janky_frames: count("Janky frames:"),
+            janky_pct,
+            p50_ms: ms("50th percentile:"),
+            p90_ms: ms("90th percentile:"),
+            p95_ms: ms("95th percentile:"),
+            p99_ms: ms("99th percentile:"),
+            missed_vsync: count("Number Missed Vsync:"),
+            high_input_latency: count("Number High input latency:"),
+            slow_ui_thread: count("Number Slow UI thread:"),
+            slow_bitmap_uploads: count("Number Slow bitmap uploads:"),
+            slow_draw_commands: count("Number Slow issue draw commands:"),
+            deadline_missed: count("Number Frame deadline missed:"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: u64 = 1_000_000;
+    const S: u64 = 1_000_000_000;
+    /// A 60 Hz vsync interval, in ns.
+    const VSYNC: u64 = 16_666_667;
+
+    /// A monitor fed `times` (ns), started at 0.
+    fn fed(times: impl IntoIterator<Item = u64>) -> FrameMonitor {
+        let mut m = FrameMonitor::new(60.0, 0);
+        for t in times {
+            m.record(t);
+        }
+        m
+    }
+
+    fn close(a: f64, b: f64, by: f64) -> bool {
+        (a - b).abs() <= by
+    }
+
+    #[test]
+    fn a_steady_60_hz_animation_reads_60_fps_with_even_intervals_and_no_long_frames() {
+        // 10 s of frames; read at the last one.
+        let times: Vec<u64> = (1..=600).map(|i| i * VSYNC).collect();
+        let now = *times.last().expect("frames");
+        let r = fed(times).rollup(now, 5.0);
+        assert!(close(r.fps, 60.0, 1.0), "{r:?}");
+        assert!((299..=301).contains(&r.frames), "{r:?}");
+        assert!(close(r.interval_p50_ms.expect("an interval"), 16.67, 0.01));
+        assert!(close(r.interval_p95_ms.expect("an interval"), 16.67, 0.01));
+        assert!(close(r.interval_p99_ms.expect("an interval"), 16.67, 0.01));
+        assert_eq!(r.long, 0);
+        assert!(r.idle_s < 0.05, "{r:?}");
+        assert!(!r.idle);
+        assert_eq!(r.jank(), Jank::Smooth);
+        assert_eq!(r.total, 600);
+        assert!(close(r.window_s, 5.0, 1e-9));
+    }
+
+    #[test]
+    fn jitter_within_half_a_vsync_is_not_jank_but_shows_in_the_tail() {
+        // Alternating early and late by 6 ms: never past 1.5 vsyncs (25 ms).
+        let mut t = 0;
+        let times: Vec<u64> = (0..300)
+            .map(|i| {
+                t += if i % 2 == 0 { VSYNC - 6 * MS } else { VSYNC + 6 * MS };
+                t
+            })
+            .collect();
+        let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
+        assert_eq!(r.long, 0, "{r:?}");
+        assert!(close(r.interval_p95_ms.expect("an interval"), 22.67, 0.01), "{r:?}");
+        assert!(r.interval_p50_ms.expect("an interval") <= r.interval_p95_ms.expect("an interval"));
+        assert!(close(r.fps, 60.0, 1.0));
+    }
+
+    #[test]
+    fn dropped_and_stalled_frames_in_an_animation_are_long() {
+        // A 60 Hz scroll with one dropped frame (33 ms), one 200 ms hitch and one 700 ms freeze.
+        let mut times = Vec::new();
+        let mut t = 0;
+        for i in 0..300 {
+            t += match i {
+                100 => 2 * VSYNC,
+                150 => 200 * MS,
+                200 => 700 * MS,
+                _ => VSYNC,
+            };
+            times.push(t);
+        }
+        let r = fed(times.clone()).rollup(*times.last().expect("frames"), 10.0);
+        assert_eq!(r.long, 3, "{r:?}");
+        assert_eq!(r.jank(), Jank::Some);
+        assert!(close(r.interval_p99_ms.expect("an interval"), 33.33, 0.01), "the dropped frame is in the tail: {r:?}");
+        // Sustained 30 fps on a 60 Hz panel: every frame missed its vsync.
+        let times: Vec<u64> = (1..=120).map(|i| i * 2 * VSYNC).collect();
+        let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
+        assert!(r.long >= 119, "{r:?}");
+        assert_eq!(r.jank(), Jank::Bad);
+        assert!(close(r.fps, 30.0, 1.0));
+    }
+
+    #[test]
+    fn a_still_screen_is_idle_not_janky() {
+        // A short animation, then nothing for 4 s.
+        let times: Vec<u64> = (1..=30).map(|i| i * VSYNC).collect();
+        let now = times.last().expect("frames") + 4 * S;
+        let r = fed(times).rollup(now, 5.0);
+        assert!(r.idle);
+        assert_eq!(r.fps, 0.0);
+        assert_eq!(r.long, 0);
+        assert!(close(r.idle_s, r.window_s - 29.0 * 16.6667 / 1000.0, 0.02), "{r:?}");
+        // Nothing at all.
+        let r = FrameMonitor::new(60.0, 0).rollup(3 * S, 5.0);
+        assert!(r.idle && r.frames == 0 && r.interval_p50_ms.is_none());
+        assert!(close(r.idle_s, 3.0, 1e-9), "only the time watched: {r:?}");
+        assert!(close(r.window_s, 3.0, 1e-9));
+    }
+
+    #[test]
+    fn lone_frames_on_a_still_screen_are_not_long_frames() {
+        // A caret blinking every 500 ms, and a tap's lone frame after a quiet second.
+        let mut times: Vec<u64> = (1..=8).map(|i| i * 500 * MS).collect();
+        times.push(5 * S + 300 * MS);
+        let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
+        assert_eq!(r.long, 0, "{r:?}");
+        assert!(!r.idle);
+        assert!(r.fps <= 2.0);
+        assert!(r.idle_s > 4.9, "{r:?}");
+        // The first frame after a quiet spell, then an animation: the wait isn't a long frame.
+        let mut times = vec![S];
+        times.extend((1..=60).map(|i| 3 * S + i * VSYNC));
+        let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
+        assert_eq!(r.long, 0, "{r:?}");
+    }
+
+    #[test]
+    fn the_last_second_counts_only_its_frames_and_a_young_monitor_its_own_time() {
+        // 120 fps for half a second, watched for half a second.
+        let mut m = FrameMonitor::new(120.0, 0);
+        for i in 1..=60 {
+            m.record(i * S / 120);
+        }
+        let r = m.rollup(S / 2, 5.0);
+        assert!(close(r.fps, 120.0, 2.5), "{r:?}");
+        assert!(close(r.since_s, 0.5, 1e-9));
+        assert!(close(r.window_s, 0.5, 1e-9));
+        assert_eq!(r.long, 0, "8.3 ms frames on a 120 Hz panel");
+    }
+
+    #[test]
+    fn the_ring_overwrites_its_oldest_and_never_grows() {
+        let mut m = FrameMonitor::new(60.0, 0);
+        let (ptr, len) = (m.times.as_ptr(), m.times.len());
+        for i in 1..=(3 * RING as u64) {
+            m.record(i * VSYNC);
+        }
+        // The buffer allocated at `new` is the one written: recording never reallocates.
+        assert_eq!((m.times.as_ptr(), m.times.len()), (ptr, len));
+        assert_eq!(m.total(), 3 * RING as u64);
+        let now = 3 * RING as u64 * VSYNC;
+        let r = m.rollup(now, MAX_WINDOW_S);
+        assert!((599..=601).contains(&r.frames), "{r:?}");
+        // A window longer than the ring holds is the ring's.
+        let mut fast = FrameMonitor::new(240.0, 0);
+        for i in 1..=(4 * RING as u64) {
+            fast.record(i * S / 240);
+        }
+        let r = fast.rollup(4 * RING as u64 * S / 240, MAX_WINDOW_S);
+        assert_eq!(r.frames as usize, RING);
+        assert_eq!(r.long, 0);
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_is_held_at_the_last_time() {
+        let mut m = fed([10 * MS, 20 * MS]);
+        m.record(5 * MS);
+        let r = m.rollup(30 * MS, 1.0);
+        assert_eq!(r.frames, 3);
+        assert_eq!(r.interval_p50_ms, Some(0.0));
+    }
+
+    #[test]
+    fn windows_are_clamped() {
+        let times: Vec<u64> = (1..=900).map(|i| i * VSYNC).collect();
+        let now = *times.last().expect("frames");
+        let m = fed(times);
+        assert!(close(m.rollup(now, 60.0).window_s, MAX_WINDOW_S, 1e-9));
+        assert!(close(m.rollup(now, f64::NAN).window_s, DEFAULT_WINDOW_S, 1e-9));
+        assert!(close(m.rollup(now, -1.0).window_s, DEFAULT_WINDOW_S, 1e-9));
+    }
+
+    #[test]
+    fn jank_levels_follow_the_shared_thresholds() {
+        assert_eq!(Jank::of(0), Jank::Smooth);
+        assert_eq!(Jank::of(JANK_WARN), Jank::Some);
+        assert_eq!(Jank::of(JANK_BAD - 1), Jank::Some);
+        assert_eq!(Jank::of(JANK_BAD), Jank::Bad);
+    }
+
+    #[test]
+    fn a_rollup_round_trips_through_its_console_line() {
+        let times: Vec<u64> = (1..=300).map(|i| i * VSYNC).collect();
+        let r = fed(times.clone()).rollup(*times.last().expect("frames"), 5.0);
+        let back = Rollup::parse_line(&r.to_line()).expect("parses");
+        assert!(close(back.fps, r.fps, 0.01));
+        assert_eq!((back.frames, back.long, back.total, back.idle), (r.frames, r.long, r.total, r.idle));
+        assert!(close(back.interval_p95_ms.expect("an interval"), r.interval_p95_ms.expect("an interval"), 0.01));
+        let empty = FrameMonitor::new(60.0, 0).rollup(S, 5.0);
+        let line = empty.to_line();
+        assert!(line.contains("p50_ms=-"), "{line}");
+        let back = Rollup::parse_line(&format!("{line} later=1")).expect("unknown keys are skipped");
+        assert_eq!(back.interval_p50_ms, None);
+        assert!(back.idle);
+        assert!(Rollup::parse_line("fps=1").expect_err("refused").contains("frames"));
+        assert!(Rollup::parse_line(&line.replace("long=0", "long=x")).expect_err("refused").contains("long=x"));
+    }
+
+    #[test]
+    fn gfxinfo_summaries_parse() {
+        let out = include_str!("../testdata/gfxinfo-settings.txt");
+        let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a summary");
+        assert_eq!((s.total_frames, s.janky_frames), (1270, 31));
+        assert!(close(s.janky_pct, 2.44, 1e-9));
+        assert_eq!((s.p50_ms, s.p90_ms, s.p95_ms, s.p99_ms), (Some(6.0), Some(9.0), Some(12.0), Some(42.0)));
+        assert_eq!((s.missed_vsync, s.high_input_latency, s.slow_ui_thread), (3, 417, 12));
+        assert_eq!((s.slow_bitmap_uploads, s.slow_draw_commands, s.deadline_missed), (0, 8, 29));
+        // An app that isn't running, or never drew, has no summary.
+        assert_eq!(AppFrameStats::parse_gfxinfo("x", "No process found for: x\n"), None);
+        // Only the first process's block counts.
+        let two = format!("{out}\n** Graphics info for pid 2 [com.android.settings:remote] **\nTotal frames rendered: 9\n");
+        assert_eq!(AppFrameStats::parse_gfxinfo("com.android.settings", &two).expect("first").total_frames, 1270);
+    }
+
+    #[test]
+    fn samples_are_the_store_metrics() {
+        let r = FrameMonitor::new(60.0, 0).rollup(S, 1.0);
+        let names: Vec<&str> = r.samples().iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, METRICS);
+        assert_eq!(r.samples()[1].1, 0.0, "a missing p95 is 0");
+    }
+
+    #[test]
+    fn an_unknown_vsync_is_60_hz() {
+        assert_eq!(FrameMonitor::new(0.0, 0).vsync_hz(), DEFAULT_VSYNC_HZ);
+        assert_eq!(FrameMonitor::new(f64::NAN, 0).vsync_hz(), DEFAULT_VSYNC_HZ);
+        let mut m = FrameMonitor::new(60.0, 0);
+        m.set_vsync_hz(-3.0);
+        assert_eq!(m.vsync_hz(), 60.0);
+        m.set_vsync_hz(90.0);
+        assert_eq!(m.vsync_hz(), 90.0);
+    }
+
+    /// The hot path's cost, for the report in #665: `cargo test -p simee-core --release frames::tests::record_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn record_cost() {
+        let mut m = FrameMonitor::new(60.0, 0);
+        let n = 10_000_000u64;
+        let start = Instant::now();
+        for i in 0..n {
+            m.record(std::hint::black_box(i * VSYNC));
+        }
+        let per = start.elapsed().as_nanos() as f64 / n as f64;
+        let start = Instant::now();
+        let mut sink = 0.0;
+        for _ in 0..1000 {
+            sink += std::hint::black_box(&m).rollup(n * VSYNC, 5.0).fps;
+        }
+        let rollup = start.elapsed().as_nanos() as f64 / 1000.0;
+        println!("record: {per:.2} ns per frame; rollup (5 s at 60 fps): {:.1} µs ({sink})", rollup / 1000.0);
+    }
+}
