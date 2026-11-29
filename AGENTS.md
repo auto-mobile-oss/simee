@@ -157,7 +157,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
   I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
-  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `perfetto.rs` (a Perfetto trace's
+  ftrace print events and track events, read from the protobuf with no schema and no
+  `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
+  passes, per-frame work and per-composable counts, and the capture's config;
+  docs/research/compose-trace.md), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
   `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
@@ -206,8 +210,9 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   meminfo, unreachable scan and `am dumpheap` over adb),
   `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
-  processes for one window of recomposition and skip counts; docs/research/compose-inspector.md).
-  No FFI.
+  processes for one window of recomposition and skip counts; docs/research/compose-inspector.md),
+  `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
+  started and stopped by broadcast, `perfetto` over `adb exec-out`). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
   `host` (hole punching) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
@@ -251,7 +256,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), the iOS backend's methods (`ios.rs`; on
-  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`), server
+  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), server
   and client (`lib.rs`), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no

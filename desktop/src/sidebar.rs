@@ -296,9 +296,11 @@ pub fn on_screen(s: &State) -> Option<PaneId> {
     (crate::panes::shown(s, Side::Inspector) && !s.prefs.current.resources.visible).then(|| selected(s))
 }
 
-/// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed.
+/// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed
+/// or the window is hidden or minimised (#718): a pane that goes is let go as when the sidebar
+/// closes (Preferences releases its feed, Camera its previews), and comes back reloaded.
 pub fn loading(s: &State) -> Option<PaneId> {
-    on_screen(s)
+    on_screen(s).filter(|_| s.visible)
 }
 
 /// Selects `pane` for `cause` and shows the sidebar, in the resource panel's place if that was
@@ -491,6 +493,9 @@ pub fn tab_bar<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32>
             .role("tab")
             .label(pane.name())
             .help(pane.help())
+            // Focusable, so the group's arrows reach the tabs (#718); the group stays one Tab
+            // stop, on the selected tab.
+            .focusable(true)
             .focus_selected(on)
             .w(p.w)
             .min_w(p.w)

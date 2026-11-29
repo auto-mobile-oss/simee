@@ -1631,7 +1631,8 @@ const CHROME_W: f32 = panes::SIDEBAR_DEFAULT + 32.0 + panes::INSPECTOR_DEFAULT;
 /// tablet's, which stays at [`MAX_WINDOW_W`] and gives the screen what the panes leave: with the
 /// right sidebar's 440-point default (#662, 100 more than the old panel) its screen is 728 points
 /// wide, about 12% smaller than before; narrowed back to 340 it is 828 again, and with the
-/// sidebar hidden (⌘⌥I) it is 1168.
+/// sidebar hidden (⌘⌥I) it is 1168. Panes wider than the defaults never shrink it below those
+/// 728 points (#718): the window widens past the cap instead.
 fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], delta: f32, paired: bool) -> (f32, f32) {
     let chrome = CHROME_W + delta;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
@@ -1641,8 +1642,12 @@ fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool
     // So does a pair (#506): the head unit beside the phone is several screens wide, and the
     // fit would ask for a window about 4000 points across.
     let screen_w = if form_factor == Some(FormFactor::Tablet) || paired {
-        let room = MAX_WINDOW_W - chrome;
-        full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
+        let held = |room: f32| full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]));
+        // Never smaller than at the default panes (#718): a right sidebar widened past about 750
+        // points would leave a sliver of screen, the window far under its minimum height (142
+        // points at 1100); the window grows wider instead, and [`fit_on_display`] still holds it
+        // to the display.
+        held(MAX_WINDOW_W - chrome).max(held(MAX_WINDOW_W - CHROME_W))
     } else {
         full_w
     };
@@ -3567,6 +3572,17 @@ mod tests {
         assert!((screen(-100.0) - 828.0).abs() < 0.5, "{}", screen(-100.0));
         let hidden = screen(-crate::panes::INSPECTOR_DEFAULT);
         assert!((hidden - (MAX_WINDOW_W - CHROME_W + crate::panes::INSPECTOR_DEFAULT)).abs() < 0.5, "hidden: {hidden}");
+        // #718: the right sidebar at its widest (1100) would leave a sliver of screen, the window
+        // far under its minimum height; the screen keeps its default size and the window grows
+        // wider instead, by as much as the panes did.
+        let widest = crate::panes::Side::Inspector.range().max - crate::panes::INSPECTOR_DEFAULT;
+        for bezel in [false, true] {
+            let default = fit_window_for((2560, 1600), tablet, bezel, [0.0; 2], 0.0, false);
+            let (w, h) = fit_window_for((2560, 1600), tablet, bezel, [0.0; 2], widest, false);
+            assert_eq!(h, default.1, "bezel {bezel}: as tall as at the defaults");
+            assert!(h >= crate::panes::MIN_WINDOW.1 - 10.0, "bezel {bezel}: {h}");
+            assert!((w - (default.0 + widest)).abs() < 0.5, "bezel {bezel}: wider instead: {w}");
+        }
         let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], false);
         assert_eq!(fit_window_for((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], -100.0, false), (phone.0 - 100.0, phone.1));
     }
