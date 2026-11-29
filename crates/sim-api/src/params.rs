@@ -463,7 +463,7 @@ pub fn image_result<'a>(
     let bytes = bytes.into();
     let mut result = match str_param(p, "path") {
         Some(path) => {
-            std::fs::write(path, &bytes).map_err(err)?;
+            std::fs::write(path, &bytes).map_err(|e| sim_core::screenshot::write_error(std::path::Path::new(path), &e))?;
             json!({"path": path, "width": width, "height": height})
         }
         None => {
@@ -480,6 +480,23 @@ pub fn image_result<'a>(
         result["image_height"] = json!(image.1);
     }
     Ok(result)
+}
+
+/// Checks that a screenshot can go to `path` before another process (the emulator, the Desktop
+/// Head Unit) writes it there: its directory exists and the path isn't a directory. A failure names
+/// the path and why, as a write here would (#801).
+pub fn shot_path_ready(path: &str) -> Result<(), String> {
+    use std::io::{Error, ErrorKind};
+    let file = std::path::Path::new(path);
+    let fail = |e: &Error| Err(sim_core::screenshot::write_error(file, e));
+    if file.is_dir() {
+        return fail(&Error::from(ErrorKind::IsADirectory));
+    }
+    match file.parent().filter(|d| !d.as_os_str().is_empty()).map(std::fs::metadata) {
+        Some(Err(e)) => fail(&e),
+        Some(Ok(m)) if !m.is_dir() => fail(&Error::from(ErrorKind::NotADirectory)),
+        _ => Ok(()),
+    }
 }
 
 /// An encoded screenshot written to `path`, or inline without one: base64 in `png`, or, while
@@ -637,8 +654,24 @@ mod tests {
         let path = std::env::temp_dir().join(format!("simee-png-result-{}.png", std::process::id()));
         let (saved, bytes) = taking_bytes(|| png_result(2, 1, &png, &json!({"path": path.to_str()})));
         assert_eq!((saved.map(|r| r["width"].clone()), bytes), (Ok(json!(2)), None));
-        assert_eq!(std::fs::read(&path).ok(), Some(png));
-        std::fs::remove_file(path).ok();
+        assert_eq!(std::fs::read(&path).ok(), Some(png.clone()));
+        std::fs::remove_file(&path).ok();
+        // A write that fails names the file and why (#801), not a bare OS error.
+        let missing = path.with_file_name(format!("simee-no-dir-{}", std::process::id())).join("e.png");
+        let e = png_result(2, 1, &png, &json!({"path": missing.to_str()})).expect_err("no directory");
+        assert!(e.starts_with(&format!("can't write {}: its directory ", missing.display())) && e.ends_with(" doesn't exist"), "{e}");
+        // The same before another process writes it.
+        assert_eq!(shot_path_ready(missing.to_str().expect("path")), Err(e));
+        let dir = std::env::temp_dir();
+        assert!(shot_path_ready(dir.to_str().expect("dir")).expect_err("a directory").ends_with("it is a directory; name a file in it"));
+        assert_eq!(shot_path_ready(path.to_str().expect("path")), Ok(()));
+        assert_eq!(shot_path_ready("relative.png"), Ok(()));
+        #[cfg(unix)]
+        {
+            let under_file = std::path::Path::new("/dev/null/e.png");
+            let e = shot_path_ready(under_file.to_str().expect("path")).expect_err("under a file");
+            assert!(e.starts_with("can't write /dev/null/e.png: "), "{e}");
+        }
     }
 
     /// `screenshot`'s size and format (#200): absent is the full-size PNG passed through as it

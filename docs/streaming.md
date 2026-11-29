@@ -457,10 +457,11 @@ feature on, `cargo clippy --target x86_64-unknown-linux-gnu` from a Mac stops in
 build script (the same reason `simee-rtc`'s `rust-crypto` is opt-in). Checked here by linting
 `aarch64-unknown-linux-gnu` from an x86_64 host: it passes without the feature and fails with
 `failed to find tool "aarch64-linux-gnu-g++"` with it. So the pre-push hook doesn't build the
-Linux encoder; CI's `linux` job does, with its own steps after the workspace's: `nasm` installed,
-`cargo clippy -p simee-encode --all-targets --features openh264` and
-`cargo nextest run -p simee-encode --features openh264`. Run the same before pushing a change
-to `src/linux.rs`, `tests/openh264.rs` or the bench.
+Linux encoder; CI's `linux` job does: `nasm` installed, then one `cargo clippy` over the workspace
+and one `cargo nextest run` over the crates the feature reaches, both with it and the other
+off-by-default features (`tls`, `inspect`) on. Before pushing a change to `src/linux.rs`,
+`tests/openh264.rs` or the bench, run `cargo clippy -p simee-encode --all-targets --features openh264`
+and `cargo nextest run -p simee-encode --features openh264`.
 
 ### Encode cost
 
@@ -824,9 +825,7 @@ observations and not [benchmarks](benchmarks.md) rows):
 - **A Linux `simee` that streams out of the box.** `stream_start` works on Linux only in a build
   with `--features openh264` ([why it's opt-in](#linux-openh264)); the release binaries don't have
   it. Not yet run: a stream from a real emulator's frames on Linux (the tests use a fake display
-  socket, and the bench synthetic screens), and `simee-api`'s `linux_media` tests in CI (the
-  `linux` job runs `cargo nextest run -p simee-encode --features openh264`; adding
-  `-p simee-api` to it covers them).
+  socket, and the bench synthetic screens).
 - **Pipelined encoding.** One picture is in flight at a time, so a full-size iPhone stream can't
   quite reach 60 fps (17 ms per moving frame); submitting the next frame before the previous one
   is out would lift the rate, not the latency.
