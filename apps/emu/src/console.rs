@@ -3,7 +3,7 @@
 //! (`OK` / `KO: <reason>`, CRLF line endings, token auth from `~/.emulator_console_auth_token`).
 //!
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
-#![cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -581,7 +581,7 @@ const HELP: &[(&str, &str)] = &[
     ("touchpad", "touch the touchpad at x y, display glasses (simee)"),
     ("pen", "a stylus on the screen at x y: hover, down, move, up, leave (simee)"),
     ("clipboard", "get or set the guest clipboard (simee)"),
-    ("frames", "number of frames presented (simee)"),
+    ("frames", "number of frames presented; frames stats [window_s]: rate, intervals, long frames (simee)"),
     ("xr", "Android XR head pose, room, input mode and pointer (simee)"),
     ("car", "get or set vehicle HAL properties on Automotive images (simee)"),
     ("camera", "list or relink the back and front cameras' sources (simee)"),
@@ -696,9 +696,9 @@ fn session(stream: TcpStream, info: &ConsoleInfo) -> std::io::Result<()> {
                 if let Some(fold) = &info.fold {
                     fold.release();
                 }
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                #[cfg(hv)]
                 emu_vmm::request_stop(&info.stop);
-                #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                #[cfg(not(hv))]
                 info.stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Ok(());
             }
@@ -844,9 +844,23 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
                 Err(e) => format!("KO: {e}"),
             }
         }
-        "frames" => match &info.display {
-            Some(d) => format!("{}\r\nOK", d.frames()),
-            None => "KO: no display".to_string(),
+        // `frames`: the frame count; `frames stats [window_s]`: the frame monitor's rollup (#665),
+        // one `key=value` line (`sim_core::frames::Rollup::to_line`). A window over `MAX_WINDOW_S` is
+        // clamped to it (the ring holds 10 s); the answer's `window_s` says what it covered.
+        "frames" => match (&info.display, &words[1..]) {
+            (None, _) => "KO: no display".to_string(),
+            (Some(d), []) => format!("{}\r\nOK", d.frames()),
+            (Some(d), ["stats", rest @ ..]) if rest.len() <= 1 => {
+                match rest.first().map_or(Ok(sim_core::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
+                    Ok(w) if w > 0.0 && w.is_finite() => format!("{}\r\nOK", d.frame_rollup(w).to_line()),
+                    _ => format!(
+                        "KO: usage: frames stats [window_s], window_s > 0, windows over {} s are clamped to {} s (the ring holds that much)",
+                        sim_core::frames::MAX_WINDOW_S,
+                        sim_core::frames::MAX_WINDOW_S
+                    ),
+                }
+            }
+            _ => "KO: usage: frames | frames stats [window_s]".to_string(),
         },
         "avd" => match words.get(1).copied() {
             Some("name") => format!("{}\r\nOK", info.avd_name),
@@ -1624,6 +1638,15 @@ mod tests {
         assert_eq!(reply, format!("{} (2x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((2, 1)));
         assert_eq!(run(&info, "frames"), "1\r\nOK");
+        // The frame monitor's rollup, as `sim-android` parses it.
+        let stats = run(&info, "frames stats 2");
+        let line = stats.strip_suffix("\r\nOK").expect("one line and OK");
+        let r = sim_core::frames::Rollup::parse_line(line).expect("parses");
+        assert_eq!((r.total, r.frames), (1, 1));
+        assert!(run(&info, "frames stats").ends_with("\r\nOK"));
+        for bad in ["frames stats 0", "frames stats x", "frames stats 1 2", "frames nope"] {
+            assert!(run(&info, bad).starts_with("KO: usage"), "{bad}");
+        }
         // A posted frame is read back through the renderer, once for the stream and the shot.
         let posted = Arc::new(emu_vmm::display::FrameStore::default());
         info.display = Some(posted.clone());

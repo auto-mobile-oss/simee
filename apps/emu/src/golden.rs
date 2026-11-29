@@ -78,13 +78,23 @@ fn report(o: &Outcome) -> String {
 }
 
 /// Whether this host can boot `avd` to settle it, or why not.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 fn can_boot(avd: &Avd) -> Result<(), String> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv_hvf)]
     if avd.is_x86_64() {
         return Err("this host boots arm64 images only (x86_64 needs software mode on x86_64 Linux)".into());
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(hv_kvm)]
+    {
+        if avd.is_x86_64() {
+            return Err("this host boots arm64 images only (x86_64 needs software mode on x86_64 Linux)".into());
+        }
+        let (ok, what) = crate::accel_check();
+        if !ok {
+            return Err(format!("no way to boot it here: {what}"));
+        }
+    }
+    #[cfg(soft)]
     {
         if !avd.is_x86_64() {
             return Err("software mode boots x86_64 images only".into());
@@ -100,9 +110,9 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(not(boots))]
 fn can_boot(_: &Avd) -> Result<(), String> {
-    Err("simee boots guests only on Apple silicon and x86_64 Linux".into())
+    Err("simee boots guests only on Apple silicon, arm64 Linux with KVM and x86_64 Linux".into())
 }
 
 /// Boots `avd` to the launcher in a child emu, waits for the guest to quiet down and stops it

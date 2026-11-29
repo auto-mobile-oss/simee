@@ -269,8 +269,7 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
 
 /// The first console port `boot_many` hands out: `first_port` (default the first of the range:
 /// 5554, or `SIMEE_EMU_PORTS`'s), even and in the range.
-fn first_port(p: &Value) -> Result<u16, String> {
-    let ports = sim_android::emu_ports()?;
+fn first_port(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<u16, String> {
     match opt_u64(p, "first_port") {
         None => Ok(*ports.start()),
         Some(n) => u16::try_from(n)
@@ -289,7 +288,12 @@ pub(crate) fn boot_options(p: &Value) -> Result<(Duration, bool), String> {
 
 /// `boot_many`'s boot timeout and first console port.
 pub(crate) fn boot_many_options(p: &Value) -> Result<(Duration, u16), String> {
-    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p)?))
+    boot_many_options_in(p, &sim_android::emu_ports()?)
+}
+
+/// [`boot_many_options`] over a given console-port range, not the process's configured one.
+pub(crate) fn boot_many_options_in(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<(Duration, u16), String> {
+    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p, ports)?))
 }
 
 /// `import`'s `allow_mismatch` (default false: only the exported revision of the system image).
@@ -519,15 +523,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "install" | "uninstall" | "launch" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
+        m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
+        "logs" => crate::android_logs::logs(&android, &d, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
         m if crate::android_controls::METHODS.contains(&m) => crate::android_controls::call(&d, m, p),
-        "network_shape" | "network_state" | "network_clear" | "connections" | "traffic" => {
+        "network_shape" | "network_state" | "network_clear" | "network_flows" | "network_inspect" | "connections" | "traffic" => {
             crate::android_net::call(&android, &d, method, p)
         }
+        m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
+        "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);
@@ -620,10 +628,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::thread::sleep;
+    use std::time::Duration;
+
     use serde_json::{Value, json};
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
     use crate::methods::{Session, call};
+
+    #[test]
+    fn boot_many_starts_at_the_first_port_of_the_range_it_is_given() {
+        let first = |p: Value, r: std::ops::RangeInclusive<u16>| super::boot_many_options_in(&p, &r).map(|o| o.1);
+        assert_eq!(first(json!({}), emu_avd::STOCK_PORTS), Ok(5554));
+        assert_eq!(first(json!({}), 5700..=5798), Ok(5700), "a configured range's first port is the default");
+        assert_eq!(first(json!({"first_port": 5710}), 5700..=5798), Ok(5710));
+        assert_eq!(
+            first(json!({"first_port": 5554}), 5700..=5798),
+            Err("first_port must be a console port from 5700 to 5798".to_string()),
+            "the stock range doesn't apply once another is configured"
+        );
+    }
 
     /// A session over a running AVD `phone` whose adb is the fake. Keep the returned emulator:
     /// it answers the console for as long as it lives.
@@ -651,7 +675,7 @@ mod tests {
     #[test]
     fn help_lists_both_platforms_for_the_app_methods() {
         let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
-        for method in ["install", "uninstall", "launch", "terminate", "apps", "open_url"] {
+        for method in ["install", "uninstall", "launch", "terminate", "apps", "open_url", "logs"] {
             let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
             assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
         }
@@ -863,6 +887,102 @@ mod tests {
             Err("give `pid` or `bundle_id`, not both".into())
         );
         assert_eq!(run(&mut s, "kill", json!({})), Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The state directory emu writes `phone`'s console and logcat to, and its adb serial.
+    fn phone_logs(s: &mut Session) -> (std::path::PathBuf, String) {
+        let d = s.android.backend().device("phone").expect("phone");
+        let dir = emu_avd::state_dir(&d.avd.expect("avd").dir);
+        std::fs::create_dir_all(&dir).expect("state dir");
+        (dir, d.running.expect("running").serial())
+    }
+
+    /// The tests that stream share this process's streams and one serial: one runs at a time, from
+    /// none.
+    fn streaming() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::android_logs::end_all();
+        guard
+    }
+
+    #[test]
+    fn logs_without_a_stream_read_what_emu_wrote_and_ask_adb_for_nothing() {
+        let (mut s, root, adb, _emulator) = session("logsfile");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("console.log"), "Kernel panic - not syncing\n").expect("console");
+        std::fs::write(dir.join("logcat.txt"), (1..=9).map(|i| format!("l{i}\n")).collect::<String>()).expect("logcat");
+        assert_eq!(
+            run(&mut s, "logs", json!({"lines": 8})),
+            Ok(json!(["Kernel panic - not syncing", "l3", "l4", "l5", "l6", "l7", "l8", "l9"]))
+        );
+        // `last` is read (and checked) but a file has no times to cut at.
+        assert_eq!(run(&mut s, "logs", json!({"lines": 2, "last": "1s"})), Ok(json!(["l8", "l9"])));
+        assert!(run(&mut s, "logs", json!({"last": "soon"})).is_err());
+        assert!(run(&mut s, "logs", json!({"predicate": "x"})).expect_err("predicate").contains("iOS"));
+        assert!(adb.calls().is_empty(), "{:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn logs_with_a_stream_follow_the_devices_logcat_over_adb() {
+        let _one = streaming();
+        let (mut s, root, adb, _emulator) = session("logsstream");
+        let (dir, serial) = phone_logs(&mut s);
+        std::fs::write(dir.join("console.log"), "init: FATAL\n").expect("console");
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: from the file\n").expect("logcat");
+        adb.logcat(&serial, &["11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]);
+        let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs");
+        assert_eq!(
+            stream(&mut s),
+            json!(["init: FATAL", "11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]),
+            "the console's critical lines, then the stream: not the file"
+        );
+        adb.logcat(&serial, &["11-29 10:00:02.000 1 1 E live: three"]);
+        let start = std::time::Instant::now();
+        while !stream(&mut s).as_array().is_some_and(|l| l.iter().any(|l| l.as_str().is_some_and(|l| l.contains("three")))) {
+            assert!(start.elapsed() < Duration::from_secs(5), "the new line reaches the stream");
+            sleep(Duration::from_millis(10));
+        }
+        let started = adb.calls().iter().filter(|c| c.starts_with("logcat ")).count();
+        assert_eq!(started, 1, "later calls answer from the one stream: {:?}", adb.calls());
+        // `lines` caps what is answered, the console's share included.
+        let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two");
+        assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
+        crate::android_logs::end_all();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn logs_with_a_stream_fall_back_to_the_files_when_adb_refuses_the_device() {
+        let _one = streaming();
+        let (mut s, root, _adb, _emulator) = session("logsnoadb");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
+        // An adb that fails at once, as for a device it doesn't list (the host's own adb, when it
+        // has one, isn't reached: the SDK's comes first).
+        sim_android::testing::write_script(&root.join("sdk/platform-tools/adb"), "echo 'error: device offline' >&2\nexit 1\n");
+        assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        crate::android_logs::end_all();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A host's adb that doesn't know the device blocks on "waiting for device": the call is
+    /// answered from the AVD's files, not with no lines.
+    #[test]
+    fn logs_with_a_stream_fall_back_to_the_files_when_adb_stays_silent() {
+        let _one = streaming();
+        let (mut s, root, _adb, _emulator) = session("logssilent");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
+        sim_android::testing::write_script(&root.join("sdk/platform-tools/adb"), "exec sleep 30\n");
+        // Every read, not only the one that started the stream: a window that polls would
+        // otherwise be handed an empty log by its second read.
+        for call in 1..=3 {
+            assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])), "call {call}");
+        }
+        crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
     }
 

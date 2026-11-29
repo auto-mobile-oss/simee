@@ -1,0 +1,45 @@
+# Hand-written for simee's tests, shaped like the R8 mapping of tests/compose-sample's release
+# build (docs/research/compose-inspector.md, "R8"): the names compose-inspector-sample-release-r8.txt
+# reports, with the sample's source lines. Not a real R8 output.
+# compiler: R8
+# compiler_version: 8.13.17
+# min_api: 24
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: c97dc44
+# pg_map_hash: SHA-256 c97dc44c4050d09df9b13c545d78b4c43d30466220ad1c4226f08b62191ca00a
+androidx.compose.runtime.Composer -> uo:
+# {"id":"sourceFile","fileName":"Composer.kt"}
+androidx.compose.runtime.GapComposer -> uo:
+# {"id":"sourceFile","fileName":"GapComposer.kt"}
+    androidx.compose.runtime.SlotReader reader -> a
+    1:4:void startReaderGroup(boolean,java.lang.Object):1801:1804 -> U
+    1:6:androidx.compose.runtime.Composer startRestartGroup(int):2290:2295 -> U
+    7:7:void androidx.compose.runtime.GapComposer.updateValue(java.lang.Object):1500:1500 -> U
+    7:7:androidx.compose.runtime.Composer startRestartGroup(int):2296 -> U
+    1:3:void skipToGroupEnd():2310:2312 -> P
+androidx.compose.runtime.LinkComposer -> wp:
+# {"id":"sourceFile","fileName":"LinkComposer.kt"}
+    1:2:androidx.compose.runtime.Composer startRestartGroup(int):3010:3011 -> a
+    1:3:void skipToGroupEnd():3100:3102 -> b
+t00 -> t00:
+    1:1:void dev.simee.composesample.MainActivityKt.AnimationSlot(boolean,androidx.compose.runtime.Composer,int):133:133 -> a
+    2:6:void dev.simee.composesample.MainActivityKt.AnimationSlot(boolean,androidx.compose.runtime.Composer,int):134:138 -> a
+    1:1:void dev.simee.composesample.MainActivityKt.CounterLabel(int,androidx.compose.runtime.Composer,int):108:108 -> d
+    1:1:void dev.simee.composesample.MainActivityKt.Pulse(androidx.compose.runtime.Composer,int):140:140 -> j
+    2:2:void dev.simee.composesample.MainActivityKt.PulseBar(float,androidx.compose.runtime.Composer,int):153:153 -> j
+    2:2:void dev.simee.composesample.MainActivityKt.Pulse(androidx.compose.runtime.Composer,int):148 -> j
+    1:1:void dev.simee.composesample.MainActivityKt.PulseBar(float,androidx.compose.runtime.Composer,int):153:153 -> k
+    1:1:void dev.simee.composesample.MainActivityKt.RowItem(int,androidx.compose.runtime.Composer,int):165:165 -> l
+    1:1:void dev.simee.composesample.MainActivityKt.StaticLabel(java.lang.String,androidx.compose.runtime.Composer,int):118:118 -> m
+# {"id":"com.android.tools.r8.residualsignature","signature":"(Luo;I)V"}
+    1:1:void dev.simee.composesample.MainActivityKt.Screen(androidx.compose.runtime.Composer,int):68:68 -> n
+    1:1:void dev.simee.composesample.MainActivityKt.StableLabel(dev.simee.composesample.StableData,androidx.compose.runtime.Composer,int):123:123 -> q
+    1:1:void dev.simee.composesample.MainActivityKt.Rows(androidx.compose.runtime.Composer,int):158:158 -> r
+    1:1:void dev.simee.composesample.MainActivityKt.TapButton(java.lang.String,kotlin.jvm.functions.Function0,androidx.compose.runtime.Composer,int):93:93 -> s
+    1:1:void dev.simee.composesample.MainActivityKt.UnstableLabel(dev.simee.composesample.Unstable,androidx.compose.runtime.Composer,int):128:128 -> t
+dev.simee.composesample.StableData -> rj0:
+# {"id":"sourceFile","fileName":"MainActivity.kt"}
+dev.simee.composesample.Unstable -> so0:
+# {"id":"sourceFile","fileName":"MainActivity.kt"}
+kotlin.jvm.functions.Function0 -> nn:

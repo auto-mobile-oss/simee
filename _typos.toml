@@ -12,6 +12,8 @@ extend-exclude = [
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
   "*.ag-trace",
   "crates/sim-core/testdata/xctrace-*.xml",
+  # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
+  "crates/sim-core/testdata/compose-inspector-*.txt",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]
@@ -22,6 +24,10 @@ extend-ignore-re = [
   "Teh quick, Brown FOX",
   # docs/research/container-backend.md quotes SurfaceFlinger's abort message as the log printed it.
   "output buffer not gpu writeable",
+  # Base64 lines of a PEM certificate (sim-netshape's inspect tests): not words.
+  "(?m)^[A-Za-z0-9+/]{64}$",
+  # R8-minified JVM class descriptors in the Compose inspector's tests (`Lso0;`): not words.
+  "\\bL[a-z]{1,3}[0-9]{0,2};",
 ]
 
 [default.extend-words]
@@ -36,6 +42,8 @@ parm = "parm"
 pn = "pn"
 nd = "nd"
 ba = "ba"
+# ART's debugger thread as `ps -T` prints it, cut at 15 characters: "ADB-JDWP Connec".
+connec = "connec"
 # A simulator's unique device identifier (simctl, CoreSimulator).
 udid = "udid"
 # Kernel log levels (KERN_CRIT): "emergencies, alerts, criticals".

@@ -26,6 +26,9 @@ tls = ["sim-mcp/tls"]
 # (needs a C++ compiler; `nasm` makes it several times faster on x86_64). Off by default; macOS
 # uses VideoToolbox and AVFoundation without it.
 openh264 = ["sim-api/openh264"]
+# HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
+# Off by default: it builds ring's C, which the cross-target clippy has no toolchain for.
+inspect = ["sim-api/inspect"]
 
 [dependencies]
 anyhow.workspace = true

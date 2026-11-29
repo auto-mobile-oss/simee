@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use sim_core::frames::{self, DEFAULT_VSYNC_HZ, FrameMonitor, Rollup};
 use sim_core::pixels::{PixelFormat, to_rgba_into};
 use sim_core::rotation::{Rotation, rotate_rgba_into};
 
@@ -134,6 +135,9 @@ pub struct FrameStore {
     /// The frame number the last shared surface was taken for, and the surface (None: it couldn't
     /// be had for that frame).
     surface: Mutex<(u64, Option<Arc<dyn SharedSurface>>)>,
+    /// When each frame was presented or posted, on the host's clock (#665): the frame monitor
+    /// behind the console's `frames stats`. A record is a few stores under an uncontended lock.
+    monitor: Mutex<FrameMonitor>,
 }
 
 /// A rectangle of the scanout: x, y, width, height.
@@ -213,7 +217,24 @@ impl FrameStore {
             upright: Mutex::default(),
             surface_readback: OnceLock::new(),
             surface: Mutex::new((0, None)),
+            monitor: Mutex::new(FrameMonitor::new(DEFAULT_VSYNC_HZ, frames::now_ns())),
         }
+    }
+
+    /// Long frames are judged against a display refreshing at `hz` (the AVD's `hw.lcd.vsync`).
+    pub fn set_vsync_hz(&self, hz: f64) {
+        lock(&self.monitor).set_vsync_hz(hz);
+    }
+
+    /// The frames presented over the last `window_s` seconds (#665): rate, intervals, long frames
+    /// and idle time, from the times they reached the host.
+    pub fn frame_rollup(&self, window_s: f64) -> Rollup {
+        lock(&self.monitor).rollup(frames::now_ns(), window_s)
+    }
+
+    /// Stamps a new frame for the monitor.
+    fn stamp(&self) {
+        lock(&self.monitor).record(frames::now_ns());
     }
 
     pub fn snapshot(&self) -> FrameState {
@@ -518,6 +539,7 @@ impl FrameStore {
         (s.width, s.height, s.stride, s.format, s.posted) = (width, height, stride, format, posted);
         s.frames += 1;
         drop(s);
+        self.stamp();
         self.posted.notify_all();
         self.release_if_idle();
     }
@@ -540,6 +562,7 @@ impl FrameStore {
             s.pixels = buf;
             (s.width, s.height, s.stride, s.format, s.posted) = (width, height, stride, format, false);
             s.frames += 1;
+            self.stamp();
         } else if !s.posted {
             // Torn by the failed fill: nothing to show until the next frame. (A post that landed
             // during the fill doesn't need the pixels.)
@@ -718,7 +741,7 @@ impl PostTicker {
     }
 
     /// Whether notices are held ([`PostTicker::hold_until`]), for the machine's tests.
-    #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(test, hv))]
     pub(crate) fn holding(&self) -> bool {
         self.lock().hold.is_some()
     }
@@ -1942,6 +1965,29 @@ mod tests {
         assert_eq!(free.load(Ordering::Relaxed), 2, "released by its last holder");
         drop(c);
         assert_eq!(free.load(Ordering::Relaxed), 2, "the store keeps the latest frame's");
+    }
+
+    #[test]
+    fn every_presented_or_posted_frame_reaches_the_frame_monitor() {
+        let store = FrameStore::with_idle(Duration::from_millis(1));
+        store.set_vsync_hz(30.0);
+        assert_eq!(store.frame_rollup(5.0).total, 0);
+        store.posted(2, 2);
+        store.present(2, 2, 8, 67, &[1; 16]);
+        // Unread for longer than the idle time: read in place.
+        std::thread::sleep(Duration::from_millis(5));
+        store.present_with(2, 2, 8, 67, &mut |b: &mut [u8]| {
+            b.fill(2);
+            true
+        });
+        // A failed fill presents nothing, and a new view or turn is no new frame.
+        store.present_with(2, 2, 8, 67, &mut |_: &mut [u8]| false);
+        store.set_view(Some((0, 0, 1, 2)));
+        let r = store.frame_rollup(5.0);
+        assert_eq!((r.total, r.frames), (3, 3), "{r:?}");
+        assert!(!r.idle);
+        assert_eq!(r.vsync_hz, 30.0);
+        assert_eq!(store.frames(), 4, "the view counted the frame again for streams");
     }
 
     #[test]

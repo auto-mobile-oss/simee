@@ -157,7 +157,10 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
   I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `agtrace.rs` (AttributeGraph trace
   files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
-  and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's). No FFI.
+  and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
+  inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
+  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
@@ -190,10 +193,23 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   use), `linux_source.rs`, `build.rs` (a cargo warning when the feature builds OpenH264 on x86 without
   `nasm`, 2.4x slower); `examples/linux_bench.rs` (scripts/bench/encode-linux.sh). CI's `linux` job
   lints and tests the crate with `--features openh264`; `scripts/check.sh` doesn't.
+- `crates/sim-whep-tests` — not published; Chromium WHEP playback tests (#268): `display.rs` (a synthetic
+  device: an emulator's display socket serving a screen the test controls), `publish.rs` (that display through
+  `AndroidSource`, the host's encoder and the WHIP publisher, stages timed, a stall switch), `chrome.rs` and
+  `cdp.rs` (headless Chromium on a temporary profile, a blocking DevTools client), `viewer.rs` with `player.js`
+  (a WHEP player page and its snapshots), `timeline.rs` (stage percentiles, freeze detection, colour
+  comparison), and the MediaMTX harness of `simee-rtc`'s tests by path. Linux needs `--features openh264`;
+  tests print SKIP without Chromium or MediaMTX unless `SIMEE_REQUIRE_CHROME` / `SIMEE_REQUIRE_MEDIAMTX` is set.
+  Docs: `docs/streaming.md` "Chromium playback tests".
 - `crates/sim-android` — the Android backend's client: AVDs as labelled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge). No FFI.
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `mem.rs` (one app's smaps,
+  meminfo, unreachable scan and `am dumpheap` over adb),
+  `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
+  built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
+  processes for one window of recomposition and skip counts; docs/research/compose-inspector.md).
+  No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
   `host` (hole punching) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
@@ -201,10 +217,12 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its
   decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only;
   `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
-- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `vcpu.rs` (exits, PSCI,
-  wakers), `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio transport, queue, blk,
-  rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's
-  protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
+- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `hv/` (the hypervisor
+  seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and
+  wakers), `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch,
+  syndrome decoding), `wake.rs`, `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio
+  transport, queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics
+  on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
   services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`), `modem/`,
   `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `vhost_user.rs` (serves a device to QEMU
   over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`), `vfio_user.rs`
@@ -212,7 +230,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   carrier), `acpi.rs` (the SSDT that describes the pipe to x86 guests), `soft.rs` (software mode:
   QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision);
   `examples/soft_devices.rs`
-  serves the whole software-mode device set. Everything but `machine.rs`, `vcpu.rs` and
+  serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and
   `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
 - `crates/emu-container` — the container backend's host side, safe Rust (Android's userspace in a
   container on the host's kernel, #210): `probe.rs` (binderfs, memfd, cgroups v2, user namespaces,
@@ -235,7 +253,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), the iOS backend's methods (`ios.rs`; on
-  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`), server
+  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`), server
   and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
@@ -271,7 +289,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
   layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
   method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
-  tools, panes, sections and devices by name; destructive tools ask first), `icons.rs` (SVG
+  tools, panes, sections and devices by name; destructive tools ask first), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
+  previews over `simee-camera`'s hub, thumbnail and file drops), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's
   headless flags; off in the shipped build, +1.3 MB stripped):
@@ -288,7 +307,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `xtask/` — `cargo xtask check [--quick|--all]`: `scripts/check.sh`'s steps as a Rust program that
   runs on every host, Windows included (no bash). `.github/workflows/windows.yml` runs it.
 - `scripts/` — `brand.sh` (redraws `assets/brand/` from `sim_core::mark`), `desktop-app.sh` (the
-  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
+  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
   `docs/ios-versions.md` table), `automobile-harness.sh`, `automobile-farm.sh` (every device through
   one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the
   harnesses join it through `AM_DAEMON_ENV`), `pf-shape.sh` (pf/dummynet, needs sudo);

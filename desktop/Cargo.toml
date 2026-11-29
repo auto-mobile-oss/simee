@@ -20,6 +20,7 @@ sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
 sim-api = { package = "simee-api", path = "../crates/sim-api" }
+sim-camera = { package = "simee-camera", path = "../crates/sim-camera" }
 sim-android = { package = "simee-android", path = "../crates/sim-android" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
 serde = "1"
@@ -32,6 +33,12 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 # it adds no crate (its backends come from Rune's per-target features). Bump it with Rune's.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+
+# HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
+# builds ring's C. macOS only, so the Linux-target clippy from macOS has no C to cross-compile; a
+# Linux desktop shows the toggle and says its build has no inspection.
+[target.'cfg(target_os = "macos")'.dependencies]
+sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).

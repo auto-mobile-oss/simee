@@ -20,6 +20,9 @@ doctest = false
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
 # Off by default; macOS has VideoToolbox and AVFoundation without it.
 openh264 = ["sim-encode/openh264", "sim-camera/openh264"]
+# HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect`, which builds ring's C, so
+# off by default (the cross-target clippy has no C toolchain). The macOS desktop turns it on.
+inspect = ["sim-netshape/inspect"]
 
 [dependencies]
 base64.workspace = true

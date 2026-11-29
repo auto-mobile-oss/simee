@@ -5,13 +5,14 @@
 //! reported once with `-verbose`.
 
 mod args;
-// The VMM, the renderer and everything that drives them exist only on Apple silicon Macs (the
-// Hypervisor.framework); elsewhere `emu` still lists, creates and provisions AVDs.
+// The VMM and everything that drives it exist only where a hypervisor backend does (`build.rs`:
+// Hypervisor.framework on Apple silicon, KVM on arm64 Linux); elsewhere `emu` still lists,
+// creates and provisions AVDs. The renderer is Apple silicon only so far.
 mod console;
-// Builds and tests everywhere; only an Apple silicon boot serves it.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+// Builds and tests everywhere; only a boot serves it.
+#[cfg_attr(not(hv), allow(dead_code))]
 mod display_server;
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 mod fold;
 mod golden;
 #[cfg(windows)]
@@ -19,9 +20,9 @@ mod host_windows;
 mod instance;
 mod on_signal;
 mod provision;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(soft)]
 mod software;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv_hvf)]
 mod vkprobe;
 
 #[cfg(windows)]
@@ -58,20 +59,20 @@ fn raise_nofile() -> u64 {
 }
 
 /// How often a running instance tells the adb server about itself again.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 const ADB_REANNOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a stop may take before the stop watcher exits the process anyway.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`).
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 const EXITING: &str = "exiting after the machine stopped";
 
 /// What the stop watcher prints when a stop overran [`SHUTDOWN_LIMIT`]: the teardown step it was
 /// waiting for (as `emu_vmm::teardown_status` gives it) and for how long.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 fn overrun_line(step: Option<(String, std::time::Duration)>) -> String {
     let limit = SHUTDOWN_LIMIT.as_secs();
     match step {
@@ -81,7 +82,7 @@ fn overrun_line(step: Option<(String, std::time::Duration)>) -> String {
 }
 
 /// `-verbose`'s exit-count lines, one per vCPU, without the zero counters.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 fn exit_lines(exits: &[Vec<(&'static str, u64)>]) -> Vec<String> {
     exits
         .iter()
@@ -141,7 +142,7 @@ fn real_main() -> Result<ExitCode> {
     raise_nofile();
     // Internal: `emu -probe-vulkan <lib64>`, `emu -probe-kosmickrisp <lib64>` and
     // `emu -warm-renderer <lib64>` (see vkprobe.rs).
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv_hvf)]
     {
         let raw: Vec<String> = std::env::args().collect();
         let child: Option<fn(&std::path::Path) -> bool> = match raw.get(1).map(String::as_str) {
@@ -220,7 +221,7 @@ fn real_main() -> Result<ExitCode> {
 /// `-accel-check`: whether this host can boot a guest, and what runs it or what's missing (stock
 /// prints the same `accel:` block).
 fn accel_check() -> (bool, String) {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv_hvf)]
     return match android_support(host_macos()) {
         Ok(off) => {
             let mut what = String::from("Hypervisor.framework (arm64) is usable");
@@ -232,14 +233,19 @@ fn accel_check() -> (bool, String) {
         }
         Err(why) => (false, why),
     };
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(hv_kvm)]
+    return match emu_kvm::open() {
+        Ok(_) => (true, "KVM (version 12) is installed and usable.".into()),
+        Err(e) => (false, e.to_string()),
+    };
+    #[cfg(soft)]
     return software::accel_check();
-    #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))))]
-    (false, "simee needs Hypervisor.framework on an Apple silicon Mac, or software mode on x86_64 Linux".into())
+    #[cfg(not(boots))]
+    (false, "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux".into())
 }
 
 /// This host's macOS release (`SystemVersion.plist`), `None` off macOS.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 fn host_macos() -> Option<sim_core::support::Version> {
     let text = std::fs::read_to_string(sim_core::support::SYSTEM_VERSION_PLIST).ok()?;
     sim_core::support::Version::from_system_version(&text).map(|(v, _)| v)
@@ -247,7 +253,7 @@ fn host_macos() -> Option<sim_core::support::Version> {
 
 /// The support matrix's Android rows (`sim_core::support`, `simee doctor`) on macOS `macos`: an
 /// error when no guest can boot here (below the floor), else why each optional feature is off.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Result<Vec<String>, String> {
     use sim_core::support::{FLOORS, check};
     check("android", macos)?;
@@ -258,11 +264,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = env.load(name)?;
-    let renderer = if cfg!(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))) {
-        instance::renderer(&avd, opts)
-    } else {
-        None
-    };
+    let renderer = if cfg!(boots) { instance::renderer(&avd, opts) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
     let missing = plan.missing();
@@ -276,13 +278,15 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     Ok(if missing.is_empty() && unsupported.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(not(boots))]
 fn boot(_: &emu_avd::Env, name: &str, _: &args::Opts, _: std::sync::mpsc::Receiver<i32>, _: std::time::Instant) -> Result<ExitCode> {
-    anyhow::bail!("cannot boot {name}: simee needs Hypervisor.framework on an Apple silicon Mac, or an x86_64 Linux host for software mode")
+    anyhow::bail!(
+        "cannot boot {name}: simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or an x86_64 Linux host for software mode"
+    )
 }
 
 /// Once the guest has booted, a foldable tells it its posture (stock sends it after boot).
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv)]
 fn announce_fold_at_boot(cfg: &mut emu_vmm::MachineConfig, fold: Option<std::sync::Arc<fold::Foldable>>) {
     let Some(fold) = fold else { return };
     let before = cfg.on_guest_event.take();
@@ -297,7 +301,7 @@ fn announce_fold_at_boot(cfg: &mut emu_vmm::MachineConfig, fold: Option<std::syn
 }
 
 /// Software mode (#55): x86_64 AVDs on QEMU's TCG with emu's devices.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(soft)]
 fn boot(
     env: &emu_avd::Env,
     name: &str,
@@ -309,7 +313,7 @@ fn boot(
 }
 
 /// Boots the AVD and runs it until the guest powers off or a signal arrives.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv)]
 fn boot(
     env: &emu_avd::Env,
     name: &str,
@@ -439,6 +443,9 @@ fn boot(
             eprintln!("emu: stopped after {:.1}s: {:?}", out.uptime.as_secs_f64(), out.reason);
             for line in exit_lines(&out.exits) {
                 eprintln!("emu: {line}");
+            }
+            if out.kernel_notifies > 0 {
+                eprintln!("emu:   virtio notifies completed in the kernel (ioeventfd): {}", out.kernel_notifies);
             }
             if let Some(spool) = &inst.logcat {
                 eprintln!("emu:   logcat bytes dropped (its output fell behind): {}", spool.dropped());

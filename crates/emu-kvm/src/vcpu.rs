@@ -50,7 +50,7 @@ pub struct Vcpu {
     pub(crate) fd: VcpuFd,
 }
 
-/// PSCI 0.2 (`KVM_REG_ARM_PSCI_VERSION` encoding: major in [31:16], minor in [15:0]).
+/// PSCI 0.2 (`KVM_REG_ARM_PSCI_VERSION` encoding: major in bits 31:16, minor in bits 15:0).
 #[cfg(target_arch = "aarch64")]
 pub const KVM_PSCI_0_2: u64 = 0x2;
 

@@ -55,11 +55,13 @@ pub enum PaneId {
     Certificates,
     /// The memory tools (iOS `mem_*`, Android #415).
     Memory,
+    /// Each camera's linked source, with previews (#324, [`crate::camera_tool`]).
+    Camera,
 }
 
 impl PaneId {
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 9] = [
+    pub const ALL: [PaneId; 10] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -69,6 +71,7 @@ impl PaneId {
         PaneId::Database,
         PaneId::Certificates,
         PaneId::Memory,
+        PaneId::Camera,
     ];
 
     /// Its registration in [`PANES`].
@@ -153,7 +156,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 9] = [
+pub static PANES: [Pane; 10] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -198,6 +201,14 @@ pub static PANES: [Pane; 9] = [
         popout: None,
     },
     Pane { pane: PaneId::Memory, id: "memory", name: "Memory", icon: &icons::MEMORY, body: memory_body, popout: None },
+    Pane {
+        pane: PaneId::Camera,
+        id: "camera",
+        name: "Camera",
+        icon: &icons::CAMERA,
+        body: camera_body,
+        popout: Some(crate::camera_tool::popout_body),
+    },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -672,7 +683,7 @@ fn logs_body(s: &State, t: Theme) -> El {
     }
     if android(s) {
         return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
-            &s.console_log,
+            &s.debug.logs,
             "pane-log",
             None,
             t,
@@ -742,6 +753,10 @@ fn memory_body(s: &State, t: Theme) -> El {
     col().w_full().gap(6.0).child(header(PaneId::Memory, reload::<State>(&s.debug, t), t)).child(crate::data::memory(&s.debug, t))
 }
 
+fn camera_body(s: &State, t: Theme) -> El {
+    crate::camera_tool::main_body(s, why_empty(s, PaneId::Camera), t)
+}
+
 // ----- scenes -----------------------------------------------------------------------------------
 
 /// The headless pane scenes (`pane-<id>`, `-light`, `-android`, `-android-light`): `pane` selected
@@ -771,7 +786,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 36] = pane_scenes![
+pub static SCENES: [crate::Scene; 40] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -781,6 +796,7 @@ pub static SCENES: [crate::Scene; 36] = pane_scenes![
     Database "database",
     Certificates "certificates",
     Memory "memory",
+    Camera "camera",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

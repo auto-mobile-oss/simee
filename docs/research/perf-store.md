@@ -39,7 +39,21 @@ Rollups, retention and crash safety, which SQLite would have provided, are small
 - A sample more than 60 s past the host's clock is refused (a µs time pushed as ms, a device's
   clock), so it can't close the hour being written early or prune by a time that hasn't come.
 - A crash part way through closing an hour redoes the close on the next open: the rollups are
-  appended twice, and reads drop the duplicate points by time.
+  appended twice, and reads drop the duplicate points by time, keeping the later copy. An hour
+  closed twice (a clock stepped back into it) is merged with what its `.seg` already holds.
+- A host clock stepped back by more than that 60 s, after the writer took samples from the hour it
+  jumped to, doesn't wedge the writer until the clock catches up: its newest sample is further past
+  the clock than a sample may be, so the next sample the clock allows closes that hour (its samples
+  stay at their times, and are pruned when the clock reaches them and their retention passes), forgets
+  the head and starts over. A writer that opens and finds an hour that starts past the clock closes
+  it the same way. A step back of under 60 s is refused until the clock passes the last sample.
+- A record bigger than `records_gb` is refused by `Store::commit_record` before anything is
+  recorded; the prune would delete it as soon as it was added. A `push` that fails records nothing.
+- The cache behind `perf_metrics` (a segment's summary, while its length is unchanged) is kept per
+  device, and forgetting pruned files looks at the listing the call already made: no `stat` of
+  other devices' files. Measured with `farm_scale_metrics_cost` (`cargo nextest run -p simee-core
+  --run-ignored only farm_scale`, 100 closed 1 min segments a device, a debug build, a Linux VM):
+  a cold call took 3.5 ms at 10 devices and 802 ms at 100 before, 4.2 ms and 3.8 ms after.
 
 ### What a crash can lose
 
@@ -78,6 +92,12 @@ head into its own queries, so it sees every sample. A closed hour is
 rewritten as full blocks, so the short blocks cost bytes only while their hour is open. A query
 answered by the 10 s or 1 min tier rolls the hour not yet closed up from its raw samples, so a
 24 h chart's last hour is never blank.
+
+A record's `kind` is one of `sim_core::perf::record::KINDS`: capture artifacts (`trace`, `hprof`,
+`memgraph`), detailed events (`long_frames`, `hang`, `app_death`, `audit`, `budget_breach`), and
+measurements whose result is the artifact (`ui_updates`: one window's JSON answer, added with
+`Store::commit_artifact`, which writes the artifact and commits it or leaves nothing). A commit of
+any other kind is refused.
 
 The store is private: its directories are made 0700, or repaired to 0700 when they exist looser,
 and its files 0600, since records hold heap dumps and traces. A record's `path` must be one plain

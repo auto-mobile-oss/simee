@@ -37,13 +37,9 @@ pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
 
-/// Shaping proxies, one per device, owned by this (long-running) process.
-static PROXIES: std::sync::Mutex<Option<std::collections::HashMap<String, sim_netshape::proxy::Proxy>>> = std::sync::Mutex::new(None);
-
-fn with_proxies<T>(f: impl FnOnce(&mut std::collections::HashMap<String, sim_netshape::proxy::Proxy>) -> T) -> T {
-    let mut guard = PROXIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(guard.get_or_insert_with(Default::default))
-}
+// Shaping proxies, one per device, owned by this (long-running) process: shared with Android's
+// inspection proxies.
+use crate::inspect::with_proxies;
 
 /// A local port nothing listens on.
 fn closed_port() -> Result<u16, String> {
@@ -102,6 +98,230 @@ fn device_proxy(device: &Device, args: &[&str]) -> Result<(), String> {
     } else {
         Err(format!("device proxy {}: {}", args.join(" "), out.stdout.lines().next().unwrap_or(out.stderr.trim())))
     }
+}
+
+/// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
+/// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
+fn trust_store(device: &Device) -> std::path::PathBuf {
+    Path::new(&device.data_path()).join("private/var/protected/trustd/private/TrustStore.sqlite3")
+}
+
+/// `network_inspect {on: true}` on iOS: the device's shaping proxy (started and set in its
+/// `configd_sim` when shaping hasn't already) gets an inspector, and the device trusts the simee
+/// CA as a root (`simctl keychain add-root-cert`, given the certificate this process signs with).
+/// The device's record is written before each change; anything that fails undoes what came
+/// before.
+fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
+    let limit = crate::inspect::body_limit(p)?;
+    #[cfg(not(feature = "inspect"))]
+    {
+        let _ = (d, limit);
+        Err(crate::inspect::unavailable())
+    }
+    #[cfg(feature = "inspect")]
+    {
+        if d.state() != DeviceState::Booted {
+            return Err("boot the device first: inspection changes its trust store and proxy live".into());
+        }
+        let udid = d.info().udid;
+        let ca = crate::inspect::ca()?;
+        let path = match sim_netshape::profile_path(&udid) {
+            p if p.is_file() => p,
+            _ => sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?,
+        };
+        // The certificate the device is given, from the CA this process signs with, and its
+        // SHA-256 read from that very file.
+        let (cert, sha) = crate::inspect::stage_cert(&udid, ca.pem())?;
+        let staged = Staged(&cert);
+        let (port, started) = with_proxies(|m| -> Result<(u16, bool), String> {
+            if let Some(px) = m.get(&udid) {
+                return Ok((px.port, false));
+            }
+            let px = sim_netshape::proxy::Proxy::start(path).map_err(err)?;
+            let port = px.port;
+            m.insert(udid.clone(), px);
+            Ok((port, true))
+        })?;
+        // What an earlier process left recorded stays recorded if this fails.
+        let prior = crate::inspect::read_record(&udid);
+        let mut rec = crate::inspect::Record::begin(&udid, "ios", &udid);
+        rec.proxy_port = Some(port);
+        rec.device_proxy |= started;
+        let undo = |also_trust: bool| {
+            crate::inspect::stop(&udid);
+            if also_trust {
+                let _ = keychain_distrust(d, &sha);
+            }
+            if started {
+                let _ = device_proxy(d, &["clear"]);
+                with_proxies(|m| m.remove(&udid));
+                crate::inspect::set_owned(&udid, false);
+            }
+            crate::inspect::restore_record(&udid, prior.as_ref());
+        };
+        if started {
+            crate::inspect::set_owned(&udid, true);
+            if let Err(e) = crate::inspect::write_record(&udid, &rec) {
+                undo(false);
+                return Err(e);
+            }
+            let target = if sim_netshape::read_profile(&udid).offline { closed_port()? } else { port };
+            if let Err(e) = device_proxy(d, &["set", "127.0.0.1", &target.to_string()]) {
+                undo(false);
+                return Err(e);
+            }
+        }
+        if let Err(e) = crate::inspect::start(&udid, ca.clone(), limit) {
+            undo(false);
+            return Err(e);
+        }
+        // Written before the device trusts it, so a crash from here on leaves a record to undo.
+        rec.add_sha(&sha);
+        if let Err(e) = crate::inspect::write_record(&udid, &rec).and_then(|()| keychain_trust(d, &cert)) {
+            undo(true);
+            return Err(e);
+        }
+        drop(staged);
+        Ok(json!({"inspecting": true, "proxy_port": port, "ca": crate::inspect::ca_info(&ca), "trust": "keychain", "body_limit": limit}))
+    }
+}
+
+/// A file removed when this drops: the certificate staged for `simctl`.
+#[cfg(feature = "inspect")]
+struct Staged<'a>(&'a Path);
+
+#[cfg(feature = "inspect")]
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// `network_inspect {on: false}` on iOS: the proxy stops decrypting (its live connections close),
+/// every simee CA the device's record lists (and the one this host has now) leaves the device's
+/// trust store, and a proxy only inspection started stops, the device's proxy setting cleared.
+/// The record makes this work from any process: after one that inspected exited, the device
+/// still trusted its CA and pointed at its proxy. Every step runs; the first failure is reported
+/// after, and the record stays until all of it is undone.
+fn inspect_off(d: &Device) -> Result<Value, String> {
+    let udid = d.info().udid;
+    let was = crate::inspect::stop(&udid);
+    let rec = crate::inspect::read_record(&udid);
+    let mut failures: Vec<String> = Vec::new();
+    let mut removed = false;
+    let mut left: Vec<String> = Vec::new();
+    for sha in crate::inspect::known_shas(rec.as_ref()) {
+        match keychain_distrust(d, &sha) {
+            Ok(r) => removed |= r,
+            Err(e) => {
+                failures.push(e);
+                left.push(sha);
+            }
+        }
+    }
+    let ours = with_proxies(|m| m.contains_key(&udid));
+    // The device's proxy setting: this process's own inspection proxy, or one a process that
+    // exited set for inspection (nothing serves it now).
+    let mut cleared = false;
+    if crate::inspect::owned(&udid) || (!ours && rec.as_ref().is_some_and(|r| r.device_proxy)) {
+        match device_proxy(d, &["clear"]) {
+            Ok(()) => cleared = true,
+            Err(e) => failures.push(e),
+        }
+        if crate::inspect::owned(&udid) {
+            with_proxies(|m| m.remove(&udid));
+        }
+        crate::inspect::set_owned(&udid, false);
+    }
+    match (&rec, left.is_empty() && failures.is_empty()) {
+        (_, true) => crate::inspect::remove_record(&udid),
+        (Some(r), false) => {
+            let _ = crate::inspect::write_record(&udid, &crate::inspect::Record { ca_sha256: left, ..r.clone() });
+        }
+        (None, false) => {}
+    }
+    if !failures.is_empty() {
+        return Err(format!("network_inspect off: {}", failures.join("; ")));
+    }
+    Ok(json!({"inspecting": false, "was_inspecting": was, "ca_removed": removed, "proxy_cleared": cleared,
+        "recovered": rec.is_some() && !was}))
+}
+
+/// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
+#[cfg(feature = "inspect")]
+fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
+    let data = d.data_path();
+    let mut cmd = std::process::Command::new("xcrun");
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    let out = cmd.args(["keychain", &d.info().udid, "add-root-cert"]).arg(cert).output().map_err(|e| format!("xcrun simctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("simctl keychain add-root-cert: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// A SHA-256 as the trust store's SQL compares it, or why it isn't one.
+fn sha_hex(sha256: &str) -> Result<String, String> {
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("not a SHA-256".into());
+    }
+    Ok(sha256.to_ascii_uppercase())
+}
+
+/// Removes the root with SHA-256 `sha256` (hex) from the device's trust store, and restarts trustd
+/// so it forgets it when a row went; whether one did. `simctl keychain` can add a root but not
+/// remove one.
+fn keychain_distrust(d: &Device, sha256: &str) -> Result<bool, String> {
+    let hex = sha_hex(sha256)?;
+    let db = trust_store(d);
+    if !db.is_file() {
+        return Ok(false);
+    }
+    let sql = format!(
+        "DELETE FROM tsettings WHERE hex(sha256) = '{hex}'; SELECT changes(); SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';"
+    );
+    let out = std::process::Command::new("/usr/bin/sqlite3").arg(&db).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim);
+    let (changed, left) = (lines.next().unwrap_or("0"), lines.next().unwrap_or("1"));
+    if !out.status.success() || left != "0" {
+        return Err(format!("removing the simee CA from {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    // trustd caches the store: a restart reads it again.
+    if changed != "0" && d.state() == DeviceState::Booted {
+        let _ = d.exec("launchctl", &["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.trustd".to_owned()], &[]);
+    }
+    Ok(changed != "0")
+}
+
+/// Whether the device's trust store has the root with SHA-256 `sha256` now.
+fn keychain_trusts(d: &Device, sha256: &str) -> bool {
+    let (Ok(hex), db) = (sha_hex(sha256), trust_store(d)) else { return false };
+    if !db.is_file() {
+        return false;
+    }
+    let sql = format!("SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';");
+    std::process::Command::new("/usr/bin/sqlite3")
+        .arg("-readonly")
+        .arg(&db)
+        .arg(sql)
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().is_ok_and(|n| n > 0))
+}
+
+/// `network_state`'s inspection fields on iOS: what [`crate::inspect::state_json`] says, and for
+/// a leftover, whether the device's trust store still has one of its CAs (`stale.trusted`).
+fn inspect_state(d: &Device, udid: &str) -> Value {
+    let mut v = crate::inspect::state_json(udid);
+    if v.get("stale").is_some() {
+        let shas = crate::inspect::read_record(udid).map(|r| r.ca_sha256).unwrap_or_default();
+        v["stale"]["trusted"] = shas.iter().any(|s| keychain_trusts(d, s)).into();
+    }
+    v
 }
 
 /// Whether the device was booted with the current shaper build in its environment: its
@@ -1008,6 +1228,26 @@ impl crate::contrast::Target for ContrastTarget<'_> {
         };
         self.s.device(self.p)?.set_appearance(mode).map_err(err)
     }
+}
+
+/// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
+/// frame monitor started if it isn't running, and the last second of the running ones written.
+pub(crate) fn record_frames(s: &mut Session, unix_ms: u64, sink: &dyn sim_core::frames::SeriesSink) -> usize {
+    let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
+    let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
+    let mut written = 0;
+    for udid in booted {
+        match crate::frames::ios::running(&udid, 1.0) {
+            Some(r) => {
+                sink.append(&udid, unix_ms, &r.samples());
+                written += 1;
+            }
+            None => {
+                let _ = crate::frames::ios::start(&udid, s.opener(), s.set().ok().flatten());
+            }
+        }
+    }
+    written
 }
 
 /// The simulators to resolve a `device` across platforms with: what selection reads of each.
@@ -2188,6 +2428,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "screenshot" => screenshot(s, p),
         "wait_idle" => wait_idle(s, p),
+        "frames" => {
+            let window = crate::frames::window(p)?;
+            let device = s.device(p)?;
+            if device.state() != DeviceState::Booted {
+                return Err(format!("{} isn't booted", device.info().name));
+            }
+            let udid = device.info().udid;
+            let r = crate::frames::ios::rollup(&udid, window, s.opener(), s.set()?)?;
+            Ok(crate::frames::rollup_json(&udid, sim_core::platform::Platform::Ios, crate::frames::IOS_SOURCE, &r))
+        }
+        "frame_stats" => {
+            let device = s.device(p)?;
+            Err(format!("{}: unavailable: {}", device.info().name, crate::frames::IOS_STATS_UNAVAILABLE))
+        }
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
@@ -2441,6 +2695,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                         // with no network ("could not connect to the server"), not a proxy error.
                         let target = if profile.offline { closed_port()? } else { started };
                         device_proxy(&d, &["set", "127.0.0.1", &target.to_string()])?;
+                        // Shaping owns it now: turning inspection off leaves it running.
+                        crate::inspect::set_owned(&udid, false);
                         port = Some(started);
                     }
                     ShapeStep::Inject if inject_mode == "boot" => boot_inject(&d)?,
@@ -2457,23 +2713,36 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
                 .map(|o| o.stdout.contains("netshape"))
                 .unwrap_or(false);
-            Ok(
-                json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)}),
-            )
+            let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
+            if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
+                o.extend(i);
+            }
+            Ok(out)
         }
         "network_flows" => {
             let udid = s.device(p)?.info().udid;
-            with_proxies(|m| m.get(&udid).map(|px| serde_json::to_value(px.flows()).map_err(err)))
-                .unwrap_or_else(|| Err("no shaping proxy for this device; call network_shape".into()))
+            crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
+        }
+        "network_inspect" => {
+            let d = s.device(p)?;
+            if need_bool(p, "on")? { inspect_on(&d, p) } else { inspect_off(&d) }
         }
         "network_clear" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
+            // Inspection ends with the proxy, and the device stops trusting the CA: this
+            // process's, or what a record left by one that exited says.
+            let inspection = if crate::inspect::state(&udid).0 || crate::inspect::read_record(&udid).is_some() {
+                inspect_off(&d).map(|_| ())
+            } else {
+                Ok(())
+            };
             sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?;
             let proxy = device_proxy(&d, &["clear"]);
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
-            proxy.and(inject).map(|()| Value::Null)
+            crate::inspect::set_owned(&udid, false);
+            inspection.and(proxy).and(inject).map(|()| Value::Null)
         }
         "audio_state" => {
             let d = s.device(p)?;

@@ -73,9 +73,17 @@ const DEFS: &[(&str, &str)] = &[
     ("perf_retention", "{raw_h: number, mid_d: number, long_d: number, records_gb: number}"),
     ("prefs_change", r#"store: string, visible: "now"|"after_relaunch", app: "untouched"|"stopped"|"relaunched", note?: string"#),
     ("frame", "{address: string, symbol: string, image?: string, source?: string}"),
+    // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
+    ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
+    (
+        "record",
+        "{id: string, kind: string, device: string, platform: string, app: string|null, t0: number, t1: number, tool: string,
+            tool_version: string|null, format: string, bytes: number, path: string, file: string, open_with: string|null,
+            summary: object}",
+    ),
     (
         "mem",
-        "pid: number, process?: string, identifier?: string, path?: string, physical_footprint_bytes?: number|null,
+        "pid: number, process?: string, package?: string|null, identifier?: string, path?: string, physical_footprint_bytes?: number|null,
             physical_footprint_peak_bytes?: number|null, warnings?: [string], raw?: string",
     ),
     (
@@ -201,6 +209,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("screenshot", "{width: number, height: number, png?: string, path?: string}"),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
     (
+        "frames",
+        "{device: string, platform: string, source: string, fps: number, frames: number, window_s: number, interval_p50_ms: number|null, \
+            interval_p95_ms: number|null, interval_p99_ms: number|null, long: number, jank: string, idle_s: number, idle: boolean, \
+            vsync_hz: number, total: number, since_s: number}",
+    ),
+    (
+        "frame_stats",
+        "{device: string, platform: string, source: string, age_ms: number, package: string, total_frames: number, janky_frames: number, \
+            janky_pct: number, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
+            high_input_latency: number, slow_ui_thread: number, slow_bitmap_uploads: number, slow_draw_commands: number, \
+            deadline_missed: number}",
+    ),
+    (
         "stream_start",
         "{stream_id: string, whip_resource: string, lease_ttl_s: number, device: string, input?: boolean, input_note?: string}",
     ),
@@ -257,13 +278,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "mem_leaks",
         "{...@mem, leak_count: number, stacks: boolean, leaks: [object], nodes?: number|null, malloced_bytes?: number|null,
-            leaked_bytes?: number|null, note?: string}",
+            leaked_bytes?: number|null, note?: string, listed_count?: number, truncated?: boolean, abi?: string}",
     ),
-    ("mem_heap", "{...@mem, classes: [object], zones?: number|null, nodes?: number|null, bytes?: number|null}"),
+    (
+        "mem_heap",
+        "{...@mem, classes: [object], zones?: number|null, nodes?: number|null, bytes?: number|null, class_count?: number,
+            heaps?: [{heap: string, nodes: number, bytes: number}], record?: @record, note?: string}",
+    ),
     (
         "mem_vmmap",
         "{...@mem, regions: [object], total: object|null, readonly_libraries?: object, writable_regions?: object,
-            malloc_zones?: [object], malloc_total?: object|null}",
+            malloc_zones?: [object], malloc_total?: object|null, rollup?: object}",
+    ),
+    (
+        "mem_meminfo",
+        "{...@mem, total_pss_bytes: number, total: object, categories: [object], dalvik_details?: [object], objects: {*: number}}",
     ),
     (
         "mem_history",
@@ -299,11 +328,25 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", profile_path?: string,
             commands?: [string]}"#,
     ),
-    ("network_state", "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string]}"),
+    (
+        "network_state",
+        "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
+            inspecting?: boolean, pinned?: [string], inspected_by?: number, stale?: {pid?: number, since_ms?: number,
+            ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
+    ),
     (
         "network_flows",
-        "[{started: number, started_ms: number, seq: number, method: string, host: string, port: number, outcome: string,
-            bytes_up: number, bytes_down: number, millis: number}]",
+        r#"[{started: number, started_ms: number, seq: number, method: string, host: string, port: number, outcome: string,
+            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
+            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
+            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string}]"#,
+    ),
+    (
+        "network_inspect",
+        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
+            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean,
+            proxy_cleared?: boolean, recovered?: boolean}"#,
     ),
     ("network_clear", "null"),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),

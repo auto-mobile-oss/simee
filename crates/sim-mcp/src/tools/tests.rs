@@ -149,6 +149,11 @@ fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     // What it does to the device, from the catalog.
     assert!(find("devices").contains("Read-only"));
     assert!(find("erase").contains("Destructive"));
+    // Retention deletes what a shorter one drops, and every record at `records_gb: 0`: not "a value set".
+    for m in ["perf_retention", "perf_record_delete"] {
+        assert!(find(m).contains("Destructive") && find(m).contains("Needs the user's confirmation"), "{m}");
+    }
+    assert!(!find("perf_retention").contains("Sets a value"));
     assert!(find("exec").contains("Caution"));
     assert!(find("logs").contains("next_cursor") && !find("tap").contains("cursor"));
     assert!(find(VIEW_TOOL).contains("Platforms: Android, iOS.") && find(VIEW_TOOL).contains("Toolsets: core, observe."));

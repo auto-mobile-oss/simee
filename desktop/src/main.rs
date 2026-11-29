@@ -24,11 +24,12 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
+//! network-inspected,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm); a release
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -46,11 +47,13 @@
 mod admission;
 mod android;
 mod bezel;
+mod camera_tool;
 mod controls;
 mod data;
 mod debug;
 mod device;
 mod device_menu;
+mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
 mod ios;
@@ -166,8 +169,6 @@ pub struct State {
     pub screen: Option<android::Screen>,
     /// Android screens switched away from, oldest first: streams paused, last frames kept.
     paused: Vec<Paused>,
-    /// The selected Android device's guest console, newest last.
-    pub console_log: Vec<String>,
     /// The selected device's screen outline (round Wear OS watches).
     pub shape: Shape,
     /// A pressed hardware button and when to release it.
@@ -211,6 +212,9 @@ pub struct State {
     /// (the scanner has its own).
     ctx: Option<Result<Context, String>>,
     android_backend: Option<sim_android::Android>,
+    /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
+    pub hud: hud::Hud,
+    pub hud_scene: Option<sim_core::frames::Rollup>,
     /// Lists devices off the UI thread.
     scanner: Option<scan::Scanner>,
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
@@ -371,10 +375,6 @@ impl State {
                 }
                 None => None,
             };
-            if self.android.is_some() && scan.console_log != self.console_log {
-                self.console_log = scan.console_log;
-                changed = true;
-            }
         }
         if self.screen.as_ref().is_some_and(|sc| !sc.alive()) {
             self.screen = None;
@@ -407,8 +407,6 @@ impl State {
     fn resume_screen(&mut self, udid: &str) -> bool {
         let Some(i) = self.paused.iter().position(|p| p.screen.udid == udid) else { return false };
         let mut p = self.paused.remove(i);
-        // The previous device's log, until the rescan that follows brings this one's.
-        self.console_log.clear();
         let backend = self.android_backend.clone().unwrap_or_default();
         let console = work::Worker::start("simee-android-console", android::lookup(backend, udid.to_owned()), self.outbox.clone());
         p.screen.resume(console, self.visible);
@@ -548,7 +546,6 @@ fn init() -> State {
         live: None,
         screen: None,
         paused: Vec::new(),
-        console_log: Vec::new(),
         shape: Shape::Rounded,
         held: None,
         jobs: jobs::Jobs::default(),
@@ -573,6 +570,8 @@ fn init() -> State {
         offline_carplay: None,
         ctx: None,
         android_backend: None,
+        hud: hud::Hud::default(),
+        hud_scene: None,
         scanner: None,
         android: None,
         android_for: None,
@@ -755,12 +754,6 @@ fn demo(s: &mut State) {
         bundle_bytes: 0,
     }];
     s.debug.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
-    s.console_log = vec![
-        "[    0.000000] Booting Linux on physical CPU 0x0000000000".into(),
-        "[    0.871529] init: init first stage started!".into(),
-        "[    8.431130] init: Encryption policy of /data/incremental set".into(),
-        "[   22.104210] init: starting service 'adbd'...".into(),
-    ];
 }
 
 /// The demo data with one device selected and running.
@@ -771,6 +764,13 @@ fn select_running(s: &mut State, udid: &str, (w, h): (u32, u32), shape: Shape) {
     }
     s.selected = Some(udid.into());
     s.shape = shape;
+    // An Android device's guest log, not the iPhone's.
+    s.debug.logs = vec![
+        "[    0.000000] Booting Linux on physical CPU 0x0000000000".into(),
+        "[    0.871529] init: init first stage started!".into(),
+        "[    8.431130] init: Encryption policy of /data/incremental set".into(),
+        "[   22.104210] init: starting service 'adbd'...".into(),
+    ];
     gradient(s, w, h);
 }
 
@@ -945,6 +945,30 @@ fn network_android_scene(s: &mut State) {
     sidebar::scene(s, sidebar::PaneId::Network, true, true);
 }
 
+/// `network-inspected` (#182): the Network pane with HTTPS inspection on, a decrypted HTTPS
+/// request selected, its JSON response body loaded and pretty-printed in the Response tab.
+fn network_inspected_scene(s: &mut State) {
+    network_scene(s);
+    let st = &mut s.debug.requests;
+    let feed = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).map(|r| (r.id, r.seq()));
+    if let Some((id, Some(seq))) = feed {
+        st.selected = None;
+        st.select(id);
+        let _ = st.take_body_request();
+        let body = sim_netshape::capture::Body {
+            content_type: Some("application/json".into()),
+            size: 9_412,
+            encoding: "utf8".into(),
+            data: r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":42,"title":"Tide tables"}],"next":3}"#.into(),
+            ..Default::default()
+        };
+        let flow = sim_netshape::proxy::Flow { seq, response_body: Some(body), ..Default::default() };
+        st.attach_bodies(seq, Ok(Some(&flow)));
+        st.detail = requests::Detail::Response;
+    }
+    s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -1010,8 +1034,12 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 /// The window went off screen or came back: a hidden window's Android screen reads no frames.
-fn on_visibility(s: &mut State, visible: bool, _: &mut Tx) {
+fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     s.visible = visible;
+    if visible && s.prefs.current.frame_rate {
+        // Its framerate HUD resumes sampling at once.
+        tx.wake_after(std::time::Duration::from_millis(1));
+    }
     if let Some(sc) = &s.screen {
         sc.set_visible(visible);
     }
@@ -1158,8 +1186,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Select(udid) => {
                 if s.selected.as_ref() != Some(&udid) {
-                    // The scan of the new selection brings its log.
-                    s.console_log.clear();
+                    // The log of the device switched away from, until the next read brings this one's.
+                    s.debug.logs.clear();
                     stylus_off(s);
                 }
                 s.selected = Some(udid);
@@ -1269,6 +1297,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.actions.push(Action::Debug(debug::DebugAction::Showing(loading)));
         tx.request_poll();
     }
+    // The Camera pane captures its previews only while it is the pane on screen in a visible
+    // window with a device running; every poll says so, device or not.
+    let camera_udid = s.debug_target().map(|(udid, _)| udid);
+    s.debug.camera_tick(camera_udid.as_deref(), s.visible);
     // The Network pane (and a live Preferences pane) lists again every few seconds while it is
     // on screen and the window shows; otherwise nothing is asked for and no wake is scheduled.
     if s.visible
@@ -1372,6 +1404,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= hud::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed
@@ -1738,6 +1771,10 @@ static SCENES: &[Scene] = &[
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
+    // The framerate HUD (#667).
+    ("hud", hud::scene),
+    ("hud-android", hud::scene_android),
+    ("hud-3d", hud::scene_3d),
     ("screenshot", |s| {
         demo(s);
         shot_preview::demo_shots(s, 2);
@@ -1772,6 +1809,7 @@ static SCENES: &[Scene] = &[
     ("network", network_scene),
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
+    ("network-inspected", network_inspected_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),
@@ -1780,6 +1818,7 @@ static SCENES: &[Scene] = &[
     ("palette-android", palette::android_scene),
     ("tool-confirm", palette::confirm_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
+    ("camera-blocked", camera_tool::blocked_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),
@@ -3352,10 +3391,10 @@ mod tests {
             let shown = rt.state.screen.as_ref().map(|sc| sc.pixels.signature()).expect("a screen");
             // Away to a device that isn't running, and back.
             for udid in ["pixel_fold", "pixel_9"] {
-                rt.state.console_log = vec![format!("{udid}'s predecessor's log")];
+                rt.state.debug.logs = vec![format!("{udid}'s predecessor's log")];
                 rt.update(|s, _| s.actions.push(Action::Select(udid.into())));
                 rt.frame(1.0 / 60.0);
-                assert!(rt.state.console_log.is_empty(), "{udid}: {:?}", rt.state.console_log);
+                assert!(rt.state.debug.logs.is_empty(), "{udid}: {:?}", rt.state.debug.logs);
                 if udid == "pixel_fold" {
                     assert!(rt.find("placeholder").is_some() && rt.state.screen.is_none(), "the fold isn't running");
                 }

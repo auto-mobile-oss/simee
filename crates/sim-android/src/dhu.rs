@@ -1361,6 +1361,47 @@ done
             std::fs::remove_dir_all(root).ok();
         }
 
+        /// A DHU this process didn't `start` (another simee process's) is alive while the host
+        /// reads its command line, with no signal-0 probe: once it exits it isn't, even as a zombie
+        /// that signal 0 still finds, and once reaped its PID is nothing.
+        #[test]
+        fn a_dhu_started_elsewhere_is_alive_by_its_command_line_until_it_exits() {
+            let (root, _, program, _, _) = fixture("elsewhere", FAKE_DHU);
+            let mut dhu = Process::new(&program).stdin(Stdio::piped()).spawn().expect("a DHU");
+            let pid = dhu.id();
+            assert_eq!(child_alive(pid), None, "not one of start()'s children");
+            let record = |started| Projection {
+                pid,
+                serial: "emulator-5556".into(),
+                forward_port: 40001,
+                config: Config::default(),
+                headless: false,
+                started,
+            };
+            let args = || crate::listing::Host::args(&crate::host::Native, pid as i32);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !alive(&record(None)) {
+                assert!(Instant::now() < deadline, "a process named desktop-head-unit is it: args {:?}", args());
+                sleep(Duration::from_millis(10));
+            }
+            let started = start_time(pid);
+            assert!(alive(&record(started)), "with its start time too: start {started:?}, args {:?}", args());
+
+            // Killed, not yet reaped: a zombie answers signal 0 but has no command line.
+            dhu.kill().expect("kill");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while alive(&record(started)) {
+                assert!(Instant::now() < deadline, "an exited DHU isn't alive: args {:?}", args());
+                sleep(Duration::from_millis(10));
+            }
+            assert!(pid_alive(pid), "a zombie still answers signal 0, which is why alive doesn't ask it");
+            assert_eq!(args(), None, "a zombie has no command line");
+
+            dhu.wait().expect("reap");
+            assert!(!alive(&record(started)), "a reaped PID is nothing");
+            std::fs::remove_dir_all(root).ok();
+        }
+
         #[test]
         fn a_stale_record_is_cleared_and_a_reused_pid_is_never_signalled() {
             let (root, adb, program, dir, fake) = fixture("stale", FAKE_DHU);
@@ -1404,20 +1445,31 @@ done
             let mut later = Process::new(&program).stdin(Stdio::piped()).spawn().expect("a DHU");
             let pid = later.id();
             let named = || crate::listing::Host::args(&crate::host::Native, pid as i32).filter(|a| a.contains("desktop-head-unit"));
-            // Its identity is settled once its command line names the DHU and reads the same twice:
-            // on macOS the arguments and the start time come from separate kernel calls.
+            // Its identity (start time and command line) is settled once the command line names the
+            // DHU and both read the same twice: between fork and exec the child still has this
+            // process's arguments, and on macOS the two come from separate kernel calls.
+            let identity = || (start_time(pid), named());
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !(named().is_some() && named() == named()) && Instant::now() < deadline {
+            let mut seen = identity();
+            let settled = loop {
                 sleep(Duration::from_millis(10));
-            }
-            if let Some(t) = start_time(pid) {
+                let now = identity();
+                if now.1.is_some() && now == seen {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                seen = now;
+            };
+            if let Some(t) = seen.0 {
                 let record = stale(pid, Some(t));
                 // Waits for it, bounded, and says which of the reads said no.
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !alive(&record) {
                     assert!(
                         Instant::now() < deadline,
-                        "the same PID and start time is it: child {:?}, signal 0 {}, start {:?} (recorded {t}), args {:?}",
+                        "the same PID and start time is it (identity settled: {settled}): child {:?}, signal 0 {}, start {:?} (recorded {t}), args {:?}",
                         child_alive(pid),
                         pid_alive(pid),
                         start_time(pid),
