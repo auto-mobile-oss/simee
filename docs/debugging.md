@@ -49,7 +49,9 @@ simee call network_clear '{"device":"…"}'
   bandwidth and loss live from a profile file. Covers URLSession (HTTP/1.1, HTTP/2, HTTP/3/QUIC),
   WebSockets, WebKit, raw TCP/UDP and Network.framework, with per-host rules by hostname or CIDR.
 - **Shaping proxy:** an HTTP/SOCKS proxy set in the device's own `configd_sim`; shapes proxy-aware
-  HTTPS without decrypting it and logs every host (`network_flows`).
+  HTTPS without decrypting it and logs every host (`network_flows`). With `network_inspect` on
+  (#182) it decrypts HTTPS with the host's simee CA and logs each request with its status, URL,
+  headers and bodies, on iOS and Android: [api.md](api.md#https-inspection-network_inspect).
 - **Kernel shaping:** `scripts/pf-shape.sh` (needs sudo) adds pf/dummynet pipes for the shaper's
   source-port range, for exact queueing and packet loss.
 
@@ -68,6 +70,10 @@ simee call audio_route '{"device":"…","scope":"output","uid":"BlackHole2ch_UID
 ```
 
 Microphone injection still needs a loopback device. Details: [docs/research/audio-camera.md](research/audio-camera.md).
+
+On Android, `audio_state`, `audio_volume` and `audio_mute` act on the guest's media stream over adb
+(`dumpsys audio`, `cmd media_session volume`, and `cmd audio adj-mute` from API 35). The device is
+silent on the host unless it was booted with `audio`; capture and routing are iOS-only for now.
 
 
 ## Android

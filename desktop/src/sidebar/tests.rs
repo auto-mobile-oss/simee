@@ -1,0 +1,438 @@
+//! The right sidebar (#662): the pane table, the tab bar's plan and animation, each pane on both
+//! platforms, the canvas holding only the device, persistence and migration, and the keys.
+
+use super::*;
+use crate::settings::{Settings, Store};
+use rune::{Env, Mods, Runtime};
+
+fn runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
+    let mut s = crate::init();
+    scene(&mut s);
+    let mut rt = Runtime::new(s, crate::view::view, size, Env::new(true, 2.0));
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn info(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn cmd_alt(c: char) -> KeyEvent {
+    KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } }
+}
+
+fn within(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    inner[0] >= outer[0] - 0.5
+        && inner[1] >= outer[1] - 0.5
+        && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+        && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+}
+
+// ----- the table and the plan -------------------------------------------------------------------
+
+/// The registry seam: one row per pane, in the order the tab bar shows, each with its own id, a
+/// digit chord by its place, and Logs and Network keeping ⌘⌥L and ⌘⌥N. Resources is the left
+/// pane's (#701), not a pane.
+#[test]
+fn the_pane_table_is_in_order_and_complete() {
+    assert_eq!(PANES.len(), PaneId::ALL.len());
+    for (i, (row, pane)) in PANES.iter().zip(PaneId::ALL).enumerate() {
+        assert_eq!(row.pane, pane, "row {i}");
+        assert_eq!(PaneId::named(row.id), Some(pane));
+        assert_eq!(pane.digit(), char::from_digit(i as u32 + 1, 10));
+    }
+    let names: Vec<&str> = PaneId::ALL.map(PaneId::name).to_vec();
+    assert_eq!(names, ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory"]);
+    assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
+    assert_eq!(PaneId::Network.shortcuts(), "⌘⌥3, ⌘⌥N");
+    assert_eq!(PaneId::named("resources"), None, "Resources isn't a pane (#701)");
+    // A pop-out hosts the panes it can load for its own device.
+    let hosted: Vec<PaneId> = PANES.iter().filter(|p| p.popout.is_some()).map(|p| p.pane).collect();
+    assert_eq!(hosted, [PaneId::Logs, PaneId::Network, PaneId::Storage, PaneId::Processes]);
+}
+
+/// Wide: every tab named. Narrower: only the selected one. Narrower still: as many as fit beside
+/// the … button, the selected one always on the bar (in its place in the order), the rest in the
+/// menu, in order.
+#[test]
+fn the_tab_bar_plans_names_then_icons_then_overflow() {
+    let all = PaneId::ALL;
+    let wide = plan(&all, PaneId::Logs, Some(2000.0));
+    assert!(wide.more.is_empty() && wide.tabs.iter().all(|p| p.named), "{wide:?}");
+    let default = plan(&all, PaneId::Network, Some(INSPECTOR_W));
+    assert!(default.more.is_empty(), "the default width holds every tab: {default:?}");
+    assert_eq!(
+        default.tabs.iter().filter(|p| p.named).map(|p| p.pane).collect::<Vec<_>>(),
+        [PaneId::Network],
+        "only the selected tab's name"
+    );
+    let narrow = plan(&all, PaneId::Memory, Some(256.0));
+    assert!(!narrow.more.is_empty(), "{narrow:?}");
+    let on_bar: Vec<PaneId> = narrow.tabs.iter().map(|p| p.pane).collect();
+    assert!(on_bar.contains(&PaneId::Memory), "the selected tab stays on the bar: {on_bar:?}");
+    assert_eq!(on_bar.last(), Some(&PaneId::Memory), "in its place in the order");
+    let mut every: Vec<PaneId> = on_bar.iter().chain(&narrow.more).copied().collect();
+    every.sort();
+    assert_eq!(every, all, "every pane is on the bar or in the menu, once");
+    let end = narrow.tabs.last().map(|p| p.x + p.w).unwrap_or(0.0);
+    assert!(end + TAB_GAP + MORE_W <= 256.0 + 0.5, "the tabs leave the … button its room: {end}");
+    // Tabs sit side by side, the indicator at the selected one.
+    for pair in narrow.tabs.windows(2) {
+        assert!((pair[0].x + pair[0].w + TAB_GAP - pair[1].x).abs() < 0.01);
+    }
+    let (x, w) = narrow.indicator(PaneId::Memory).expect("the indicator");
+    let memory = narrow.tabs.iter().find(|p| p.pane == PaneId::Memory).expect("Memory");
+    assert_eq!((x, w), (memory.x, memory.w));
+    assert_eq!(plan(&all, PaneId::Tools, None), plan(&all, PaneId::Tools, Some(INSPECTOR_W)), "unlaid: the default width");
+}
+
+const INSPECTOR_W: f32 = crate::panes::INSPECTOR_DEFAULT - 2.0 * PAD;
+
+// ----- the window -------------------------------------------------------------------------------
+
+/// A tab press selects its pane; the indicator is one element that slides from the old tab to the
+/// new: a frame in, it is on its way (between them), and it comes to rest on the new tab.
+#[test]
+fn a_tab_selects_its_pane_and_the_indicator_slides_there() {
+    let mut rt = runtime(crate::demo, (1340.0, 870.0));
+    assert_eq!(selected(&rt.state), PaneId::Tools);
+    let from = info(&rt, "sidebar-tab-indicator").expect("the indicator").rect;
+    let tools = info(&rt, "sidebar-tab-tools").expect("Tools' tab").rect;
+    assert!((from[0] - tools[0]).abs() < 0.5 && (from[2] - tools[2]).abs() < 0.5, "under the selected tab: {from:?} {tools:?}");
+    let (x, y) = rt.find("sidebar-tab-processes").expect("Processes' tab");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(selected(&rt.state), PaneId::Processes);
+    let moving = info(&rt, "sidebar-tab-indicator").expect("the indicator");
+    assert!(
+        moving.rect[0] > from[0] + 0.5 && moving.rect[0] < moving.target[0] - 0.5,
+        "mid-slide: {:?} toward {:?}",
+        moving.rect,
+        moving.target
+    );
+    settle(&mut rt);
+    let rest = info(&rt, "sidebar-tab-indicator").expect("the indicator");
+    let processes = info(&rt, "sidebar-tab-processes").expect("Processes' tab").rect;
+    assert_eq!(rest.rect, rest.target, "at rest");
+    assert!((rest.rect[0] - processes[0]).abs() < 0.5 && (rest.rect[2] - processes[2]).abs() < 0.5, "{:?} {processes:?}", rest.rect);
+    assert!(info(&rt, "panel-processes").is_some(), "the pane fills the sidebar");
+}
+
+/// What each pane shows from fakes, on iOS and on Android, in the sidebar: a pane whose data a
+/// platform can't supply yet still shows, with its empty state and the issue for it.
+#[test]
+fn every_pane_builds_on_both_platforms() {
+    let expect = |pane: PaneId, android: bool| -> &'static [&'static str] {
+        match (pane, android) {
+            (PaneId::Tools, false) => &["ios-tools", "tools-pane", "overlay-blended-layers"],
+            (PaneId::Tools, true) => &["android-tools-pane", "tools-pane", "log-0"],
+            (PaneId::Logs, false) => &["log-0", "logs-2m"],
+            (PaneId::Logs, true) => &["pane-log-0"],
+            (PaneId::Network, _) => &["panel-network", "net-lte", "net-traffic", "requests-table", "request-detail"],
+            (PaneId::Storage, _) => &["panel-storage", "container-0"],
+            (PaneId::Processes, _) => &["panel-processes", "process-0"],
+            (PaneId::Preferences, false) => &["panel-preferences", "prefs-live", "prefs-apps"],
+            (PaneId::Preferences, true) => &["pane-empty-preferences", "pane-empty"],
+            (PaneId::Database, _) => &["pane-empty-database", "pane-empty"],
+            (PaneId::Certificates, _) => &["pane-empty-certificates", "pane-empty"],
+            (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
+            (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
+        }
+    };
+    for pane in PaneId::ALL {
+        for android in [false, true] {
+            for dark in [true, false] {
+                let mut s = crate::init();
+                scene(&mut s, pane, android, dark);
+                let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+                settle(&mut rt);
+                let what = format!("{pane:?} on {}", if android { "Android" } else { "iOS" });
+                let host = info(&rt, "pane-host").unwrap_or_else(|| panic!("{what}: the sidebar")).rect;
+                for key in expect(pane, android) {
+                    let e = info(&rt, key).unwrap_or_else(|| panic!("{what}: {key}"));
+                    assert!(e.rect[0] >= host[0] - 0.5, "{what}: {key} is in the sidebar");
+                }
+                if let Some(e) = info(&rt, "pane-empty") {
+                    let help = e.help.unwrap_or_default();
+                    assert!(help.contains("github.com/kaeawc/simee/issues/"), "{what}: the empty state links its issue: {help}");
+                }
+            }
+        }
+    }
+    // The issues the empty states name.
+    let issue = |pane: PaneId, android: bool| {
+        let mut s = crate::init();
+        scene(&mut s, pane, android, true);
+        let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        info(&rt, "pane-empty-issue").and_then(|e| e.text)
+    };
+    assert_eq!(issue(PaneId::Database, false).as_deref(), Some("Coming in #185"));
+    assert_eq!(issue(PaneId::Certificates, true).as_deref(), Some("Coming in #685"));
+    assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
+    assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");
+    assert_eq!(issue(PaneId::Preferences, true).as_deref(), Some("Coming in #179"), "no made-up Android stores");
+    assert_eq!(issue(PaneId::Preferences, false), None, "iOS has user defaults");
+}
+
+/// The canvas never hosts a data view (#662): whatever pane is selected, on either platform, the
+/// stage holds the device's screen and nothing of any pane, and the screen is the same size.
+#[test]
+fn the_canvas_never_hosts_data_views() {
+    let pane_keys =
+        ["pane-host", "sidebar-tabs", "requests", "log-0", "pane-log-0", "panel-network", "panel-processes", "panel-preferences"];
+    for android in [false, true] {
+        let mut sizes = Vec::new();
+        for pane in PaneId::ALL {
+            let mut s = crate::init();
+            scene(&mut s, pane, android, true);
+            let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            settle(&mut rt);
+            let stage = info(&rt, "stage").expect("the stage").rect;
+            let screen = rt.presented("device-screen").expect("the screen").0;
+            assert!(within(stage, screen), "{pane:?}: the device is on the stage");
+            for key in pane_keys {
+                if let Some(e) = info(&rt, key) {
+                    assert!(e.rect[0] >= stage[0] + stage[2] - 0.5, "{pane:?}: {key} isn't in the canvas: {:?} {stage:?}", e.rect);
+                }
+            }
+            sizes.push(screen);
+        }
+        assert!(sizes.windows(2).all(|w| w[0] == w[1]), "the screen never shrinks for a pane: {sizes:?}");
+    }
+}
+
+/// ⌘⌥1…⌘⌥9 pick a pane by its place and ⌘⌥L and ⌘⌥N pick Logs and Network, showing the sidebar if
+/// hidden; ⌘⌥R is still the resource panel, in the sidebar's place, and a pane's key puts the
+/// panes back.
+#[test]
+fn the_keys_pick_panes() {
+    let mut rt = runtime(crate::demo, (1340.0, 870.0));
+    for (i, pane) in PaneId::ALL.into_iter().enumerate() {
+        rt.key(cmd_alt(char::from_digit(i as u32 + 1, 10).expect("a digit")));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(on_screen(&rt.state), Some(pane), "⌘⌥{}", i + 1);
+    }
+    rt.update(|s, _| s.prefs.current.inspector.visible = false);
+    rt.key(cmd_alt('l'));
+    settle(&mut rt);
+    assert_eq!(on_screen(&rt.state), Some(PaneId::Logs), "⌘⌥L shows the sidebar on Logs");
+    rt.key(cmd_alt('n'));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(on_screen(&rt.state), Some(PaneId::Network));
+    rt.key(cmd_alt('l'));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(on_screen(&rt.state), Some(PaneId::Logs), "a pane's key selects it; it doesn't close it");
+    rt.key(cmd_alt('r'));
+    settle(&mut rt);
+    assert!(crate::panes::ViewItem::Resources.on(&rt.state) && on_screen(&rt.state).is_none(), "Resources in the sidebar's place");
+    assert!(info(&rt, "resources-panel").is_some() && info(&rt, "pane-host").is_none());
+    rt.key(cmd_alt('3'));
+    settle(&mut rt);
+    assert!(!crate::panes::ViewItem::Resources.on(&rt.state) && on_screen(&rt.state) == Some(PaneId::Network));
+    assert!(rt.state.actions.is_empty(), "no key reached the device: {:?}", rt.state.actions);
+    // ⌘⌥0 isn't a pane's; nothing changes.
+    assert_eq!(for_key(&cmd_alt('0')), None);
+}
+
+/// The toolbar's Logs button selects Logs and, pressed again, goes back to the pane before it.
+#[test]
+fn the_toolbar_logs_button_goes_to_logs_and_back() {
+    let mut rt = runtime(crate::demo, (1340.0, 870.0));
+    press(&mut rt, "sidebar-tab-storage");
+    press(&mut rt, "logs-button");
+    assert_eq!(on_screen(&rt.state), Some(PaneId::Logs));
+    press(&mut rt, "logs-button");
+    assert_eq!(on_screen(&rt.state), Some(PaneId::Storage));
+}
+
+/// A narrow sidebar puts the tabs that don't fit in a … menu; a pick there selects the pane and
+/// closes the menu, the picked tab taking its place on the bar.
+#[test]
+fn a_narrow_sidebar_overflows_into_a_menu() {
+    let mut rt = runtime(narrow_scene, (1340.0, 870.0));
+    let more = info(&rt, "sidebar-tabs-more").expect("the … button");
+    let host = info(&rt, "pane-host").expect("the sidebar").rect;
+    assert!(within(host, more.rect), "inside the sidebar: {:?} {host:?}", more.rect);
+    assert!(info(&rt, "sidebar-tab-network").is_some(), "the selected tab stays");
+    assert!(info(&rt, "sidebar-tab-memory").is_none(), "Memory is in the menu");
+    press(&mut rt, "sidebar-tabs-more");
+    assert!(info(&rt, "sidebar-tabs-menu").is_some() && info(&rt, "sidebar-more-memory").is_some());
+    press(&mut rt, "sidebar-more-memory");
+    assert_eq!(selected(&rt.state), PaneId::Memory);
+    assert!(info(&rt, "sidebar-tabs-menu").is_none() && !rt.state.sidebar.menu, "the pick closes the menu");
+    assert!(info(&rt, "sidebar-tab-memory").is_some(), "now on the bar");
+    // Every tab, and the … button, inside the sidebar.
+    for e in rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("sidebar-tab-"))) {
+        assert!(e.target[0] + e.target[2] <= host[0] + host[2] + 0.5, "{:?} past the sidebar: {:?}", e.key, e.target);
+    }
+}
+
+/// The sidebar's width is the inspector's: resizable, saved, and by default the Network table's
+/// first columns (Time to Path); the table scrolls sideways when narrower.
+#[test]
+fn the_sidebar_width_defaults_wide_enough_and_is_saved() {
+    let rt = runtime(crate::network_scene, (1340.0, 870.0));
+    let host = info(&rt, "pane-host").expect("the sidebar").rect;
+    assert_eq!(host[2], crate::panes::INSPECTOR_DEFAULT);
+    const { assert!(crate::panes::INSPECTOR_DEFAULT - 2.0 * PAD >= 92.0 + 76.0 + 62.0 + 160.0, "Time, Method, Status and Host fit") };
+    assert!(crate::panes::Side::Inspector.range().max >= 1074.0 + 2.0 * PAD, "widened, the whole table");
+    let mut c = Settings::default();
+    c.inspector.width = 610.0;
+    let read = crate::settings::parse(&serde_json::to_string(&c).expect("json")).expect("parses");
+    assert_eq!(read.inspector.width, 610.0);
+}
+
+/// Logs' and Network's data load only while their pane is on screen: selecting another pane or
+/// closing the sidebar tells the panes' data nothing is shown, so the Network pane stops listing
+/// (`Debug::due` is `None`) and no wake is asked for.
+#[test]
+fn polling_stops_when_the_pane_is_not_on_screen() {
+    let mut rt = runtime(crate::network_scene, (1340.0, 870.0));
+    assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
+    press(&mut rt, "sidebar-tab-tools");
+    assert_eq!(rt.state.debug.pane, Some(PaneId::Tools));
+    press(&mut rt, "sidebar-tab-logs");
+    assert_eq!(rt.state.debug.pane, Some(PaneId::Logs));
+    rt.key(cmd_alt('i'));
+    settle(&mut rt);
+    assert_eq!((on_screen(&rt.state), rt.state.debug.pane), (None, None), "the sidebar closed: nothing loads");
+    assert_eq!(rt.wake_deadline(), None, "and nothing wakes the window");
+    rt.key(cmd_alt('n'));
+    settle(&mut rt);
+    assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
+    // Resources in the sidebar's place: no pane is on screen.
+    rt.key(cmd_alt('r'));
+    settle(&mut rt);
+    assert_eq!(rt.state.debug.pane, None);
+}
+
+// ----- persistence and migration ----------------------------------------------------------------
+
+#[test]
+fn the_pane_persists_per_window_and_per_pop_out() {
+    let mut c = Settings { pane: Some(PaneId::Preferences), ..Settings::default() };
+    c.popout_panes.insert("A1".into(), Popout { open: true, pane: PaneId::Network });
+    let text = serde_json::to_string(&c).expect("json");
+    assert!(text.contains(r#""pane":"preferences""#) && text.contains(r#""popout_panes":{"A1":{"open":true,"pane":"network"}}"#), "{text}");
+    assert!(!text.contains("\"split\"") && !text.contains("popout_splits"), "the old fields aren't written: {text}");
+    let read = crate::settings::parse(&text).expect("parses");
+    assert_eq!((read.pane, read.popout_panes.clone()), (c.pane, c.popout_panes.clone()));
+    // Back in a window: the selection comes back.
+    let mut s = crate::init();
+    crate::panes::restore(&mut s, Store::memory(read));
+    assert_eq!(selected(&s), PaneId::Preferences);
+}
+
+/// #652's canvas tabs become the selected pane, opening nothing: the stream the split showed is
+/// the main window's pane and each pop-out's (open, as it was); with none, the panel's old
+/// section; a saved `resources` pane (#701) or one a later build names is Tools.
+#[test]
+fn old_split_settings_migrate_to_the_selected_pane() {
+    let restore = |text: &str| {
+        let mut s = crate::init();
+        crate::panes::restore(&mut s, Store::memory(crate::settings::parse(text).expect("parses")));
+        s
+    };
+    let s = restore(
+        r#"{"last_tab": "storage", "inspector": {"visible": false},
+            "split": {"tabs": ["logs", "network"], "active": "network", "ratio": 0.5, "orientation": "stacked"},
+            "popout_splits": {"A1": {"tabs": ["logs"]}, "B2": {"tabs": ["processes"]}}}"#,
+    );
+    let c = &s.prefs.current;
+    assert_eq!(c.pane, Some(PaneId::Network), "the stream in front");
+    assert!(!c.inspector.visible, "nothing is opened: the sidebar stays hidden");
+    assert_eq!(c.popout_panes["A1"], Popout { open: true, pane: PaneId::Logs });
+    assert_eq!(c.popout_panes["B2"], Popout { open: false, pane: PaneId::Logs }, "a view that wasn't a stream opens nothing");
+    assert_eq!(c.legacy_split, LegacySplit::default());
+    let text = serde_json::to_string(c).expect("json");
+    assert!(!text.contains("\"split\"") && !text.contains("popout_splits"), "{text}");
+    // An inactive tab that isn't open isn't in front.
+    assert_eq!(restore(r#"{"split": {"tabs": ["logs"], "active": "network"}}"#).prefs.current.pane, Some(PaneId::Logs));
+    // No stream: the panel's section.
+    for (tab, pane) in
+        [("device", PaneId::Tools), ("network", PaneId::Network), ("storage", PaneId::Storage), ("processes", PaneId::Processes)]
+    {
+        assert_eq!(restore(&format!(r#"{{"last_tab": "{tab}"}}"#)).prefs.current.pane, Some(pane), "{tab}");
+    }
+    assert_eq!(restore(r#"{"last_tab": "logs"}"#).prefs.current.pane, Some(PaneId::Tools));
+    assert_eq!(restore("{}").prefs.current.pane, Some(PaneId::Tools), "a fresh file");
+    // A saved pane is kept; one this build doesn't have is Tools.
+    assert_eq!(restore(r#"{"pane": "memory", "last_tab": "storage"}"#).prefs.current.pane, Some(PaneId::Memory));
+    assert_eq!(restore(r#"{"pane": "resources"}"#).prefs.current.pane, Some(PaneId::Tools));
+    assert_eq!(restore(r#"{"pane": "a-later-pane"}"#).prefs.current.pane, Some(PaneId::Tools));
+    // The resource panel the user left open stays (#701): it isn't a pane.
+    let s = restore(r#"{"resources": {"visible": true}, "split": {"tabs": ["logs"]}}"#);
+    assert!(s.prefs.current.resources.visible && s.prefs.current.pane == Some(PaneId::Logs));
+}
+
+/// The a11y node keyed `key` in Rune's accessibility dump, depth first.
+fn a11y_node(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+    if v["key"] == key {
+        return Some(v.clone());
+    }
+    v["children"].as_array().into_iter().flatten().find_map(|c| a11y_node(c, key))
+}
+
+fn a11y_states(rt: &Runtime<State>, key: &str) -> Vec<String> {
+    let node = a11y_node(&rt.accessibility_json(), key).unwrap_or_else(|| panic!("{key} in the accessibility tree"));
+    node["states"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect()
+}
+
+/// Screen readers hear the selected tab as selected, and the others as not, on the sidebar's
+/// tab bar and the request detail's: each tab list is a focus group.
+#[test]
+fn tabs_are_announced_as_selected() {
+    let mut rt = runtime(|s| scene(s, PaneId::Network, false, true), (1340.0, 870.0));
+    let has = |rt: &Runtime<State>, key: &str, state: &str| a11y_states(rt, key).iter().any(|s| s == state);
+    assert!(has(&rt, "sidebar-tab-network", "selected"));
+    assert!(has(&rt, "sidebar-tab-tools", "unselected"));
+    assert!(!a11y_states(&rt, "sidebar-tab-network").iter().any(|s| s.contains("checked")), "a tab isn't a checkbox");
+    assert!(has(&rt, "detail-tab-overview", "selected"));
+    assert!(has(&rt, "detail-tab-response", "unselected"));
+    press(&mut rt, "sidebar-tab-storage");
+    assert!(has(&rt, "sidebar-tab-storage", "selected"));
+    assert!(has(&rt, "sidebar-tab-network", "unselected"));
+}
+
+/// #662 at the narrowest: a 1000-point window with the sidebar at its 280-point minimum keeps the
+/// request detail inside the window: its tabs wrap, Run and Close stay at the end, and a long URL
+/// breaks rather than run past the edge.
+#[test]
+fn the_request_detail_stays_inside_a_narrow_window() {
+    let rt = runtime(narrow_scene, (1000.0, 870.0));
+    let host = info(&rt, "pane-host").expect("the sidebar").rect;
+    assert!(host[0] + host[2] <= 1000.5, "the sidebar is in the window: {host:?}");
+    let detail = info(&rt, "request-detail").expect("the detail").rect;
+    for key in ["detail-tabs", "detail-tab-overview", "detail-tab-response", "detail-run", "detail-close", "detail-url", "detail-host"] {
+        let e = info(&rt, key).unwrap_or_else(|| panic!("{key} is on screen"));
+        assert!(e.rect[0] + e.rect[2] <= host[0] + host[2] + 0.5, "{key} past the sidebar: {:?} {host:?}", e.rect);
+        assert!(e.rect[0] >= detail[0] - 0.5, "{key} inside the detail");
+    }
+    assert!(!info(&rt, "detail-url").expect("the URL").text_cut, "the URL is whole, wrapped");
+    // At the minimum window's height the detail gives way: the table keeps its header and rows,
+    // and the detail stays inside the window.
+    let window_h = crate::panes::MIN_WINDOW.1;
+    let rt = runtime(narrow_scene, (1000.0, window_h));
+    let table = info(&rt, "requests-scroll").expect("the table").rect;
+    assert!(table[3] >= 4.0 * 22.0 - 0.5, "the table has rows: {table:?}");
+    let detail = info(&rt, "request-detail").expect("the detail").rect;
+    assert!(detail[1] + detail[3] <= window_h + 0.5, "the detail is in the window: {detail:?}");
+}

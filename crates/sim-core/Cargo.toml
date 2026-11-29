@@ -1,11 +1,16 @@
 [package]
-name = "sim-core"
+name = "simee-core"
 description = "Pure simee building blocks: device models, platforms and form factors, geometry, frames and pixel conversion, HID usages, gestures."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "mobile"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
 
 [lib]
 doctest = false
@@ -13,9 +18,12 @@ doctest = false
 [dependencies]
 png.workspace = true
 serde.workspace = true
-
-[dev-dependencies]
+# `perf`: record manifests, their index and the retention file.
 serde_json.workspace = true
+
+# `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+getrandom.workspace = true
 
 [lints]
 workspace = true

@@ -3,11 +3,11 @@
 //!
 //! Requests run on one worker thread. A request carrying a fence is answered only after the
 //! renderer signals that fence (its callback posts to the worker), per (context, ring) timeline.
-//! The renderer gets the device's own fence ids, not the guest's ([`FenceIds`]).
+//! The renderer gets the device's own fence ids, not the guest's (`FenceIds`).
 //!
 //! The renderer is process-wide and outlives the device: a reset (the driver's, or the machine's
-//! when the guest reboots) gives back everything the guest made in it ([`Worker::teardown`],
-//! [`Leftovers`]), so the next boot starts from a clean renderer whatever the last one left
+//! when the guest reboots) gives back everything the guest made in it (`Worker::teardown`,
+//! `Leftovers`), so the next boot starts from a clean renderer whatever the last one left
 //! behind.
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -76,7 +76,7 @@ mod cmd {
 
 /// Where the guest sees host-visible blobs: virtio shared memory region 1, a window of `size`
 /// bytes the device maps blobs into at offsets the guest picks. Emu's own machine maps a blob's
-/// host pages into the VM at the region's guest-physical address ([`HvWindow`]); a vhost-user
+/// host pages into the VM at the region's guest-physical address (`HvWindow`); a vhost-user
 /// frontend owns the region itself and is sent the blob's fd to map (`SHMEM_MAP`).
 pub trait ShmWindow: Send + Sync {
     /// Whether [`ShmWindow::map`] needs the blob's host mapping (`stream_renderer_resource_map`).
@@ -1372,7 +1372,7 @@ mod tests {
     /// One control command through the queue as the worker runs it (pop, read, parse, reply,
     /// write, used), its reply built in a fresh Vec per command (before) vs a header on the
     /// stack and a reused body buffer (now). Interleaved, median of 7.
-    ///     cargo test --release -p emu-vmm gpu_command_cost -- --ignored --nocapture
+    ///     cargo test --release -p simee-emu-vmm gpu_command_cost -- --ignored --nocapture
     #[test]
     #[ignore = "benchmark"]
     fn gpu_command_cost() {

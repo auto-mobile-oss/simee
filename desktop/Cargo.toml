@@ -16,19 +16,28 @@ name = "simee-desktop"
 path = "src/main.rs"
 
 [dependencies]
-sim-core = { path = "../crates/sim-core" }
-sim-coresim = { path = "../crates/sim-coresim" }
-sim-debug = { path = "../crates/sim-debug" }
-sim-api = { path = "../crates/sim-api" }
-sim-android = { path = "../crates/sim-android" }
-sim-netshape = { path = "../crates/sim-netshape" }
+sim-core = { package = "simee-core", path = "../crates/sim-core" }
+sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
+sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
+sim-api = { package = "simee-api", path = "../crates/sim-api" }
+sim-android = { package = "simee-android", path = "../crates/sim-android" }
+sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
 serde = "1"
 serde_json = "1"
+# SIGINT and SIGTERM quit the app like ⌘Q (`src/signals.rs`). The root workspace's entry,
+# repeated here because this is a workspace of its own.
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 # The 3D view's own pipeline (`src/scene/`) in a Rune compositor, which hands it Rune's wgpu
 # device. Rune doesn't re-export wgpu: this is the version and features Rune already builds, so
 # it adds no crate (its backends come from Rune's per-target features). Bump it with Rune's.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+
+# HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
+# builds ring's C. macOS only, so the Linux-target clippy from macOS has no C to cross-compile; a
+# Linux desktop shows the toggle and says its build has no inspection.
+[target.'cfg(target_os = "macos")'.dependencies]
+sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).
@@ -41,14 +50,14 @@ tooling = ["rune/tooling"]
 # Rune doesn't propagate its patches; apps must repeat them at the same rev. Bump all of these
 # together with `rune` above.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "f6f6e045b8cd1bce6111ab65e1b50d84f93d045b" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e9233e3881e2eb7e6de2e6f54c9b84bc637bf68b" }
 
 # `deny`, not `forbid`: only `src/surface.rs` (the zero-copy IOSurface bridge) opts back in.
 [lints.rust]
@@ -82,3 +91,40 @@ incremental = true
 inherits = "dev"
 debug = false
 incremental = false
+
+# `ci` inherits `dev`, so CI's clippy and tests build every dependency at opt-level 2. Keep that for
+# the registry and git crates (Rune's GPU stack): they come from rust-cache, and opt-level 0 makes
+# that cache 22% larger. The workspace's own crates, path dependencies here, rebuild on most pull
+# requests, and nothing in the view tests needs them fast: build those at 0. A warm `cargo test
+# --profile ci` after a sim-core edit, 4-CPU Linux VM: 29.8 s at 2, 17.4 s this way (#213).
+# `scripts/ci-scope.py check` keeps this list equal to the path dependencies.
+[profile.ci.package.simee-android]
+opt-level = 0
+[profile.ci.package.simee-api]
+opt-level = 0
+[profile.ci.package.simee-audio]
+opt-level = 0
+[profile.ci.package.simee-bundle]
+opt-level = 0
+[profile.ci.package.simee-camera]
+opt-level = 0
+[profile.ci.package.simee-core]
+opt-level = 0
+[profile.ci.package.simee-coresim]
+opt-level = 0
+[profile.ci.package.simee-debug]
+opt-level = 0
+[profile.ci.package.simee-emu-avd]
+opt-level = 0
+[profile.ci.package.simee-emu-hvf]
+opt-level = 0
+[profile.ci.package.simee-encode]
+opt-level = 0
+[profile.ci.package.simee-host]
+opt-level = 0
+[profile.ci.package.simee-netshape]
+opt-level = 0
+[profile.ci.package.simee-rtc]
+opt-level = 0
+[profile.ci.package.simee-winpipe]
+opt-level = 0

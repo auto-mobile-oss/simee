@@ -1,11 +1,16 @@
 [package]
-name = "emu-gfxstream"
+name = "simee-emu-gfxstream"
 description = "Loads the SDK's gfxstream renderer (stream_renderer C API) at runtime: host GLES/Vulkan for virtio-gpu."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "emulator", "gfxstream", "gpu", "virtio"]
+categories = ["emulators", "graphics"]
+include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/examples", "/src"]
 
 [lib]
 doctest = false
@@ -15,6 +20,11 @@ emu-hvf.workspace = true
 libc.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true
+
+# The Metal present path's tests hand a surface to simee's own receiver (the wire format is
+# shared, not the code).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+sim-coresim = { workspace = true, features = ["videotoolbox"] }
 
 # FFI crate: unsafe is allowed here (every block carries a SAFETY comment), denied elsewhere.
 [lints.rust]

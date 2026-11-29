@@ -8,36 +8,166 @@ One window for iOS and Android devices.
 cd desktop
 cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
 cargo run -- --snap shot.png --scene demo   # headless render; scenes: demo, android, foldable,
-                                            # folded, tablet, ipad, watch, tv, apple-watch, apple-tv, empty
+                                            # folded, tablet, ipad, watch, tv, apple-watch, apple-tv,
+                                            # iphone-pro, pixel-pro, watch-ultra, empty, resources,
+                                            # network, network-android, pane-<pane> (and its
+                                            # -light, -android, -android-light), sidebar-narrow,
+                                            # sidebar-narrow-menu, sidebar-wide, tools-customize,
+                                            # tools-pinned, palette, palette-light, palette-android,
+                                            # tool-confirm
+                                            # (add --settle so the tab bar is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
 ```
 
-The window draws with Rune's native Metal backend. `SIMEE_GPU_BACKEND=wgpu` switches it to wgpu's
-Metal backend, which the 3D device view needs, and `metal` chooses the default. The window looks
-and behaves the same on both, but wgpu costs a little more:
-[benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu). Rune's own
-`RUNE_GPU_BACKEND` overrides it.
+`scripts/desktop-app.sh` builds the window as `simee.app`, a macOS bundle with simee's icon, so
+the Dock and Finder show the mark. The mark in the window ([brand.md](design/brand.md)) is the
+activity indicator: it turns beside a running job and on the empty stage while a device boots, and
+each device in the list shows its state with it.
+
+The window, the 3D device view included, draws with Rune's native Metal backend.
+`SIMEE_GPU_BACKEND=wgpu` switches it to wgpu's Metal backend, and `metal` chooses the default. The
+window looks and behaves the same on both, but wgpu costs a little more:
+[benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu) and the
+[3D view's costs](#3d-device-view) below. Rune's own `RUNE_GPU_BACKEND` overrides it.
 
 ## 3D device view
 
-⌘3 switches the screen to a 3D view: the device's body (`sim_core::body`: phones, tablets,
-foldables and watches) in perspective, lit, with its live screen on the screen face. It is drawn
-with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the window with it on. The 3D view needs
-the wgpu backend (`SIMEE_GPU_BACKEND=wgpu`). Rune's native Metal backend can't draw a depth
-buffer or MSAA yet (anomalyco/rune#2547, #193), so on it ⌘3 only says so in the status line. A TV,
-head unit or headset has no body and stays flat. With the 3D view off, the window is exactly the
-flat one: screenshots are byte-identical to the build without it on both backends.
+⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_core::body`: phones, tablets,
+foldables, watches, TVs, car head units and XR headsets and glasses) in perspective, with its live
+screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the window with it on. It draws on both
+backends: Rune's native Metal backend, the default, has had depth attachments and MSAA resolves
+since anomalyco/rune#2563 (#193), and wgpu's (`SIMEE_GPU_BACKEND=wgpu`) remains an option.
+Headless renders of every scene with a body in the 3/4, front, side, back and face-on views, and
+flat, are byte-identical on the two backends. Under live Rust editing (the `hot` feature) there is no
+compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
+screenshots are byte-identical to the build without it on both backends.
 
-The camera is fixed: a 3/4 view from the right and above. `SIMEE_SCENE_CAMERA=front` or `side`
-picks the straight-on view or the edge-on view (thickness, keys, camera bump) for screenshots.
-Orbit, pan and zoom come with #155. When a screen is on the back of the device (a folded book's
-cover screen), the camera looks at the back. A turned device rolls the body with its panel, so
-the screen reads as the flat view shows it. A foldable lies flat while it streams its inner
-screen. When it streams its cover screen, emu has folded it, so the body is shown shut. The
-desktop doesn't know a half-open angle (#154). Clicks on the 3D view don't reach the device yet
-(#156): ⌘3 says so in the status line. The toolbar, the keyboard and the panel work as usual,
-and clicking the 3D view keeps the keyboard on the device. `RUNE_GPU_BACKEND` is read as Rune
-reads it (exactly `wgpu` or `metal`). Turning the 3D view off frees its render targets.
+### What a body looks like
+
+A body is drawn as the hardware is built (#590). Each row of the body table carries the maker's
+published size, display diagonal and density, so the bezel is whatever those leave: 2.65 mm from
+the edge of an iPhone 17 Pro to its screen, 3.5 mm on a Pixel 9, of which the band's rounded edge
+takes 1.4 to 1.5 mm and the rest is black under the cover glass. Corners are continuous (a
+superellipse that reaches 1.42 times a circular corner's radius and reads as that circle), not
+arcs. The table has rows for the iPhone 17 and 16 lines, the iPhone Air, 16e and SE; the Pixel 9,
+9 Pro, 9 Pro XL, 8 and 8 Pro (an AVD made for one of those hardware definitions gets its row);
+the iPads and the Pixel Tablet; the Pixel Fold, Surface Duo and iPhone Duo; Apple Watch Series 10
+and 11, Ultra 2 and 3, and SE; and the SDK's Wear OS, TV, automotive and XR profiles. A device
+with no row gets a generic body round its own screen, built the same way. What nobody publishes
+(corner radii, the band's edge, camera housings and lens sizes, key positions) is estimated, and
+each row's source note says so. No row carries a logo or a vendor asset.
+
+| Part | Drawn as |
+| --- | --- |
+| Front | One sheet of cover glass over the screen and the black border round it, flat on a phone and curving down to the band on a watch |
+| Band | Anodized aluminium, polished metal or brushed titanium, per row, with its edges rounded over |
+| Back | Glossy glass, matte glass, aluminium or ceramic, per row, in a colour close to one the maker sells |
+| Keys | Pills of the band's metal standing 0.35 to 0.4 mm proud of a dark recess cut where the band's outline is; the iPhone's Camera Control lies flush |
+| Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau, the islands and pills of the others, each with its lenses, flash and sensor windows; the Dynamic Island and a Pixel's punch hole on the screen |
+| Watch | Crown on a recessed collar, side button, back crystal, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button |
+
+Shading is metallic/roughness against an analytic studio fixed to the camera: a key box up and to
+the left, a strip behind and to the right that rims the far edges, a panel overhead, a slanted
+card low on each side and a small window behind the camera, over a room that darkens toward the
+floor. Every surface mirrors that studio by its roughness and Fresnel term, and a matte one also
+gathers it diffusely; highlights roll off instead of clipping. The body stands on a floor that
+shows only its contact shadow. Shading is in linear light into an sRGB target.
+
+The screen's pixels are never lit: the shader writes the device's own colour and adds what the
+cover glass mirrors, at 45% of what the black border beside it shows and never more than 9% of
+full white. Face on (⌘0) that reflection is off, so the screen is the flat view's, pixel for
+pixel.
+
+It starts in a 3/4 view from the right and above. `SIMEE_SCENE_CAMERA` starts it in another
+saved view: `front`, `side` (edge on: thickness, keys, camera bump), `back` or `face`.
+
+You move the camera with the pointer (#155):
+
+| Input | Does |
+|---|---|
+| Drag beside the device (anywhere the pointer is an open hand) | Orbit: the body turns with the pointer; the tilt stops 80° above or below |
+| ⇧-drag, or a two-finger trackpad drag | Pan: the body follows the fingers, up to half the stage off centre |
+| Mouse wheel, ⌘-scroll, or pinch | Zoom, up to 4x in or out, though never so close that the camera enters the body |
+| Two-finger trackpad rotation | Spins the device with the fingers (from the front or from behind), settling on the nearest quarter turn |
+| ⌘0, or the toolbar's Face on | Face on: the screen at 1:1, exactly where the flat view draws it, with the device turned back upright and to the front |
+| ⌘1, ⌘2, ⌘4, ⌘5 | Saved views: 3/4, front, side, back (⌘3 is the toggle) |
+| ⌘F, or the toolbar's Flip | Turns the device over to its back, and again to its front |
+| ⌘[ / ⌘] | Turns the device a quarter counter-clockwise / clockwise as seen on screen, from any side. This is the body only: the toolbar's Rotate still turns the guest |
+
+A drag that starts on the drawn screen belongs to the device. Touches through the projection
+come with #156; until then such a drag only says so in the status line. Hold ⌥ to orbit from
+there anyway. The pointer shows which is which: an open hand where a drag moves the camera
+(a closed one while it does), the arrow over the screen. Keys still go to the device: the view
+keys above are ⌘ shortcuts the device doesn't use.
+
+Face on is the "2D" view of #253. The fitted views frame the whole body. Face on frames the
+live screen at one backdrop pixel per window pixel instead: its screen is pixel-identical to
+the flat screen laid out under the 3D view. While 3D is on, the stage's margin around the screen
+is the 24-point band or the body's bezel past the screen, whichever is wider, so the whole body
+fits at 1:1 at any window size (#625). Where the bezel fits the band (a portrait phone in the
+default or a fitted window), the screen keeps the flat view's size. Where it doesn't (a landscape
+phone, a tablet or a foldable whose screen fills the pane), the screen is a little smaller while
+3D is on, and still 1:1, unless the window is the fitted one: turning 3D on refits it (turning it
+off refits it back) with the body's margin budgeted, so the screen keeps its flat size (a landscape
+tablet's window stays within a laptop's display, so its screen is about 3% narrower). With 3D off the flat view is unchanged. The camera backs off from 1:1
+only where the body can't fit the slot around the screen (a body spun a quarter turn while
+face on), and only until its farthest corner touches the slot's edge. Every change (a key, a button, the end of
+a rotation) moves through one eased, interruptible transition of about 250 ms (`scene::Motion`,
+read at the window's clock). The camera, the flip and the spin are separate tracks, so a spin
+during a flip leaves the flip to land. A new change sets off from wherever the last one on its
+track had reached, and a drag stops the camera there; scroll momentum carries on only a scroll
+nothing has taken over from. Scripted timelines (#254) reuse it, with `Motion::go_with` to pick
+each step's easing. Nothing redraws while nothing moves: `poll` asks for frames only while a transition runs,
+plus one to land it. This view moves one device; arranging several in one scene is #155's part 3, of which a pair (below) is the first case.
+
+### An iPhone and its CarPlay head unit (#506)
+
+The headless `carplay-pair` scene (`SIMEE_VIEW=3d cargo run --features tooling -- --snap x.png
+--scene carplay-pair`) draws an iPhone 17 and the `CarPlay-800x480` head unit in one 3D scene, each
+showing its own live screen. CarPlay is a projection on the phone, not a second device
+(`docs/design/device-links.md`: it is outside the link store), so the head unit is the phone's
+`scene::Companion`, not a linked member. Rows: the head unit is the car module's CarPlay row
+(`sim_core::body`, source note there: Apple's 800×480 minimum display at a nominal 7.5 inch panel,
+housing, keys, knob and dash estimated).
+
+- **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, level with
+  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's dash, the widest part of
+  its box (the dash extends 40 mm past the housing each side), so the housing itself stands about
+  70 mm from the phone. "Front faces in one plane" is the plane of the head unit's knob tip, the
+  front of its box, which is level with the phone's glass: the head unit's screen is about 12 mm
+  behind it. Bodies are drawn at their real size and are never scaled to match each other.
+- **Camera.** The camera fits the box both fill. Face on is anchored on the phone: its screen is
+  1:1 with its own flat element, as for any single body. The head unit is not scaled to match it:
+  its screen is drawn at the real-size ratio to the phone's, 163 mm against 68 mm, so about 2.4
+  times the phone's width (within 3%: its glass is a little behind the phone's). Its pixels land at
+  whatever that makes them, not 1:1: two bodies at real size can't both be 1:1 on one camera.
+- **Margins.** A body alone has the same margin on both sides, its widest reach. A pair has one
+  per side (`scene::reach`, `scene::shares`): the left is the phone's own bezel, and the right
+  holds the head unit, as a share of what the left leaves (`scene::inner_right`), so a left held
+  to the 24-point band doesn't leave the right wider than the head unit needs. The box both fill
+  then spans the slot with at most about a tenth empty each side, and the phone's screen is as
+  wide as that lets it be (the pair is about 365 mm across, so it is under a fifth of the stage's
+  width). The window's fit is held to the laptop width for a pair, as a tablet's is
+  (`fit_window`, `scene::fit_bleed`).
+- **Flat screens.** The scene samples a flat element per screen from the backdrop copy: the phone's
+  `device-screen`, and the head unit's `companion-screen` in the stage's right margin
+  (`scene::companion_rect` is where it lies; a test holds it to the view's layout). With 3D off
+  only the phone shows.
+- **Not yet.** A booted iPhone shows either its own screen or its CarPlay display in the window
+  today (one capture at a time, #505), so the live window can't feed both at once yet; the
+  `carplay-pair` scene feeds both with synthetic frames. Touches on the 3D screens are #156.
+
+When a screen is on the back of the device (a folded book's cover screen), every view looks at
+the back. A turned device rolls the body with its panel, so the screen reads as the flat view
+shows it. A foldable lies flat while it streams its inner screen. When it streams its cover
+screen, emu has folded it, so the body is shown shut. The desktop doesn't know a half-open
+angle (#154). The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
+keeps the keyboard on the device. Turning the 3D view off frees its render targets, and the
+camera is where you left it when it comes back on.
+
+The toolbar's cube does what ⌘3 does and is pressed while 3D is on. For a device with no body, or
+with no compositor, it is dimmed and its tooltip says why. In a pop-out it is dimmed: pop back in
+for 3D.
 
 The live screen on the body is the flat view's own picture, with no CPU copy. The flat screen
 stays laid out under an effect slot that asks Rune for a backdrop copy, and the compositor
@@ -45,7 +175,48 @@ samples the screen's rect of that copy. That costs one GPU texture copy of the w
 frame. Rune can't yet hand a compositor a `NativeSurface`'s texture (anomalyco/rune#2546,
 #192). The window draws only when something changes, so a still 3D view costs nothing.
 
-What the 3D view costs, against the flat view on the same wgpu backend (M3 Max, 2026-11-27):
+What the 3D view costs on each backend, against the flat view (M3 Max, macOS 26.6.2, Rune
+`e08594c`, 2026-11-27; headless, `--frames 300 --out <dir>`, median of 3 runs of each in a
+rotating order, a build with `--features tooling,rune/frame-profile`, 1-minute load average 7 to
+11). CPU is Rune's per-frame CPU; GPU is the process's `accumulatedGPUTime` per frame and includes
+the frame's readback to the output PNG:
+
+| | Metal flat | Metal 3D | wgpu flat | wgpu 3D |
+| --- | --- | --- | --- | --- |
+| iPhone 17 scene: frame CPU p50 / p95 | 0.19 / 0.24 ms | 0.27 / 0.32 ms | 0.22 / 0.29 ms | 0.42 / 0.50 ms |
+| iPhone 17 scene: encode and submit | 0.09 ms | 0.17 ms | 0.13 ms | 0.31 ms |
+| iPhone 17 scene: GPU per frame | 1.73 ms | 1.99 ms | 1.71 ms | 1.95 ms |
+| Pixel Fold scene: frame CPU p50 / p95 | 0.18 / 0.23 ms | 0.26 / 0.32 ms | 0.24 / 0.28 ms | 0.44 / 0.58 ms |
+| Pixel Fold scene: encode and submit | 0.09 ms | 0.17 ms | 0.14 ms | 0.35 ms |
+| Pixel Fold scene: GPU per frame | 1.50 ms | 1.76 ms | 1.44 ms | 1.62 ms |
+
+On native Metal the 3D view costs about 0.08 ms more CPU a frame than the flat view, against
+0.2 ms on wgpu, and 3D on Metal takes 0.15 to 0.18 ms less CPU a frame than 3D on wgpu. GPU time is
+the same on both within the runs' spread (about ±0.2 ms). That is why native Metal is the 3D
+view's default. The live rows below were taken on wgpu before native Metal could draw the scene
+(#260). They have not been taken again on Metal: a live run needs a window that stays visible on
+an idle desktop.
+
+The glass and metal shading, the floor and the finer meshes (#590) were measured the same way on
+2026-11-28 against the build before them, the two builds in turn in one session (Rune `e08594c`,
+1-minute load average 13 to 14, so the absolute numbers are not comparable with the table above):
+
+| 3D view | Metal before | Metal after | wgpu before | wgpu after |
+| --- | --- | --- | --- | --- |
+| iPhone 17 scene: frame CPU p50 / p95 | 0.34 / 0.49 ms | 0.35 / 0.54 ms | 0.50 / 0.65 ms | 0.59 / 0.96 ms |
+| iPhone 17 scene: encode and submit | 0.20 ms | 0.21 ms | 0.36 ms | 0.43 ms |
+| iPhone 17 scene: GPU per frame | 1.46 ms | 1.65 ms | 1.90 ms | 1.92 ms |
+| Pixel Fold scene: frame CPU p50 / p95 | 0.30 / 0.40 ms | 0.31 / 0.50 ms | 0.48 / 0.66 ms | 0.51 / 0.76 ms |
+| Pixel Fold scene: encode and submit | 0.18 ms | 0.19 ms | 0.36 ms | 0.38 ms |
+| Pixel Fold scene: GPU per frame | 1.52 ms | 1.51 ms | 1.78 ms | 1.71 ms |
+
+On native Metal a 3D frame costs about 0.01 ms more CPU than before, and the iPhone scene 0.19 ms
+more GPU; the Pixel Fold scene's GPU time and both scenes' on wgpu moved less than the runs'
+spread. The flat view is unchanged (it draws none of this). A body is now a draw for each
+material part (the glass, the band, the back, every key and its recess, every lens) where it was
+one for the whole shell, and its bounds are taken from each vertex once.
+
+What the 3D view costs, against the flat view on the same wgpu backend (Rune `f6f6e04`, #260):
 
 | | flat | 3D |
 | --- | --- | --- |
@@ -70,7 +241,7 @@ and no measurable startup time.
 Devices are listed under iOS and Android, each with its sub-platform. Pick one (boot it if
 needed): click and drag on the screen for touches; type to use the device keyboard. ⌘⇧H is Home,
 ⌘L Lock/Power, ⌘S saves a screenshot to the Desktop, ⌘3 switches the [3D view](#3d-device-view)
-on and off. The toolbar follows the form factor:
+on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘] move it. The toolbar follows the form factor:
 
 | Device | Controls |
 | --- | --- |
@@ -86,8 +257,578 @@ on and off. The toolbar follows the form factor:
 | Android Automotive | Back, Home |
 | Android XR | Back, Home, Power, Look left / Recenter / Look right |
 
-iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly) and the
-right-hand panel has five debug tabs (Device, Network, Storage, Processes, Logs). Android frames
-stream from the emulator's display socket, and the panel shows the device and its live guest
-console.
+iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
+frames stream from the emulator's display socket. The canvas shows the device alone. Everything
+about it that is data is a pane of the [right sidebar](#the-right-sidebar): its [tools](#tools-pane)
+(the same on iOS and Android), its log, its [network](#network-requests), storage,
+processes, preferences, databases, certificates and memory.
+
+## Window layout
+
+The window is seamless, as Claude desktop is (`desktop/src/panes.rs`, #607). There is no title
+bar across it: the device list on the left, the stage in the middle and the panel on the right
+each run from the window's top edge to its bottom. On macOS the content fills the window under a
+transparent titlebar, and the traffic lights sit centred in a 40-point top area that every column
+has. The columns are told apart by their tone (the panes a step lighter than the stage in the
+dark theme) and a hairline on each pane's inner edge, never by a horizontal line.
+
+The stage's toolbar (the device's name and its actions menu, Boot, the device's buttons, the 3D
+cube) floats in the stage's top area on the stage's own background, with no border under it, and
+the device is centred in the space below it, so the toolbar never covers it. Device buttons that
+don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
+
+The empty parts of every column's top area move the window, and a double-click there zooms it as
+the system's titlebar setting says; the buttons in those areas still take clicks. That holds with
+the admission sheet or the New device sheet up too: each has a top band of its own that moves the
+window. On Linux and Windows the window keeps its native frame, and the top areas are plain rows
+under it.
+
+### The right sidebar
+
+The right sidebar is a host for the device's data panes, one at a time (`desktop/src/sidebar.rs`,
+#662). The canvas shows the device alone, and keeps room above it for a framerate HUD. Nothing
+opens in the canvas, ever.
+
+**The tab bar** at the sidebar's top has a tab per pane, each with its icon and name, and an
+indicator that slides to the selected tab. With room every tab is named; narrower, only the
+selected one keeps its name; narrower still, the tabs that don't fit go into a … menu at the bar's
+end, and the selected tab always stays on the bar. The selected pane fills the sidebar below it.
+
+**The panes**, in this order, the same on iOS and Android:
+
+| Pane | Shortcut | What it shows | iOS | Android |
+|------|----------|---------------|-----|---------|
+| Tools | ⌘⌥1 | the device's summary and controls | overlays, accessibility, hardware, audio, biometrics, status bar, location | the [Tools pane](#tools-pane) (sections of the API's tools), and the log's last four lines |
+| Logs | ⌘⌥2, ⌘⌥L | the device's log | the unified log's last 30 s or 2 min | the guest's console and logcat |
+| Network | ⌘⌥3, ⌘⌥N | shaping at the top (presets, "Shape every process" on iOS, what shapes it now, the busiest processes' traffic), then [one row per request](#network-requests) | sockets, and requests through the shaping proxy | sockets |
+| Storage | ⌘⌥4 | app containers by size, with clear | and a test push and Finder | |
+| Processes | ⌘⌥5 | CPU and memory, with terminate | | |
+| Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
+| Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
+| Certificates | ⌘⌥8 | empty: the trust store is #685 | — | — |
+| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
+
+A pane whose data a platform can't supply yet still shows, with an empty state that says what's
+coming and why, its issue in the tooltip. A pane with no running device on the stage says what
+to do (select one, boot it, or that it's out in its own window).
+
+[Frame rate](#frame-rate) (⌘⌥F) isn't a pane: it is a HUD pinned inside the stage's corner, over
+the device, never the sidebar, and it takes no input.
+
+**Choosing a pane:** its tab, the … menu, ⌘⌥1 to ⌘⌥9, ⌘⌥L and ⌘⌥N, the View menu's Logs and
+Network, an Android tool chip, the Android Tools pane's log button, or the stage toolbar's Logs
+button (pressed again, it goes back to the pane before). Choosing shows the sidebar if it is
+hidden. Resources isn't a pane (#701): its toggle at the bottom of the device list and ⌘⌥R show
+the [resource panel](#resource-panel) in the sidebar's place, and choosing a pane puts the panes
+back.
+
+**Loading:** only the pane on screen loads, when it comes on screen. The Network pane lists again
+every 2 seconds while it shows in a visible window, and Preferences asks `prefs_watch` for changes
+as often while an app is picked; another pane, a closed sidebar, Resources in its place or a
+hidden window asks for nothing and schedules no wake. A `prefs_watch` that fails backs off (4, 8,
+16 … seconds, at most a minute), says when it tries again, and Reload tries at once. The
+Preferences feed is released (`prefs_watch {stop: true}`) as soon as the pane hides, another app
+is picked or the device changes, rather than running on for its 5 idle minutes.
+
+**Tabs and screen readers:** each tab bar (the sidebar's and the request detail's) is a tab list
+whose selected tab is announced as selected; the arrow keys move between its tabs. At the
+sidebar's 280-point minimum the request detail's tabs wrap onto a second line, and a long URL or
+host breaks inside the word, so nothing runs past the window's edge.
+
+**Width and persistence:** the sidebar's width is the inspector's: 440 points by default, the
+Network table's Time to Path columns (the table scrolls sideways when narrower), 280 at least and
+1100 at most, so it can widen to the whole table. The window opens 1340 points wide (100 more than
+before the panes), and a fitted window budgets the panes as they are: a landscape tablet, whose
+fit is capped at 1440 points for a laptop's display, gives its screen what the panes leave, which
+at the 440 default is 728 points (about 12% less than the 828 before #662). Narrowing the sidebar
+to 340 gives the screen its 828 back, and hiding it (⌘⌥I) gives it 1168; other devices' windows
+widen or narrow with the panes instead. The selected pane is saved per window (`pane`
+in the settings file; each pop-out's in `popout_panes`, by device). A settings file from before
+the panes chooses the pane its stage split showed (Logs or Network), else its panel section
+(`last_tab`), else Tools, and opens nothing; a pane name this build doesn't have (`resources`) is
+Tools. The old `split` and `popout_splits` aren't written again.
+
+The headless scenes: `pane-<pane>` for each pane (`pane-tools`, `pane-logs`, `pane-network`,
+`pane-storage`, `pane-processes`, `pane-preferences`, `pane-database`, `pane-certificates`,
+`pane-memory`), each with `-light`, `-android` and `-android-light`; `network`, `network-light`
+and `network-android`; `sidebar-narrow` and `sidebar-narrow-menu` (the … menu) and `sidebar-wide`.
+
+### Network requests
+
+The Network pane's requests stream (`desktop/src/requests.rs`, #641) lists one row per request
+or connection simee can see on the device, oldest first, following new rows at the bottom, under
+the pane's shaping controls. It lists again every 2 seconds while the pane is on screen in a
+window on screen; otherwise it asks for nothing.
+Its rows and columns follow AutoMobile's desktop network table:
+
+- **Columns:** Time, Method, Status, Host, Path, Size (sent and received), Duration, App, Category
+  and Error. The table scrolls sideways, its header stays on top, and the status is coloured by
+  outcome: green for 2xx or a request that went through, yellow for 3xx, red for 4xx, 5xx, 0, a
+  refusal or a failure.
+- **Around it:** a search over host, app, method, status and error; category tabs with counts
+  (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
+  at; "No network activity captured on this device" with nothing yet; and the listing's error with
+  Retry.
+- **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
+  status, outcome, URL, host, path, start, duration, error, request and response size, app,
+  process id, protocol, content type, time to first byte, how inspection saw it, category, local
+  and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
+  Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
+  other text as it is, binary as its size, with a line giving its type, size, a gzip or deflate
+  undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
+  Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
+  request to inspect headers and timing".
+- **Inspect HTTPS** (#182) is a chip at the top of the Network pane, beside the shaping presets (its help says
+  whether it is on and how many hosts are pinned; while on, or when left over, a line under the
+  presets says so). It calls `network_inspect`: the device
+  trusts this host's simee CA and its proxy decrypts HTTPS until it is turned off
+  ([api.md](api.md#https-inspection-network_inspect)). The macOS desktop is built with inspection;
+  a Linux build says it has none when pressed. When a simee that exited (a crashed desktop, a
+  one-shot `simee call`) left the device trusting its CA or pointed at its dead proxy, the line
+  says so and the chip reads **Clean up** (**Clean up HTTPS inspection** to a screen reader), which turns it off from its record.
+  The desktop lists requests with `reveal: true`: the person at it sees their app's headers and
+  bodies as sent, where an MCP agent's listing has credentials redacted.
+
+The layout, columns, tabs and controls are the same on both platforms, and so are the words for a
+field simee can't fill: "—", with a tooltip saying why. What fills each row:
+
+| Field | iOS | Android |
+|-------|-----|---------|
+| Sockets as rows (`connections`) | each socket with a remote end, by process, while open; closed when gone, timed by when it was last seen | the same, by app; a socket no process could be matched to has no app |
+| Proxied requests (`network_flows`) | through the shaping proxy (shaping or Inspect HTTPS on): each plain HTTP request, HTTPS tunnel (`CONNECT`) and SOCKS tunnel; with Inspect HTTPS, each decrypted request instead of its tunnel | with Inspect HTTPS on, the same, through the proxy the guest is pointed at; none with it off: the emulator's NAT keeps no per-flow history |
+| Category | HTTP, HTTPS, SOCKS from the proxy; DNS (port 53), TCP, UDP from sockets | the same |
+| Status | a decrypted request's HTTP status; else the outcome (ok, refused, failed, open, closed) | the same |
+| Host | the request's host; a socket's address (#651) | the same |
+| Path | a decrypted request's path and query; — for a tunnel or socket | the same |
+| Size | a decrypted request's body sizes; a tunnel's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP (#649) | a decrypted request's body sizes; a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root, so an image without `su 0` shows —); — for UDP |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a start, so no row has it yet, #649) | the same |
+| App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
+| Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
+| Run (replay) | dimmed (#648) | dimmed (#648) |
+
+A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
+Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
+decrypted requests and sockets of every category, an HTTPS tunnel selected), `network-inspected`
+(a decrypted request's JSON response) and `network-android` (an Android phone's rows, the same
+ones, a DNS lookup selected) show it.
+
+### Tools pane
+
+The sidebar's Tools pane (#662) is the **Tools pane** (`desktop/src/tools.rs`, `desktop/src/registry.rs`,
+#562, #279). It is the same on iOS and Android: the same layout and the same ways to organize it;
+only the tools differ. From the top: **Run a tool…** (the [command palette](#command-palette)) and
+**Customize**, the **Pinned** strip when anything is pinned, then the tools in sections.
+
+- **Sections.** iOS's are Render overlays, Accessibility, Hardware, Audio, Biometrics, Status bar
+  and Location, and its controls are in them as they were (switches, buttons, the text size
+  steps). Android's are its tools grouped by name: State, Network, Files, Apps and processes,
+  Audio, Notifications, Camera, Pairing, Car, Screen, streaming and logs, Input, and More for any
+  name no group claims. Android's tools come from the API's method table, so a new method shows up
+  by itself, as a chip with its name.
+- **Collapse, move, hide.** A header's press collapses or expands its section. Drag a header to
+  move it (the sections fold to their headers while it moves), or press ⌥↑ and ⌥↓ on a focused
+  header. **Customize** (the sliders button) lists every section of the device with a switch to
+  hide or show it, buttons to move it up and down, and Reset layout. A hidden section is still in
+  the palette, which shows it again.
+- **Pins.** A right-click on a tool pins it to the strip at the top, and on a pinned chip unpins
+  it. Pins are the API's method names (`screenshot`, `increase_contrast`, `location:tokyo`), so a
+  pin on one platform is the same tool on the other where it exists. A tool that only says how to
+  reach it (`simee <method> …`) can't be pinned.
+- **Saved.** The section order, collapsed and hidden sections and the pins are in the settings
+  file (`tool_layout`), shared by iOS and Android. A section the platform lacks keeps its place for
+  the platform that has it.
+- **What a tool does.** One that has data selects its pane in the sidebar (#662): `processes` and
+  `kill` Processes, `connections`, `traffic`, `network_state` and `network_shape` Network, the
+  file methods Storage, `console` Logs, and the `prefs_*` methods Preferences; one that needs no
+  choice runs
+  (`screenshot`, `rotate`, `memory_warning`, `shake`, the demo `status_bar` and
+  `clear_status_bar`, `network_clear`, and the contrast, hardware keyboard and mute switches); the
+  rest need a target or values and say how to reach them (`simee <method> …`). Each chip's tooltip
+  has the method's description and what a press does.
+- **Destructive tools ask first.** `reset_keychain` (and any tool marked `destructive`, such as
+  `erase`, `uninstall`, `rm`, `clear_container` and `kill` when they run) shows a sheet with Cancel
+  focused, from its button, the palette or a pin; Escape cancels.
+- **Can't use it.** A tool the device can't use is dimmed with the reason: `audio_mute` below API
+  35, `push` on a Play Store image (no root), `fold` off a foldable, `rotary` off a watch, `xr` and
+  `touchpad` off an XR device, `vehicle` off Automotive, and `car_start`/`car_stop` off a phone.
+
+iOS's panel lists its controls; the other methods iOS serves are reachable from the palette only,
+which says the `simee` command for those that need values. The headless scenes `android` and
+`android-light` show Android's list, `demo` iOS's, and `tools-customize` (a collapsed section, a
+hidden one, a pin, and Customize open) and `tools-pinned` (Android with pins, two sections
+collapsed and one moved) the organization.
+
+### Command palette
+
+⌘⇧P, or the Tools pane's **Run a tool…** button, opens the palette over the window
+(`desktop/src/palette.rs`). It finds a tool, a pane, a Tools pane section or a device by name,
+fuzzily (as the device list's search does) on its name, what it does, its id and where it lives:
+"bio enroll" finds Biometrics → Enroll, "net 3g" the 3G preset, "pix" the Pixel. With nothing
+typed it lists the pinned tools, then the panes, the sections and the tools.
+
+- ↑ and ↓ move, **Return runs**, **⌥Return pins or unpins** a tool and stays open, Escape closes.
+- A tool runs as its button does (destructive ones ask first, one the device can't use says why on
+  the status line); a pane is selected in the sidebar (showing it if it was hidden);
+  a section is shown, expanded and scrolled to; a device is selected, and booted if it is shut
+  down, as in the list.
+- It is the same on both platforms: the rows are the device's tools, the registered panes and the
+  list's devices. ⌘K stays the device list's search. The scenes `palette`, `palette-light`,
+  `palette-android` and `tool-confirm` show it.
+
+### The registries
+
+`desktop/src/registry.rs` holds the panel's data, so a new pane, section or tool is a registration
+and not a change to the panel's code:
+
+- **Panes:** the sidebar's `PaneId::ALL`, registered in `desktop/src/sidebar.rs` (`PANES`: id,
+  name, icon, body in the main window and in a pop-out); the palette lists them with what each is
+  for (`about`). A pane a platform can't supply yet still shows, with the reason and the issue for
+  it.
+- **Sections** (`SECTIONS`): one `SectionSpec` each (id, name, icon, pane, platforms) for the Tools
+  pane's collapsible groups. A section both platforms have is registered once for each, so it can
+  sit where each has it.
+- **Tools** (`PROVIDERS`): functions that give the tools a device has from its `Context` (platform,
+  API level and image tag, form factor): `tools::curated` (iOS's controls and the shaping presets)
+  and `tools::from_methods` (the method table). Each `Tool` has an id, an element key, a name, what
+  it does, its pane and section, an icon, how it looks (chip, button, switch, step), what a press
+  does, why the device can't use it, and whether it is destructive.
+
+Adding a camera section (#324), for instance: a `SectionSpec` in `SECTIONS`, a provider in
+`PROVIDERS` that returns its `Tool`s naming that section (`Tool::new(id, key, label).section(…)
+.acts(…)`), and the palette, pins, Customize, persistence and the Android/iOS parity come with it.
+A test fails for a tool listed in a section that isn't registered for its platform.
+
+## Device list
+
+Booted devices come first, under a "Booted" header. The rest follow under "Not running", grouped
+by platform and runtime as before.
+Devices that are booting are listed there too, whether the service says so or a boot started
+from this window is still running (`desktop/src/list.rs`, #565).
+
+The search field at the top of the list filters it fuzzily. ⌘K focuses it from anywhere, and ⌘F
+does too while the list has focus (elsewhere ⌘F flips the 3D view). It matches on the name,
+device type, runtime, platform, sub-platform, form factor, and the AVD name or UDID. Letters may
+be scattered: "pix9" finds `acceptance-pixel-9`, and "17 26.5" finds the iPhone 17s on iOS 26.5.
+Every word of the query has to match. A UDID matches only as a run of its characters. The
+scoring is in `sim_core::fuzzy`. While you type, the groups collapse to the matches, booted
+ones first and then the best matches. ↑ and ↓ move through them, Return acts on the
+highlighted one as a click would (⌥Return selects only), and Escape clears the query. Escape
+again leaves the field. The highlight belongs to a device, the first match as it is first
+shown until an arrow moves it, so a rescan that lists a better match (a farm's new AVD) before
+Return doesn't change what Return boots.
+
+### Many devices (#277)
+
+A farm host lists dozens or hundreds of devices, and the list holds up:
+
+- **Groups collapse.** Every header (Booted, Not running, each platform and runtime, Hidden) has a
+  chevron; a click, Return, → and ← expand and collapse it. A header shows how many devices are
+  under it, collapsed or not. A search ignores collapsed groups: it lists every match.
+- **Hide.** A device's eye button (it shows while the row has the pointer or focus) and a
+  platform's or runtime's take it out of the list. A hidden group hides the devices scanned into
+  it later too. Everything hidden is under the **Hidden (n)** header at the end of the list, closed
+  until opened; its devices and hidden-group lines each have a button that lists them again. A
+  search finds hidden devices too, last, under "Hidden".
+- **Order.** Devices keep an order that doesn't depend on the scan: by name, then UDID, within
+  Booted, each runtime and Hidden. A rescan, or a device boot elsewhere, moves nothing else.
+- **Sort.** The button beside the search field sorts those lists: most recently focused (the
+  default: selecting a device moves it to the top of its group), alphabetical, OS version (newest
+  runtime first, runtimes included) or platform. The choice and each device's last focus are
+  kept in the settings (`device_sort`, `device_focus`), so they come back at the next start. Search
+  results stay ranked by match.
+- **Names.** An Android row shows the AVD's name: its display name (`avd.ini.displayname`, which
+  `rename` sets) or its id, never the hardware definition it was made from, so clones of one golden
+  image keep their own names. An iOS row shows CoreSimulator's name; one with none, or only its
+  UDID as its name, shows its device type ("iPhone 17 Pro"), and the UDID only when nothing else
+  is known. The status lines, the device menu and the Resources panel use the same name
+  (`list::name_for`); a simulator in another device set that this window doesn't list has only the
+  name the API knows.
+- **A device in use stays listed.** Hiding never removes a device that is selected or running
+  (booted or booting): it is listed where it belongs, under Booted or its group, and goes back
+  under Hidden once it is shut down and another device is selected. Its eye button reads "Show".
+  A collapsed group likewise lists its selected device under its header, so the selection never
+  has no row. (A search can select and boot a hidden device; it stays on screen after the query
+  is cleared.)
+- **Virtualized.** Only the rows in and near the viewport are built (Rune's `virtual_rows`, as the
+  Network view's table does), so 200 devices cost a screenful. A row's key names its device
+  (`device-row:<udid>`), never its place, so focus, ↑ and ↓ (which scroll the row into view), the
+  right-click menu and Return act on the device meant.
+
+Collapsed and hidden groups and devices are in the settings (`collapsed_groups`, `hidden_groups`,
+`hidden_devices`, `hidden_open`). Group ids are `booted`, `not-running`, `platform:<id>` and
+`runtime:<runtime id>`. The headless scenes `list-many` and `list-many-light` draw 200 devices with
+groups collapsed and hidden.
+
+Sort keys are a table (`list::SORTS`, `SortKey`); resource mode adds its CPU, memory, network and
+energy keys through `list::extra_keys`, and its per-row sparklines through `list::row_extras`.
+
+One click on a shut-down device, or Return on its row, selects it and boots it. The boot goes
+through [admission](#admission-before-a-boot) as the Boot button's does. ⌥-click selects
+without booting. Boot on a device that is already booting (started elsewhere) says so on the
+status line. Rows are keyed `device-row:<udid or AVD name>` (their parts `device-mark:`,
+`device-bar:`, `device-platform:`, `device-popped:`), so no AVD name gives a row a fixed key.
+
+The list is simee's navigation column (#602). From the top: its top area (the list's toggle
+beside the traffic lights, and Refresh), the search field, Booted, Not running, and a **New
+device** button, with simee-wide toggles pinned at the bottom. The list scrolls between the
+search field and the button, so the button and the toggles stay in sight however many devices
+there are. The bottom toggles are what isn't about one device:
+
+- **Resources** (⌘⌥R): shows and hides the [resource panel](#resource-panel) in the panel's
+  place (showing the panel if it was hidden), and is pressed while it shows.
+- **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
+  It is a status, not a switch: the window starts the server and can't stop it.
+
+**New device** opens a sheet (`desktop/src/new_device.rs`) for the platform, the device type
+(iOS) or hardware profile (Android), the runtime or system image, and a name, filled from the
+API's `device_types` and `runtimes`. Only the runtimes that fit the device type are offered: an
+iPhone's are iOS's, a watch's watchOS's, an Android phone's the mobile images (not Wear OS, TV or
+Automotive ones). Create calls the API's `create`: an iOS device in the default device set, or an
+AVD from the installed image (a foldable profile passes its hardware). An AVD's suggested name is
+the profile's with the API level (`pixel_fold_36`), unique in the list. The new device is listed
+under Not running; booting it goes through [admission](#admission-before-a-boot) as any boot does.
+A create the API refuses keeps the sheet open with its reason. The calls run on a thread of their
+own, so the window never waits.
+
+Boots and other long jobs (shutting down, a Duo fold, CarPlay) belong to their device
+(`desktop/src/jobs.rs`, #558). The stage's "Waiting for the device to finish booting…" and the
+indicator at the top right show only the selected device's job, and each row's mark turns
+while its device has one. Work for the whole window ("Refreshing…") and a count of the other
+devices' jobs ("1 device booting") are shown on a line under the list's top area, below Refresh. Two boots at once each finish, and
+each reports its own failure, named by its device. A device runs one job at a time: a second
+waits, and the status line says so.
+
+### Scoping the list for automated runs
+
+By default the window lists every simulator in the default set and every AVD, and `SIMEE_DEVICE`
+preselects one. An automated run (a smoke lane, a farm, a test) scopes the list so it never lists,
+selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
+
+| Variable | Effect |
+| --- | --- |
+| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
+| `SIMEE_ANDROID_SERIALS=a,b` | Lists only the running emulators with those adb serials (`emulator-5700,emulator-5702`). A shut-down AVD has no serial, so it isn't listed; set it empty to list no Android device. |
+| `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
+| `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
+| `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |
+
+The Resources panel lists only the devices the window lists, so it can't stop or shut down others. A scope that can't be used (a relative or missing set) shows its reason on the status line and
+lists no iOS device; it never falls back to the default set. The iOS part is checked by tests
+only off macOS.
+
+The headless scenes `list-booted` (a device booting from here, selected, at the top) and
+`list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` and
+`new-device-android` show the sheet with a stand-in API's lists.
+
+### The device's actions menu
+
+The stage's title is the selected device's name, with a chevron beside it; the details it used to
+carry (`iPhone 17 · iOS · Phone · Booted`) are its tooltip, and the panel shows them. The chevron
+opens the device's actions menu, as Claude desktop's session title does (`desktop/src/device_menu.rs`,
+#608, #278), and a right-click on the device's row in the list opens the same menu, built from the
+same definition, under the row. In groups:
+
+| Item | Letter | What it does |
+|---|---|---|
+| Open In › Main Window / New Window | O (M, N) | Pops the device out to a window of its own (⌘⇧O does too), or back in. A device that isn't running can't have a window |
+| Rename | R | The title (or the row's name) turns into a field with the name selected. Return renames through the API's `rename`, Escape cancels, clicking away keeps a changed name. A name the API refuses (a duplicate, `booted`, a UDID's shape, another device's id) stays in the field with the API's reason under it. A double-click on the title renames too |
+| Duplicate | U | The API's `clone`: `iPhone 17 copy` on iOS, `pixel_9_copy` (an AVD id) on Android. Shut-down devices only |
+| Boot / Shut Down, Restart | B / S, T | Whichever apply: Boot as the Boot button does (past admission); Shut Down as the toolbar's button for the device on the stage, through the API's `shutdown` for any other; Restart is the API's `shutdown` as the device's job, then the Boot button's own path (admission, the window's booter, so an emulator's audio) when it ends |
+| Erase Content and Settings… | E | The API's `erase`, after a confirmation that names the device. Shut-down devices only |
+| Show in Finder | F | The iOS device's data folder or the AVD's folder, from the API's `info` |
+| Copy UDID / Copy Serial / Copy AVD Name | C | An iOS device's UDID; a running Android device's adb serial, else its AVD name |
+| Delete… | D | In red. The API's `delete`, after a confirmation that names the device. Refused for a running device |
+
+While the menu is open its letters pick, and → and ← open and close Open In. An item that can't
+be picked now is dimmed with the reason as its tooltip; its letter says the reason on the status
+line. Every call names its device and platform; the long ones run as the device's job, so its row
+and the stage show the work and a second action on the device waits for it. The headless scenes
+`title-menu`, `title-menu-open-in`, `title-rename`, `title-rename-error`, `row-menu` and
+`confirm-delete` show them (`-light` for the light theme where it matters).
+
+## Panes and settings
+
+The device list (left) and the panel (right) each have a drag handle on their inner edge:
+drag it to resize (180–420 points for the list, 280–1100 for the panel, always leaving the
+screen at least 420), double-click it for the default width. To hide and show them:
+
+- their toggles (#601): while a pane is open its toggle is in that pane's top area, the list's
+  beside the traffic lights and the panel's at its top-right; while it is closed (by hand or for
+  room) the toggle docks to the stage's top edge at the same place. They stay there whatever the
+  stage shows and however crowded its toolbar is (the toolbar gives way, never them), are pressed
+  while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
+- the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
+  checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
+  screen, and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
+- the shortcuts alone on every platform.
+
+A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
+an admission check or popping a device out or back in leaves both panes and the panel's mode as
+they are; with no device on screen the panel stays and says so. A pop-out window has no panes of
+its own, so it has no device list toggle: its menu bar holds its own items, so ⌘⌥S and ⌘⌥R
+pressed there change nothing in the main window, and ⌘⌥I, ⌘⌥L, ⌘⌥N and ⌘⌥1 to ⌘⌥9 work its own
+sidebar. A window too narrow for the panes beside the screen's 420 points first draws
+them narrower (down to their minimums, saving nothing), then collapses the panel, then the
+list, with a note on the stage, and brings each back once there's room again. A pane hidden by
+hand stays hidden. With both panes chosen, the panel collapses below 880 points (the stage's 420
+plus the list's 180 and the panel's 280 minimums) and the list below 600. The window narrows live
+to 420 points wide (560 tall), the stage alone with its toolbar's overflow menu
+(`panes::MIN_WINDOW`).
+
+Each change goes to stderr with its cause, for example `simee-desktop: panes: panel hidden
+(key)`; the causes are `key`, `button`, `menu`, `restore` (from the settings file at start),
+`narrow`, `room` and `admission` (the admission sheet's "Why?"). The headless scenes
+`sidebar-hidden`, `inspector-hidden`, `panes-hidden`, `panes-wide`, `toggled-list`,
+`toggled-panel` and `panel-empty` show them; `--size 800x870` with any of them shows a
+collapsed panel and the note. A headless `--snap` or `--tree` settles by default (`--settle`
+is added when missing): Rune learns the window's width only after its first layout, so an
+unsettled narrow snap would draw the uncollapsed first frame. The live window is always dark; `light` and `light-panes-hidden` draw the layout
+in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
+stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
+traffic lights.
+
+The window keeps its layout in a small versioned JSON file (`desktop/src/settings.rs`):
+`~/Library/Application Support/simee/desktop.json` on macOS, `$XDG_CONFIG_HOME/simee/` (or
+`~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
+another file. It holds the panes' widths and visibility, the last selected device, the panel's
+sidebar's pane (`pane`) and each pop-out's sidebar (`popout_panes`), the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
+or missing), and the device list's collapsed and hidden groups, hidden devices, sort and focus
+history, and the hidden tools, order and favorites for the organization work that follows. It is read at start and written half a second
+after changes stop, and again as the window closes, through a temporary file renamed over it.
+A file that can't be read, isn't valid, or comes from a newer version falls back to the
+defaults with one line in the status bar. It is copied aside first
+(`desktop.json.<why>-<secs>.bak`) and never deleted; if even the copy fails, nothing is saved
+that session. Headless runs never read or write it. The window names the file it uses on
+stderr as it starts (`simee-desktop: settings: <path>`).
+
+## Resource panel
+
+⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list shows the resource
+panel (`desktop/src/resources.rs`, #276) in the sidebar's panes' place, showing the sidebar if it
+was hidden; again while it shows, it swaps the panes back, as choosing a pane does. It is never
+the canvas's (#641), and not one of the sidebar's panes (#701 moves it to the left pane). Nothing
+else changes it. It shows what the
+host has left and what each running device costs. Host gauges come from the API's `host`: busy
+CPU, load per core, memory pressure and free memory, swap, free disk, the thermal state and the
+admit / hold / backoff verdict. The device list comes from `devices_usage`: CPU, memory, disk I/O
+and (where the host reports it) energy per device, sorted by CPU or memory, with a sparkline of the
+last minute. Each device the window lists has quick actions: show it in the window, stop its
+stream (when one runs through the stream API in this window's process), and shut it down. The
+device on screen shuts down as the toolbar's button does; any other device goes through the API's
+`shutdown`, and the gauges and the device list follow at once. A device the window doesn't list
+(a stock emulator started without an AVD) has no actions.
+
+The panel samples at most once a second, on a thread of its own, and only while it shows: closed,
+in a hidden panel, or with the window hidden it asks for nothing and schedules no wake. A sample
+that changes nothing shown draws no frame. Its visibility and sort persist in the settings file
+(`resources`). The headless scenes `resources` and `resources-memory` show it with fixed data.
+
+## Frame rate
+
+⌘⌥F or View > Frame Rate (checked while on) shows a small translucent readout over the stage's
+top-left corner (`desktop/src/hud.rs`, #667): the frames the device presented in the last second
+(`60 fps`, or `idle` for a still screen, never `0 fps` in red), and on its second line the long
+frames over the last 5 s (`jank 2`) coloured green at none, amber at one or more, red at five or
+more (the thresholds the frame monitor and #670's budgets share), with `view 60`, the frames this
+window took for the device in the last second, so a slow device is told apart from a slow window.
+It is the one thing on the canvas besides the device: every data view is in the panel or the
+split.
+
+The counts come from the always-on frame monitor (#665, the API's `frames`), host-side on both
+platforms: on iOS the capture thread stamps each new frame it shows (it wakes on the framebuffer's
+frame callback); on Android emu stamps every guest post, and while the readout shows, a thread
+asks emu's console for its rollup once a second and stops when it's hidden. Where the monitor
+can't be read (a stock emulator, an emu from before it, no running device) the readout says `—`
+and why on its second line, in the same place and size. On iOS 26.5 the frame callback ticks
+10 times a second on a still screen: it reads about 10 fps, but `idle` (no animation in the last
+second) and no long frames, since those ticks are slower than an animation's (over 50 ms apart).
+
+It is drawn by the window over the stage, never into the device's frames: screenshots, streams
+and recordings don't have it. It is inert: touches, drags and keys go through it to the device.
+It samples once a second and redraws only when what it says changed; off, it samples nothing and
+schedules no wake. In the 3D view it stays in the stage's corner, in screen space, not on the
+model. Each window keeps its own: the main window's in the settings file as `frame_rate`, each
+pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
+off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
+
+## Admission before a boot
+
+Before the window boots a device it asks the API's `admission_check` (the device's platform,
+form factor and count; see [Admission](api.md#admission)) whether the host can take it
+(`desktop/src/admission.rs`, #275), on a thread of its own so the window never waits. On admit
+the device boots with no UI. On hold or backoff a sheet drops from the top of the window with
+the numbers ("Booting pixel_tablet would take memory used from 78% to 89%") and every reason
+the API gave, and offers Boot anyway, Boot N (when the host admits some of the devices asked
+for but not all: the first N, from `predicted.admissible`) and Cancel (or Escape). Boot N is
+the default button when offered, otherwise Cancel. "Why? See the resource panel" shows the
+[resource panel](#resource-panel) beside the sheet, with the host's verdict now. "Don't ask
+again for Android phone devices this session" skips the check for that platform and form
+factor on the next boots, until the window quits; it is remembered only when the sheet boots,
+not when it is cancelled. A check never blocks silently: one that fails or can't start boots
+anyway and says so in the status bar. While the check runs, the status line says "Checking
+whether the host can take X…". The window boots one device at a time (the toolbar's
+Boot), so Boot N shows only for a request of several devices; it creates and clones no devices
+yet. The headless scenes `admission` and `admission-many` show the sheet with fixed data.
+
+## Screenshot preview
+
+⌘S, or the toolbar's Screenshot button, saves the device's screen to the Desktop as a PNG, as
+before, on iOS and Android alike. ⌘S works wherever the focus is in the window. A thumbnail of
+the shot then slides up into the window's bottom-right corner, as the macOS screenshot preview
+does (`desktop/src/shot_preview.rs`):
+
+| Do | What happens |
+| --- | --- |
+| Nothing | It stays 5 s, then slides off to the right. The file stays saved |
+| Hover over it | It stays while the pointer is there, and for at least 1.5 s after |
+| Take more shots | They stack leftwards, newest in the corner, up to four. A fifth sends the oldest away |
+| Drag it into Finder, Mail, Slack, a browser upload… | It drops as the PNG file. The drag carries the file and the PNG data (Rune's `drag_out`). A drop the other app accepts dismisses the preview |
+| Click it | Opens the file in its default app (Preview) |
+| Right-click it | Open, Copy (the PNG to the pasteboard), Show in Finder, Delete (removes the file) |
+| Swipe right on it with two fingers | Dismisses it early |
+
+Under the system's reduced motion it appears and leaves without sliding. The window asks for
+frames only while a preview moves, plus one wake when the next one is due to leave. The
+`screenshot` and `android-screenshot` headless scenes show it settled.
+
+## Pop-out windows
+
+Any running device can leave the main window for a native window of its own, sized to its
+screen, and come back (`desktop/src/popout.rs`, #286). Pop it out from its actions menu (Open In ›
+New Window, on the stage's title or its row's right-click), or ⌘⇧O; the main window
+then shows the next running device, and the list marks the one that's out. Several devices can
+be out at once. Pop back in from the pop-out's toolbar, ⌘⇧O in it, the menu (Open In › Main Window),
+or by closing the window: closing returns the device to the main window as its selected device,
+it never shuts the device down. Selecting a device that's out focuses its window. Closing the main
+window ends the app, pop-outs included.
+
+The device's connection moves with it rather than reconnecting: an iOS device's capture thread
+and HID session (the zero-copy surface keeps its latest frame and wakes the window now drawing
+it), an Android device's display stream and console worker. The pop-out's first frame is the one
+the main window last showed, and it keeps drawing while the main window is hidden. Each window
+owns the device it shows, so its touches and keys can only reach that device. A pop-out has the
+device's toolbar (the form factor's controls, without the tablet stylus) and ⌘S; its console
+results and errors show on its own status line. It has a [right sidebar](#the-right-sidebar) of
+its own (its toolbar's sidebar toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥1 to ⌘⌥9), closed until you open it and
+440 points wider while open, with the same tab bar: Logs, Network, Storage and Processes load for
+its device on API lanes of its own, and the other panes say they're the main window's. It is saved
+by device. An Android device's Logs pane there says to pop it back in: the main window's scan
+reads the guest's log. It is flat: the 3D device view stays in the main
+window. It is seamless like the main window: its toolbar floats in the window's top area beside
+the traffic lights, with no bar or line of its own, and its empty parts move the window.
+
+A popped device that stops, shut down from the resource panel, the CLI or a script, or an
+emulator that went away, lets go of its connection at once: the pop-out says the device stopped
+and keeps only Pop Back In, and the device comes back to the main window as one that isn't
+running, never with its last frame. A pop-out asked for on a device that isn't connected yet (a
+row's menu on a device that wasn't selected) waits up to 10 seconds for it, then gives up and
+says so, so a later scan never pops it out unasked.
+
+Each device's pop-out frame is kept in the settings file (`popouts`, by UDID or AVD name), so
+popping the same device out again, in this run or the next, opens it where it was. A frame saved
+on a display that's no longer connected opens on the nearest one that is, whole where it fits,
+as the main window's restore checks its own frame. Reopening the
+pop-outs that were open at quit is #288. The windows open at run time through Rune's
+`open_window`, which headless runs don't do: the `popped` scene shows the main window with its
+device out, and the pop-out's own view is checked in the tests.
 

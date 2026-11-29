@@ -3,7 +3,7 @@
 //! power-off. A hypervisor smoke test (`scripts/kvm-smoke.sh` runs it on KVM inside an emulated
 //! EL2 machine), and a quick way to bring up a new backend.
 //!
-//!     cargo run --release -p emu-vmm --example boot_kernel -- <Image[.gz]> [initrd] [cpus] [cmdline...]
+//!     cargo run --release -p simee-emu-vmm --example boot_kernel -- <Image[.gz]> [initrd] [cpus] [cmdline...]
 //!
 //! The guest console (PL011) goes to stdout. Exits 0 when the guest powered off.
 #[cfg(hv)]
@@ -20,7 +20,7 @@ fn main() -> std::process::ExitCode {
     let cpus = args.get(2).and_then(|c| c.parse().ok()).unwrap_or(2);
     let cmdline = if args.len() > 3 { args[3..].join(" ") } else { "console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1".into() };
     let launched = std::time::Instant::now();
-    let cfg = emu_vmm::MachineConfig {
+    let cfg = simee_emu_vmm::MachineConfig {
         cpus,
         ram_bytes: 512 << 20,
         kernel: kernel.into(),
@@ -41,8 +41,10 @@ fn main() -> std::process::ExitCode {
         battery: Arc::default(),
         telephony: Arc::default(),
         network: Arc::default(),
+        net_segment: None,
         car: None,
         sound: None,
+        sound_tap: Arc::default(),
         input: None,
         touch_screen: false,
         touchpad: None,
@@ -53,7 +55,7 @@ fn main() -> std::process::ExitCode {
         logcat: None,
         launched: Some(launched),
     };
-    match emu_vmm::run(cfg, Arc::new(AtomicBool::new(false))) {
+    match simee_emu_vmm::run(cfg, Arc::new(AtomicBool::new(false))) {
         Ok(out) => {
             eprintln!("boot_kernel: stopped after {:.2} s: {:?}", out.uptime.as_secs_f64(), out.reason);
             for (i, exits) in out.exits.iter().enumerate() {
@@ -61,7 +63,11 @@ fn main() -> std::process::ExitCode {
                 eprintln!("boot_kernel:   vcpu{i}: {}", line.join(" "));
             }
             eprintln!("boot_kernel: queue notifies completed in the kernel: {}", out.kernel_notifies);
-            if out.reason == emu_vmm::StopReason::PowerOff { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE }
+            if out.reason == simee_emu_vmm::StopReason::PowerOff {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
         Err(e) => {
             eprintln!("boot_kernel: {e:#}");

@@ -54,7 +54,7 @@ if [[ $(uname -m) != aarch64 ]]; then
   export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-gcc}
 fi
 RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" \
-  cargo build --release --locked --target $target -p emu-vmm --example boot_kernel
+  cargo build --release --locked --target $target -p simee-emu-vmm --example boot_kernel
 boot_kernel=${CARGO_TARGET_DIR:-target}/$target/release/examples/boot_kernel
 
 # newc initramfs archives: (path in archive, host file or "" for a directory, mode).

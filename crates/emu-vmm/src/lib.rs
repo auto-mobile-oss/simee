@@ -1,10 +1,9 @@
 //! The simee virtual machine: an arm64 board that boots unmodified Android emulator system
 //! images on Hypervisor.framework (Apple silicon) or KVM (arm64 Linux).
 //!
-//! The device models and the vCPU threads' shared half ([`vcpu`]) build and test on any unix host;
-//! the machine that runs them needs a hypervisor backend ([`hv`]: Hypervisor.framework on Apple
+//! The device models and the vCPU threads' shared half ([`vcpu`]) build and test on any host; the
+//! machine that runs them needs a hypervisor backend (`hv`: Hypervisor.framework on Apple
 //! silicon, KVM on arm64 Linux) and the GPU renderer.
-#![cfg(unix)]
 
 pub mod acpi;
 pub mod audio;

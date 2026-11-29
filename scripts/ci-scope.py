@@ -18,11 +18,15 @@ on macOS and depends (normal or dev) on a crate that is in. Code gated off on ma
 missing from the list (or listed without reason), so the macOS test run can't silently drop one.
 `check` also derives what Software mode's `cargo build -p` compiles on Linux (`cargo metadata`,
 then the module trees) and fails when its pull_request paths skip a file that build reads, or
-name a crate it doesn't build.
+name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
+workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
-`desktop`, `emu` and `macos` (desktop or emu) as true/false: whether the change can affect the
-macOS lint-test job, the desktop workspace (macOS and Linux), or the macOS release build of emu.
+`desktop`, `emu`, `streaming` and `macos` (desktop or emu) as true/false: whether the change can
+affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS release build
+of emu, or the streaming tests (the Chromium WHEP playback tests and the MediaMTX job: the
+workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts that
+fetch MediaMTX and Chrome, Cargo.lock, and what every job reads).
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -394,8 +398,36 @@ class Crate:
             for ln in lines:
                 dm = re.match(r"([A-Za-z0-9_-]+)\s*(?:\.\s*workspace\s*=|=)", ln)
                 if dm:
-                    out.append((dm.group(1), target))
+                    out.append((package_of(dm.group(1), ln), target))
         return out
+
+
+def package_of(key, line):
+    """The package a dependency line names: its `package = "..."`, else the root's
+    `[workspace.dependencies]` entry's for a `.workspace = true` key, else the key itself (the
+    workspace crates are published as `simee-*` under their old keys)."""
+    m = re.search(r'\bpackage\s*=\s*"([^"]+)"', line)
+    if m:
+        return m.group(1)
+    if re.match(r"[A-Za-z0-9_-]+\s*\.\s*workspace\s*=|[A-Za-z0-9_-]+\s*=\s*\{[^}]*\bworkspace\s*=\s*true", line):
+        return workspace_packages().get(key, key)
+    return key
+
+
+_WORKSPACE_PACKAGES = {}
+
+
+def workspace_packages():
+    """{dependency key: package} for the renamed `[workspace.dependencies]` of the tree at ROOT."""
+    if ROOT not in _WORKSPACE_PACKAGES:
+        out = _WORKSPACE_PACKAGES[ROOT] = {}
+        for h, lines in toml_sections(read("Cargo.toml")):
+            if h == "workspace.dependencies":
+                for ln in lines:
+                    m = re.match(r'([A-Za-z0-9_-]+)\s*=\s*\{[^}]*\bpackage\s*=\s*"([^"]+)"', ln)
+                    if m:
+                        out[m.group(1)] = m.group(2)
+    return _WORKSPACE_PACKAGES[ROOT]
 
 
 def workspace():
@@ -604,15 +636,22 @@ def cmd_check():
         if derived[n] and n not in listed:
             errors.append("%s: %s can behave differently on macOS (%s) but the macOS job doesn't test it: add it"
                           % (LIST, n, "; ".join(derived[n][:3])))
+    ci = read(".github/workflows/ci.yml")
+    for k in JOBS:
+        if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
+            errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
     sw_errors, sw_crates = software_errors(crates)
     errors += sw_errors
     errors += build_cfg_errors(crates)
+    profile_errors, local = desktop_profile_errors(crates)
+    errors += profile_errors
     for e in errors:
         print("ci-scope: " + e, file=sys.stderr)
     if not errors:
         print("ci-scope: %s matches the %d crates that can behave differently on macOS" % (LIST, sum(1 for v in derived.values() if v)))
         print("ci-scope: %s's pull_request paths take every file its build of %d crates reads on Linux"
               % (SOFTWARE, len(sw_crates)))
+        print("ci-scope: %s's ci profile builds its %d path dependencies at opt-level 0" % (DESKTOP, len(local)))
     return 1 if errors else 0
 
 
@@ -657,7 +696,9 @@ def glob_re(pattern):
 
 
 def filter_runs(patterns, path):
-    """Whether a paths filter takes path: the last pattern that matches wins, `!` excludes."""
+    """Whether a paths filter takes path: the last pattern that matches wins, `!` excludes.
+    The patterns and git name files with `/`, so a path joined by Windows's `os.path` does too."""
+    path = path.replace(os.sep, "/")
     hit = False
     for pat in patterns:
         if glob_re(pat.lstrip("!")).match(path):
@@ -759,7 +800,7 @@ def software_inputs(crates, names):
                 if not p:
                     raise ValueError("%s:%d includes a path ci-scope can't read" % (f, ln))
                 out.add(p)
-    return out
+    return {f.replace(os.sep, "/") for f in out}
 
 
 def software_errors(crates):
@@ -801,18 +842,42 @@ def desktop_deps(crates):
             for ln in lines:
                 m = re.match(r'([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=', ln)
                 if m:
-                    names.add(m.group(1))
+                    names.add(package_of(m.group(1), ln))
     out = set()
     for n in names:
         out |= closure(crates, n)
     return out
 
 
+DESKTOP = "desktop/Cargo.toml"
+
+
+def desktop_profile_errors(crates):
+    """The desktop's `ci` profile names every workspace crate it builds as a path dependency, and
+    nothing else, at opt-level 0: one it misses builds at `dev`'s opt-level 2 in CI, and one it
+    names that the desktop doesn't build makes cargo warn (#213)."""
+    local = desktop_deps(crates)
+    named = {}
+    for h, lines in toml_sections(read(DESKTOP)):
+        m = re.match(r'profile\.ci\.package\."?([A-Za-z0-9_-]+)"?$', h)
+        if m:
+            named[m.group(1)] = any(re.match(r"opt-level\s*=\s*0$", ln) for ln in lines)
+    errors = []
+    for n in sorted(local - set(named)):
+        errors.append("%s: the desktop builds %s; add [profile.ci.package.%s] with opt-level = 0" % (DESKTOP, n, n))
+    for n in sorted(set(named) - local):
+        errors.append("%s: [profile.ci.package.%s] names a package the desktop doesn't build from this workspace" % (DESKTOP, n))
+    for n in sorted(k for k, zero in named.items() if not zero and k in local):
+        errors.append("%s: [profile.ci.package.%s] should set opt-level = 0" % (DESKTOP, n))
+    return errors, local
+
+
 REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 
-# Paths no job here reads: docs, other workflows, local tooling, the script and docs linters'
-# configs, and scripts nothing below names.
-NONE = re.compile(r"^(docs/|\.github/workflows/software-mode\.yml$|\.githooks/|\.local/|LICENSE$|\.gitignore$"
+# Paths no job here reads: docs, other workflows, the website (its own workspace and workflow,
+# website.yml), local tooling, the script and docs linters' configs, and scripts nothing below
+# names.
+NONE = re.compile(r"^(docs/|website/|\.github/workflows/(?:software-mode|release|website)\.yml$|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
                   r"|lychee\.toml$|_typos\.toml$)|\.md$|^scripts/")
 # Scripts only the docs-scripts job runs: it runs on every change, so they reach no scoped job.
@@ -882,7 +947,12 @@ def script_scopes(rust_refs):
     return out, unresolved
 
 
-JOBS = ("lint", "desktop", "emu")
+JOBS = ("lint", "desktop", "emu", "streaming")
+
+# The files outside the crates that the streaming tests read: MediaMTX's test config and the
+# scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
+STREAMING_PATHS = re.compile(r"^(tests/mediamtx/|scripts/(?:chrome-fetch|mediamtx-fetch|mediamtx)\.sh$)")
+STREAMING_CRATE = "simee-whep-tests"
 
 
 def tree_scopes(paths):
@@ -890,8 +960,11 @@ def tree_scopes(paths):
     is left to the other tree, which judges what it was (deleted) or is (added)."""
     crates = workspace()
     by_dir = sorted(((c.dir + "/", n) for n, c in crates.items()), key=lambda t: -len(t[0]))
-    emu = closure(crates, "emu")
+    emu = closure(crates, "simee-emu" if "simee-emu" in crates else "emu")
     desk = desktop_deps(crates)
+    # What the streaming tests build and run, dev dependencies included (the encoder's tests
+    # read the publisher's parser, and its examples the AVD directory).
+    stream = closure(crates, STREAMING_CRATE, dev=True)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
     for n, c in crates.items():
         on_mac.update(compiled(c, MAC))
@@ -930,10 +1003,12 @@ def tree_scopes(paths):
         owner = next((n for d, n in by_dir if p.startswith(d)), None)
         if p in refs:
             hit.add("lint")
+        if STREAMING_PATHS.match(p):
+            hit.add("streaming")
         if EVERYTHING.match(p):
             hit |= set(JOBS)
         elif p == "Cargo.lock" or p.startswith(".config/"):
-            hit |= {"lint", "emu"} if p == "Cargo.lock" else {"lint"}
+            hit |= {"lint", "emu", "streaming"} if p == "Cargo.lock" else {"lint", "streaming"}
         elif p in used_scripts:
             hit |= used_scripts[p]
         elif p.startswith("desktop/"):
@@ -946,6 +1021,8 @@ def tree_scopes(paths):
                         hit.add("lint")
                 else:
                     hit.add("lint")
+                if owner in stream:
+                    hit.add("streaming")
                 rel = p[len(crates[owner].dir) + 1:]
                 outside_build = rel.split("/")[0] in ("tests", "examples", "benches")
                 # A Rust file no module tree reaches (not declared yet) counts; one the trees

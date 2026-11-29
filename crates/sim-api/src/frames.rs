@@ -1,0 +1,402 @@
+//! `frames` and `frame_stats` (#665): the always-on frame monitor and an app's own frame report.
+//!
+//! **`frames`** (Tier A) reads a device's [`sim_core::frames::FrameMonitor`] rollup: on Android emu's, over its
+//! console (`frames stats`, [`sim_android::Device::frame_rollup`]), stamped as the guest posts;
+//! on iOS this process's own, fed by the framebuffer's frame callback. An iOS monitor starts on
+//! the first `frames` call for a device (the call then waits a second for frames to count) and
+//! runs while the device stays booted: a parked thread that looks at the device every 2 s, and a
+//! callback that records each frame. Neither reads pixels or runs anything in the device.
+//!
+//! **`frame_stats`** (Tier B) runs only when called: Android's `dumpsys gfxinfo` for the
+//! foreground app or `bundle_id`, kept for [`STATS_TTL`] so readers polling faster share one
+//! shell. iOS has no per-app frame detail without Instruments (#676).
+//!
+//! **Series** (#664): [`install_series_sink`] is the seam the time-series store plugs into, and
+//! [`record_series`] writes one pass of every booted device's last second to it; a store's
+//! recorder calls it once a second. Until a sink is installed nothing polls.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sim_core::frames::{AppFrameStats, DEFAULT_WINDOW_S, MAX_WINDOW_S, Rollup, SeriesSink};
+use sim_core::platform::Platform;
+
+use crate::params::str_param;
+
+/// The methods this module answers.
+pub const METHODS: &[&str] = &["frames", "frame_stats"];
+
+/// How long an app's frame report is reused: Tier B polls at most this often per app.
+pub const STATS_TTL: Duration = Duration::from_secs(5);
+
+/// Why iOS has no Tier B yet.
+pub const IOS_STATS_UNAVAILABLE: &str = "per-app frame detail on iOS needs Instruments' hitches, not yet reachable without it (#676); `frames` has the device's rate and long frames";
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `window_s`: in (0, [`MAX_WINDOW_S`]], by default [`DEFAULT_WINDOW_S`].
+pub fn window(p: &Value) -> Result<f64, String> {
+    match p.get("window_s") {
+        None | Some(Value::Null) => Ok(DEFAULT_WINDOW_S),
+        Some(v) => match v.as_f64() {
+            Some(w) if w > 0.0 && w <= MAX_WINDOW_S => Ok(w),
+            _ => Err(format!("`window_s` must be a number of seconds in (0, {MAX_WINDOW_S}], not {v}")),
+        },
+    }
+}
+
+/// A rollup as `frames` returns it: the device, its platform, where the frames were counted, and
+/// the [`Rollup`]'s fields with the HUD's jank level.
+pub fn rollup_json(device: &str, platform: Platform, source: &str, r: &Rollup) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+    let jank = match r.jank() {
+        sim_core::frames::Jank::Smooth => "none",
+        sim_core::frames::Jank::Some => "some",
+        sim_core::frames::Jank::Bad => "bad",
+    };
+    if let Value::Object(o) = &mut v {
+        o.insert("device".into(), json!(device));
+        o.insert("platform".into(), json!(platform));
+        o.insert("source".into(), json!(source));
+        o.insert("jank".into(), json!(jank));
+    }
+    v
+}
+
+/// What counted the frames, as `frames` reports it.
+pub const ANDROID_SOURCE: &str = "emu: guest posts";
+pub const IOS_SOURCE: &str = "framebuffer frame callback";
+
+/// The Android backend's `frames` and `frame_stats`.
+pub fn android(android: &sim_android::Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "frames" => {
+            let r = d.frame_rollup(window(p)?)?;
+            Ok(rollup_json(&d.info.udid, Platform::Android, ANDROID_SOURCE, &r))
+        }
+        "frame_stats" => {
+            let package = str_param(p, "bundle_id");
+            let key = (d.info.udid.clone(), package.map(str::to_owned));
+            let stats = cached(key, || d.adb(android)?.app_frame_stats(package))?;
+            app_stats_json(&d.info.udid, &stats.0, stats.1)
+        }
+        other => Err(format!("`{other}` isn't a frames method")),
+    }
+}
+
+fn app_stats_json(device: &str, s: &AppFrameStats, age: Duration) -> Result<Value, String> {
+    let mut v = serde_json::to_value(s).map_err(|e| e.to_string())?;
+    if let Value::Object(o) = &mut v {
+        o.insert("device".into(), json!(device));
+        o.insert("platform".into(), json!(Platform::Android));
+        o.insert("source".into(), json!("dumpsys gfxinfo (since the app's stats were last reset)"));
+        o.insert("age_ms".into(), json!(age.as_millis() as u64));
+    }
+    Ok(v)
+}
+
+type StatsKey = (String, Option<String>);
+type StatsResult = Result<AppFrameStats, String>;
+
+/// The last report (or failure) per (device, app asked for), and when it was read.
+fn stats_cache() -> &'static Mutex<HashMap<StatsKey, (Instant, StatsResult)>> {
+    static CACHE: OnceLock<Mutex<HashMap<StatsKey, (Instant, StatsResult)>>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+/// The report for `key` if one was read within [`STATS_TTL`], else `read`'s (kept), with its age.
+/// A failure (no app in the foreground, not running) is kept for the same time: clients poll, and
+/// each read is two adb shells.
+fn cached(key: StatsKey, read: impl FnOnce() -> StatsResult) -> Result<(AppFrameStats, Duration), String> {
+    let now = Instant::now();
+    if let Some((at, s)) = lock(stats_cache()).get(&key).filter(|(at, _)| now.duration_since(*at) < STATS_TTL) {
+        return s.clone().map(|s| (s, now.duration_since(*at)));
+    }
+    let fresh = read();
+    let mut cache = lock(stats_cache());
+    cache.retain(|_, (at, _)| now.duration_since(*at) < STATS_TTL);
+    cache.insert(key, (now, fresh.clone()));
+    fresh.map(|s| (s, Duration::ZERO))
+}
+
+/// The store's sink (#664), once installed.
+fn sink() -> &'static OnceLock<Arc<dyn SeriesSink>> {
+    static SINK: OnceLock<Arc<dyn SeriesSink>> = OnceLock::new();
+    &SINK
+}
+
+/// Installs the time-series store's sink (#664), once per process; false if one already was.
+/// [`record_series`] writes to it.
+pub fn install_series_sink(store: Arc<dyn SeriesSink>) -> bool {
+    sink().set(store).is_ok()
+}
+
+/// One pass of the series: every booted device's last second ([`Rollup::samples`] of a 1 s
+/// window) to the installed sink, stamped `unix_ms`. Returns the devices written, and nothing
+/// runs without a sink. A device that can't be read (a stock emulator, one shutting down) is
+/// skipped; the next pass tries again.
+pub fn record_series(s: &mut crate::Session, unix_ms: u64) -> usize {
+    let Some(sink) = sink().get().cloned() else { return 0 };
+    record_into(s, unix_ms, &*sink)
+}
+
+fn record_into(s: &mut crate::Session, unix_ms: u64, sink: &dyn SeriesSink) -> usize {
+    let mut written = 0;
+    let backend = s.android.backend().clone();
+    for info in backend.devices().into_iter().filter(|d| d.state == sim_core::device::DeviceState::Booted) {
+        if let Ok(r) = backend.device(&info.udid).and_then(|d| d.frame_rollup(1.0)) {
+            sink.append(&info.udid, unix_ms, &r.samples());
+            written += 1;
+        }
+    }
+    written + crate::ios::record_frames(&mut s.ios, unix_ms, sink)
+}
+
+/// The iOS frame monitors this process runs, one per device (macOS only).
+#[cfg(target_os = "macos")]
+pub mod ios {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    use sim_core::frames::{DEFAULT_VSYNC_HZ, FrameMonitor, Rollup, now_ns};
+
+    use super::lock;
+
+    /// How often a monitor's thread looks at whether its device is still booted.
+    const CHECK: Duration = Duration::from_secs(2);
+    /// How long a call that started a monitor waits for frames to count.
+    pub const WARM_UP: Duration = Duration::from_secs(1);
+
+    struct Watch {
+        monitor: Arc<Mutex<FrameMonitor>>,
+        alive: Arc<AtomicBool>,
+    }
+
+    fn watches() -> &'static Mutex<HashMap<String, Watch>> {
+        static WATCHES: OnceLock<Mutex<HashMap<String, Watch>>> = OnceLock::new();
+        WATCHES.get_or_init(Mutex::default)
+    }
+
+    /// The UDIDs with a running monitor.
+    pub fn watched() -> Vec<String> {
+        let mut w = lock(watches());
+        w.retain(|_, w| w.alive.load(Ordering::Relaxed));
+        w.keys().cloned().collect()
+    }
+
+    /// Device `udid`'s rollup over `window_s`, starting its monitor (and waiting [`WARM_UP`]) if
+    /// none runs. `open` connects to the device's set on the monitor's own thread.
+    pub fn rollup(udid: &str, window_s: f64, open: crate::ios::Opener, set: Option<String>) -> Result<Rollup, String> {
+        let (monitor, fresh) = monitor(udid, open, set)?;
+        if fresh {
+            std::thread::sleep(WARM_UP);
+        }
+        Ok(lock(&monitor).rollup(now_ns(), window_s))
+    }
+
+    /// Starts device `udid`'s monitor if none runs, without waiting for frames.
+    pub fn start(udid: &str, open: crate::ios::Opener, set: Option<String>) -> Result<(), String> {
+        monitor(udid, open, set).map(|_| ())
+    }
+
+    /// A running monitor's rollup, without starting one.
+    pub fn running(udid: &str, window_s: f64) -> Option<Rollup> {
+        let w = lock(watches());
+        let watch = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed))?;
+        Some(lock(&watch.monitor).rollup(now_ns(), window_s))
+    }
+
+    fn monitor(udid: &str, open: crate::ios::Opener, set: Option<String>) -> Result<(Arc<Mutex<FrameMonitor>>, bool), String> {
+        if let Some(watch) = lock(watches()).get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
+            return Ok((watch.monitor.clone(), false));
+        }
+        // Register outside the shared lock (it waits up to 10 s): other devices' calls go on.
+        let monitor = Arc::new(Mutex::new(FrameMonitor::new(DEFAULT_VSYNC_HZ, now_ns())));
+        let alive = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (m, a, id) = (monitor.clone(), alive.clone(), udid.to_owned());
+        std::thread::Builder::new()
+            .name(format!("frames-{udid}"))
+            .spawn(move || watch(&id, &m, &a, &*open, set.as_deref(), &tx))
+            .map_err(|e| format!("frame monitor thread: {e}"))?;
+        // The thread says whether the callback registered.
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(format!("{udid}: the frame callback didn't register within 10 s")),
+        }
+        let mut w = lock(watches());
+        if let Some(watch) = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
+            // A concurrent call registered first: keep its monitor and stop ours.
+            alive.store(false, Ordering::Relaxed);
+            return Ok((watch.monitor.clone(), false));
+        }
+        w.insert(udid.to_owned(), Watch { monitor: monitor.clone(), alive });
+        Ok((monitor, true))
+    }
+
+    /// The monitor's thread: registers the frame callback, then holds it while the device stays
+    /// booted. The service's objects stay on this thread.
+    fn watch(
+        udid: &str,
+        monitor: &Arc<Mutex<FrameMonitor>>,
+        alive: &AtomicBool,
+        open: &(dyn Fn(Option<&str>) -> Result<sim_coresim::Context, String> + Send + Sync),
+        set: Option<&str>,
+        ready: &std::sync::mpsc::Sender<Result<(), String>>,
+    ) {
+        let started = sim_coresim::autoreleasepool(|| -> Result<_, String> {
+            let device = open(set)?.device(udid).map_err(|e| e.to_string())?;
+            if device.state() != sim_core::device::DeviceState::Booted {
+                return Err(format!("{} isn't booted", device.info().name));
+            }
+            let display = device.display().map_err(|e| e.to_string())?;
+            let m = monitor.clone();
+            // The callback runs on a service thread: one uncontended lock and a few stores.
+            let watch = display.watch_frames(move || lock(&m).record(now_ns())).map_err(|e| format!("frame callback: {e}"))?;
+            Ok((device, display, watch))
+        });
+        let (device, _display, _watch) = match started {
+            Ok(held) => {
+                let _ = ready.send(Ok(()));
+                held
+            }
+            Err(e) => {
+                alive.store(false, Ordering::Relaxed);
+                let _ = ready.send(Err(e));
+                return;
+            }
+        };
+        while alive.load(Ordering::Relaxed) && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted {
+            std::thread::sleep(CHECK);
+        }
+        alive.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::Session;
+
+    type Fake = fn(&sim_android::Android, &str) -> sim_android::testing::FakeEmulator;
+
+    /// A session over one AVD `phone` in a fresh SDK under /tmp (a unix socket's path must fit),
+    /// with `fake` standing in for its emulator.
+    fn phone(tag: &str, fake: Fake) -> (Session, PathBuf, sim_android::testing::FakeEmulator) {
+        let root = PathBuf::from("/tmp").join(format!("sa-frames-{tag}-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let emulator = fake(&android, "phone");
+        (Session::with_android(android), root, emulator)
+    }
+
+    #[test]
+    fn frames_reads_emus_monitor_over_its_console() {
+        let (mut s, root, fake) = phone("read", sim_android::testing::fake_emulator);
+        let r = crate::call_method(&mut s, "frames", &json!({"device": "phone", "window_s": 2})).expect("frames");
+        assert_eq!(r["platform"], "android");
+        assert_eq!(r["source"], ANDROID_SOURCE);
+        assert_eq!(r["fps"], 59.8);
+        assert_eq!(r["long"], 2);
+        assert_eq!(r["jank"], "some");
+        assert_eq!(r["idle"], false);
+        assert_eq!(r["interval_p95_ms"], 17.2);
+        assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 2"), "asked emu for the window");
+        for bad in [json!(0), json!(11), json!("5")] {
+            let e = crate::call_method(&mut s, "frames", &json!({"device": "phone", "window_s": bad})).expect_err("bad window");
+            assert!(e.contains("window_s"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_emu_from_before_the_monitor_says_so() {
+        let (mut s, root, _fake) = phone("old", sim_android::testing::fake_old_emulator);
+        let e = crate::call_method(&mut s, "frames", &json!({"device": "phone"})).expect_err("no monitor");
+        assert!(e.contains("predates the frame monitor"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+        let (mut s, root, _fake) = phone("stock", sim_android::testing::fake_stock_emulator);
+        let e = crate::call_method(&mut s, "frames", &json!({"device": "phone"})).expect_err("stock");
+        assert!(e.contains("needs simee's emu"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// One append: the device, when, and its samples.
+    type Append = (String, u64, Vec<(&'static str, f64)>);
+
+    /// Samples a [`SeriesSink`] got.
+    #[derive(Default)]
+    struct Recorded(Mutex<Vec<Append>>);
+
+    impl SeriesSink for Recorded {
+        fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]) {
+            lock(&self.0).push((device.to_owned(), unix_ms, samples.to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_series_pass_writes_each_booted_devices_last_second() {
+        let (mut s, root, fake) = phone("series", sim_android::testing::fake_emulator);
+        // No sink installed in this process: nothing polls.
+        assert_eq!(record_series(&mut s, 1), 0);
+        assert!(!fake.console.lock().expect("log").iter().any(|c| c.starts_with("frames stats")));
+        let sink = Recorded::default();
+        assert_eq!(record_into(&mut s, 1_700_000_000_000, &sink), 1);
+        let got = lock(&sink.0);
+        let (device, at, samples) = &got[0];
+        assert_eq!((device.as_str(), *at), ("phone", 1_700_000_000_000));
+        let names: Vec<&str> = samples.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, sim_core::frames::METRICS);
+        assert_eq!(samples[0].1, 59.8);
+        assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per pass");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_apps_report_is_read_at_most_once_per_ttl() {
+        let key = || ("dev-ttl".to_owned(), Some("com.example".to_owned()));
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Ok(AppFrameStats { package: "com.example".into(), total_frames: 10, ..Default::default() })
+        };
+        let (first, age) = cached(key(), read).expect("read");
+        assert_eq!((first.total_frames, age), (10, Duration::ZERO));
+        let (again, _) = cached(key(), || -> Result<AppFrameStats, String> { panic!("read again within the TTL") }).expect("cached");
+        assert_eq!(again, first);
+        assert_eq!(reads.get(), 1);
+        // Another app on the same device is read on its own.
+        let e = cached(("dev-ttl".into(), None), || Err("no app is in the foreground".into())).expect_err("fails");
+        assert!(e.contains("foreground"));
+        // The failure is kept for the TTL too: no second read.
+        let again = cached(("dev-ttl".into(), None), || panic!("a failed read ran again within the TTL")).expect_err("cached failure");
+        assert_eq!(again, e);
+        let v = app_stats_json("dev-ttl", &first, Duration::from_millis(1200)).expect("json");
+        assert_eq!((v["age_ms"].as_u64(), v["platform"].as_str()), (Some(1200), Some("android")));
+    }
+
+    #[test]
+    fn frames_is_a_read_only_observe_tool_on_both_platforms() {
+        use crate::catalog::{Effect, Group, effect, group};
+        for m in METHODS {
+            assert_eq!(effect(m), Some(Effect::Read), "{m}");
+            assert_eq!(group(m), Some(Group::Observe), "{m}");
+            assert_eq!(crate::platforms(m), Platform::ALL, "{m}");
+            assert!(!crate::catalog::CORE.contains(m), "{m}: outside core, the default tools/list keeps its budget");
+        }
+    }
+}

@@ -1,9 +1,10 @@
 //! The hypervisor seam: everything the machine needs from the host's hypervisor, one backend
 //! per host, selected at build time. Each backend module exports the same items:
 //!
-//! - `Hypervisor`: `new(cpus)`, `map_ram(&GuestRam)`, `create_gic(dist, redist) -> GicInfo`,
-//!   `spi(intid) -> Arc<dyn IrqLine>` (a device's interrupt line), `serve_notifies` (virtio
-//!   QueueNotify stores the hypervisor can complete without a userspace exit), and
+//! - `Hypervisor`: `new(cpus)`, `granule_kib()` (the guest's stage-2 granule),
+//!   `map_ram(&GuestRam)`, `create_gic(dist, redist) -> GicInfo`, `spi(intid) -> Arc<dyn IrqLine>`
+//!   (a device's interrupt line), `serve_notifies` (virtio QueueNotify stores the hypervisor can
+//!   complete without a userspace exit), and
 //!   `start_vcpus(&Arc<Self>, &Arc<Cpus>, entry, dtb)`, which runs the vCPU threads until the
 //!   machine stops. It implements [`crate::vcpu::ForceExit`], which [`crate::vcpu::Cpus`] uses to
 //!   stop them.

@@ -31,5 +31,5 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo run --locked --release -p emu -- -accel-check
-      - run: cargo test --locked --release -p emu-kvm -p emu-vmm
+      - run: cargo test --locked --release -p simee-emu-kvm -p simee-emu-vmm
       - run: scripts/kvm-smoke.sh --native

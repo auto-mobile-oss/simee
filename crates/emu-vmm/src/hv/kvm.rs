@@ -73,6 +73,12 @@ impl Hypervisor {
         })
     }
 
+    /// The guest's stage-2 translation granule in KiB: KVM uses the host kernel's page size (4 KiB
+    /// on most arm64 distributions, 16 KiB on Asahi, 64 KiB on some server kernels).
+    pub fn granule_kib(&self) -> u32 {
+        self.vm.granule_kib()
+    }
+
     pub fn map_ram(&self, ram: &GuestRam) -> Result<(), Error> {
         self.vm.map_ram(ram)
     }

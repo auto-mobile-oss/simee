@@ -6,7 +6,7 @@
 //! keyboard (hardware keys incl. power/volume/back/home), a rotary encoder (REL_WHEEL, used by
 //! Wear OS) and the stock emulator's virtio dual-mode mouse (absolute and relative axes, mouse
 //! buttons; Android XR images expect it). Host code injects through an [`InputHandle`], in
-//! device pixels. A touch screen also takes a stylus, as stock's do ([`PenState`]).
+//! device pixels. A touch screen also takes a stylus, as stock's do (`PenState`).
 //!
 //! The keyboard looks like stock's (hw/input/virtio-input-hid.c): named `qwerty2` with ids
 //! 0627:0001, so the guest loads goldfish's `qwerty2.kl` (102 is HOME, 232 DPAD_CENTER, 580
@@ -145,7 +145,7 @@ pub enum Kind {
     /// (`virtio-input-multi-touch.c`): axes 0..=[`SCREEN_ABS_MAX`] that host pixels are scaled
     /// to, pressure 0..=[`SCREEN_PRESSURE_MAX`], touch size and orientation axes, `ABS_Z`,
     /// `SW_LID`, no `BTN_TOUCH` and no input properties, and a stylus (`ABS_MT_TOOL_TYPE`,
-    /// `BTN_TOOL_RUBBER`, `BTN_STYLUS` and a slot for the pen; see [`PenState`]). Otherwise the
+    /// `BTN_TOOL_RUBBER`, `BTN_STYLUS` and a slot for the pen; see `PenState`). Otherwise the
     /// display glasses' touchpad: axes in its own units, `BTN_TOUCH`, pressure 0..=255,
     /// `INPUT_PROP_DIRECT`, no pen.
     Touch {
@@ -445,7 +445,7 @@ impl InputHandle {
         let _ = self.tx.send(Msg::Touch { x, y, down });
     }
 
-    /// One stylus sample at device pixels (a touch screen; see [`PenState`]).
+    /// One stylus sample at device pixels (a touch screen; see `PenState`).
     pub fn pen(&self, sample: PenSample) {
         let (x, y) = self.kind.axis(sample.x, sample.y);
         let _ = self.tx.send(Msg::Pen(PenSample { x, y, ..sample }));
