@@ -253,3 +253,46 @@ fn known_homes_puts_the_current_one_first_once() {
     let homes = known_homes(&cur, reg);
     assert_eq!(homes, vec![Home { path: cur, sources: vec!["env", "registry"] }, Home { path: other, sources: vec!["registry"] }]);
 }
+
+#[test]
+fn an_image_a_running_emulator_uses_is_in_use_from_a_home_nobody_scanned() {
+    let f = Fixture::new("running-unknown");
+    // A stock emulator from a custom ANDROID_AVD_HOME: no scanned home lists its AVD.
+    let custom = f.root.join("custom-avd/studio.avd");
+    write(&custom.join("config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    write(
+        &f.running.join("pid_424242.ini"),
+        &format!("avd.name=studio\navd.dir={}\nport.serial=5560\nport.adb=5561\n", custom.display()),
+    );
+    let v = inventory(&f.scan(false), Some("system_image")).expect("inventory");
+    let i35 = item(&v, "system_image", "system-images;android-35;default;arm64-v8a");
+    assert_eq!(i35["in_use"], true);
+    assert_eq!(i35["in_use_by"], serde_json::json!(["emulator-5560"]));
+    assert_eq!(i35["referenced_by"][0]["kind"], "running_avd");
+    assert_eq!(i35["referenced_by"][0]["id"], "studio");
+    assert!(i35["note"].is_null(), "something uses it: {i35:#}");
+}
+
+#[test]
+fn an_avd_directory_another_homes_pointer_names_is_not_an_orphan() {
+    let f = Fixture::new("orphan-across");
+    write(&f.lane.join("shared.ini"), &format!("path={}\n", f.home.join("gone.avd").display()));
+    write(&f.home.join("gone.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert!(items(&v, "orphan_avd_dir").is_empty(), "{:#?}", items(&v, "orphan_avd_dir"));
+    assert_eq!(item(&v, "avd", "shared")["home"], serde_json::json!(f.lane));
+}
+
+#[test]
+fn a_same_named_idle_avd_in_another_home_is_not_running() {
+    let f = Fixture::new("same-name");
+    write(&f.lane.join("pixel.ini"), &format!("path={}\n", f.lane.join("pixel.avd").display()));
+    write(&f.lane.join("pixel.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    let v = inventory(&f.scan(false), Some("avd")).expect("inventory");
+    let pixels: Vec<&Value> = items(&v, "avd").into_iter().filter(|a| a["id"] == "pixel").collect();
+    assert_eq!(pixels.len(), 2);
+    for p in pixels {
+        let running = p["home"] == serde_json::json!(f.home);
+        assert_eq!(p["in_use"], running, "{p:#}");
+    }
+}

@@ -4,9 +4,10 @@
 //!
 //! `<state dir>/tooling/registry.json`: `{"avd_homes": [entry], "device_sets": [entry]}`, each
 //! entry `{"path", "first_seen_unix", "last_seen_unix"}`. Appended by `create`, `clone` and
-//! `import` (and by `tooling_inventory` for the home it scans), under `registry.lock` so
-//! concurrent servers don't drop each other's entries. Nothing is removed: a home that's gone is
-//! reported as missing, never forgotten silently.
+//! `import`, under `registry.lock` so concurrent servers don't drop each other's entries.
+//! `tooling_inventory` only reads it (it is catalogued read-only). Nothing is removed: a home
+//! that's gone is reported as missing, never forgotten silently, and a file that doesn't parse is
+//! kept aside as `registry.json.corrupt-<unix time>` before a new one starts, never overwritten.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -70,10 +71,31 @@ fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The registry under `state_dir`; empty when there is none yet or it doesn't parse (a corrupt
-/// file is replaced by the next [`remember`], never trusted).
+/// The registry under `state_dir`: empty when there is none yet, an error naming the problem when
+/// the file can't be read or doesn't parse (the caller says so; nothing is changed).
+pub fn read(state_dir: &Path) -> Result<Registry, String> {
+    let path = state_dir.join(DIR).join(FILE);
+    match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} doesn't parse ({e}); its homes are not scanned", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Registry::default()),
+        Err(e) => Err(format!("{} can't be read ({e}); its homes are not scanned", path.display())),
+    }
+}
+
+/// [`read`], empty when it fails.
 pub fn load(state_dir: &Path) -> Registry {
-    std::fs::read(state_dir.join(DIR).join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read(state_dir).unwrap_or_default()
+}
+
+/// Moves a registry file that doesn't parse to `registry.json.corrupt-<unix time>` and warns,
+/// so the next write starts empty without destroying what was there.
+fn quarantine(dir: &Path, now: u64, why: &str) {
+    let from = dir.join(FILE);
+    let to = dir.join(format!("{FILE}.corrupt-{now}"));
+    match std::fs::rename(&from, &to) {
+        Ok(()) => eprintln!("simee: {why}; kept as {} and starting an empty registry", to.display()),
+        Err(e) => eprintln!("simee: {why}; couldn't keep it aside ({e})"),
+    }
 }
 
 /// Records that simee used `path` (an AVD home or a device set), at most once a minute per path.
@@ -97,7 +119,13 @@ pub fn remember(state_dir: &Path, kind: Kind, path: &Path) -> std::io::Result<()
     std::fs::create_dir_all(&dir)?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK))?;
     lock.lock()?;
-    let mut reg = load(state_dir);
+    let mut reg = match read(state_dir) {
+        Ok(r) => r,
+        Err(why) => {
+            quarantine(&dir, now, &why);
+            Registry::default()
+        }
+    };
     if reg.note(kind, &path, now) {
         let tmp = dir.join(format!(".{FILE}.{}", std::process::id()));
         let body = serde_json::to_vec_pretty(&reg).map_err(std::io::Error::other)?;
@@ -147,8 +175,17 @@ mod tests {
         assert_eq!(r.device_sets[0].path, lane);
         std::fs::write(state.join(DIR).join(FILE), "{not json").expect("corrupt");
         assert_eq!(load(&state), Registry::default(), "a corrupt file isn't trusted");
-        remember(&state, Kind::AvdHome, &two).expect("replaces it");
+        assert!(read(&state).expect_err("corrupt").contains("doesn't parse"));
+        assert_eq!(std::fs::read_to_string(state.join(DIR).join(FILE)).expect("still there"), "{not json", "reading changes nothing");
+        remember(&state, Kind::AvdHome, &two).expect("starts a new one");
         assert_eq!(load(&state).avd_homes.len(), 1);
+        let kept: Vec<_> = std::fs::read_dir(state.join(DIR))
+            .expect("dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("registry.json.corrupt-"))
+            .collect();
+        assert_eq!(kept.len(), 1, "the corrupt file is kept aside");
+        assert_eq!(std::fs::read_to_string(kept[0].path()).expect("kept"), "{not json");
         let _ = std::fs::remove_dir_all(&state);
     }
 }

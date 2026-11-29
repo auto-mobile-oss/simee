@@ -7,7 +7,12 @@
 //! sdkmanager owns it), `platform-tools`, `<sdk>/.downloads`, and in every known AVD home (the
 //! current one and those in the [`registry`]) its AVDs, `.avd` directories no `.ini` points at
 //! (orphans), and goldens. Sizes are allocated bytes (`st_blocks`), not file lengths: a sparse
-//! image counts what it takes.
+//! image counts what it takes. They are not de-duplicated across APFS clones: a golden and the AVDs
+//! cloned from it (`clone_file`) share extents, and each is counted in full, so `bytes` and `totals`
+//! overstate what deleting them frees (the apparent sizes of what each item holds).
+//!
+//! A golden's `in_use` is its build lock only. Nothing marks a clone from it in progress: `apply`
+//! holds the target AVD's `simee/instance.lock` (so that AVD reads as in use), not the golden's.
 
 pub mod registry;
 
@@ -34,15 +39,25 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
     match method {
         "tooling_inventory" => {
             let env = s.android.backend().env.clone();
-            let state = crate::state_dir();
-            if let Some(dir) = &state {
-                // Best effort: an unwritable state directory only means the home isn't remembered.
-                let _ = registry::remember(dir, registry::Kind::AvdHome, &env.avd_home);
-            }
-            let homes = known_homes(&env.avd_home, state.as_deref().map(registry::load).unwrap_or_default());
+            let (reg, reg_note) = match crate::state_dir() {
+                Some(dir) => match registry::read(&dir) {
+                    Ok(r) => (r, None),
+                    Err(e) => (registry::Registry::default(), Some(e)),
+                },
+                None => Default::default(),
+            };
             let (kind, sizes) = options(p)?;
-            let scan = Scan { sdk_root: env.sdk_root.clone(), homes, running_dir: emu_avd::running_dir(), sizes };
-            inventory(&scan, kind)
+            let scan = Scan {
+                sdk_root: env.sdk_root.clone(),
+                homes: known_homes(&env.avd_home, reg),
+                running_dir: emu_avd::running_dir(),
+                sizes,
+            };
+            let mut out = inventory(&scan, kind)?;
+            if let Some(n) = reg_note {
+                out["registry_note"] = json!(n);
+            }
+            Ok(out)
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
@@ -134,24 +149,52 @@ struct AvdRow {
     sysdir: Option<PathBuf>,
 }
 
+/// A running emulator whose AVD is in no scanned home (a stock emulator under a custom
+/// `ANDROID_AVD_HOME`, say): its image is still in use.
+struct RunningAvd {
+    name: String,
+    serial: String,
+    /// The directory holding the AVD's directory.
+    home: Option<PathBuf>,
+    sysdir: PathBuf,
+}
+
+/// The running emulators whose advertised directory is none of `known` (canonical), with the image
+/// their `config.ini` names. One whose config can't be read is skipped: nothing says what it uses.
+fn running_only_images(sdk: Option<&Path>, running: &[Running], known: &[PathBuf]) -> Vec<RunningAvd> {
+    running
+        .iter()
+        .filter_map(|r| {
+            let dir = r.avd_dir.as_deref()?;
+            if known.contains(&canonical(dir)) {
+                return None;
+            }
+            let home = dir.parent().map(Path::to_path_buf);
+            let env = Env { sdk_root: sdk.map(Path::to_path_buf), avd_home: home.clone()? };
+            let avd = env.load_in(&r.avd_name, dir.to_path_buf()).ok()?;
+            Some(RunningAvd { name: r.avd_name.clone(), serial: r.serial(), home, sysdir: avd.sysdir })
+        })
+        .collect()
+}
+
 /// The inventory of `scan`, only items of `kind` when given.
 pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let running: Vec<Running> = scan.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default();
     let size = |p: &Path| scan.sizes.then(|| allocated(p));
     let mut avds: Vec<AvdRow> = Vec::new();
-    let mut orphans: Vec<Item> = Vec::new();
+    // Every AVD directory any known home's pointer resolves to, so a `.avd` that another home's
+    // `.ini` points at isn't called an orphan.
+    let mut all_dirs: Vec<PathBuf> = Vec::new();
     let mut goldens: Vec<(Item, PathBuf)> = Vec::new();
     let mut homes_out = Vec::new();
     for home in &scan.homes {
         homes_out.push(json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir()}));
         let env = Env { sdk_root: scan.sdk_root.clone(), avd_home: home.path.clone() };
-        let mut dirs: Vec<PathBuf> = Vec::new();
         for name in env.list_avds() {
             let Ok(dir) = env.content_dir(&name) else { continue };
-            dirs.push(canonical(&dir));
+            all_dirs.push(canonical(&dir));
             avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), size(&dir)));
         }
-        orphans.extend(orphan_dirs(&home.path, &dirs, &size));
         for g in env.goldens() {
             let mut item = Item {
                 kind: "golden",
@@ -176,10 +219,13 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         }
     }
 
+    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size)).collect();
+    let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
+
     let mut items: Vec<Item> = Vec::new();
     let renderer_lib64 = scan.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64);
     if let Some(sdk) = scan.sdk_root.as_deref() {
-        items.extend(system_images(sdk, &avds, &goldens, &size));
+        items.extend(system_images(sdk, &avds, &running_avds, &goldens, &size));
         items.extend(renderers(sdk, renderer_lib64.as_deref(), &running, &size));
         items.extend(sdk_emulator(sdk, &running, &size));
         items.extend(platform_tools(sdk, &size));
@@ -289,7 +335,7 @@ fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64
 
 /// `<sdk>/system-images/<api>/<tag>/<abi>` holding a kernel or a system image, as `runtimes`
 /// lists them, each with the AVDs and goldens that name it.
-fn system_images(sdk: &Path, avds: &[AvdRow], goldens: &[(Item, PathBuf)], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+fn system_images(sdk: &Path, avds: &[AvdRow], running_avds: &[RunningAvd], goldens: &[(Item, PathBuf)], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
     let mut dirs = Vec::new();
     for api in subdirs(&sdk.join("system-images")) {
         for tag in subdirs(&api) {
@@ -319,6 +365,11 @@ fn system_images(sdk: &Path, avds: &[AvdRow], goldens: &[(Item, PathBuf)], size:
                     item.in_use = Some(true);
                     item.in_use_by.extend(a.item.in_use_by.iter().cloned());
                 }
+            }
+            for r in running_avds.iter().filter(|r| canonical(&r.sysdir) == real) {
+                item.referenced_by.push(json!({"kind": "running_avd", "id": r.name, "home": r.home}));
+                item.in_use = Some(true);
+                item.in_use_by.push(r.serial.clone());
             }
             for (g, _) in goldens.iter().filter(|(_, image)| canonical(image) == real) {
                 item.referenced_by.push(json!({"kind": "golden", "id": g.id, "home": g.extra.get("home")}));
