@@ -493,7 +493,7 @@ mod tests {
     fn fake() -> Registry {
         let spec = |id, platforms| SectionSpec { id, label: id, icon: &icons::PLUS, pane: PaneId::Tools, platforms };
         Registry {
-            panes: vec![PaneId::Tools],
+            panes: Vec::new(),
             sections: vec![spec("s-both", BOTH), spec("s-ios", IOS), spec("s-android", ANDROID), spec("s-empty", BOTH)],
             providers: vec![fake_tools],
         }

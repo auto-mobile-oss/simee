@@ -75,7 +75,8 @@ pub struct Item {
 /// The line under a pane's name: what it is for, or, while it has no data on this platform, why
 /// it's empty (the pane's own empty state, with its issue).
 fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
-    match platform.and_then(|p| crate::data::placeholder(pane, p)) {
+    // With no device, Database and Certificates are still empty: they are on both platforms.
+    match crate::data::placeholder(pane, platform.unwrap_or(Platform::Ios)) {
         Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
         None => registry::about(pane).to_owned(),
     }
@@ -586,6 +587,10 @@ mod tests {
         assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
         assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
         assert!(detail(&ios, PaneId::Database).starts_with("Empty for now:"), "empty on both");
+        // No device: the platform is unknown, and the two that are empty on both still say so.
+        assert!(pane_detail(PaneId::Database, None).contains("(#185)"));
+        assert!(pane_detail(PaneId::Certificates, None).contains("(#685)"));
+        assert_eq!(pane_detail(PaneId::Logs, None), registry::about(PaneId::Logs));
     }
 
     /// Picking a section while another pane is showing selects the Tools pane, then shows the

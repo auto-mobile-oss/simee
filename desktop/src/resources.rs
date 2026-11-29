@@ -745,6 +745,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         Sort::Cpu => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.cpu), 10.0, true, tok::accent(0, true), t),
         Sort::Memory => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.memory), 64.0, false, tok::accent(1, true), t),
     };
+    let shown_name = crate::list::resource_name(s, &r.id, &r.name, &r.platform);
     let platform = match r.platform.as_str() {
         "ios" => "iOS",
         "android" => "Android",
@@ -772,7 +773,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         actions = actions.child(b);
     }
     if let Some(stream) = r.stream.clone() {
-        let name = r.name.clone();
+        let name = shown_name.clone();
         actions = actions.child(crate::debug::icon_button(
             format!("resource-stream-{}", r.id),
             &icons::RECORD,
@@ -783,7 +784,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         ));
     }
     if let Some(udid) = known {
-        let (platform, name) = (r.platform.clone(), r.name.clone());
+        let (platform, name) = (r.platform.clone(), shown_name.clone());
         actions = actions.child(crate::debug::icon_button(
             format!("resource-shutdown-{}", r.id),
             &icons::POWER,
@@ -805,7 +806,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text(r.name.clone()).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
+                .child(text(shown_name).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
                 .child(text(platform).font(type_::LABEL).color(t.text_secondary))
                 .child(spark),
         )

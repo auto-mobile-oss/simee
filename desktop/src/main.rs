@@ -22,7 +22,7 @@
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
 //! sidebar-hidden, inspector-hidden, panes-hidden, panes-wide, toggled-list, toggled-panel, panel-empty,
 //! resources, resources-memory, admission,
-//! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
+//! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
@@ -187,6 +187,10 @@ pub struct State {
     /// AVD name: the highlight stays on that device when the list reorders. `None` is the first.
     pub search: rune::TextEdit,
     pub search_highlight: Option<String>,
+    /// Whether the list's sort menu is open ([`list::sort_menu`]).
+    pub sort_menu: bool,
+    /// Whether the last scan came back with an error (a list that may be missing devices).
+    pub scan_error: bool,
     pub status: Option<String>,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
@@ -326,6 +330,7 @@ impl State {
     fn apply_scan(&mut self, scan: scan::Scan) -> bool {
         let before: Vec<(String, DeviceState)> = self.devices.iter().map(|d| (d.udid.clone(), d.state)).collect();
         self.devices = scan.devices;
+        self.scan_error = scan.error.is_some();
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
@@ -528,7 +533,7 @@ impl State {
 
     /// A device's name for status lines (its UDID or AVD name when it's no longer listed).
     fn device_name(&self, udid: &str) -> String {
-        self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), |d| d.name.clone())
+        self.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), list::display_name)
     }
 }
 
@@ -552,6 +557,8 @@ fn init() -> State {
         window_busy: None,
         search: rune::TextEdit::default(),
         search_highlight: None,
+        sort_menu: false,
+        scan_error: false,
         mark_t: 0.0,
         mark_from: None,
         status: view3d_status,
@@ -1229,6 +1236,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Pane(_) | Action::TogglePane(_) => {}
         }
     }
+    // After the actions, so a device just selected is the latest focused in this very poll.
+    list::note_focus(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;
@@ -1751,6 +1760,9 @@ static SCENES: &[Scene] = &[
     ("admission-many", admission::many_scene),
     ("list-booted", list::booted_scene),
     ("list-search", list::search_scene),
+    ("list-many", list::many_scene),
+    ("list-many-light", list::many_light_scene),
+    ("list-sort", list::sort_scene),
     ("toolbar-crowded", view::crowded_toolbar_scene),
     ("toolbar-empty", view::empty_toolbar_scene),
     ("light", light_scene),
@@ -1893,6 +1905,14 @@ mod tests {
         let mut rt = runtime(scene);
         rt.poll = Some(poll);
         rt
+    }
+
+    /// Frames enough for the list's rows to finish sliding into a new order (selecting a device
+    /// moves it up its group), so the next click finds each row where it is drawn.
+    fn glide(rt: &mut Runtime<State>) {
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
     }
 
     fn press(rt: &mut Runtime<State>, key: &str) {
@@ -2474,6 +2494,7 @@ mod tests {
         rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected.as_deref(), Some("D4"));
+        glide(&mut rt);
         assert_eq!(boots.booted(), ["B2"], "⌥-click selected without booting");
         let details = device_menu::details(&rt.state);
         assert!(details.as_deref().is_some_and(|t| t.ends_with("· Shutdown")), "{details:?}");
@@ -2512,7 +2533,7 @@ mod tests {
         assert_eq!(shown(&rt, "window-busy").as_deref(), Some("1 device booting"));
         // Both rows sit under "Booted" while they boot.
         let order = list::order(&rt.state);
-        assert_eq!(&order[..4], [0, 1, 7, 8], "iPhone 17, B2, pixel_9, pixel_fold");
+        assert_eq!(&order[..4], [8, 1, 0, 7], "pixel_fold and B2, the last focused, then iPhone 17, pixel_9");
         boots.release("pixel_fold", Err("emulator exited".into()));
         until(&mut rt, "pixel_fold's boot reported", |rt| !rt.state.jobs.booting("pixel_fold"));
         assert_eq!(rt.state.status.as_deref(), Some("pixel_fold: emulator exited"));
@@ -4011,6 +4032,7 @@ mod tests {
         let mut rt = sheet_runtime(&boots, slow);
         rt.state.status = Some("Boot cancelled: the host says hold. The next boot asks again".into());
         press(&mut rt, "device-row:C3");
+        glide(&mut rt);
         assert!(rt.state.admission.busy() && rt.state.admission.sheet.is_none(), "the check runs");
         assert_eq!(rt.state.status.as_deref(), Some("Checking whether the host can take iPhone 18 Pro…"));
         press(&mut rt, "device-row:B2");
@@ -4019,6 +4041,7 @@ mod tests {
         until(&mut rt, "the sheet", |rt| rt.state.admission.sheet.is_some());
         rt.frame(1.0 / 60.0);
         press(&mut rt, "admission-cancel");
+        glide(&mut rt);
         click_for_sheet(&mut rt, "device-row:B2");
         assert_eq!(rt.state.admission.sheet.as_ref().map(|s| s.request.devices[0].0.as_str()), Some("B2"), "asked, not dropped");
         assert!(boots.booted().is_empty());

@@ -4,7 +4,7 @@
 //! Storage, Processes, Preferences, Database, Certificates, Memory).
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, Cx, Drag, El, Icon, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, Cx, Drag, El, Icon, KeyEvent, Phase, PointerEvent, SurfaceFit, Tx, col, el, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
@@ -40,6 +40,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.sidebar.menu && crate::panes::shown(s, crate::panes::Side::Inspector),
         t,
     ));
+    let root = match crate::list::sort_menu(s, t) {
+        Some(menu) => root.child(menu),
+        None => root,
+    };
     // The device's actions menu (#608), and the confirmation an erase or delete asks first.
     let root = root
         .children(crate::device_menu::rename_error(s, t))
@@ -277,24 +281,6 @@ fn lead_width(s: &State) -> f32 {
 /// ([`sidebar_bottom`]). The list scrolls between the search field and the button, so the button
 /// and the toggles stay in sight however long it grows.
 fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
-    let mut list = col().key("device-list").w_full().gap(2.0);
-    if s.devices.is_empty() {
-        list = list.child(text("No devices").key("devices-empty").font(type_::BODY).color(t.text_secondary).padding(8.0));
-    }
-    let highlighted = crate::list::highlighted(s);
-    for row in crate::list::rows(s) {
-        list = list.child(match row {
-            crate::list::Row::Section { key, label } => {
-                text(label).key(key).font(type_::SECTION).color(t.text_secondary).px(4.0).pt(10.0).pb(2.0)
-            }
-            crate::list::Row::Platform { key, label } => text(label).key(key).font(type_::LABEL).color(t.text).px(6.0).pt(6.0).pb(2.0),
-            crate::list::Row::Runtime(label) => text(label).font(type_::MONO_CAPTION).color(t.text_secondary).px(8.0).padding(3.0),
-            crate::list::Row::NoMatches => {
-                text("No matches").key("devices-no-match").font(type_::BODY).color(t.text_secondary).padding(8.0)
-            }
-            crate::list::Row::Device(i) => device_row(s, i, highlighted == Some(i), t, clock),
-        });
-    }
     // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
     let bar = crate::panes::sidebar_bar(s, t, leading).child(crate::debug::icon_button(
         "refresh-button",
@@ -322,7 +308,8 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
         .single_line()
         .placeholder("Search devices (⌘K)", t.text_secondary)
         .color(t.text)
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h(crate::list::SEARCH_HEIGHT)
         .px(8.0)
         .align_y(rune::Align::Center)
@@ -340,8 +327,8 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
         .pt(2.0)
         .gap(8.0)
         .children(work)
-        .child(search)
-        .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0));
+        .child(row().w_full().gap(6.0).center_y().child(search).child(crate::list::sort_button(s, t)))
+        .child(crate::list::view(s, t, clock));
     let new_device = nav_item(
         NavItem { key: "new-device-button", glyph: &icons::PLUS, label: "New device", hint: None, help: "Create an iOS or Android device" },
         s.new_device.showing(),
@@ -437,7 +424,7 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
 /// Its keys name the device ([`row_key`]), never its place: focus follows the device when a
 /// rescan or a boot reorders the list, so Return presses the row the user focused. A right-click
 /// opens the device's actions menu, the title's own ([`crate::device_menu`]).
-fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f32>) -> El {
+pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f32>) -> El {
     let d = &s.devices[i];
     let selected = s.selected.as_deref() == Some(d.udid.as_str());
     let highlight = selection(t, s.dark);
@@ -460,14 +447,15 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
     // The row's name, or the rename field its menu opened (#608).
     let name = match s.device_menu.renaming(&d.udid, crate::device_menu::Place::Row) {
         Some(r) => crate::device_menu::rename_field(r, &s.device_menu.name, type_::BODY, s.dark, t).grow(1.0).min_w(0.0),
-        None => text(d.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate(),
+        None => text(crate::list::display_name(d)).font(type_::BODY).color(t.text).grow(1.0).truncate(),
     };
     let mut item = row()
         .key(row_key("device-row", &d.udid))
         .role("button")
-        .label(format!("{}, {}", d.name, d.label()))
+        .label(format!("{}, {}", crate::list::display_name(d), d.label()))
         .focusable(true)
         .press_on_return()
+        .hover_group()
         .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| crate::list::row_key(s, &key_udid, k, tx))
         .focus_selected(selected)
         .w_full()
@@ -489,7 +477,9 @@ fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f3
                 .child(state_mark)
                 .child(name)
                 .children(popped)
-                .child(badge),
+                .children(crate::list::row_extras(s, d, t))
+                .child(badge)
+                .children(crate::list::device_eye(s, d, t)),
         );
     if selected {
         item = item.fill(highlight.fill);
@@ -1178,9 +1168,17 @@ mod tests {
         rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Network));
         settle(&mut rt);
         assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"));
+        // With no poll the actions stay queued: a left press leaves its preset there (the control
+        // that shows this check can fail), a right-click leaves nothing.
+        rt.poll = None;
+        rt.state.actions.clear();
+        crate::registry::testing::press(&mut rt, "net-lte");
+        assert!(!rt.state.actions.is_empty(), "a left press queues the preset");
+        assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "and does not pin");
+        rt.state.actions.clear();
         crate::registry::testing::right_click(&mut rt, "net-lte");
+        assert!(rt.state.actions.is_empty(), "a right-click queues no run");
         assert!(rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "pinned");
-        assert!(rt.state.actions.is_empty(), "and not run");
         crate::registry::testing::right_click(&mut rt, "net-lte");
         assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "unpinned");
     }
