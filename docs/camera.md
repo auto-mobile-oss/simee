@@ -52,7 +52,7 @@ cargo test -p simee-camera lists_host_cameras -- --nocapture
 | `text:<text>` | the text in white on dark grey, centred, wrapped at spaces, as large as fits (`\n` breaks lines) |
 | `image:<path>` | a PNG or JPEG still, filling the frame (aspect kept, overflow cropped) |
 | `solid:<colour>` | one colour: a name (`red`, `grey`, `orange`, …) or hex (`#336699`, `#369`) |
-| `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
+| `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature, which the catalog reports `video` as supported by; without it H.264 is refused at open, naming the feature), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
 | `device:<udid or name>[:x,y,w,h]` | another simee device's live screen, optionally cropped to a region in that device's pixels: an AVD name, or a simulator's UDID, name or `booted` (macOS). [Below](#another-devices-screen). |
 | `feed:<socket>` | a camera feed's socket (absolute path): what emu reads another device's screen from, served by simee. Not for linking by hand: `camera_link` refuses it (link `device:`). |
 
@@ -218,17 +218,26 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   Cisco's OpenH264 decoder from source (`simee`, `emu` and the crates between forward the feature;
   needs a C++ compiler, the [streaming.md](streaming.md#linux-openh264) notes on `nasm` and
   patents apply). Without the feature an H.264 file is refused at open with the flag to build
-  with. HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
+  with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
+  description saying what to build and that Motion JPEG and uncompressed movies still play:
+  release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
+  files people have (turning it on is a licence and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
   what plays: there is no pure-Rust decoder for them to build on, and a system library would make
   the build depend on the host.
 - **B-frames:** a stream whose decode order differs from its display order (`ctts` offsets) is
   played in display order. OpenH264 releases pictures in display order, late; each is stamped
   with the earliest presentation time among the frames fed and not yet shown (so a frame the
   decoder drops skews the times after it until the next jump or loop). A stream with no
-  B-frames stamps each picture with the frame just fed, whatever the decoder dropped.
+  B-frames stamps each picture with the frame just fed, whatever the decoder dropped. At the end
+  of the file the decoder is flushed, and the pictures it still holds are the last frames fed:
+  with no B-frames each takes its own frame's time, so the tail of a clip isn't lost.
 - **Jumps and loops:** the player asks the decoder to start over at a time. H.264 restarts at the
-  keyframe at or before the frame due, decodes forward without copying the frames before it, and
-  hands out the frame showing at that time first; Motion JPEG and raw frames are read by position.
+  keyframe at or before the frame due and decodes forward without copying the frames before it.
+  When the frame due is within one tick's decode budget of that keyframe (`DECODES_PER_TICK`,
+  120 frames) the first frame handed out is the one showing at that time; further away the first
+  frame is the keyframe's and the player decodes the rest over its next ticks (its catch-up,
+  120 frames a tick, with no second jump before it gets there), so a jump into a long group of
+  pictures never stalls one capture tick. Motion JPEG and raw frames are read by position.
 - **Colour:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
   below, limited range: the stream's own colour signalling isn't read.
 - **Rotation:** the track's matrix (`tkhd`), as its nearest quarter turn, is applied as the frame
@@ -243,9 +252,11 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   frame table is cut to it. A file is refused if a frame lies past its end (a truncated
   download), has more than 2 million frames, or a `moov` over 256 MiB. Every table count is
   checked against its box before anything is allocated.
-- The test clip `crates/sim-camera/fixtures/clip-64x48.mp4` is OpenH264's own encoding of eight
-  frames (`cargo test -p simee-camera --features openh264 write_the_h264_fixture -- --ignored`
-  writes it again).
+- Test clips (`crates/sim-camera/fixtures/`, their generation commands in its README):
+  `clip-64x48.mp4` is OpenH264's own encoding of eight frames (`cargo test -p simee-camera
+  --features openh264 write_the_h264_fixture -- --ignored` writes it again), and
+  `clip-x264-64x48.mp4` the same frames from ffmpeg's libx264 with B-frames, so the decoder is
+  also checked against a stream it didn't encode.
 
 **Hot-plug:** `Hub::events()` gives `Added` and `Removed` events.
 
