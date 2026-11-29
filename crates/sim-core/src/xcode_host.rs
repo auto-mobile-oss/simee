@@ -126,6 +126,9 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    // Xcode's paths are Unix paths (`candidate` matches `.app/Contents/Developer` with `/`), so the fake
+    // tree is built where `/` is the separator.
+    #[cfg(unix)]
     #[test]
     fn candidate_reads_a_fake_xcode_tree() {
         let root = std::env::temp_dir().join(format!("simee-xcode-{}", std::process::id()));
