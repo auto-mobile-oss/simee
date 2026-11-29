@@ -84,6 +84,9 @@ pub struct Settings {
     pub popouts: BTreeMap<String, WindowFrame>,
     /// Where ⌘S saves; the Desktop when unset.
     pub screenshot_dir: Option<PathBuf>,
+    /// The console ports the window's Android boots pick from, `5700-5798` (#658); stock's
+    /// 5554-5682 when unset. `SIMEE_EMU_PORTS` wins over it.
+    pub emu_ports: Option<String>,
     /// The resource view's sort ([`crate::resources`]). Its `visible`, from before the stage split,
     /// opens Resources in the split once and is cleared ([`crate::panes::restore`]).
     pub resources: crate::resources::Prefs,
@@ -110,6 +113,7 @@ impl Default for Settings {
             window: None,
             popouts: BTreeMap::new(),
             screenshot_dir: None,
+            emu_ports: None,
             resources: crate::resources::Prefs::default(),
             split: crate::split::Prefs::default(),
             popout_splits: BTreeMap::new(),
@@ -118,6 +122,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Makes the `emu_ports` setting the process's console-port range (`sim_android::set_ports_override`).
+    /// A setting that isn't a range is reported and ignored, so boots keep the default range.
+    pub fn apply_emu_ports(&self) -> Result<(), String> {
+        let Some(text) = &self.emu_ports else { return Ok(()) };
+        let range = sim_android::parse_ports(text).map_err(|e| format!("the emu_ports setting is ignored: {e}"))?;
+        sim_android::set_ports_override(range);
+        Ok(())
+    }
+
     /// Forgets the pop-out frames and splits of devices `exists` says are gone.
     pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
         self.popouts.retain(|u, _| exists(u));
@@ -405,6 +418,7 @@ mod tests {
             window: Some(WindowFrame { x: -1200, y: 40, width: 1300.0, height: 900.0 }),
             popouts: BTreeMap::from([("A".into(), WindowFrame { x: 1600, y: 80, width: 430.0, height: 900.0 })]),
             screenshot_dir: Some(PathBuf::from("/tmp/shots")),
+            emu_ports: Some("5700-5798".into()),
             split: crate::split::Prefs { tabs: vec![crate::split::View::Logs], ratio: 0.5, ..crate::split::Prefs::default() },
             popout_splits: BTreeMap::from([(
                 "A".into(),
@@ -415,6 +429,16 @@ mod tests {
                 },
             )]),
             ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn the_emu_ports_setting_is_a_range_or_is_refused_with_a_message() {
+        let with = |t: &str| Settings { emu_ports: Some(t.into()), ..Settings::default() };
+        assert_eq!(Settings::default().apply_emu_ports(), Ok(()), "unset is the default range");
+        for bad in ["5701-5798", "lane", "5798-5700"] {
+            let e = with(bad).apply_emu_ports().expect_err(bad);
+            assert!(e.starts_with("the emu_ports setting is ignored") && e.contains("5700-5798"), "{bad}: {e}");
         }
     }
 

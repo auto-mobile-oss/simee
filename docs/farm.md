@@ -357,11 +357,30 @@ simee boot-many farm-1 farm-2 farm-3 farm-4 -j 2 --first-port 5554
 ```
 
 `boot_many` on AVDs (`sim_android::Android::boot_many`) starts at most `concurrency` emulators at
-once, each on its own console/adb port pair handed out from `first_port` (default 5554) by one
+once, each on its own console/adb port pair handed out from `first_port` (default 5554, or the
+first of `SIMEE_EMU_PORTS`; see "Console-port range") by one
 allocator, and waits for each to report `sys.boot_completed`. Each device's result is `device`,
 `boot_s`, `console_port` and `serial` (`emulator-<port>`), or `error`; `failed` counts errors and
 `unsettled` is always 0. It runs in the calling process (`IN_CALLER`): the emulators are its
 children. One call boots one platform's devices.
+
+### Console-port range (`SIMEE_EMU_PORTS`)
+
+Every simee Android boot picks its console/adb pair from one range: 5554-5682 by default (the
+range stock's `emulator` uses), or `SIMEE_EMU_PORTS=<first>-<last>` (`5700-5798`: an even first
+port; each emulator takes `p` and `p + 1`). It covers the API's `boot` and `boot_many`
+(`first_port` must lie inside it), the desktop's Boot button and row click, and `emu` itself when
+no `-port` is given (the variable is inherited, and the desktop's `emu_ports` setting is passed on
+to the emu it starts). Each boot takes the lowest free even port of the range, and a full range
+refuses with `no free console/adb port pair in 5700..5798` (`boot_many` reports how many pairs it
+found). A bad value is refused with a message, never replaced by the default. An explicit port
+(`emu -port N`) always wins and is not moved into the range.
+
+Farms and lanes on a shared host should set it, so simee never takes 5554-5599, which other
+tools and the owner's own emulators use: `emulator-5554` is then left for them. The default stays
+5554+ so that adb's auto-discovery of 5555-5585 and every script that addresses `emulator-5554`
+upward keep working; emu does announce an instance above 5585 to the adb server (at boot and every
+few seconds), but that is not exercised against every client.
 
 There is no Android `settle`: sim-android has no settle rule in Rust (the Android bench script,
 `scripts/farm-bench-android.sh`, judges it from the host: `sys.boot_completed`, then the emu

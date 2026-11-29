@@ -185,6 +185,56 @@ pub fn port_claimed(dir: &Path, port: u16) -> bool {
     std::fs::File::open(dir.join(format!("{port}.lock"))).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
+/// The environment variable that narrows the console ports simee's own boots pick from:
+/// `SIMEE_EMU_PORTS=5700-5798` (an even first port; each emulator takes a console and an adb
+/// port, so the pair is `p` and `p + 1`).
+pub const PORTS_VAR: &str = "SIMEE_EMU_PORTS";
+
+/// The console ports stock's `emulator` picks from, and simee's default: 5554 to 5682.
+pub const STOCK_PORTS: std::ops::RangeInclusive<u16> = 5554..=5682;
+
+static PORTS_OVERRIDE: std::sync::OnceLock<std::ops::RangeInclusive<u16>> = std::sync::OnceLock::new();
+
+/// Parses a console-port range, `<first>-<last>` (`5700-5798`): `first` even, `last` at least
+/// `first` and at most 65534, so every pair's adb port fits.
+pub fn parse_ports(text: &str) -> std::result::Result<std::ops::RangeInclusive<u16>, String> {
+    let bad = |why: &str| format!("{PORTS_VAR}={text:?}: {why}; it should look like 5700-5798");
+    let (a, b) = text.trim().split_once('-').ok_or_else(|| bad("not a range"))?;
+    let first: u16 = a.trim().parse().map_err(|_| bad("the first port isn't a number"))?;
+    let last: u16 = b.trim().parse().map_err(|_| bad("the last port isn't a number"))?;
+    if !first.is_multiple_of(2) {
+        return Err(bad("the first port must be even, since each emulator takes a console and an adb port"));
+    }
+    if last < first {
+        return Err(bad("the last port is below the first"));
+    }
+    if last > 65534 {
+        return Err(bad("the last port must be at most 65534"));
+    }
+    Ok(first..=last)
+}
+
+/// Makes `range` the configured one for this process (a desktop setting), unless one was set
+/// already. The environment variable still wins over it.
+pub fn set_ports_override(range: std::ops::RangeInclusive<u16>) {
+    let _ = PORTS_OVERRIDE.set(range);
+}
+
+/// The configured range: `$SIMEE_EMU_PORTS`, else the one set with [`set_ports_override`], else
+/// none. A variable that is set but isn't a range is an error, never silently the default.
+pub fn configured_ports() -> std::result::Result<Option<std::ops::RangeInclusive<u16>>, String> {
+    match std::env::var(PORTS_VAR) {
+        Ok(v) => parse_ports(&v).map(Some),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{PORTS_VAR} is not valid text")),
+        Err(std::env::VarError::NotPresent) => Ok(PORTS_OVERRIDE.get().cloned()),
+    }
+}
+
+/// The console ports simee's boots pick from: the configured range, else [`STOCK_PORTS`].
+pub fn emu_ports() -> std::result::Result<std::ops::RangeInclusive<u16>, String> {
+    Ok(configured_ports()?.unwrap_or(STOCK_PORTS))
+}
+
 /// What emu says (in its exit error) when `-port N`'s claim is held by another instance.
 pub const PORT_TAKEN: &str = "is taken by another simee instance";
 
@@ -945,9 +995,11 @@ pub fn process_runs_avd(pid: i32, name: &str) -> bool {
 }
 
 /// The console port among the listening `ports` of an emulator started without `-port`: the
-/// lowest even port in the emulator range (5554..=5682) whose adb port (next) listens too.
+/// lowest even port in the emulator range (5554..=5682, or the configured one) whose adb port (next) listens too.
 pub fn console_port_from_listening(ports: &[u16]) -> Option<u16> {
-    ports.iter().copied().filter(|p| (5554..=5682).contains(p) && p % 2 == 0 && ports.contains(&(p + 1))).min()
+    let configured = configured_ports().ok().flatten();
+    let in_range = |p: &u16| STOCK_PORTS.contains(p) || configured.as_ref().is_some_and(|r| r.contains(p));
+    ports.iter().copied().filter(|p| in_range(p) && p % 2 == 0 && ports.contains(&(p + 1))).min()
 }
 
 fn host_probe_args(pid: i32) -> Option<String> {
@@ -1093,6 +1145,18 @@ mod tests {
         assert!(!qemu_args_run_avd("vim -avd lane", "lane"), "not a qemu");
         assert_eq!(console_port_from_listening(&[51686, 5555, 5554, 5555, 8080]), Some(5554));
         assert_eq!(console_port_from_listening(&[5554]), None, "an adb port must listen too");
+    }
+
+    #[test]
+    fn a_port_range_parses_or_is_refused_with_a_message() {
+        assert_eq!(parse_ports("5700-5798"), Ok(5700..=5798));
+        assert_eq!(parse_ports(" 5700 - 5702 "), Ok(5700..=5702));
+        assert_eq!(parse_ports("5700-5700"), Ok(5700..=5700));
+        for bad in ["", "5700", "a-b", "5700-", "-5798", "5701-5798", "5798-5700", "5700-65535", "5700..5798"] {
+            let e = parse_ports(bad).expect_err(bad);
+            assert!(e.contains(PORTS_VAR) && e.contains("5700-5798"), "{bad}: {e}");
+        }
+        assert!(parse_ports("5701-5798").expect_err("odd").contains("even"));
     }
 
     #[test]
