@@ -115,6 +115,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" => Int,
         "bodies" | "reveal" => Bool,
+        // network_inspect on Android without root: "manual" (#873).
+        "trust" => Str,
         // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.
         "pem" | "fingerprint" => Str,
         "screenshot" => Bool,

@@ -1038,6 +1038,11 @@ pub fn inspect_summary(v: &Value) -> String {
     if v["inspecting"] != true {
         return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
     }
+    // The manual path (#873): no store trusts the CA until the person installs it, so nothing is
+    // decrypted yet: say what to do, never "decrypting".
+    if let Some(note) = v["trust_note"].as_str() {
+        return format!("on, but nothing is decrypted until the device trusts the simee CA: {note}");
+    }
     match v["pinned"].as_array().map_or(0, Vec::len) {
         0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
         1 => "on: decrypting · 1 pinned host tunnelled".into(),
@@ -1277,6 +1282,14 @@ pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_says_decrypting_only_when_the_device_trusts_the_ca() {
+        assert!(inspect_summary(&json!({"inspecting": true, "pinned": []})).starts_with("on: decrypting"));
+        let manual = inspect_summary(&json!({"inspecting": true, "pinned": [], "trust_note": "install it from Settings"}));
+        assert!(!manual.contains("decrypting") && manual.ends_with("install it from Settings"), "{manual}");
+        assert!(inspect_summary(&json!({"inspecting": false})).starts_with("off"));
+    }
 
     #[test]
     fn byte_formatting() {

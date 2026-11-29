@@ -185,7 +185,11 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                 .filter_map(|f| Cert::parse(&f.bytes).ok().map(|c| (f.name.clone(), c.sha256)))
                 .collect();
             let (name, already) = sim_core::cert::store_name(&cert.subject_hash_old(), &cert.sha256, &existing);
-            if !already {
+            if already {
+                // Inspection may have written it: it is cert_install's now, so inspection off
+                // leaves it (#873).
+                crate::inspect::disown_android(&key, store, &name);
+            } else {
                 match store {
                     Store::System => adb.trust_ca(&name, &cert.pem())?,
                     Store::User => adb.trust_user_ca(&name, &cert.pem())?,
