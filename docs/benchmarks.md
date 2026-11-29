@@ -1373,6 +1373,10 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
+  cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
+  the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
+  "Overhead"). Neither is a publishable row.
 - CPU and time per frame of Linux `video:` playback (H.264 through OpenH264, Motion JPEG,
   uncompressed) at 640x480, 720p and 1080p, with and without `nasm`, on a quiet host
   (`crates/sim-camera/src/movie.rs`; docs/camera.md "Video files (Linux)").

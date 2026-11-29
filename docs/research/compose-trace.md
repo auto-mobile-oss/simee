@@ -83,10 +83,10 @@ The Settings app on the image writes them with an older runtime that has no `And
 | API 30 userdebug | release, minified | yes |
 | a user image older than Android 12 | release without `<profileable android:shell="true"/>` | not measured |
 
-The last row is from AOSP's `ActivityThread`: before Android 12 it allows an app's trace tag only
+The last row is how we read AOSP's `ActivityThread`: before Android 12 it allows an app's trace tag only
 when the app is debuggable or profileable by the shell; from Android 12 any app whose manifest
 doesn't say `<profileable android:enabled="false"/>` is allowed. The SDK has no user image that
-old installed here, so it stays unmeasured (#TBD-USER).
+old installed here, so it stays unmeasured (#731).
 
 ### Public apps on the image
 
@@ -156,9 +156,9 @@ same capture, as slices in category `rendering`. The broadcast answers JSON:
 Without the bundled library it still works: push `libtracing_perfetto.so` (from
 `androidx.tracing:tracing-perfetto-binary`'s `jni/<abi>/`, 3.7 MB for arm64) to
 `/sdcard/Android/media/<package>/` and send the broadcast again with `--es path <that file>`. The
-app copies and loads it. Measured on `legacynobin`, debug and release, API 36 and API 30: exit
-code 1, names in the capture. simee does this when `SIMEE_TRACING_PERFETTO` names the library or
-its `jni` directory; it doesn't download or ship it (#TBD-LIB).
+app copies and loads it. Measured on `legacynobin`, debug and release on API 36 and release on
+API 30: exit code 1, names in the capture. simee does this when `SIMEE_TRACING_PERFETTO` names the library or
+its `jni` directory; it doesn't download or ship it (#730).
 
 **Compose 1.13** (runtime-tracing depends on `androidx.tracing:tracing-wire`, androidx.tracing 2).
 The Perfetto SDK is gone. The app writes a Perfetto trace of its own, in-process, and three
@@ -171,7 +171,16 @@ shell-only broadcasts to `androidx.tracing.profiler.ConnectedProfilerTracingRece
 | `androidx.tracing.profiler.action.STOP` | result 1 |
 
 Composables are slices in category `androidx.compose`, timestamped on the boot clock like the
-capture's own events, so the two traces line up without a clock sync. A fourth broadcast,
+capture's own events, so the two traces line up without a clock sync.
+
+The app keeps one trace file per process and appends to it for as long as it runs: four 3 s
+windows on an app recomposing every frame, with state events, grew it from 12.5 to 19.0 MB, about
+0.7 MB per measured second. simee therefore flushes once before the window to learn the file's
+size and reads only what the window added (`tail -c +<size + 1>`). A flush ends on a whole packet,
+and the tracer describes its threads again at each start, so the tail reads as a trace of its
+own. The file itself is the app's and stays until the app restarts.
+
+A fourth broadcast,
 `androidx.compose.tracing.action.START_RECOMPOSE_TRACING` to
 `androidx.compose.runtime.tracing.RecompositionTracingReceiver`, turns on Compose 1.13's
 recomposition tracer: every state read and write becomes an instant event (`State write of
@@ -244,11 +253,15 @@ Host load 23 to 35. Median of the five medians, and the fastest pass seen:
 The +3% is inside the spread between rounds (527 to 686 µs with no naming). The other two are
 outside it. simee turns state events on whenever the app has them, because a cause is the one
 thing no other field says; a result with names carries a limit saying its times include the
-tracer's.
+tracer's. State events also grow the app's own trace six times faster (0.92 MB against 0.15 MB for
+the same 100 passes).
 
 **Capture size and time.** 17 KB/s for the counter (20 changes a second), 170 to 245 KB/s for an
-app recomposing or scrolling every frame. The capture streams to the host over `adb exec-out`; a
-6 s window returns in about 6.5 s. Reading and summarizing a 2.3 MB capture takes 10 ms.
+app recomposing or scrolling every frame. The capture streams to the host over `adb exec-out`.
+The whole call for a 6 s window took 6.4, 6.4 and 6.7 s on an app without runtime-tracing (host
+load 40 to 50) and 7.9 to 10.4 s over four runs on one with its own trace, where six more `adb`
+round trips start, flush and stop the tracer (host load 60). Reading and summarizing a 2.3 MB
+capture takes 10 ms or less.
 
 ## Reading the trace
 
@@ -293,9 +306,10 @@ described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1
 `ui_updates {device, app, source: "trace", duration_s}` on a running Android app:
 
 1. `pidof <package>`: the app must be running.
-2. Per-composable tracer: `START` (the app's own trace), then `START_RECOMPOSE_TRACING`; if the
-   app has no such receiver, `ENABLE_TRACING` (the Perfetto SDK), pushing the library first when
-   the app says it is missing and `SIMEE_TRACING_PERFETTO` names it.
+2. Per-composable tracer: `START` (the app's own trace), then `START_RECOMPOSE_TRACING`, then a
+   flush to note how large the app's trace file already is; if the app has no such receiver,
+   `ENABLE_TRACING` (the Perfetto SDK), pushing the library first when the app says it is missing
+   and `SIMEE_TRACING_PERFETTO` names it.
 3. `adb exec-out "echo '<config>' | perfetto -c - --txt -o -"`: the trace is the command's
    output, and no file is left on the device. The config:
 
@@ -309,8 +323,8 @@ described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1
    duration_ms: <window>
    ```
 
-4. The app's own trace, when it has one: `FLUSH_TRACES_GET_PATH`, `adb exec-out cat` of the
-   copies, `STOP`, `STOP_RECOMPOSE_TRACING`, and the copies removed.
+4. The app's own trace, when it has one: `FLUSH_TRACES_GET_PATH`, `adb exec-out tail` of what
+   the copies gained, `STOP`, `STOP_RECOMPOSE_TRACING`, and the copies removed.
 5. `sim_core::compose_trace::summarize`, into the shared shape:
 
 | Field | From |
@@ -337,8 +351,10 @@ recorded.
 - The first 0.3 s or so of a window may miss events.
 - The capture turns the app's own tracer on and off. A tracing session a developer had started in
   the app by hand is stopped with it.
-- Android 9 and 10 have `perfetto` but ship the tracing service disabled
-  (`persist.traced.enable`), and nothing older than API 30 was run.
+- An app with its own tracer (Compose 1.13) keeps what it traced in its private storage until it
+  restarts: about 0.7 MB per measured second at worst (above).
+- Android 9 and 10 have `perfetto` but ship the tracing service disabled (`persist.traced.enable`,
+  per Perfetto's documentation), and nothing older than API 30 was run.
 - A user image older than Android 12 and a release app: unmeasured (above).
 - Windows hosts: the capture is plain `adb`; not run there.
 
@@ -346,10 +362,10 @@ recorded.
 
 - An always-on series of recompositions per frame for the framerate HUD. This source is a
   capture: it needs a tracing session per window and the app's trace tag on, which is not free
-  (above). A long-lived session read in slices could feed a series (#TBD-HUD).
+  (above). A long-lived session read in slices could feed a series (#732).
 - The desktop's "UI updates" section: the Performance pane is not on main (#662, #706). The data
   is reachable from the API, MCP and the CLI.
-- Downloading `tracing-perfetto-binary` (#TBD-LIB).
+- Downloading `tracing-perfetto-binary` (#730).
 
 ## Reproduce
 
