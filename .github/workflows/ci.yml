@@ -176,7 +176,7 @@ jobs:
   # missing DTLS backend can't go green by skipping.
   mediamtx:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       SIMEE_REQUIRE_MEDIAMTX: "1"
     steps:
@@ -197,6 +197,28 @@ jobs:
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
       - run: cargo test --locked --profile ci -p simee-rtc --features rust-crypto
+      # The Chromium WHEP playback tests (#268, crates/sim-whep-tests): a synthetic device published
+      # through the MediaMTX above and played by a headless Chromium, the pinned Chrome for Testing
+      # build checked against its SHA-256 like MediaMTX (scripts/chrome-fetch.sh). The encoder is
+      # OpenH264, built from C++ (nasm for the x86 assembly), as in the `linux` job. The JSON they
+      # measure (stage timings, inbound-rtp series) is uploaded. SIMEE_REQUIRE_CHROME turns a
+      # skipped test into a failure, as SIMEE_REQUIRE_MEDIAMTX does.
+      - name: Chrome
+        run: |
+          bin=$(scripts/chrome-fetch.sh "$RUNNER_TEMP/chrome")
+          "$bin" --version
+          echo "CHROME_BIN=$bin" >> "$GITHUB_ENV"
+      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
+      - run: cargo test --locked --profile ci -p simee-whep-tests --features openh264
+        env:
+          SIMEE_REQUIRE_CHROME: "1"
+          SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whep-linux
+          path: ${{ runner.temp }}/whep
+          if-no-files-found: warn
 
   # What the KVM fast paths save, on real KVM (x86_64; GitHub's arm64 runners have no /dev/kvm,
   # see #54): a virtio-style doorbell store that exits to userspace against one completed in the
@@ -260,14 +282,29 @@ jobs:
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
+      # The Chromium WHEP playback tests (simee-whep-tests, one of the crates below): the pinned
+      # Chrome for Testing build, checked against its SHA-256 (scripts/chrome-fetch.sh).
+      - name: Chrome
+        run: |
+          bin=$(scripts/chrome-fetch.sh "$RUNNER_TEMP/chrome")
+          "$bin" --version
+          echo "CHROME_BIN=$bin" >> "$GITHUB_ENV"
       - name: Test the crates with macOS-specific code
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
+          SIMEE_REQUIRE_CHROME: "1"
+          SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
         run: |
           packages=()
           while read -r name; do packages+=(-p "$name"); done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .config/macos-tests.txt)
           echo "${packages[@]}"
           cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${packages[@]}"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whep-macos
+          path: ${{ runner.temp }}/whep
+          if-no-files-found: warn
 
   # The macOS builds beside lint-test, on one runner so a pull request takes two of the
   # account's macOS slots: the Android emulator's release binary (booting a guest needs nested

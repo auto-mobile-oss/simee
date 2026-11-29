@@ -115,7 +115,7 @@ MediaMTX's `MTX_*` environment overrides instead.
   tests or `scripts/mediamtx.sh` (`scripts/mediamtx-fetch.sh` fetches the pinned release, "In CI"
   below); with no binary the MediaMTX tests print `SKIP: no MediaMTX ...` and pass, unless
   `SIMEE_REQUIRE_MEDIAMTX` is set.
-- **Rust.** `crates/sim-rtc/tests/common/mod.rs` has `MediaMtx`: it writes the config to a temp dir,
+- **Rust.** `crates/sim-rtc/tests/common/mediamtx.rs` (which `common/mod.rs` re-exports, and `simee-whep-tests` includes by path) has `MediaMtx`: it writes the config to a temp dir,
   starts the server on free ports, waits for `GET /v3/config/global/get` (failing with the log when
   the process dies or stalls), exposes `api_get` and `ready_path`, and on drop kills the child by
   the PID it spawned, removes the temp dir and, if the test is panicking, prints the server log.
@@ -149,6 +149,8 @@ MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh)` (cached under `~/.cache/simee`). To b
 change the version and the four hashes there, nothing else. The job sets `SIMEE_REQUIRE_MEDIAMTX`,
 which turns a skipped MediaMTX test (no binary, no DTLS backend) into a failure, so a broken
 download can't go green; a `MEDIAMTX_BIN` that names no file always fails.
+
+The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome for Testing from `scripts/chrome-fetch.sh`, and macOS's `lint-test` job runs them too, as `simee-whep-tests` is in `.config/macos-tests.txt` ("Chromium playback tests" below).
 
 The archive is not cached with `actions/cache`: the download, check and unpack take about 1.4 s,
 a cache restore costs about that, and the repository's Actions cache is full. The job's build
@@ -688,7 +690,96 @@ it. With `--features openh264` on Linux, `cargo test -p simee-api --features ope
 runs the real media path on a fake emulator display socket: an Android target's frames through
 OpenH264, a requested IDR with its SPS/PPS in front, heartbeats on the static screen, every access
 unit decoded; an iOS target and a missing display are refused with a reason. A real stream end to
-end (Chromium over WHEP) is #268's.
+end, played by Chromium over WHEP, is [the next section](#chromium-playback-tests-268).
+
+## Chromium playback tests (#268)
+
+`crates/sim-whep-tests` (`simee-whep-tests`, not published) plays simee's stream in a real browser.
+A synthetic device is published over WHIP to a real MediaMTX, a headless Chromium plays it over
+WHEP on the DevTools protocol, and the page's own report decides: the video element's
+`totalVideoFrames` and decoded size, the `inbound-rtp` stats, and a sample of the picture on a
+canvas. Nothing is mocked between the device's frame socket and the decoder.
+
+```text
+FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publisher -> MediaMTX
+                                                                          -> Chromium (WHEP player page)
+```
+
+- **The synthetic device** (`display.rs`) is an emulator's display socket (the `sim_core::stream`
+  protocol) serving a 360x640 screen the test controls: a flat colour that can change (one frame),
+  a bar that can animate (a frame every 1/30 s), or stillness. The stream reads it with the same
+  `AndroidSource` a real Android device uses and the same encode loop `stream_start` runs
+  (`publish.rs`: pacing with a 500 ms heartbeat, PLI to an IDR, bandwidth estimates to the encoder),
+  so what differs from a device is only the emulator.
+- **Chromium** (`chrome.rs`, `cdp.rs`): headless (`--headless=new`) on a temporary profile with
+  `--autoplay-policy=no-user-gesture-required`, found through `$CHROME_BIN` or `chrome`,
+  `google-chrome`, `chromium` on `PATH`. `--no-sandbox` is on (containers, root and recent Ubuntu
+  refuse the sandbox's user namespaces; the pages are the tests' own and talk to loopback), and
+  `WebRtcHideLocalIpsWithMdns` is off so the browser's candidates are loopback addresses MediaMTX
+  can use. The DevTools client is a blocking WebSocket (`tungstenite`, no async runtime) over
+  `--remote-debugging-port=0`, one connection driving every tab through flattened sessions. The
+  child is killed by the PID that was spawned, and its profile removed, on drop; a failing test
+  prints the pages' console and Chromium's stderr.
+- **The player** (`player.js`) is a minimal WHEP client (POST an SDP offer, `201` with the answer;
+  DELETE on stop) that records stage times on the clock the Rust side uses (epoch milliseconds, same
+  host) and returns snapshots; it judges nothing.
+- **Chrome for Testing** is what CI runs: `scripts/chrome-fetch.sh` downloads the pinned build
+  (158.0.8127.88) for this host, checks its SHA-256 against the pin on every run and unpacks it
+  only from a verified archive (Google publishes no checksums; the hashes were taken from the
+  archives at the pin). Its WebRTC decodes H.264 (`42e01f`, Constrained Baseline, which is
+  what `stream_start` offers). By hand: `export CHROME_BIN=$(scripts/chrome-fetch.sh)`.
+
+| Test | What it checks |
+| --- | --- |
+| `the_first_frame_decodes_at_the_streams_size_and_frames_keep_advancing` | The first decoded frame inside a 10 s budget; the video element and `inbound-rtp` both report the stream's 360x640; `totalVideoFrames` rises by 30 while a 30 fps device animates, with no freeze of 1.5 s or more, no corrupted frames, a keyframe decoded and under 2% of packets lost |
+| `a_change_on_the_device_reaches_the_pixels_the_browser_shows` | A still blue screen is blue in the canvas sample; the device draws orange everywhere and the sample turns orange within 5 s (116 ms on the first run), and blue again |
+| `a_late_joiner_on_a_still_screen_decodes_a_keyframe` | After 3 s of heartbeats only, a second viewer decodes its first frame inside the budget, on an IDR encoded after it asked to join, at the stream's size and showing the screen's colour |
+| `the_stages_from_start_to_first_decoded_frame_are_in_order_and_inside_the_budget` | Five runs (`SIMEE_WHEP_RUNS`) of requested, first encoded frame, WHIP connected, WHEP connected, first decoded frame (the first three are `stream_status`'s own stage names): in order, p95 of the total inside the budget; p50, p95 and max per stage |
+| `a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_recovers` | The publisher drops its access units (a stalled network) while the device keeps animating: the frame counter stands still for 1.5 s and is reported frozen; with the stall over, a new WHEP session (what a player does on a freeze) decodes again and keeps advancing |
+
+Each test prints `SKIP` without its pieces (no encoder or DTLS backend in the build, MediaMTX or
+Chromium), unless `SIMEE_REQUIRE_CHROME` or `SIMEE_REQUIRE_MEDIAMTX` is set (CI sets both): then a
+missing piece fails. A test starts its own MediaMTX and Chromium (about 1 s) and runs one at a
+time (a process-wide lock for `cargo test`, a test group of one in `.config/nextest.toml`).
+
+```bash
+export MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh) CHROME_BIN=$(scripts/chrome-fetch.sh)
+cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264 and the DTLS backend
+cargo test -p simee-whep-tests                       # macOS: VideoToolbox and CryptoKit
+```
+
+On Linux the `openh264` feature turns on `simee-encode`'s OpenH264 and `simee-rtc`'s `rust-crypto`
+(both C builds, off by default so the Linux target still lints from macOS); without it the tests
+skip and the crate's unit tests (the DevTools message routing, the fake display's frames, stage
+percentiles, freeze detection) still run.
+
+**Artifacts.** Each test saves JSON under `SIMEE_WHEP_ARTIFACTS` (default `target/tmp/whep`), a
+directory per test: `inbound-rtp.json` (every snapshot's `inbound-rtp` report and the video's
+frame counters, with the bitrate between samples), `pixel-change.json`, the late and early viewers'
+`inbound-rtp` series, `freeze.json`, `stages.json` and `stages.txt` (the table). CI uploads them as
+`whep-linux` (the `mediamtx` job) and `whep-macos` (`lint-test`).
+
+**What the first runs showed** (this crate's first runs: Linux VM, 4 vCPUs, MediaMTX v1.19.2,
+Chrome 158, OpenH264 on the dev profile, 2026-11-29, a host not held quiet, so these are
+observations and not [benchmarks](benchmarks.md) rows):
+
+- The decoded stream is 360x640 at 28 to 30 fps with no packets lost on loopback, at about 15 to
+  65 kbit/s for a flat colour with a bar.
+- **MediaMTX asks the publisher for a keyframe every 2 s, and does not pass on a viewer's PLI.**
+  Chromium sends PLIs (nine in the first second, in the `inbound-rtp` report) while it waits for
+  its first IDR, and the publisher saw none of them: its keyframe requests arrived at 2.2 s, 4.2 s,
+  6.2 s after it connected, whenever the viewers were. So a viewer that joins a still screen waits
+  for the next of those: the stage runs' first decoded frame came at p50 2.2 s after the start
+  request (WHEP connected at 0.45 s, the rest waiting for the IDR), a late joiner's 0.8 s after
+  its request, and a reconnect's 2.0 s. The heartbeat keeps a still screen alive and the IDR on
+  request is immediate (10 to 120 ms after MediaMTX's request), so the wait is MediaMTX's
+  interval; shortening it would take a shorter `keyframe_interval` in frames of a still screen, or a
+  media server that relays PLI. Not changed here.
+- A device change reaches the page's pixels in about 120 ms on loopback (colour change, encoder
+  scene-cut IDR, decode, canvas).
+- The report's `freezeCount` and `totalFreezesDuration` stayed 0 through a 1.5 s stall: Chromium
+  counts a freeze when the next frame arrives after the gap, and the stalled session never gets
+  one. So freeze detection reads the video element's frame counter (`timeline::frozen_for_ms`).
 
 ## Not yet
 
@@ -726,6 +817,12 @@ end (Chromium over WHEP) is #268's.
   whose callback never fires gets only heartbeats (the desktop's capture falls back to polling the
   surface seed; the encoder doesn't yet).
 
+- **Playback tests beyond the synthetic device.** The Chromium tests run a synthetic screen on
+  loopback; a real device's frames are #269's. They run in Chromium only (no Firefox or WebKit),
+  with no network impairment (loss, delay, a bitrate limit), and on Unix hosts: the crate is empty
+  on Windows, whose hosts have no Android emulator frames yet. The browser side of input over the
+  data channel (#271) is not tested: MediaMTX doesn't relay it ("Input over a data channel").
+
 ## The plan (#262)
 
 | Issue | What |
@@ -735,7 +832,7 @@ end (Chromium over WHEP) is #268's.
 | #265 | An Opus audio track |
 | #266 | Start, watch and stop streams from the API, MCP, CLI and desktop |
 | #267 | A MediaMTX harness for tests and CI |
-| #268 | Chromium WHEP playback tests: first frame, pixel change, late join, stage timings |
+| #268 | Chromium WHEP playback tests: first frame, pixel change, late join, stage timings, freeze and reconnect (`sim-whep-tests`, [above](#chromium-playback-tests-268)) |
 | #269 | WHEP tests on every form factor |
 | #270 | Latency, encode cost and bitrate per form factor, against AutoMobile |
 | #271 | Input from the browser over a data channel: the `simee-input` protocol and `InputSink` in `sim-rtc` (wiring to devices is #266, the browser test #268) |

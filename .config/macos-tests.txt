@@ -25,3 +25,4 @@ simee-host
 simee-mcp
 simee-netshape
 simee-rtc
+simee-whep-tests

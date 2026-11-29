@@ -115,6 +115,9 @@ openh264-sys2 = { version = "0.9", default-features = false }
 # crypto backend here: sim-rtc picks CryptoKit on Apple targets and opts into RustCrypto on Linux
 # (whose certificate generation builds aws-lc's C, which would break cross-target clippy).
 str0m = { version = "0.26", default-features = false }
+# The DevTools protocol's WebSocket, for the Chromium WHEP tests (sim-whep-tests only): a blocking
+# client, no async runtime and no TLS (Chromium's debugging port is plain loopback).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # TLS for the MCP HTTP transport (sim-mcp's off-by-default `tls` feature), pinned to exact versions.
 # The ring provider, not aws-lc-rs: ring builds with the host's C compiler on macOS and Linux, where
 # aws-lc-sys wants cmake (and NASM on some targets) and breaks the cross-target clippy. No `tls12`:

@@ -1,0 +1,31 @@
+[package]
+name = "simee-whep-tests"
+description = "Chromium WHEP playback tests: simee's WHIP publisher, MediaMTX and a headless Chromium on the DevTools protocol, on a synthetic device display."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Linux: the H.264 encoder (OpenH264, built from C++) and the DTLS backend (RustCrypto, built
+# with aws-lc's C), both off by default in the crates behind them so the workspace still lints
+# the Linux target from macOS. Without it a Linux build has nothing to publish with and the
+# tests print SKIP. macOS has VideoToolbox and CryptoKit and needs no feature.
+openh264 = ["sim-encode/openh264", "sim-rtc/rust-crypto"]
+
+[dependencies]
+sim-core.workspace = true
+sim-encode.workspace = true
+sim-rtc.workspace = true
+emu-avd.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+
+[lints]
+workspace = true
