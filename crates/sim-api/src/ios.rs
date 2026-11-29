@@ -142,6 +142,8 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
             m.insert(udid.clone(), px);
             Ok((port, true))
         })?;
+        // What an earlier process left recorded stays recorded if this fails.
+        let prior = crate::inspect::read_record(&udid);
         let mut rec = crate::inspect::Record::begin(&udid, "ios", &udid);
         rec.proxy_port = Some(port);
         rec.device_proxy |= started;
@@ -155,7 +157,7 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
                 with_proxies(|m| m.remove(&udid));
                 crate::inspect::set_owned(&udid, false);
             }
-            crate::inspect::remove_record(&udid);
+            crate::inspect::restore_record(&udid, prior.as_ref());
         };
         if started {
             crate::inspect::set_owned(&udid, true);

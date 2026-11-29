@@ -196,6 +196,8 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
         })?;
         crate::inspect::set_owned(&key, true);
         let guest = format!("{HOST_ALIAS}:{port}");
+        // What an earlier process left recorded stays recorded if this fails.
+        let prior = crate::inspect::read_record(&key);
         let mut rec = crate::inspect::Record::begin(&key, "android", &d.info.udid);
         rec.add_sha(&sha);
         rec.add_android_name(&name);
@@ -207,7 +209,7 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             }
             crate::inspect::with_proxies(|m| m.remove(&key));
             crate::inspect::set_owned(&key, false);
-            crate::inspect::remove_record(&key);
+            crate::inspect::restore_record(&key, prior.as_ref());
         };
         crate::inspect::start(&key, ca.clone(), limit)?;
         // Written before the guest changes, so a crash from here on leaves a record to undo.

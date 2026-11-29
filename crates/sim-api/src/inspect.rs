@@ -232,6 +232,17 @@ pub(crate) fn remove_record(key: &str) {
     }
 }
 
+/// Puts `key`'s record back as it was before a turn-on that failed: `prior`, or none.
+#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+pub(crate) fn restore_record(key: &str, prior: Option<&Record>) {
+    match prior {
+        Some(r) => {
+            let _ = write_record(key, r);
+        }
+        None => remove_record(key),
+    }
+}
+
 /// Whether process `pid` exists (signal 0). Where that can't be asked, it is taken to.
 fn alive(pid: u32) -> bool {
     #[cfg(unix)]
