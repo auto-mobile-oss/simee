@@ -115,6 +115,23 @@ pub fn request_access() -> Result<Authorization> {
     }
 }
 
+/// The Info.plist key macOS requires before it shows the camera prompt.
+pub const CAMERA_USAGE_KEY: &str = "NSCameraUsageDescription";
+
+/// Refuses to ask for camera access when the process's bundle has no usage description: macOS
+/// kills a process that asks without one (SIGABRT, namespace TCC), so the request never starts.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn require_usage_description(declared: bool) -> Result<()> {
+    if declared {
+        Ok(())
+    } else {
+        Err(Error::Unavailable(format!(
+            "camera access needs a usage description ({CAMERA_USAGE_KEY} in the app's Info.plist): run the simee.app \
+             bundle (scripts/desktop-app.sh)"
+        )))
+    }
+}
+
 /// Fails with [`Error::Permission`] unless capture is allowed.
 pub fn require(auth: &dyn Authorizer) -> Result<()> {
     let status = auth.status()?;
@@ -156,6 +173,26 @@ pub(crate) mod tests {
         }
         let denied = require(&Fixed(Authorization::Denied)).expect_err("must fail").to_string();
         assert!(denied.contains("Privacy & Security > Camera") && denied.contains("tccutil reset Camera"), "{denied}");
+    }
+
+    #[test]
+    fn asking_without_a_usage_description_is_refused() {
+        let err = require_usage_description(false).expect_err("must refuse");
+        let text = err.to_string();
+        assert!(text.contains("NSCameraUsageDescription") && text.contains("scripts/desktop-app.sh"), "{text}");
+        assert_eq!(require_usage_description(true), Ok(()));
+    }
+
+    /// The bundle script's Info.plist template declares what the desktop can trigger a prompt for.
+    #[test]
+    fn app_bundle_template_has_the_usage_descriptions() {
+        let plist = include_str!("../../../assets/macos/Info.plist.in");
+        for key in [CAMERA_USAGE_KEY, "NSMicrophoneUsageDescription"] {
+            let at = plist.find(&format!("<key>{key}</key>")).unwrap_or_else(|| panic!("{key} missing"));
+            let value = plist[at..].split("<string>").nth(1).and_then(|r| r.split("</string>").next()).unwrap_or("");
+            assert!(value.trim().len() > 20, "{key} needs a plain sentence, got {value:?}");
+        }
+        assert!(plist.contains("@VERSION@"));
     }
 
     #[test]
