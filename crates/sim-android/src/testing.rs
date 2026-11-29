@@ -348,7 +348,8 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// a farm's emulators do). `reverse` keeps each device's reverses in `reverses`, and the
 /// Wear OS pairing's commands (`sim_android::wear`) answer from `wear.<what>.<serial>` files
 /// ([`FakeAdb::wear`]): a phone and a watch with Play services, `logcat -T 1` that prints the
-/// companion's states only after its activity starts.
+/// companion's states only after its activity starts. `logcat -v threadtime` streams each device's
+/// own log ([`FakeAdb::logcat`]).
 pub fn fake_adb(android: &Android) -> FakeAdb {
     let dir = android.env.sdk_root.as_ref().expect("sdk root").join("platform-tools");
     std::fs::create_dir_all(&dir).expect("platform-tools");
@@ -513,6 +514,25 @@ impl FakeAdb {
             .map(|(i, s)| format!("08-17 11:35:0{}.797   439  2734 I EmulatorActivity:[EMULATOR_PAIRING:{s}]\n", i % 10))
             .collect();
         self.wear("logcat", serial, &lines);
+    }
+
+    /// Adds `lines` to the log `adb logcat -v threadtime` streams from `serial` (what a running
+    /// stream follows, and a new one starts with).
+    pub fn logcat(&self, serial: &str, lines: &[&str]) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log.with_file_name(format!("logcat.{serial}")))
+            .expect("logcat file");
+        for line in lines {
+            writeln!(f, "{line}").expect("logcat line");
+        }
+    }
+
+    /// The pid of the last `adb logcat -v threadtime` started for `serial`, `None` before one.
+    pub fn logcat_pid(&self, serial: &str) -> Option<u32> {
+        std::fs::read_to_string(self.log.with_file_name(format!("logcat.pid.{serial}"))).ok()?.trim().parse().ok()
     }
 
     /// Makes the guest's `package-restrictions.xml` never change after a profile's disables, so
@@ -805,7 +825,17 @@ reverse)
 # prints the last line), then, once the companion's activity has been started (`wear.logcat.go.<serial>`, which
 # only a start after this reader began creates: a start before it would have lost the lines), the
 # lines in `wear.logcat.<serial>`, then stays open (or ends, with `wear.logcat.exit.<serial>`).
+# `logcat -v threadtime ...` (`Adb::logcat_stream`, the API's `logs {stream}`): the device's own
+# log, `logcat.<serial>` beside the script (FakeAdb::logcat), printed from its start and then followed
+# as lines are added; the process's pid goes to `logcat.pid.<serial>`.
 logcat)
+  case "$*" in
+    *"-v threadtime"*)
+      f="$d/logcat.$serial"
+      touch "$f"
+      echo $$ > "$d/logcat.pid.$serial"
+      exec tail -n +1 -f "$f";;
+  esac
   touch "$d/wear.logcat.listening.$serial"
   echo "--------- beginning of main"
   cat "$d/wear.primer.$serial" 2>/dev/null || echo "11-28 10:00:00.000     1     1 I primer: the last line"

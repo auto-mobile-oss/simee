@@ -419,8 +419,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "logs",
-        "device, last?, predicate?, stream?(false), set?",
-        "Unified log lines (default last 1m), as `log show --style compact` prints them. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show",
+        "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?",
+        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show. Android: the console's critical lines, then logcat (info and up), at most lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else what emu wrote to the AVD",
     ),
     (
         "processes",
@@ -874,6 +874,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "terminate",
     "apps",
     // Over adb on Android (#414).
+    "logs",
     "processes",
     "kill",
     "exec",
