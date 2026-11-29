@@ -105,6 +105,11 @@ pub const INSPECTOR_DEFAULT: f32 = 440.0;
 /// The narrowest the stage between the panes gets from a drag: the toolbar still fits.
 pub const STAGE_MIN: f32 = 420.0;
 
+/// The narrowest and shortest the main window gets live: the stage alone at its [`STAGE_MIN`],
+/// with both panes collapsed for room (docs/desktop.md "Panes"). A pop-out's minimum is the same
+/// width.
+pub const MIN_WINDOW: (f32, f32) = (STAGE_MIN, 560.0);
+
 /// The drag handle's width; it straddles the pane's inner edge.
 pub const HANDLE: f32 = 8.0;
 
@@ -1146,6 +1151,49 @@ mod tests {
         assert!(target(&rt, "device-list").is_some() && target(&rt, "pane-host").is_some());
     }
 
+    /// #600: the documented widths. Both panes show from 880 (the stage's 420 plus the list's and
+    /// the panel's minimums); below it the panel goes, below 600 the list too; a pane hidden by
+    /// hand never counts; and the window's minimum is the stage alone.
+    #[test]
+    fn panes_collapse_at_the_documented_widths() {
+        let c = Settings::default();
+        let at = |w| {
+            let k = collapse(&c, w);
+            (k.sidebar, k.inspector)
+        };
+        assert_eq!(at(0.0), (false, false), "not laid out yet");
+        assert_eq!(at(1240.0), (false, false));
+        assert_eq!(at(880.0), (false, false));
+        assert_eq!(at(879.0), (false, true), "the panel first");
+        assert_eq!(at(800.0), (false, true));
+        assert_eq!(at(600.0), (false, true));
+        assert_eq!(at(599.0), (true, true), "then the list");
+        assert_eq!(at(MIN_WINDOW.0), (true, true));
+        assert!(MIN_WINDOW.0 <= 600.0, "a live window can narrow to where both are collapsed");
+    }
+
+    /// #600: at 800 wide a headless scene shows the panel collapsed and the narrow note, and at the
+    /// window's minimum both panes are collapsed with the toggles still docked at the stage edges.
+    #[test]
+    fn the_narrow_scenes_show_the_collapse_and_the_note() {
+        for scene in [crate::demo as fn(&mut State), panes_wide_scene, inspector_hidden_scene] {
+            let mut rt = runtime(scene);
+            let chosen = rt.state.prefs.current.inspector.visible;
+            assert_eq!(target(&rt, "pane-host").is_some(), chosen, "wide, the sidebar shows when chosen");
+            rt.set_viewport((800.0, 870.0), 2.0);
+            settle(&mut rt);
+            assert!(target(&rt, "pane-host").is_none(), "the panel is collapsed or hidden");
+            assert!(target(&rt, "device-list").is_some());
+            assert_eq!(rt.find("narrow-note").is_some(), chosen, "the note says why, only for a chosen pane");
+        }
+        let mut rt = runtime(crate::demo);
+        rt.set_viewport(MIN_WINDOW, 2.0);
+        settle(&mut rt);
+        assert!(target(&rt, "device-list").is_none() && target(&rt, "pane-host").is_none());
+        assert!(rt.find("narrow-note").is_some(), "the note at the minimum");
+        assert_in_place(&rt, MIN_WINDOW.0, "at the minimum window");
+    }
+
     /// A pane hidden by hand stays hidden when the window narrows and widens again.
     #[test]
     fn room_brings_back_only_what_was_chosen() {
@@ -1216,13 +1264,16 @@ mod tests {
     #[test]
     fn a_saved_frame_opens_the_window_there() {
         let mut spec = rune::AppSpec::<State>::new("t", (1240.0, 870.0), crate::init, crate::view::view);
-        spec.min_size = Some((1000.0, 560.0));
+        spec.min_size = Some(MIN_WINDOW);
         let mut store = Store::default();
         assert!(open_at(&mut spec, &store).is_none());
         store.current.window = Some(WindowFrame { x: 10, y: 20, width: 700.0, height: 900.0 });
         let options = open_at(&mut spec, &store).unwrap();
         assert_eq!(options.position, Some((10, 20)));
-        assert_eq!(spec.size, (1000.0, 900.0), "never under the minimum");
+        assert_eq!(spec.size, (700.0, 900.0), "above the minimum, kept");
+        store.current.window = Some(WindowFrame { x: 10, y: 20, width: 100.0, height: 900.0 });
+        open_at(&mut spec, &store).unwrap();
+        assert_eq!(spec.size, (MIN_WINDOW.0, 900.0), "never under the minimum");
         let p = rune::WindowPlacement { position: (5, 6), content_size: (2400, 1600), scale: 2.0, ..Default::default() };
         assert_eq!(frame_of(&p), Some(WindowFrame { x: 5, y: 6, width: 1200.0, height: 800.0 }));
         assert_eq!(frame_of(&rune::WindowPlacement { full_screen: true, ..p }), None);

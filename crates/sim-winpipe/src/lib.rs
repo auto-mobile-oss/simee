@@ -6,6 +6,8 @@
 //! - [`current_user_sid`] and [`server_user_sid`]: the SID of the account this process runs as,
 //!   and of the account that runs the process serving a pipe. A client compares them before it
 //!   sends anything, so a squatter on the pipe's name (pipe names are global) is refused.
+//! - [`owner_sid`]: the SID that owns a pipe, from its handle. A client compares it with its own
+//!   too: whoever created the pipe object owns it, whatever process the server reports.
 //! - [`connect`]: opens a pipe's client end at `SECURITY_IDENTIFICATION`, so a server can learn
 //!   who the client is but can't act as it (`ImpersonateNamedPipeClient` yields a token that
 //!   can't open objects). Without the flags `CreateFile` allows full impersonation.
@@ -26,7 +28,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAce, GetAclInformation,
-    GetSecurityDescriptorControl, GetTokenInformation, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetSecurityDescriptorControl, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
@@ -134,6 +137,39 @@ pub fn server_user_sid(pipe: BorrowedHandle<'_>) -> io::Result<String> {
     }
     // SAFETY: `OpenProcessToken` succeeded, so `token` is a handle we own.
     token_user_sid(&unsafe { owned(token) }?)
+}
+
+/// The SID that owns the object `handle` names (a pipe's either end), from the live object. Needs
+/// `READ_CONTROL`, which a handle opened for reading has. An error when the owner has no SID.
+pub fn owner_sid(handle: BorrowedHandle<'_>) -> io::Result<String> {
+    let mut owner: *mut c_void = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `handle` is valid; the out pointers are valid; on success `descriptor` is a LocalAlloc'd
+    // block that owns the memory `owner` points into.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let result = if owner.is_null() {
+        Err(io::Error::other("the object has no owner"))
+    } else {
+        // SAFETY: `owner` points to the valid SID inside `descriptor`, which is still allocated.
+        unsafe { sid_string(owner) }
+    };
+    // SAFETY: `descriptor` came from `GetSecurityInfo`, to be freed with `LocalFree`; nothing uses it after.
+    unsafe { LocalFree(descriptor) };
+    result
 }
 
 /// Opens the client end of the pipe `path` (`\\.\pipe\<name>`) for reading and writing,

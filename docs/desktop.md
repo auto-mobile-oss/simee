@@ -469,7 +469,7 @@ and the stage show the work and a second action on the device waits for it. The 
 ## Panes and settings
 
 The device list (left) and the panel (right) each have a drag handle on their inner edge:
-drag it to resize (180–420 points for the list, 280–600 for the panel, always leaving the
+drag it to resize (180–420 points for the list, 280–1100 for the panel, always leaving the
 screen at least 420), double-click it for the default width. To hide and show them:
 
 - their toggles (#601): while a pane is open its toggle is in that pane's top area, the list's
@@ -490,14 +490,19 @@ pressed there change nothing in the main window, and ⌘⌥I, ⌘⌥L, ⌘⌥N a
 sidebar. A window too narrow for the panes beside the screen's 420 points first draws
 them narrower (down to their minimums, saving nothing), then collapses the panel, then the
 list, with a note on the stage, and brings each back once there's room again. A pane hidden by
-hand stays hidden.
+hand stays hidden. With both panes chosen, the panel collapses below 880 points (the stage's 420
+plus the list's 180 and the panel's 280 minimums) and the list below 600. The window narrows live
+to 420 points wide (560 tall), the stage alone with its toolbar's overflow menu
+(`panes::MIN_WINDOW`).
 
 Each change goes to stderr with its cause, for example `simee-desktop: panes: panel hidden
 (key)`; the causes are `key`, `button`, `menu`, `restore` (from the settings file at start),
 `narrow`, `room` and `admission` (the admission sheet's "Why?"). The headless scenes
 `sidebar-hidden`, `inspector-hidden`, `panes-hidden`, `panes-wide`, `toggled-list`,
 `toggled-panel` and `panel-empty` show them; `--size 800x870` with any of them shows a
-collapsed panel. The live window is always dark; `light` and `light-panes-hidden` draw the layout
+collapsed panel and the note. A headless `--snap` or `--tree` settles by default (`--settle`
+is added when missing): Rune learns the window's width only after its first layout, so an
+unsettled narrow snap would draw the uncollapsed first frame. The live window is always dark; `light` and `light-panes-hidden` draw the layout
 in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
 traffic lights.

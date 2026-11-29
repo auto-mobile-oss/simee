@@ -36,10 +36,15 @@ from a live pipe with `GetSecurityInfo` (CI's Windows job runs it).
 forwarding, `sim_api::Client`) therefore does two things when it connects, before it sends a byte:
 it opens its end at `SECURITY_IDENTIFICATION`, so a server can see who connected but a token it
 gets by impersonating the client can't open anything; and it checks that the process serving the
-pipe runs as the same account as the client, and refuses it otherwise
-(`PermissionDenied`, naming both SIDs). A test has a server impersonate a client and fails to
-open a file with the token, where a default-level client lets it. Not tested: a server run by
-a second account, which needs a second account. What is left is a squatter running as the
+pipe runs as the same account as the client, and that the pipe's owner (`GetSecurityInfo`,
+`OWNER_SECURITY_INFORMATION`, on the client handle) is that account too, and refuses it otherwise
+(`PermissionDenied`, naming both SIDs). The server sets the owner in the pipe's security descriptor
+when it creates it (an elevated token's default owner would be the Administrators group), so the
+owner check holds even if Windows reports another process as the server (#644). A test has a server impersonate a client and fails to
+open a file with the token, where a default-level client lets it. A test makes a pipe owned by the
+Administrators group, the nearest to another account's pipe a runner allows (it needs an
+elevated token, which CI's runner has, and skips otherwise), and the client refuses it. Not
+tested: a server run by a second account, which needs a second account. What is left is a squatter running as the
 same account, which can do anything the account can; and a squatter that holds the name makes
 `simee serve` fail to bind (`AddrInUse`), the same as any name in use.
 

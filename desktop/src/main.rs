@@ -925,6 +925,18 @@ fn headless() -> bool {
     std::env::args().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video"))
 }
 
+/// Rune's flags for this run: the process's own, and `--settle` added to a `--snap` or `--tree`
+/// that lacks it. Rune only knows the window's width after its first layout, so without settling
+/// a narrow snap is the uncollapsed first frame and shows no pane collapse or narrow note (#600).
+fn rune_args(argv: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut argv: Vec<String> = argv.into_iter().collect();
+    let capture = argv.iter().any(|a| a == "--snap" || a == "--tree");
+    if capture && !argv.iter().any(|a| a == "--settle") {
+        argv.push("--settle".into());
+    }
+    argv
+}
+
 fn setup(s: &mut State, waker: Waker) {
     s.native.set_waker(waker.clone());
     s.previews.connect(waker.clone());
@@ -1719,7 +1731,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        min_size: Some((1000.0, 560.0)),
+        min_size: Some(panes::MIN_WINDOW),
         ..AppSpec::new("simee", (1340.0, 870.0), init, admission::view)
     };
     // Live Rust editing runs the spec its own way, without the visibility hook.
@@ -1743,6 +1755,7 @@ fn main() {
             // traffic lights centred in the columns' top areas; only those areas' empty parts move
             // the window, so the toggles and toolbar in them take presses (#588, #607).
             .chrome(panes::CHROME)
+            .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
@@ -1795,6 +1808,16 @@ mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent, Runtime};
     use std::sync::Mutex;
+
+    #[test]
+    fn captures_settle_by_default() {
+        let v = |a: &[&str]| rune_args(a.iter().map(|s| s.to_string()));
+        assert_eq!(v(&["--snap", "a.png", "--size", "800x870"]), ["--snap", "a.png", "--size", "800x870", "--settle"]);
+        assert_eq!(v(&["--tree", "t.json"]).last().map(String::as_str), Some("--settle"));
+        assert_eq!(v(&["--snap", "a.png", "--settle"]), ["--snap", "a.png", "--settle"], "not twice");
+        assert_eq!(v(&["--script", "s.json"]), ["--script", "s.json"], "--settle needs a capture");
+        assert!(v(&[]).is_empty(), "a live window");
+    }
 
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = init();
