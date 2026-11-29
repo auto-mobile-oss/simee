@@ -284,10 +284,11 @@ impl Android {
         self.running().iter().map(|r| (r.avd_name.clone(), r.serial())).collect()
     }
 
-    /// The AVD an adb serial (`emulator-<port>`) names: `None` when `query` isn't a serial, an
-    /// error listing the running serials when none matches ([`sim_core::device::resolve_serial`]).
+    /// The AVD an adb serial (`emulator-<port>`) names: `None` when `query` isn't a serial or is
+    /// an AVD's own name (a name wins over a serial), an error listing the running serials when no
+    /// instance has that port ([`sim_core::device::resolve_serial`]).
     pub fn avd_of_serial(&self, query: &str) -> Option<Result<String, String>> {
-        if !sim_core::device::is_emulator_serial(query) {
+        if !sim_core::device::is_emulator_serial(query) || self.env.has_avd(query) {
             return None;
         }
         sim_core::device::resolve_serial(&self.running_serials(), query)
@@ -320,10 +321,13 @@ impl Android {
     /// Resolves a UDID-or-name query (`booted` is the only running device) to a device. An exact
     /// AVD name loads just that AVD.
     pub fn device(&self, query: &str) -> Result<Device, String> {
-        // An adb serial names the AVD running on that console port.
-        if let Some(avd) = self.avd_of_serial(query) {
-            return self.device(&avd?);
-        }
+        // An adb serial names the AVD running on that console port, unless an AVD has that very
+        // name ([`Android::avd_of_serial`]).
+        let query = match self.avd_of_serial(query) {
+            Some(avd) => avd?,
+            None => query.to_owned(),
+        };
+        let query = query.as_str();
         // An exact AVD name (what every API call passes) is one stat of its pointer, and probes
         // that AVD alone: nothing lists the home.
         if self.env.has_avd(query) {
@@ -2023,6 +2027,46 @@ mod tests {
         let note = stale_note(&emu, &root).expect("stale");
         assert!(note.contains("cargo build --release -p simee-emu") && note.contains("SIMEE_EMU"), "{note}");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A running instance's serial and its advertisement file, from a fake emulator for `avd`.
+    fn serial_of(f: &Fixture, avd: &str) -> (crate::testing::FakeEmulator, String, PathBuf) {
+        let fake = fake_emulator(&f.android, avd);
+        let ad = f.android.running_dir.clone().expect("running").join(format!("pid_{}.ini", std::process::id()));
+        let serial = f.android.running_serials().into_iter().find(|(a, _)| a == avd).expect("advertised").1;
+        (fake, serial, ad)
+    }
+
+    #[test]
+    fn an_adb_serial_resolves_to_its_running_avd_and_an_avd_named_like_one_wins() {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let f = fixture("serial");
+        f.android.create("phone", image, None).expect("phone");
+        let (_fake, serial, ad) = serial_of(&f, "phone");
+        assert_eq!(f.android.device(&serial).expect("by serial").info.udid, "phone");
+        assert!(f.android.device(&serial).expect("by serial").running.is_some());
+        let err = f.android.device("emulator-1").map(|d| d.info.udid).expect_err("no instance on that port");
+        assert!(err.contains(&format!("{serial} (phone)")), "{err}");
+
+        // An AVD named like a serial that is not running: its name wins over the other AVD's port.
+        f.android.create(&serial, image, None).expect("lookalike");
+        let d = f.android.device(&serial).expect("the AVD of that name");
+        assert_eq!((d.info.udid.as_str(), d.running.is_none()), (serial.as_str(), true));
+
+        // The same AVD running on its own port: found by name, with no recursion.
+        let text = std::fs::read_to_string(&ad).expect("ad").replace("avd.name=phone", &format!("avd.name={serial}"));
+        std::fs::write(&ad, text).expect("rewrite");
+        let d = f.android.device(&serial).expect("running lookalike");
+        assert_eq!((d.info.udid.as_str(), d.running.is_some()), (serial.as_str(), true));
+    }
+
+    #[test]
+    fn an_avd_named_like_a_serial_boots_by_name_when_nothing_runs_there() {
+        let f = fixture("serialname");
+        f.android.create("emulator-5554", "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
+        let d = f.android.device("emulator-5554").expect("by name");
+        assert_eq!((d.info.udid.as_str(), d.running.is_none()), ("emulator-5554", true));
+        assert_eq!(f.android.avd_of_serial("emulator-5554"), None);
     }
 
     #[test]
