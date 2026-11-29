@@ -425,6 +425,30 @@ impl Remote {
         t
     }
 
+    /// A warning when the client would send a token in the clear: plain `http://` to a host that
+    /// isn't loopback. (`simee mcp --http` itself serves such a bind only with `--insecure-remote`.)
+    fn cleartext_warning(&self) -> Option<String> {
+        if matches!(self.auth, Auth::None) {
+            return None;
+        }
+        let rest = self.url.strip_prefix("http://")?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = match host_port.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => host_port.rsplit_once(':').map_or(host_port, |(h, _)| h),
+        };
+        let loopback = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        (!loopback).then(|| {
+            format!(
+                "warning: {} is plain HTTP to {host}, which isn't this machine: the client will send the bearer token in \
+                 the clear. Serve HTTPS (`simee mcp --http ADDR --tls-cert … --tls-key …`) and use an https:// URL, \
+                 or keep the server on loopback behind a TLS proxy",
+                self.url
+            )
+        })
+    }
+
     /// The token written into the file, if one is.
     fn token(&self) -> Option<(&str, &Path)> {
         match &self.auth {
@@ -750,6 +774,18 @@ fn write_atomic(target: &Path, text: &str, seen: Option<Stamp>, private: bool) -
     result.with_context(|| format!("writing {}", target.display()))
 }
 
+/// Makes the file at `path` readable by its owner only, if others can read it; says whether it did.
+fn narrow_to_owner(path: &Path) -> Result<bool> {
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    match owner_only(&meta.permissions()) {
+        Some(narrowed) => {
+            std::fs::set_permissions(path, narrowed).with_context(|| format!("making {} private", path.display()))?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 /// `permissions` narrowed to the owner, when they let group or others in; `None` when they don't,
 /// and on Windows, where a file keeps the access list it inherits.
 fn owner_only(permissions: &std::fs::Permissions) -> Option<std::fs::Permissions> {
@@ -801,8 +837,10 @@ fn install_into(
             writeln!(out, "{}", shown.trim_end())?;
             return Ok(());
         }
-        let mut tightened = false;
-        if change != Change::Unchanged {
+        let tightened = if change == Change::Unchanged {
+            // Nothing to write, but a token already in a file others can read is exposed all the same.
+            server.token().is_some() && narrow_to_owner(&target)?
+        } else {
             before_write();
             match write_atomic(&target, &text, seen, server.token().is_some()) {
                 Err(e) if e.root_cause().is::<Changed>() && !retried => {
@@ -816,9 +854,9 @@ fn install_into(
                         a.client.label()
                     )
                 }
-                r => tightened = r?,
+                r => r?,
             }
-        }
+        };
         let done = match change {
             Change::Unchanged => format!("`{name}` already set up in"),
             Change::Created => format!("`{name}` created in"),
@@ -866,7 +904,12 @@ fn server_from_args(a: &EntryArgs, host: &Host, read_token: bool) -> Result<Serv
              to an environment variable that holds it, or --scope user"
         );
     }
-    Ok(Server::Http(Remote::from_args(a, url, host, read_token)?))
+    let remote = Remote::from_args(a, url, host, read_token)?;
+    if let Some(warning) = remote.cleartext_warning() {
+        // stderr: `config`'s stdout is the snippet.
+        eprintln!("simee mcp: {warning}");
+    }
+    Ok(Server::Http(remote))
 }
 
 /// `out` gets what the command prints; `err` gets its warnings.
@@ -1654,5 +1697,46 @@ mod tests {
             let e = run_out(&http("config", "cursor", extra), &host).expect_err("must fail").to_string();
             assert!(e.contains(says), "{extra:?}: {e}");
         }
+    }
+
+    #[test]
+    fn a_token_sent_over_plain_http_off_this_machine_is_warned_about() {
+        let warn = |url: &str, auth: Auth| Remote { url: url.into(), auth }.cleartext_warning();
+        for url in ["http://box.lan:8377/mcp", "http://10.0.0.5/mcp", "http://user@box.lan/mcp", "http://[2001:db8::1]:8377/mcp"] {
+            let w = warn(url, token()).unwrap_or_else(|| panic!("{url}: no warning"));
+            assert!(w.contains("in the clear") && w.contains("https://"), "{w}");
+        }
+        assert!(warn("http://box.lan/mcp", Auth::Env("T".into())).is_some(), "a referenced token is sent the same way");
+        for url in [
+            "http://127.0.0.1:8377/mcp",
+            "http://localhost:8377/mcp",
+            "http://LOCALHOST/mcp",
+            "http://[::1]:8377/mcp",
+            "http://127.0.0.2/mcp",
+            "https://box.lan:8377/mcp",
+        ] {
+            assert_eq!(warn(url, token()), None, "{url}");
+        }
+        assert_eq!(warn("http://box.lan/mcp", Auth::None), None, "no token, nothing to leak");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_already_in_place_still_has_its_file_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        run_out(&http("install", "cursor", &["--http"]), &host).expect("ok");
+        let path = Client::Cursor.config_path(Scope::User, &host).expect("ok");
+        let before = std::fs::read(&path).expect("ok");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("ok");
+        let out = run_out(&http("install", "cursor", &["--http"]), &host).expect("ok");
+        assert!(out.contains("already set up") && out.contains("readable by you only"), "{out}");
+        assert_eq!(std::fs::metadata(&path).expect("ok").permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).expect("ok"), before, "the content is left alone");
+        // A dry run changes nothing, the mode included.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("ok");
+        run_out(&http("install", "cursor", &["--http", "--dry-run"]), &host).expect("ok");
+        assert_eq!(std::fs::metadata(&path).expect("ok").permissions().mode() & 0o777, 0o644);
     }
 }

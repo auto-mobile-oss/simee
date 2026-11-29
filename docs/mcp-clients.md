@@ -140,8 +140,12 @@ The bearer token:
   creates that file (one random 256-bit token, mode `0600`) when it is missing, and checks an
   existing one as the server does (a regular file you own that only you can read).
 - **Where it goes.** Into the client's file, as `Authorization: Bearer <token>`. That file is then
-  made readable by you only (`0600`) if others could read it, and `install` says so. A new file is
-  created `0600` anyway. On Windows the file keeps the access list it inherits.
+  made readable by you only (`0600`) if others could read it, and `install` says so. That happens
+  also when the same entry was already there and nothing else changes. A new file is created `0600`
+  anyway. On Windows the file keeps the access list it inherits.
+- **Plain HTTP off this machine.** An `http://` URL whose host isn't loopback gets a warning on
+  stderr: the client would send the token in the clear. Use HTTPS (`--tls-cert`/`--tls-key` on the
+  server, an `https://` URL here) or a TLS proxy in front of a loopback server.
 - **Never into a project file.** A project file (`--scope project`) is often committed, so a token
   is refused there. With `--token-env VAR`, `install` writes a reference to the environment variable
   in the client's own syntax (below) and reads no token. The client must then be started with VAR
