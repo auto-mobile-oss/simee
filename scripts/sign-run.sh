@@ -14,6 +14,8 @@
 set -e
 bin="$1"
 shift
+# macOS's sh is bash, which sets UID; a shell that doesn't asks `id`.
+# shellcheck disable=SC3028
 stamps="${SIGN_RUN_STAMPS:-${TMPDIR:-/tmp}/sign-run-stamps-${UID:-$(id -u)}}"
 # The stamp is named for the binary's path, `/` written as `%`; a path too long for a file name
 # is named by its checksum.
