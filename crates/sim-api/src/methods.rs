@@ -623,6 +623,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (needs reveal; Android: only while inspecting)",
     ),
     (
+        "network_har",
+        "device, path, bodies?, reveal?; iOS: set?",
+        "Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
+         request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers \
+         and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only \
+         client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped \
+         (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too",
+    ),
+    (
         "network_inspect",
         "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"); iOS: set?",
         "Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its \
@@ -984,6 +993,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_clear",
     // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
     "network_flows",
+    "network_har",
     "network_inspect",
     // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
     "certs",

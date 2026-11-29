@@ -173,6 +173,25 @@ pub const MAX_HELD: usize = 64 << 20;
 struct Log {
     flows: VecDeque<Flow>,
     held: usize,
+    /// What the log has let go of since the proxy started: see [`LogStats`].
+    dropped_flows: u64,
+    bodies_dropped: u64,
+    headers_dropped: u64,
+}
+
+/// What a proxy's log holds and what it has already let go of, so an export can say what it
+/// is missing: flows past [`MAX_FLOWS`] go whole, and past [`MAX_HELD`] the oldest flows lose
+/// their bodies, then their header lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogStats {
+    /// Flows in the log now.
+    pub kept: usize,
+    /// Flows dropped whole, the oldest first, to keep [`MAX_FLOWS`].
+    pub dropped_flows: u64,
+    /// Flows still logged (or since dropped) whose kept bodies were freed for the byte budget.
+    pub bodies_dropped: u64,
+    /// The same for their header lists.
+    pub headers_dropped: u64,
 }
 
 pub(crate) struct Shared {
@@ -266,6 +285,7 @@ impl Shared {
             {
                 let freed = old.held();
                 log.held -= freed;
+                log.dropped_flows += 1;
                 self.budget.give(freed);
             }
             let held = flow.held();
@@ -290,9 +310,11 @@ impl Shared {
                     if bodies {
                         f.request_body = None;
                         f.response_body = None;
+                        log.bodies_dropped += 1;
                     } else {
                         f.request_headers = Vec::new();
                         f.response_headers = Vec::new();
+                        log.headers_dropped += 1;
                     }
                     log.held -= freed;
                     budget.give(freed);
@@ -450,6 +472,20 @@ impl Proxy {
     pub fn flows_since(&self, seq: u64, bodies: bool) -> Vec<Flow> {
         let Ok(log) = self.shared.log.lock() else { return Vec::new() };
         log.flows.iter().filter(|f| f.seq > seq).map(|f| if bodies { f.clone() } else { f.without_bodies() }).collect()
+    }
+
+    /// Every flow in the log, oldest first (with its bodies when `bodies`), and what the log had
+    /// already dropped, read together.
+    pub fn export(&self, bodies: bool) -> (Vec<Flow>, LogStats) {
+        let Ok(log) = self.shared.log.lock() else { return (Vec::new(), LogStats::default()) };
+        let flows: Vec<Flow> = log.flows.iter().map(|f| if bodies { f.clone() } else { f.without_bodies() }).collect();
+        let stats = LogStats {
+            kept: flows.len(),
+            dropped_flows: log.dropped_flows,
+            bodies_dropped: log.bodies_dropped,
+            headers_dropped: log.headers_dropped,
+        };
+        (flows, stats)
     }
 
     /// Logs `flow` as if the proxy had relayed it (its `seq` is given here): for a caller's
@@ -930,6 +966,11 @@ mod tests {
         assert!(proxy.flows().iter().all(|f| f.response_body.is_none()), "a listing leaves them out");
         assert!(proxy.flow(all[MAX_FLOWS - 1].seq).is_some_and(|f| f.response_body.is_some()));
         assert_eq!(proxy.flows_since(all[MAX_FLOWS - 2].seq, false).len(), 1);
+        // An export says what the log let go of: ten flows whole, seven flows' bodies.
+        let (exported, stats) = proxy.export(true);
+        assert_eq!(exported, all);
+        assert_eq!(stats, LogStats { kept: MAX_FLOWS, dropped_flows: 10, bodies_dropped: 7, headers_dropped: 0 });
+        assert!(proxy.export(false).0.iter().all(|f| f.response_body.is_none()));
         assert!(!proxy.inspecting() && proxy.pinned().is_empty());
         std::fs::remove_dir_all(dir).ok();
     }

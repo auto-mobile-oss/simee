@@ -134,7 +134,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   instead of running here (methods that never forward still run here).
 - **Never forwarded** (`sim_api::IN_CALLER`): `boot` and `boot_many` (on Android both start `emu` as a child of the
   calling process; on a server it would be the server's child, in its process group, killed by
-  Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`,
+  Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`, `network_har`,
   `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns). These always run in the caller, and need no handshake.
@@ -280,6 +280,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
 | `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port is the inspection proxy's, null while not inspecting; injected false). trust_note: while inspecting after trust: "manual", the CA left in Download and how to install it (not trusted until the person does). stale: a simee process that exited left the device inspected (its CA trusted in the system or user store, or its proxy set): network_inspect {on: false} cleans it up; inspected_by: another live simee process's pid |
 | `network_flows` | Android, iOS | device, since?, seq?, bodies?, reveal?; iOS: set? | Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with status, url, headers, protocol and body sizes. Credential headers (Authorization, Cookie, Set-Cookie, API keys, tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them (needs reveal; Android: only while inspecting) |
+| `network_har` | Android, iOS | device, path, bodies?, reveal?; iOS: set? | Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too |
 | `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); Android: trust?("manual"); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store image, is refused unless trust: "manual", which leaves the CA in Download for the person to install from Settings and says how in trust_note; trust: "manual" on an image with a root shell is refused: simee installs the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and its proxy setting, from any simee process (after one that crashed too); after trust: "manual" it removes only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off |
 | `network_clear` | Android, iOS | device; iOS: set? | Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
 | `certs` | Android, iOS | device; iOS: set? | The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, trusted (iOS: null, its per-root trust settings aren't read). Android: the store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); iOS: the roots added to the device's trust store, and its runtime's system roots |
@@ -578,6 +579,30 @@ redacts what the log kept of each decrypted flow (credential headers and secret 
 decoded HTTP/2 header block is limited to 256 KiB (by HTTP/2's header list size count: name and
 value lengths plus 32 per field) and the HPACK table to 64 KiB; a peer past either stops the
 watching, and the relay goes on.
+
+**HAR export.** `network_har {device, path}` (#710) writes the log as a HAR 1.2 file, the format a
+browser's network panel imports, at `path`, made only its owner can read (0600, through a new file
+renamed into place, so a file already there is replaced rather than written through). Each request
+inspection decoded is an entry with every field HAR 1.2 requires: `startedDateTime` (UTC, from
+`started_ms`), `time` and `timings` (`wait` up to the response head, `receive` the rest, `send` 0,
+so `time` is the flow's `millis`; `blocked`, `dns`, `connect` and `ssl` are `-1`, not known),
+method, URL, `httpVersion` (`HTTP/1.1`, `HTTP/2`), headers, query, cookies (with `reveal`), status
+and reason, `content` (`size` decoded where a gzip or deflate body was kept whole, `compression`
+what it saved, `mimeType`), `bodySize` from the body sizes, and `-1` for header sizes. A failed
+exchange is status 0 with `_error` (its outcome). Tunnels, which have no request, are left out and
+counted. The file is as safe as a listing by default: credential headers and secret query values
+read `[redacted]` and bodies are left out (their sizes stay). `bodies: true` writes the bodies the
+log kept (`postData.text`, `content.text`, `encoding: "base64"` for one that isn't UTF-8; HAR has
+no encoding field for a request body, so it is `_encoding`), and `reveal: true` the credentials as
+sent; in MCP either one makes the call confirm, and a read-only client can't write the file at all.
+This is the one place bodies reach the disk.
+
+The log is bounded (500 flows, 64 MiB), so an export can be missing what came before it. The result
+counts what the log had already dropped (`flows_dropped`, `bodies_dropped`, `headers_dropped`,
+since the proxy started) and a cut body (`bodies_truncated`), and `note` says it in a sentence;
+the file carries the same sentence as `log.comment`, which HAR viewers show, and the counts under
+`log._simee` (each entry's flow `seq`, `inspect` and outcome are under its `_simee`). simee's
+fields start with `_`, as HAR requires of custom fields.
 
 **Which devices.** The API has no list of devices it won't inspect: `network_inspect` acts on any
 booted simulator or rooted AVD it is given. Through MCP, a client's `devices` policy limits it
