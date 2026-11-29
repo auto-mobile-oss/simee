@@ -44,10 +44,17 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
         "button" if method == "stylus" => Bool,
+        // perf_* (#664): times are Unix ms.
+        "from" | "to" if method.starts_with("perf_") => Int,
+        "metrics" => Strings,
+        "last_s" | "step_s" | "raw_h" | "mid_d" | "long_d" => Int,
+        "records_gb" => Num,
+        "id" | "app" => Str,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
         "wait_ms" => Int,
+        "stop" if method == "prefs_watch" => Bool,
         "ops" => Objects,
         // mem_* (and launch's stack logging for them)
         "address" => Str,

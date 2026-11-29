@@ -1,14 +1,12 @@
 //! The window: a device picker on the left (grouped by platform), the live screen and the controls
-//! its form factor has in the middle, split with the Logs or Network requests stream when one is
-//! open ([`crate::split`]), and a platform panel on the right ([`crate::debug::panel_with`]: the
-//! device summary, the streams' toggles and the sections; iOS's controls or Android's tools
-//! ([`crate::tools`]) and the guest log's last lines).
+//! its form factor has in the middle (the canvas holds the device alone), and the right sidebar
+//! ([`crate::sidebar`], #662): an animated tab bar over one pane at a time (Tools, Logs, Network,
+//! Storage, Processes, Preferences, Database, Certificates, Memory).
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, Drag, El, Icon, KeyEvent, Phase, PointerEvent, SurfaceFit, Tx, col, el, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
-use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
 
 use crate::{Action, Input, State, icons};
@@ -17,13 +15,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(s.dark);
     // The mark's clock: none under the system's reduced motion, so every mark rests.
     let clock = (!cx.system_reduced_motion()).then_some(s.mark_t);
-    // The panel is there whether or not a screen is (#560): a selection, a boot or a pop-out
-    // never shows or hides it.
-    let panel = match s.selected_info().map(|d| d.platform) {
-        _ if !s.showing_screen() => empty_panel(s, t),
-        Some(Platform::Android) => android_panel(s, t),
-        _ => crate::debug::panel(s, t),
-    };
+    // The sidebar is there whether or not a screen is (#560): a selection, a boot or a pop-out
+    // never shows or hides it. Its tab bar lays out for the width it was last given (the first
+    // frame's too, as the toolbar's room is).
+    let tabs_w = cx.layout_with("sidebar-tabs", |r| r[2].floor());
+    let panel = crate::sidebar::panel(s, t, tabs_w);
     // The toolbar's room is what the layout gave it, read back in the same commit (the first
     // frame too: a headless snap has only one): not worked out from the window's width.
     let room = cx.layout_with("controls", |r| r[2].floor());
@@ -36,6 +32,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
+    // The sidebar tab bar's … menu.
+    let root = root.children(crate::sidebar::tab_menu::<State>(
+        &crate::sidebar::PaneId::ALL,
+        crate::sidebar::selected(s),
+        tabs_w,
+        s.sidebar.menu && crate::panes::shown(s, crate::panes::Side::Inspector),
+        t,
+    ));
     let root = match crate::list::sort_menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -155,10 +159,10 @@ impl Toolbar {
                 tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action });
             }
             if d.state == DeviceState::Booted {
-                // The device's log beside it in the stage split (#603). Popping out is the title
-                // menu's Open In (#608), and ⌘⇧O.
-                let logs = crate::split::View::Logs;
-                tools.push(Tool { key: "split-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::Split(logs) });
+                // The sidebar's Logs pane, and back (#662). Popping out is the title menu's Open
+                // In (#608), and ⌘⇧O.
+                let logs = crate::sidebar::PaneId::Logs;
+                tools.push(Tool { key: "logs-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::TogglePane(logs) });
             }
         }
         // The 3D view's own: face on (⌘0) and flip (⌘F); orbit, pan and zoom are on the pointer.
@@ -552,26 +556,18 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
         None if s.showing_screen() => screen(s),
         None => placeholder(s, t, clock),
     };
-    // A data view opened beside the device splits the stage (#603).
-    let split = &s.prefs.current.split;
-    let body = if split.is_open() {
-        let axis = crate::split::axis(split.orientation, s.split.area, aspect(s), split.ratio());
-        let (trailing, view) = split_view(s, t);
-        let pane = crate::split::pane::<State>(split, axis, trailing, view, t);
-        crate::split::stage::<State>(split, s.split, aspect(s), body, pane, t)
-    } else {
-        body
-    };
-    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
-        // Measured on its own, so the status line below isn't part of the split's height.
-        col()
-            .key("stage-area")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .on_layout(|s: &mut State, r: [f32; 4]| crate::split::note_area(s, r, (0.0, 0.0)))
-            .child(body),
-    );
+    // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
+    // device's box, and the anchor a framerate HUD pins over it.
+    let mut below = col()
+        .key("stage-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(16.0)
+        .pt(4.0)
+        .pb(16.0)
+        .gap(12.0)
+        .child(col().key("stage-area").w_full().grow(1.0).min_h(0.0).child(body));
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
         below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
@@ -594,34 +590,6 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
         .child(text(msg).font(type_::BODY).color(t.text_secondary))
-}
-
-/// The device screen's width over its height, as the stage draws it.
-pub fn aspect(s: &State) -> f32 {
-    let (w, h) = s.screen_size();
-    w.max(1) as f32 / h.max(1) as f32
-}
-
-/// The split's stream in front (#603, #641), for the device on the stage: its tab bar's extras
-/// (reload, busy) and its body. A stream with no running device on the stage says why.
-fn split_view(s: &State, t: Theme) -> (Vec<El>, El) {
-    use crate::split::View;
-    let Some(view) = s.prefs.current.split.shown() else { return (Vec::new(), el()) };
-    let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
-    let why = match s.selected_info() {
-        None => Some(format!("Select a running device to see its {} here", view.label().to_lowercase())),
-        Some(d) if popped => Some(format!("{} is in its own window, which has a split of its own", d.name)),
-        Some(d) if !s.showing_screen() => Some(format!("Boot {} to see its {} here", d.name, view.label().to_lowercase())),
-        Some(_) => None,
-    };
-    if let Some(why) = why {
-        return (Vec::new(), crate::split::no_device(view, &why, t));
-    }
-    let android = s.selected_info().is_some_and(|d| d.platform == Platform::Android);
-    match view {
-        View::Logs if android => (Vec::new(), android_log(&s.console_log, "split-log", None, t)),
-        view => (crate::debug::view_trailing::<State>(&s.debug, t), crate::debug::stream_body::<State>(&s.debug, view, t)),
-    }
 }
 
 /// An Android device's log (the console's critical lines, then logcat), the last `last` lines or
@@ -789,55 +757,33 @@ pub fn screen_radius(shape: Shape, width: f32) -> f32 {
     }
 }
 
-/// What an Android panel says when there's no log: emu keeps the kernel console quiet, and the
+/// What the Android log says when there's none: emu keeps the kernel console quiet, and the
 /// logcat stream exists only for devices booted from here.
-const EMPTY_LOG: &str = "No log yet. Devices booted here stream logcat (info and up) to this panel. \
+const EMPTY_LOG: &str = "No log yet. Devices booted here stream logcat (info and up) to this pane. \
                          The kernel console only has critical messages: for the full kernel log, \
                          start emu with -show-kernel or EMU_CONSOLE=full.";
 
-/// The panel while no device screen shows (none selected, one shut down or booting, one out in
-/// its own window): what it will show.
-fn empty_panel(s: &State, t: Theme) -> El {
-    let msg = match s.selected.as_deref() {
-        Some(udid) if s.popouts.is_open(udid) => "This device's window has its screen; its panel shows here once it's back",
-        Some(_) => "The device's details show here once it's running",
-        None => "Select a device to see its details here",
-    };
-    col()
-        .key("inspector-empty")
-        .w(340.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .fill(crate::panes::pane_fill(t))
-        .child(text("DEVICE").font(type_::SECTION).color(t.text_secondary))
-        .child(text(msg).key("inspector-empty-note").font(type_::BODY).color(t.text_secondary).wrap())
-}
-
-/// Log lines the Android panel keeps under its tools: the full log opens beside the device.
+/// Log lines Android's Tools pane keeps under its tools: the whole log is the Logs pane.
 pub const LOG_TAIL: usize = 4;
 
-/// An Android device's panel (#562, #641): the same as iOS's ([`crate::debug::panel_with`]), its
-/// Device pane being the Tools pane ([`crate::tools::pane`]) with the tools simee has for it, from
-/// the API's method table, each opening its panel pane or the Logs stream, or running where it
-/// can; and the last lines of its guest log, whose full view is the Logs stream beside the device.
-fn android_panel(s: &State, t: Theme) -> El {
-    let mut facts = col().w_full().gap(4.0);
-    if let Some(d) = s.selected_info() {
-        let (w, h) = s.screen_size();
-        for (key, line) in
-            [("android-kind", d.label()), ("android-runtime", runtime_label(&d.runtime_id)), ("android-screen", format!("{w}×{h} px"))]
-        {
-            facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
-        }
-    }
-    let logs = crate::split::View::Logs;
+/// The Tools pane on Android (`android-tools-pane`, #562, #279): `head`, the device's summary, the
+/// last lines of its guest log (whose whole is the Logs pane), and the tools simee has for it
+/// ([`crate::tools::pane`]: sections from the API's method table, each selecting its pane or
+/// running where it can).
+pub fn android_tools(s: &State, head: El, t: Theme) -> El {
+    let logs = crate::sidebar::PaneId::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
-        toggle_button("log-open", logs.icon(), &logs.help(), s.prefs.current.split.shown() == Some(logs), None, t)
-            .on_press(move |s: &mut State| crate::split::toggle(s, logs)),
+        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t)
+            .on_press(move |s: &mut State| crate::sidebar::select(s, logs, crate::panes::Cause::Button)),
     );
-    let log = col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t));
-    crate::debug::panel_with(s, t, "android-panel", facts, Some(log))
+    col()
+        .key("android-tools-pane")
+        .w_full()
+        .gap(10.0)
+        .child(head)
+        .child(crate::debug::facts(s, "android", t))
+        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.console_log, "log", Some(LOG_TAIL), t)))
+        .child(crate::tools::pane(s, t))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -872,8 +818,10 @@ mod tests {
         rt
     }
 
+    /// A second of frames: at the minimum width the sidebar's default (#662) is squeezed after
+    /// the first frame, and the stage takes that long to come to rest.
     fn settle(rt: &mut Runtime<State>) {
-        for _ in 0..30 {
+        for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
     }
@@ -979,8 +927,8 @@ mod tests {
             rt.frame(1.0 / 60.0);
             toolbar(&rt).len()
         };
-        assert!(count(1000.0) <= count(1100.0) && count(1100.0) <= count(1240.0));
-        assert!(count(1000.0) < count(1240.0), "folds at 1000, not at 1240");
+        assert!(count(1000.0) <= count(1100.0) && count(1100.0) <= count(1340.0));
+        assert!(count(1000.0) < count(1340.0), "folds at 1000, not at 1340");
     }
 
     /// The menu opens only when asked: if nothing overflows while it is open (no device here), the
@@ -1003,7 +951,7 @@ mod tests {
     /// At the default size the same toolbar fits whole: no overflow menu.
     #[test]
     fn the_crowded_toolbar_fits_at_the_default_size() {
-        let rt = runtime(crowded_toolbar_scene, (1240.0, 870.0));
+        let rt = runtime(crowded_toolbar_scene, (1340.0, 870.0));
         let keys: Vec<String> = toolbar(&rt).into_iter().filter_map(|e| e.key).collect();
         assert!(!keys.iter().any(|k| k == "toolbar-more"), "{keys:?}");
         for k in ["view3d-button", "face-on-button", "flip-button", "rotate-button", "screenshot-button"] {
@@ -1027,7 +975,7 @@ mod tests {
     /// pressed while it's on, with "3D view (⌘3)" as its tooltip.
     #[test]
     fn the_3d_button_toggles_the_view_like_cmd_3() {
-        let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
+        let mut rt = runtime(crate::android_scene, (1340.0, 870.0));
         rt.update(|s, _| s.view3d.supported = true);
         settle(&mut rt);
         let b = info(&rt, "view3d-button").expect("the 3D toggle");
@@ -1165,7 +1113,8 @@ mod tests {
     fn the_android_panel_lists_the_devices_tools() {
         let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
         let ctx = crate::registry::Context::of_state(&rt.state).expect("the Pixel");
-        let sections = crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), "device");
+        let sections =
+            crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), crate::sidebar::PaneId::Tools);
         for slot in &sections {
             let label = format!("tools-{}", slot.spec.id);
             assert!(info(&rt, &label).is_some(), "{label}");
@@ -1174,7 +1123,7 @@ mod tests {
             }
         }
         // Inside the panel, never past its edge.
-        let panel = info(&rt, "android-panel").expect("panel").target;
+        let panel = info(&rt, "pane-host").expect("panel").target;
         let chip = info(&rt, "tool-status_bar").expect("status_bar").target;
         assert!(chip[0] >= panel[0] && chip[0] + chip[2] <= panel[0] + panel[2] + 0.5, "{chip:?} in {panel:?}");
         // A phone has no hinge: fold is dimmed and says why.
@@ -1186,29 +1135,63 @@ mod tests {
         press(&mut rt, "tool-memory_warning");
         assert_eq!(rt.state.actions, [Action::Debug(crate::debug::api("memory warning", "memory_warning", serde_json::json!({})))]);
         rt.state.actions.clear();
-        // The log's tail, and its button opens the whole log beside the device.
+        // The log's tail, and its button selects the Logs pane with the whole log.
         for key in ["log-0", "log-3"] {
             assert!(info(&rt, key).is_some(), "{key}");
         }
         press(&mut rt, "log-open");
-        assert_eq!(rt.state.prefs.current.split.shown(), Some(crate::split::View::Logs));
-        assert!(info(&rt, "split-log-0").is_some(), "the whole log in the split");
-        // #641: the data's chips show the panel's sections, never a view in the canvas.
+        assert_eq!(crate::sidebar::on_screen(&rt.state), Some(crate::sidebar::PaneId::Logs));
+        assert!(info(&rt, "pane-log-0").is_some(), "the whole log in the Logs pane");
+        // #662: the data's chips select the sidebar's panes, never a view in the canvas.
+        rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Tools));
+        settle(&mut rt);
         rt.state.actions.clear();
         press(&mut rt, "tool-processes");
-        assert_eq!(rt.state.actions, [Action::Debug(crate::debug::DebugAction::Tab(crate::debug::Tab::Processes))]);
+        assert_eq!(rt.state.actions, [Action::Pane(crate::sidebar::PaneId::Processes)]);
         rt.poll = Some(crate::poll);
         settle(&mut rt);
-        assert_eq!(rt.state.debug.tab, crate::debug::Tab::Processes);
-        assert!(info(&rt, "panel-processes").is_some(), "in the panel");
-        assert_eq!(rt.state.prefs.current.split.tabs, [crate::split::View::Logs], "the canvas keeps only the log");
-        press(&mut rt, "section-device");
-        press(&mut rt, "tool-connections");
-        assert!(info(&rt, "panel-network").is_some() && info(&rt, "net-lte").is_some(), "shaping, in the panel");
-        assert!(
-            info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Inspect HTTPS")),
-            "and HTTPS inspection beside it (#182)"
-        );
+        assert_eq!(rt.state.debug.pane, Some(crate::sidebar::PaneId::Processes), "its data loads");
+        assert!(info(&rt, "panel-processes").is_some(), "in the sidebar");
+        for (chip, shows) in
+            [("tool-connections", "net-lte"), ("tool-containers", "panel-storage"), ("tool-prefs_read", "pane-empty-preferences")]
+        {
+            press(&mut rt, "sidebar-tab-tools");
+            press(&mut rt, chip);
+            assert!(info(&rt, shows).is_some(), "{chip} shows {shows}");
+        }
+    }
+
+    /// A right-click on a Network preset pins it, as on any tool; a press runs it.
+    #[test]
+    fn a_network_preset_pins_on_a_right_click() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Network));
+        settle(&mut rt);
+        assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"));
+        // With no poll the actions stay queued: a left press leaves its preset there (the control
+        // that shows this check can fail), a right-click leaves nothing.
+        rt.poll = None;
+        rt.state.actions.clear();
+        crate::registry::testing::press(&mut rt, "net-lte");
+        assert!(!rt.state.actions.is_empty(), "a left press queues the preset");
+        assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "and does not pin");
+        rt.state.actions.clear();
+        crate::registry::testing::right_click(&mut rt, "net-lte");
+        assert!(rt.state.actions.is_empty(), "a right-click queues no run");
+        assert!(rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "pinned");
+        crate::registry::testing::right_click(&mut rt, "net-lte");
+        assert!(!rt.state.prefs.current.tool_layout.is_favorite("network_shape:lte"), "unpinned");
+    }
+
+    /// HTTPS inspection (#182) sits at the top of the Network pane, beside the shaping presets: its
+    /// toggle, and the offer to clean up what a simee that exited left on.
+    #[test]
+    fn https_inspection_is_at_the_top_of_the_network_pane() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.update(|s, _| s.prefs.current.pane = Some(crate::sidebar::PaneId::Network));
+        settle(&mut rt);
+        assert!(info(&rt, "net-lte").is_some(), "shaping");
+        assert!(info(&rt, "net-inspect").is_some_and(|i| i.label.as_deref() == Some("Inspect HTTPS")), "and HTTPS inspection beside it");
         // What a simee that exited left on is offered for cleanup, which turns inspection off.
         rt.update(|s, _| {
             s.debug.net_state = serde_json::json!({"inspecting": false, "stale": {"pid": 4242, "trusted": true, "proxy_port": 50123}});
@@ -1222,18 +1205,12 @@ mod tests {
         // Without the poll, which would carry the action out.
         rt.poll = None;
         rt.state.actions.clear();
-        press(&mut rt, "net-inspect");
+        crate::registry::testing::press(&mut rt, "net-inspect");
         assert!(
             matches!(rt.state.actions.as_slice(), [Action::Debug(crate::debug::DebugAction::Api { method: "network_inspect", params, .. })] if params["on"] == false),
             "{:?}",
             rt.state.actions
         );
-        rt.update(|s, _| s.debug.net_state = serde_json::Value::Null);
-        rt.state.actions.clear();
-        rt.poll = Some(crate::poll);
-        press(&mut rt, "section-device");
-        press(&mut rt, "tool-containers");
-        assert!(info(&rt, "panel-storage").is_some());
     }
 
     /// #580: the count of other devices' boots has a line of its own under the title and

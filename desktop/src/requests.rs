@@ -1,5 +1,5 @@
-//! The canvas's Network requests stream (#641): one row per request or connection simee can see
-//! on the device, streaming while the view is in front of the stage split ([`crate::split`]),
+//! The Network pane's requests stream (#641, #662): one row per request or connection simee can
+//! see on the device, streaming while the pane is on screen in the right sidebar ([`crate::sidebar`]),
 //! with a detail view for the row selected. Its rows and columns follow AutoMobile's desktop
 //! network table.
 //!
@@ -13,7 +13,7 @@
 //! - **Proxied requests** (`network_flows`): each plain HTTP request or HTTPS tunnel through the
 //!   device's proxy (iOS's shaping proxy; on Android the proxy Inspect HTTPS points the guest at),
 //!   with its method, bytes each way, duration and outcome. With Inspect HTTPS on (#182, the
-//!   panel's Network section) HTTPS is decrypted, and each request is a row with its status, path,
+//!   Network pane's top, beside shaping) HTTPS is decrypted, and each request is a row with its status, path,
 //!   protocol, headers and bodies; the bodies load when the row is selected (`network_flows
 //!   {seq}`), JSON pretty-printed and images drawn.
 //!
@@ -258,23 +258,19 @@ impl Gap {
             (Gap::App, Source::Proxy) => "The proxy sees connections, not the process that opened them",
             (Gap::App, Source::Socket) => "No process owns this socket that simee could read (another user's, without root)",
             (Gap::Path | Gap::Status, Source::Proxy) => {
-                "Not decrypted: turn on Inspect HTTPS in the panel's Network section (a pinned host stays tunnelled), so there's no path or status"
+                "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunnelled), so there's no path or status"
             }
-            (Gap::Path | Gap::Status, Source::Socket) => {
-                "A socket, not a request: requests show with Inspect HTTPS on (the panel's Network section)"
-            }
+            (Gap::Path | Gap::Status, Source::Socket) => "A socket, not a request: requests show with Inspect HTTPS on (the Network pane)",
             (Gap::Size, Source::Socket) => {
                 "No byte count for this socket (UDP sockets have none, and a TCP socket can close before it's read): the panel's Network section has bytes per app"
             }
             (Gap::Size, Source::Proxy) => "The proxy logged no byte counts for this connection",
             (Gap::Duration, _) => "Still open",
-            (Gap::Protocol, _) => "The HTTP version is known for decrypted requests (Inspect HTTPS in the panel's Network section)",
-            (Gap::Headers, Source::Proxy) => "Not decrypted: Inspect HTTPS (the panel's Network section) captures each request's headers",
-            (Gap::Headers, Source::Socket) => {
-                "A socket, not a request: Inspect HTTPS (the panel's Network section) captures requests' headers"
-            }
-            (Gap::Body, Source::Proxy) => "Not decrypted: Inspect HTTPS (the panel's Network section) keeps each request's bodies",
-            (Gap::Body, Source::Socket) => "A socket, not a request: Inspect HTTPS (the panel's Network section) keeps requests' bodies",
+            (Gap::Protocol, _) => "The HTTP version is known for decrypted requests (Inspect HTTPS in the Network pane)",
+            (Gap::Headers, Source::Proxy) => "Not decrypted: Inspect HTTPS (the Network pane) captures each request's headers",
+            (Gap::Headers, Source::Socket) => "A socket, not a request: Inspect HTTPS (the Network pane) captures requests' headers",
+            (Gap::Body, Source::Proxy) => "Not decrypted: Inspect HTTPS (the Network pane) keeps each request's bodies",
+            (Gap::Body, Source::Socket) => "A socket, not a request: Inspect HTTPS (the Network pane) keeps requests' bodies",
             (Gap::Replay, _) => "Replay isn't built yet (#648): it will re-send a captured request",
         }
     }
@@ -804,6 +800,13 @@ const ERROR: usize = 9;
 const ROW_H: f32 = 22.0;
 const DASH: &str = "—";
 
+/// The request detail's height with room, and the least a short window squeezes it to (its tabs
+/// and two lines; its body scrolls): the table above keeps its header and three rows
+/// ([`TABLE_MIN_H`]) even at the 560-point minimum window.
+const DETAIL_H: f32 = 230.0;
+const DETAIL_MIN_H: f32 = 84.0;
+const TABLE_MIN_H: f32 = 4.0 * ROW_H;
+
 fn green() -> Color {
     tok::accent(4, true)
 }
@@ -912,9 +915,9 @@ fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: 
 /// What the view says above the table: what this platform's rows are.
 pub fn coverage(android: bool) -> &'static str {
     if android {
-        "Sockets, by app, and requests through the device's proxy. Inspect HTTPS (the panel's Network section) decrypts them: status, path, headers and bodies."
+        "Sockets, by app, and requests through the device's proxy. Inspect HTTPS (the Network pane) decrypts them: status, path, headers and bodies."
     } else {
-        "Sockets, by process, and requests through the device's proxy. Inspect HTTPS (the panel's Network section) decrypts them: status, path, headers and bodies."
+        "Sockets, by process, and requests through the device's proxy. Inspect HTTPS (the Network pane) decrypts them: status, path, headers and bodies."
     }
 }
 
@@ -1132,7 +1135,14 @@ pub fn view<S: Streams>(st: &Stream, android: bool, t: Theme) -> El {
         );
     }
     c = c.child(
-        col().key("requests-scroll").w_full().grow(1.0).min_h(0.0).child(table).scroll(ScrollSpec { stick_bottom: true }).scroll_xy(),
+        col()
+            .key("requests-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(TABLE_MIN_H)
+            .child(table)
+            .scroll(ScrollSpec { stick_bottom: true })
+            .scroll_xy(),
     );
     let below = match st.selection() {
         Some(r) => detail::<S>(r, st.detail, st.utc_offset, android, [st.image(r.id, true), st.image(r.id, false)], t),
@@ -1147,7 +1157,17 @@ fn field(key: &str, label: &str, value: Option<String>, why: &'static str, t: Th
         Some(v) if !v.is_empty() => (v, t.text, None),
         _ => (DASH.to_owned(), t.text_secondary, Some(why)),
     };
-    let v = text(value).key(format!("detail-{key}")).font(type_::MONO_CAPTION).color(tone).selectable(true).grow(1.0).min_w(0.0).wrap();
+    // A long URL or host has no spaces to break at: it breaks inside the word rather than run
+    // past the sidebar's edge.
+    let v = text(value)
+        .key(format!("detail-{key}"))
+        .font(type_::MONO_CAPTION)
+        .color(tone)
+        .selectable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink()
+        .wrap_anywhere();
     row().w_full().gap(8.0).child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary).w(110.0).min_w(110.0)).child(match help
     {
         Some(h) => v.help(h.to_owned()),
@@ -1182,15 +1202,18 @@ fn body_view(c: El, r: &Request, body: Option<&Body>, size: Option<u64>, image: 
 }
 
 fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, images: [Option<&Pixels>; 2], t: Theme) -> El {
-    let mut tabs = row().key("detail-tabs").w_full().gap(4.0).center_y();
+    // The tabs wrap onto a second line rather than run past the sidebar's edge at its narrowest
+    // (#662: 280 points in a 1000-point window); Run and Close keep their place at the end.
+    let mut list =
+        row().key("detail-tablist").role("tablist").label("Request detail").focus_group().grow(1.0).min_w(0.0).gap(4.0).flex_wrap();
     for d in Detail::ALL {
         let on = d == tab;
-        tabs = tabs.child(
+        list = list.child(
             row()
                 .key(format!("detail-tab-{}", d.id()))
                 .role("tab")
                 .label(d.label())
-                .checked(on)
+                .focus_selected(on)
                 .h(24.0)
                 .px(8.0)
                 .center_y()
@@ -1201,8 +1224,11 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
         );
     }
     let replay = Gap::Replay.why(r.source, android);
-    tabs = tabs
-        .child(el().grow(1.0))
+    let tabs = row()
+        .key("detail-tabs")
+        .w_full()
+        .gap(4.0)
+        .child(list)
         .child(crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", false, Some(replay), t))
         .child(
             row()
@@ -1250,7 +1276,7 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
                         Some(n) => format!("{i} · {n}"),
                         None => i,
                     }),
-                    "Off: Inspect HTTPS in the panel's Network section decrypts the device's HTTPS",
+                    "Off: Inspect HTTPS at the top of the Network pane decrypts the device's HTTPS",
                     t,
                 ))
                 .child(field("category", "Category", Some(r.category.label().to_owned()), "", t))
@@ -1280,7 +1306,7 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
             body_view(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
         }
     };
-    col().key("request-detail").w_full().h(230.0).min_h(0.0).gap(6.0).child(tabs).child(
+    col().key("request-detail").w_full().h(DETAIL_H).shrink().min_h(DETAIL_MIN_H).gap(6.0).child(tabs).child(
         col().key("detail-body-scroll").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0),
     )
 }
@@ -1754,7 +1780,7 @@ mod tests {
     mod window {
         use crate::State;
         use crate::requests::{Category, MAX_ROWS};
-        use crate::split::View;
+        use crate::sidebar::PaneId;
         use rune::{Env, Runtime};
         use sim_debug::net::Connection;
 
@@ -1784,12 +1810,12 @@ mod tests {
             rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help)
         }
 
-        /// One row per request, in the canvas beside the device; a press opens its detail with
+        /// One row per request, in the sidebar's Network pane; a press opens its detail with
         /// the four tabs, "—" fields saying why, and Run dimmed with the reason.
         #[test]
         fn rows_select_into_a_detail_with_four_tabs() {
             let mut rt = runtime(crate::network_scene);
-            assert_eq!(rt.state.prefs.current.split.tabs, [View::Network]);
+            assert_eq!(crate::sidebar::on_screen(&rt.state), Some(PaneId::Network));
             let n = rt.state.debug.requests.rows.len();
             let ids: Vec<u64> = rt.state.debug.requests.rows.iter().map(|r| r.id).collect();
             let id = move |i: usize| ids[i];
@@ -1902,7 +1928,7 @@ mod tests {
         fn the_empty_and_error_states() {
             fn open(s: &mut State) {
                 crate::demo(s);
-                s.prefs.current.split.open(View::Network);
+                s.prefs.current.pane = Some(PaneId::Network);
             }
             let mut rt = runtime(open);
             assert!(rt.find("requests-empty").is_some() && rt.find("requests-header").is_none());

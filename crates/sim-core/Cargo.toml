@@ -18,13 +18,12 @@ doctest = false
 [dependencies]
 png.workspace = true
 serde.workspace = true
+# `perf`: record manifests, their index and the retention file.
+serde_json.workspace = true
 
 # `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

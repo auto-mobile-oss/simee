@@ -1,9 +1,9 @@
 //! The window's side panes: the device list on the left and the platform panel (the inspector)
 //! on the right. Each has a drag handle on its inner edge (double-click puts the default width
 //! back) and shows and hides from its toggle ([`pane_toggle`]), the View menu (macOS) or a
-//! shortcut: ⌘⌥S the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it. Their widths and
-//! visibility, the selected device and tab, and the window's frame persist through
-//! [`crate::settings`].
+//! shortcut: ⌘⌥S the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it. The inspector is
+//! the right sidebar's pane host ([`crate::sidebar`], #662). Their widths and visibility, the
+//! selected device and pane, and the window's frame persist through [`crate::settings`].
 //!
 //! A pane shows or hides only on one of those explicit actions (#559, #560, #561), never on a
 //! rescan, a selection change, a boot finishing or a pop-out: the inspector shows with no device
@@ -30,9 +30,8 @@ use rune::tok::Theme;
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, el, row};
 
 use crate::State;
-use crate::debug::Tab;
 use crate::settings::{Pane, Settings, Store, WindowFrame};
-use crate::split::View;
+use crate::sidebar::PaneId;
 
 /// A pane's width range, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,8 +51,11 @@ pub enum Side {
 impl Side {
     pub fn range(self) -> Range {
         match self {
-            Side::Sidebar => Range { default: 240.0, min: 180.0, max: 420.0 },
-            Side::Inspector => Range { default: 340.0, min: 280.0, max: 600.0 },
+            Side::Sidebar => Range { default: SIDEBAR_DEFAULT, min: 180.0, max: 420.0 },
+            // The right sidebar (#662): by default wide enough for the Network table's first
+            // columns (Time to Path) and the tab bar with only the chosen pane named; widened, the
+            // whole table (it scrolls sideways when narrower).
+            Side::Inspector => Range { default: INSPECTOR_DEFAULT, min: 280.0, max: 1100.0 },
         }
     }
 
@@ -93,6 +95,12 @@ impl Side {
         }
     }
 }
+
+/// The device list's default width.
+pub const SIDEBAR_DEFAULT: f32 = 240.0;
+
+/// The right sidebar's default width (#662): the Network table's Time to Path columns.
+pub const INSPECTOR_DEFAULT: f32 = 440.0;
 
 /// The narrowest the stage between the panes gets from a drag: the toolbar still fits.
 pub const STAGE_MIN: f32 = 420.0;
@@ -150,21 +158,14 @@ pub fn chrome_delta(s: &Settings, inspector: bool) -> f32 {
     taken(s, Side::Sidebar) - Side::Sidebar.range().default + inspector
 }
 
-/// Brings loaded settings into range: pane widths, an unknown tab name.
+/// Brings loaded settings into range: pane widths; a file from before the sidebar's panes gets
+/// its pane ([`crate::sidebar::migrate`]).
 pub fn sanitize(s: &mut Settings) {
     for side in [Side::Sidebar, Side::Inspector] {
         let pane = side.pane_mut(s);
         pane.width = if pane.width.is_finite() && pane.width > 0.0 { clamp(side, pane.width, 0.0, 0.0) } else { 0.0 };
     }
-    // A section that isn't the panel's any more (`logs`, a stream since #603) is the default.
-    if s.last_tab.as_deref().is_some_and(|t| tab_named(t).is_none()) {
-        s.last_tab = None;
-    }
-    // Views #603 opened in the canvas that are the panel's now are dropped, opening nothing (#641).
-    s.split.sanitize(&View::ALL);
-    for split in s.popout_splits.values_mut() {
-        split.sanitize(&View::ALL);
-    }
+    crate::sidebar::migrate(s);
 }
 
 /// What made a pane show or hide, or the panel change mode.
@@ -200,7 +201,7 @@ impl Cause {
     }
 }
 
-/// What changed: a pane, or the panel's mode (the resource panel in place of the platform one).
+/// What changed: a pane, or the panel's mode (the resource panel in place of the sidebar's panes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Sidebar,
@@ -288,18 +289,8 @@ pub struct Panes {
     pub toolbar_menu: bool,
 }
 
-/// The panel's section as the settings name it.
-pub fn tab_name(tab: Tab) -> &'static str {
-    tab.id()
-}
-
-pub fn tab_named(name: &str) -> Option<Tab> {
-    Tab::ALL.into_iter().find(|t| tab_name(*t) == name)
-}
-
 /// Starts the window from `store`: the selected device (unless `SIMEE_DEVICE` chose one), the
-/// panel's section and resource panel, the stage split as the user left it (only the streams:
-/// nothing opens there on its own, #641), and where the window opened.
+/// sidebar's pane (#662: nothing ever opens in the canvas), and where the window opened.
 pub fn restore(s: &mut State, mut store: Store) {
     sanitize(&mut store.current);
     let c = &store.current;
@@ -321,9 +312,6 @@ pub fn restore(s: &mut State, mut store: Store) {
     if s.selected.is_none() {
         s.selected = c.last_device.clone();
     }
-    // The panel's section and the stream in front load their listings.
-    s.debug.tab = c.last_tab.as_deref().and_then(tab_named).unwrap_or_default();
-    s.debug.stream = c.split.shown();
     if let Some(frame) = c.window
         && store.persistent()
     {
@@ -551,7 +539,7 @@ pub fn set(s: &mut State, target: Target, visible: bool, cause: Cause) -> bool {
     let field = match target {
         Target::Sidebar => &mut c.sidebar.visible,
         Target::Inspector => &mut c.inspector.visible,
-        // In the panel's place, as before #603 (#641).
+        // In the sidebar's place, as before #603 (#641).
         Target::Resources => &mut c.resources.visible,
     };
     if *field == visible {
@@ -581,7 +569,8 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
     }
 }
 
-/// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it.
+/// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it; ⌘⌥L and
+/// ⌘⌥N pick the sidebar's Logs and Network panes.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = ViewItem::for_key(k) else { return false };
     item.perform(s, Cause::Key);
@@ -596,15 +585,15 @@ pub enum ViewItem {
     Sidebar,
     /// ⌘⌥I.
     Inspector,
-    /// ⌘⌥R: the resource panel, in the platform panel's place.
+    /// ⌘⌥R: the resource panel, in the sidebar's place.
     Resources,
-    /// ⌘⌥L, ⌘⌥N: a stream beside the device in the stage split (#603, #641).
-    Data(View),
+    /// ⌘⌥L, ⌘⌥N: the sidebar's Logs and Network panes (#662).
+    Data(PaneId),
 }
 
 impl ViewItem {
     pub const ALL: [ViewItem; 5] =
-        [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources, ViewItem::Data(View::Logs), ViewItem::Data(View::Network)];
+        [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources, ViewItem::Data(PaneId::Logs), ViewItem::Data(PaneId::Network)];
 
     /// The key of its ⌘⌥ chord.
     pub fn key(self) -> char {
@@ -612,7 +601,7 @@ impl ViewItem {
             ViewItem::Sidebar => 's',
             ViewItem::Inspector => 'i',
             ViewItem::Resources => 'r',
-            ViewItem::Data(v) => v.key(),
+            ViewItem::Data(v) => v.letter().unwrap_or('?'),
         }
     }
 
@@ -630,19 +619,19 @@ impl ViewItem {
             ViewItem::Sidebar => "view-device-list",
             ViewItem::Inspector => "view-panel",
             ViewItem::Resources => "view-resources",
-            ViewItem::Data(View::Logs) => "view-logs",
-            ViewItem::Data(View::Network) => "view-network",
+            ViewItem::Data(PaneId::Network) => "view-network",
+            ViewItem::Data(_) => "view-logs",
         }
     }
 
-    /// Whether what it shows is on screen: a pane shown, the resource panel in the panel's place,
-    /// a stream in front in the split.
+    /// Whether what it shows is on screen: a pane shown, the resource panel in the sidebar's
+    /// place, a sidebar pane on screen.
     pub fn on(self, s: &State) -> bool {
         match self {
             ViewItem::Sidebar => shown(s, Side::Sidebar),
             ViewItem::Inspector => shown(s, Side::Inspector),
             ViewItem::Resources => shown(s, Side::Inspector) && s.prefs.current.resources.visible,
-            ViewItem::Data(v) => s.prefs.current.split.shown() == Some(v),
+            ViewItem::Data(v) => crate::sidebar::on_screen(s) == Some(v),
         }
     }
 
@@ -655,7 +644,7 @@ impl ViewItem {
             (ViewItem::Inspector, true) => "Hide Panel",
             (ViewItem::Inspector, false) => "Show Panel",
             (ViewItem::Resources, _) => "Resources",
-            (ViewItem::Data(v), _) => v.label(),
+            (ViewItem::Data(v), _) => v.name(),
         }
     }
 
@@ -664,7 +653,7 @@ impl ViewItem {
             ViewItem::Sidebar => toggle(s, Side::Sidebar, cause),
             ViewItem::Inspector => toggle(s, Side::Inspector, cause),
             ViewItem::Resources => crate::resources::toggle(s, cause),
-            ViewItem::Data(v) => crate::split::toggle(s, v),
+            ViewItem::Data(v) => crate::sidebar::select(s, v, cause),
         }
     }
 
@@ -690,8 +679,8 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
         item(ViewItem::Sidebar, |s, tx| ViewItem::Sidebar.pick(s, tx)),
         item(ViewItem::Inspector, |s, tx| ViewItem::Inspector.pick(s, tx)),
         item(ViewItem::Resources, |s, tx| ViewItem::Resources.pick(s, tx)),
-        item(ViewItem::Data(View::Logs), |s, tx| ViewItem::Data(View::Logs).pick(s, tx)),
-        item(ViewItem::Data(View::Network), |s, tx| ViewItem::Data(View::Network).pick(s, tx)),
+        item(ViewItem::Data(PaneId::Logs), |s, tx| ViewItem::Data(PaneId::Logs).pick(s, tx)),
+        item(ViewItem::Data(PaneId::Network), |s, tx| ViewItem::Data(PaneId::Network).pick(s, tx)),
     ]
 }
 
@@ -736,7 +725,7 @@ fn sync_menu(s: &mut State) {
     });
 }
 
-/// Every poll: notes the selection and tab, writes the settings once they've settled, and
+/// Every poll: notes the selection, writes the settings once they've settled, and
 /// checks a restored window landed on a display. Returns whether the window should redraw.
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -744,10 +733,6 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     sync_menu(s);
     if s.selected_info().is_some() && s.prefs.current.last_device != s.selected {
         s.prefs.current.last_device = s.selected.clone();
-    }
-    let tab = Some(tab_name(s.debug.tab));
-    if s.prefs.current.last_tab.as_deref() != tab {
-        s.prefs.current.last_tab = tab.map(str::to_owned);
     }
     if let Some(secs) = s.prefs.tick(t) {
         tx.wake_after(Duration::from_secs_f64(secs));
@@ -942,16 +927,16 @@ mod tests {
         sanitize(&mut s);
         assert_eq!(s.sidebar.width, Side::Sidebar.range().max);
         assert_eq!(s.inspector.width, 0.0, "the default");
-        assert_eq!(s.last_tab, None);
-        assert_eq!(width(&s, Side::Inspector), 340.0);
+        assert_eq!(s.pane, Some(PaneId::Tools), "an unknown section is the first pane");
+        assert_eq!(width(&s, Side::Inspector), INSPECTOR_DEFAULT);
     }
 
     #[test]
     fn the_default_layout_is_the_one_before_panes() {
         let rt = runtime(crate::demo);
         assert_eq!(target(&rt, "device-list").map(|r| r[0] > 0.0), Some(true));
-        let panel = target(&rt, "debug-panel").unwrap();
-        assert_eq!(panel[2], 340.0);
+        let panel = target(&rt, "pane-host").unwrap();
+        assert_eq!(panel[2], INSPECTOR_DEFAULT);
         assert_eq!(panel[0] + panel[2], 1240.0);
         assert!(target(&rt, "sidebar-handle").is_some() && target(&rt, "inspector-handle").is_some());
         assert_eq!(chrome_delta(&rt.state.prefs.current, true), 0.0, "the fitted window is as before");
@@ -967,13 +952,17 @@ mod tests {
         assert!(rt.state.actions.is_empty(), "⌘⌥S is not a screenshot");
         rt.key(cmd_alt('i'));
         settle(&mut rt);
-        assert!(target(&rt, "debug-panel").is_none(), "the inspector is hidden");
+        assert!(target(&rt, "pane-host").is_none(), "the inspector is hidden");
         assert!(target(&rt, "device-screen").is_some(), "the screen still shows");
-        assert_eq!(chrome_delta(&rt.state.prefs.current, true), -580.0, "a fitted window is narrower by both panes");
+        assert_eq!(
+            chrome_delta(&rt.state.prefs.current, true),
+            -(SIDEBAR_DEFAULT + INSPECTOR_DEFAULT),
+            "a fitted window is narrower by both panes"
+        );
         rt.key(cmd_alt('s'));
         rt.key(cmd_alt('i'));
         settle(&mut rt);
-        assert!(target(&rt, "device-list").is_some() && target(&rt, "debug-panel").is_some());
+        assert!(target(&rt, "device-list").is_some() && target(&rt, "pane-host").is_some());
         let changes = &rt.state.prefs.current;
         assert!(changes.sidebar.visible && changes.inspector.visible);
         let logged: Vec<(Target, bool, Cause)> = rt.state.panes.changes.iter().map(|c| (c.target, c.shown, c.cause)).collect();
@@ -1040,12 +1029,12 @@ mod tests {
         assert_eq!(label(&rt, "sidebar-toggle"), "Show Device List (⌘⌥S)");
         assert!(!pressed(&rt, "sidebar-toggle") && pressed(&rt, "inspector-toggle"));
         press(&mut rt, "inspector-toggle");
-        assert!(target(&rt, "debug-panel").is_none());
+        assert!(target(&rt, "pane-host").is_none());
         assert!(!pressed(&rt, "inspector-toggle"));
         assert_eq!(toggles(&rt), home, "neither moved with the panes");
         press(&mut rt, "sidebar-toggle");
         press(&mut rt, "inspector-toggle");
-        assert!(target(&rt, "device-list").is_some() && target(&rt, "debug-panel").is_some());
+        assert!(target(&rt, "device-list").is_some() && target(&rt, "pane-host").is_some());
         assert_eq!(toggles(&rt), home);
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Button) && rt.state.panes.changes.len() == 4);
         assert!(rt.state.actions.is_empty(), "the buttons queue nothing for the device");
@@ -1097,28 +1086,31 @@ mod tests {
     fn the_view_menu_hides_and_shows_the_panes() {
         let mut rt = runtime(crate::demo);
         let titles = |rt: &Runtime<State>| ViewItem::ALL.map(|a| a.title(&rt.state));
-        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network requests"]);
+        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network"]);
         assert!(!ViewItem::Resources.on(&rt.state));
         for item in [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources] {
             rt.update(move |s, tx| item.pick(s, tx));
         }
         settle(&mut rt);
         assert!(target(&rt, "device-list").is_none(), "Hide Device List");
-        // Hide Panel, then Resources: the resource panel, with its panel shown again (#641).
-        assert!(target(&rt, "resources-panel").is_some() && target(&rt, "split").is_none());
+        // Hide Panel, then Resources: the resource panel, with its sidebar shown again (#641).
+        assert!(target(&rt, "resources-panel").is_some());
         assert_eq!(titles(&rt)[..3], ["Show Device List", "Hide Panel", "Resources"]);
         assert!(ViewItem::Resources.on(&rt.state));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Menu), "{:?}", rt.state.panes.changes);
-        // A stream's item opens it beside the device; Resources stays in the panel.
-        rt.update(|s, tx| ViewItem::Data(View::Logs).pick(s, tx));
+        // Logs' item selects the sidebar's Logs pane, which takes the resource panel's place.
+        rt.update(|s, tx| ViewItem::Data(PaneId::Logs).pick(s, tx));
         settle(&mut rt);
-        assert!(ViewItem::Data(View::Logs).on(&rt.state) && ViewItem::Resources.on(&rt.state));
-        assert_eq!(rt.state.prefs.current.split.tabs, [View::Logs]);
-        rt.update(|s, tx| ViewItem::Data(View::Logs).pick(s, tx));
+        assert!(ViewItem::Data(PaneId::Logs).on(&rt.state) && !ViewItem::Resources.on(&rt.state));
+        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "pane-host").is_some());
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
         rt.update(|s, tx| ViewItem::Resources.pick(s, tx));
         settle(&mut rt);
-        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "debug-panel").is_some(), "back to the platform panel");
-        assert!(target(&rt, "split").is_none(), "the stage is the device's again");
+        assert!(ViewItem::Resources.on(&rt.state) && target(&rt, "resources-panel").is_some());
+        rt.update(|s, tx| ViewItem::Resources.pick(s, tx));
+        settle(&mut rt);
+        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "pane-host").is_some(), "back to the sidebar's panes");
+        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs, "on the pane it was on");
         assert_eq!(ViewItem::ALL.map(ViewItem::id), ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network"]);
         #[cfg(target_os = "macos")]
         assert_eq!(menu(&rt.state).len(), 5);
@@ -1132,13 +1124,13 @@ mod tests {
         let mut rt = runtime(panes_wide_scene);
         rt.set_viewport((1000.0, 870.0), 2.0);
         settle(&mut rt);
-        let (list, panel) = (target(&rt, "device-list").unwrap(), target(&rt, "debug-panel").unwrap());
+        let (list, panel) = (target(&rt, "device-list").unwrap(), target(&rt, "pane-host").unwrap());
         assert!(list[2] + panel[2] <= 1000.0 - STAGE_MIN + 0.5, "squeezed to fit: {list:?} {panel:?}");
         assert_eq!((rt.state.prefs.current.sidebar.width, rt.state.prefs.current.inspector.width), (340.0, 460.0), "nothing saved");
         assert!(rt.find("narrow-note").is_none() && rt.state.panes.changes.is_empty());
         rt.set_viewport((800.0, 870.0), 2.0);
         settle(&mut rt);
-        assert!(target(&rt, "debug-panel").is_none(), "no room for the panel");
+        assert!(target(&rt, "pane-host").is_none(), "no room for the panel");
         assert!(target(&rt, "device-list").is_some(), "the list stays");
         assert!(rt.find("narrow-note").is_some(), "the stage says why");
         assert!(rt.state.prefs.current.inspector.visible, "the panel is still chosen");
@@ -1148,7 +1140,7 @@ mod tests {
         assert!(rt.state.prefs.current.inspector.visible && rt.state.status.as_deref().is_some_and(|s| s.contains("too narrow")));
         rt.set_viewport((1240.0, 870.0), 2.0);
         settle(&mut rt);
-        assert!(target(&rt, "debug-panel").is_some(), "back with room");
+        assert!(target(&rt, "pane-host").is_some(), "back with room");
         assert!(rt.find("narrow-note").is_none());
         let logged: Vec<(Target, bool, Cause)> = rt.state.panes.changes.iter().map(|c| (c.target, c.shown, c.cause)).collect();
         assert_eq!(logged, [(Target::Inspector, false, Cause::Narrow), (Target::Inspector, true, Cause::Room)]);
@@ -1159,7 +1151,7 @@ mod tests {
         assert_in_place(&rt, 560.0, "both collapsed for room");
         rt.set_viewport((1240.0, 870.0), 2.0);
         settle(&mut rt);
-        assert!(target(&rt, "device-list").is_some() && target(&rt, "debug-panel").is_some());
+        assert!(target(&rt, "device-list").is_some() && target(&rt, "pane-host").is_some());
     }
 
     /// #600: the documented widths. Both panes show from 880 (the stage's 420 plus the list's and
@@ -1189,17 +1181,18 @@ mod tests {
     fn the_narrow_scenes_show_the_collapse_and_the_note() {
         for scene in [crate::demo as fn(&mut State), panes_wide_scene, inspector_hidden_scene] {
             let mut rt = runtime(scene);
+            let chosen = rt.state.prefs.current.inspector.visible;
+            assert_eq!(target(&rt, "pane-host").is_some(), chosen, "wide, the sidebar shows when chosen");
             rt.set_viewport((800.0, 870.0), 2.0);
             settle(&mut rt);
-            let chosen = rt.state.prefs.current.inspector.visible;
-            assert!(target(&rt, "debug-panel").is_none(), "the panel is collapsed or hidden");
+            assert!(target(&rt, "pane-host").is_none(), "the panel is collapsed or hidden");
             assert!(target(&rt, "device-list").is_some());
             assert_eq!(rt.find("narrow-note").is_some(), chosen, "the note says why, only for a chosen pane");
         }
         let mut rt = runtime(crate::demo);
         rt.set_viewport(MIN_WINDOW, 2.0);
         settle(&mut rt);
-        assert!(target(&rt, "device-list").is_none() && target(&rt, "debug-panel").is_none());
+        assert!(target(&rt, "device-list").is_none() && target(&rt, "pane-host").is_none());
         assert!(rt.find("narrow-note").is_some(), "the note at the minimum");
         assert_in_place(&rt, MIN_WINDOW.0, "at the minimum window");
     }
@@ -1213,7 +1206,7 @@ mod tests {
         settle(&mut rt);
         rt.set_viewport((1240.0, 870.0), 2.0);
         settle(&mut rt);
-        assert!(target(&rt, "debug-panel").is_none());
+        assert!(target(&rt, "pane-host").is_none());
         assert_eq!(rt.state.panes.changes.len(), 1, "only the key: {:?}", rt.state.panes.changes);
     }
 
@@ -1255,52 +1248,20 @@ mod tests {
         rt.pointer_up(x - 900.0, y);
         settle(&mut rt);
         assert_eq!(rt.state.prefs.current.inspector.width, 1240.0 - STAGE_MIN - 300.0);
-        assert_eq!(target(&rt, "debug-panel").map(|r| r[2]), Some(1240.0 - STAGE_MIN - 300.0));
+        assert_eq!(target(&rt, "pane-host").map(|r| r[2]), Some(1240.0 - STAGE_MIN - 300.0));
     }
 
     #[test]
-    fn the_selection_and_tab_come_back() {
+    fn the_selection_and_pane_come_back() {
         let mut store = Store::default();
         store.current.last_device = Some("A".into());
-        // The panel's section and the stream the user left open both come back.
-        store.current.last_tab = Some("storage".into());
-        store.current.split.open(View::Logs);
+        store.current.pane = Some(PaneId::Storage);
         let mut s = crate::init();
         s.selected = None;
         restore(&mut s, store);
         assert_eq!(s.selected.as_deref(), Some("A"));
-        assert_eq!(s.debug.tab, Tab::Storage);
-        assert_eq!(s.debug.stream, Some(View::Logs));
-        assert_eq!(s.prefs.current.split.shown(), Some(View::Logs));
+        assert_eq!(crate::sidebar::selected(&s), PaneId::Storage);
         assert_eq!(s.panes.keep_window, None, "no saved frame: the window fits as usual");
-        for tab in Tab::ALL {
-            assert_eq!(tab_named(tab_name(tab)), Some(tab));
-        }
-        assert_eq!(tab_named("logs"), None, "a stream, not a section");
-    }
-
-    /// #641: settings from #603's build, which opened Storage, Processes and Resources beside the
-    /// device and once moved a visible resource panel there, open nothing in the canvas: those
-    /// views are dropped from the saved splits, and the panel's section is the default.
-    #[test]
-    fn settings_from_the_stage_split_build_open_nothing_in_the_canvas() {
-        let text = r#"{"last_tab": "logs", "split": {"tabs": ["resources", "storage", "processes"], "active": "resources"},
-            "popout_splits": {"A1": {"tabs": ["processes", "network"], "active": "processes"}, "B2": {"tabs": ["storage"]}}}"#;
-        let read = crate::settings::parse(text).expect("parses");
-        let mut s = crate::init();
-        restore(&mut s, Store::memory(read));
-        let c = &s.prefs.current;
-        assert!(!c.split.is_open(), "{:?}", c.split);
-        assert_eq!(s.debug.stream, None);
-        assert_eq!(s.debug.tab, Tab::Device, "logs isn't a panel section");
-        assert!(!c.resources.visible, "Resources isn't opened for the user");
-        assert_eq!(c.popout_splits["A1"].tabs, [View::Network], "the stream the user left open in that window");
-        assert!(!c.popout_splits["B2"].is_open());
-        // A pre-#603 file's visible resource panel is the panel's again, not the canvas's.
-        let read = crate::settings::parse(r#"{"resources": {"visible": true}}"#).expect("parses");
-        let mut s = crate::init();
-        restore(&mut s, Store::memory(read));
-        assert!(s.prefs.current.resources.visible && !s.prefs.current.split.is_open());
     }
 
     #[test]
@@ -1362,7 +1323,7 @@ mod tests {
             let stage = info(&rt, "stage").rect;
             assert_eq!((stage[1], stage[3]), (0.0, 870.0), "{name}: the stage runs top to bottom: {stage:?}");
             assert!(info(&rt, "stage-bar").rect[1] == 0.0, "{name}: its toolbar is in the top area");
-            let panes: &[&str] = if name == "closed" { &[] } else { &["sidebar", "debug-panel"] };
+            let panes: &[&str] = if name == "closed" { &[] } else { &["sidebar", "pane-host"] };
             for key in panes {
                 let e = info(&rt, key);
                 assert_eq!((e.rect[1], e.rect[3]), (0.0, 870.0), "{name}: {key} runs top to bottom");
@@ -1520,10 +1481,11 @@ mod tests {
         assert!(!pressed(&rt) && rt.find("resources-panel").is_none());
         press(&mut rt, "resources-toggle");
         assert!(rt.find("resources-panel").is_some() && shown(&rt.state, Side::Inspector), "the panel opens with it");
-        assert!(rt.find("split").is_none(), "the canvas is the device's");
+        let (stage, panel) = (info(&rt, "stage").rect, info(&rt, "resources-panel").rect);
+        assert!(panel[0] >= stage[0] + stage[2] - 0.5, "beside the canvas, never in it: {panel:?} {stage:?}");
         assert!(pressed(&rt), "pressed while it shows");
         press(&mut rt, "resources-toggle");
-        assert!(rt.find("resources-panel").is_none() && rt.find("debug-panel").is_some(), "the platform panel is back");
+        assert!(rt.find("resources-panel").is_none() && rt.find("pane-host").is_some(), "the sidebar's panes are back");
         assert!(!pressed(&rt));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Button));
         assert!(rt.find("resources-button").is_none(), "no gauge button left in the panel");

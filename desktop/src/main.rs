@@ -22,30 +22,33 @@
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
 //! sidebar-hidden, inspector-hidden, panes-hidden, panes-wide, toggled-list, toggled-panel, panel-empty,
 //! resources, resources-memory, admission,
-//! admission-many, popped, list-booted, list-search, toolbar-crowded, toolbar-empty, light,
-//! light-panes-hidden, new-device, new-device-android, split, split-light, split-stacked,
-//! split-tablet, split-android, network, network-light, network-android, panel-network,
-//! panel-network-light, panel-storage, panel-processes, android-panel-network, android-light,
+//! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
+//! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
+//! network-inspected,
+//! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
+//! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm); a release
 //! build needs `--features tooling` for it.
 //!
-//! The panel's Device pane is the Tools pane: its sections collapse, move and hide, tools pin to its
+//! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
 //! top, and ⌘⇧P opens the command palette ([`registry`], [`tools`], [`palette`], #279).
 //!
 //! The device's name on the stage opens its actions menu (rename, duplicate, boot or shut down,
 //! erase, delete, …), as a right-click on its row does ([`device_menu`], #608).
 //!
-//! The canvas shows the device alone until a stream is opened beside it in a split of the stage
-//! ([`split`], #603, #641): only Logs and Network requests (⌘⌥L, ⌘⌥N, the View menu, the panel's
-//! stream toggles). Shaping, Storage, Processes and Resources are the right panel's sections;
-//! Resources (⌘⌥R, the left pane's toggle) shows the resource view in the panel's place.
+//! The canvas shows the device alone (#662). Everything about the device that is data is a pane of
+//! the right sidebar ([`sidebar`]): Tools, Logs, Network, Storage, Processes, Preferences,
+//! Database, Certificates and Memory, one at a time under an animated tab bar (⌘⌥1…⌘⌥9; ⌘⌥L
+//! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R shows the resource panel in the
+//! sidebar's place.
 
 mod admission;
 mod android;
 mod bezel;
 mod controls;
+mod data;
 mod debug;
 mod device;
 mod device_menu;
@@ -68,8 +71,8 @@ mod scene;
 mod scope;
 mod settings;
 mod shot_preview;
+mod sidebar;
 mod signals;
-mod split;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -128,8 +131,11 @@ pub enum Action {
     /// The device moves to a window of its own, and back ([`popout`]).
     PopOut(String),
     PopIn(String),
-    /// A data view beside the device, in the window's stage split ([`split::toggle`], #603).
-    Split(split::View),
+    /// Selects a pane of the right sidebar, showing it ([`sidebar::select`], #662).
+    Pane(sidebar::PaneId),
+    /// Selects a pane, or goes back from it while it shows ([`sidebar::toggle`]): the toolbar's
+    /// Logs button.
+    TogglePane(sidebar::PaneId),
 }
 
 /// Device input, in device pixels.
@@ -261,8 +267,8 @@ pub struct State {
     pub admission: admission::Gate,
     /// The New device sheet and its calls ([`new_device`]).
     pub new_device: new_device::NewDevice,
-    /// The stage split's layout (its views and ratio are in the settings, [`split`]).
-    pub split: split::Live,
+    /// The right sidebar's own state (its pane is in the settings, [`sidebar`]).
+    pub sidebar: sidebar::Live,
     /// The window's theme: dark, always, in the live window; the `light` scenes draw the light one
     /// to check the columns' tones and hairlines there (#607).
     pub dark: bool,
@@ -493,7 +499,7 @@ impl State {
                             sc.set_visible(self.visible);
                             self.screen = Some(sc);
                             self.status = None;
-                            // The split's view in front, for this device (#603).
+                            // The sidebar's pane on screen, for this device (#662).
                             self.debug.aim(&info.udid, true);
                             self.debug.reload(&info.udid);
                         }
@@ -592,7 +598,7 @@ fn init() -> State {
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
         new_device: new_device::NewDevice::default(),
-        split: split::Live::default(),
+        sidebar: sidebar::Live::default(),
         dark: true,
         device_menu: device_menu::DeviceMenu::default(),
         palette: palette::Palette::default(),
@@ -604,32 +610,9 @@ impl debug::Queue for State {
     fn queue(&mut self, a: Action) {
         self.actions.push(a);
     }
-}
 
-impl split::Host for State {
-    fn split(&mut self) -> &mut split::Prefs {
-        &mut self.prefs.current.split
-    }
-
-    fn split_live(&self) -> split::Live {
-        self.split
-    }
-
-    fn set_split_live(&mut self, live: split::Live) {
-        self.split = live;
-    }
-
-    fn device_aspect(&self) -> f32 {
-        view::aspect(self)
-    }
-
-    fn offers(&self) -> &'static [split::View] {
-        &split::View::ALL
-    }
-
-    /// A stream's listing loads for the device on the stage when it comes to the front.
-    fn showing(&mut self, view: Option<split::View>) {
-        self.actions.push(Action::Debug(debug::DebugAction::Stream(view)));
+    fn pin(&mut self, tool: &tools::Tool) {
+        registry::toggle_favorite(self, tool);
     }
 }
 
@@ -946,73 +929,25 @@ fn light_panes_hidden_scene(s: &mut State) {
     s.dark = false;
 }
 
-/// The headless `split` scene (#603, #641): the iPhone with its Logs stream beside it. The demo
-/// itself is the default: the device alone.
-fn split_scene(s: &mut State) {
-    demo(s);
-    s.prefs.current.split.open(split::View::Logs);
-    s.debug.stream = Some(split::View::Logs);
-}
-
-/// `split-light`: the same in the light theme.
-fn split_light_scene(s: &mut State) {
-    split_scene(s);
-    s.dark = false;
-}
-
-/// `split-stacked`: Logs under the iPhone, the orientation chosen by hand.
-fn split_stacked_scene(s: &mut State) {
-    split_scene(s);
-    s.prefs.current.split.orientation = split::Orientation::Stacked;
-}
-
-/// `split-tablet`: a landscape tablet with Network requests open, stacked on its own (the device
-/// draws larger that way).
-fn split_tablet_scene(s: &mut State) {
-    tablet_scene(s);
-    s.debug.android = true;
-    requests::demo(&mut s.debug.requests, true);
-    s.prefs.current.split.open(split::View::Network);
-    s.debug.stream = Some(split::View::Network);
-}
-
-/// `split-android`: the Android phone with its log beside it, and its tools in the panel (#562).
-fn split_android_scene(s: &mut State) {
-    android_scene(s);
-    s.debug.android = true;
-    s.prefs.current.split.open(split::View::Logs);
-    s.debug.stream = Some(split::View::Logs);
-}
-
-/// `network` (#641): the iPhone with its Network requests stream beside it: proxied requests and
+/// `network` (#641, #662): the iPhone with its Network pane: shaping, and proxied requests and
 /// sockets of every category, an HTTPS request selected with its detail open.
 fn network_scene(s: &mut State) {
-    demo(s);
-    requests::demo(&mut s.debug.requests, false);
-    s.debug.requests.selected = s.debug.requests.rows.iter().find(|r| r.host == "api.example.com").map(|r| r.id);
-    s.prefs.current.split.open(split::View::Network);
-    s.debug.stream = Some(split::View::Network);
+    sidebar::scene(s, sidebar::PaneId::Network, false, true);
 }
 
 /// `network-light`: the same in the light theme.
 fn network_light_scene(s: &mut State) {
-    network_scene(s);
-    s.dark = false;
+    sidebar::scene(s, sidebar::PaneId::Network, false, false);
 }
 
-/// `network-android`: the Android phone's Network requests stream: its sockets, the same columns
-/// and detail as iOS's, a DNS lookup selected.
+/// `network-android`: the Android phone's Network pane: its sockets, the same columns and detail
+/// as iOS's, a DNS lookup selected.
 fn network_android_scene(s: &mut State) {
-    android_scene(s);
-    s.debug.android = true;
-    requests::demo(&mut s.debug.requests, true);
-    s.debug.requests.selected = s.debug.requests.rows.iter().find(|r| r.category == requests::Category::Dns).map(|r| r.id);
-    s.prefs.current.split.open(split::View::Network);
-    s.debug.stream = Some(split::View::Network);
+    sidebar::scene(s, sidebar::PaneId::Network, true, true);
 }
 
-/// `network-inspected` (#182): a decrypted HTTPS request selected, its JSON response body loaded
-/// and pretty-printed in the Response tab.
+/// `network-inspected` (#182): the Network pane with HTTPS inspection on, a decrypted HTTPS
+/// request selected, its JSON response body loaded and pretty-printed in the Response tab.
 fn network_inspected_scene(s: &mut State) {
     network_scene(s);
     let st = &mut s.debug.requests;
@@ -1033,39 +968,6 @@ fn network_inspected_scene(s: &mut State) {
         st.detail = requests::Detail::Response;
     }
     s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
-}
-
-/// `panel-network` (#641): the device alone, the panel's Network section showing shaping, traffic
-/// totals and sockets.
-fn panel_network_scene(s: &mut State) {
-    demo(s);
-    s.debug.tab = debug::Tab::Network;
-    s.debug.net_state = serde_json::json!({"profile": {"latency_ms": 400, "down_kbps": 780, "up_kbps": 330}, "proxy_port": 50123});
-}
-
-/// `panel-network-light`: the same in the light theme.
-fn panel_network_light_scene(s: &mut State) {
-    panel_network_scene(s);
-    s.dark = false;
-}
-
-/// `panel-storage`: the panel's Storage section.
-fn panel_storage_scene(s: &mut State) {
-    demo(s);
-    s.debug.tab = debug::Tab::Storage;
-}
-
-/// `panel-processes`: the panel's Processes section.
-fn panel_processes_scene(s: &mut State) {
-    demo(s);
-    s.debug.tab = debug::Tab::Processes;
-}
-
-/// `android-panel-network`: the Android phone's panel at its Network section (no proxy there).
-fn android_panel_network_scene(s: &mut State) {
-    android_scene(s);
-    s.debug.android = true;
-    s.debug.tab = debug::Tab::Network;
 }
 
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
@@ -1242,22 +1144,19 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.view3d.view.command(c, t);
             continue;
         }
-        if let Action::Split(view) = action {
-            split::toggle(s, view);
+        if let Action::Pane(pane) = action {
+            sidebar::select(s, pane, panes::Cause::Button);
             continue;
         }
-        // Headless scenes and tests load nothing, but the section and the stream in front still
-        // say what's shown.
-        if s.offline
-            && let Action::Debug(debug::DebugAction::Tab(tab)) = action
-        {
-            s.debug.tab = tab;
+        if let Action::TogglePane(pane) = action {
+            sidebar::toggle(s, pane, panes::Cause::Button);
             continue;
         }
+        // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
-            && let Action::Debug(debug::DebugAction::Stream(view)) = action
+            && let Action::Debug(debug::DebugAction::Showing(pane)) = action
         {
-            s.debug.stream = view;
+            s.debug.pane = pane;
             continue;
         }
         if popout::perform(s, &action, tx) {
@@ -1354,14 +1253,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 } else {
                     // Loaded once a device is on the stage.
-                    match a {
-                        debug::DebugAction::Tab(tab) => s.debug.tab = tab,
-                        debug::DebugAction::Stream(view) => s.debug.stream = view,
-                        _ => {}
+                    if let debug::DebugAction::Showing(pane) = a {
+                        s.debug.set_pane(pane);
                     }
                 }
             }
-            Action::Split(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -1391,19 +1288,25 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.status = Some(msg);
     }
     changed |= debug_changed;
-    // The Network requests stream lists again every few seconds while it's in front and the
-    // window shows; otherwise nothing is asked for and no wake is scheduled.
+    // The sidebar's pane on screen loads its data; none does while the sidebar is closed (#662).
+    let loading = sidebar::loading(s);
+    if loading != s.debug.pane {
+        s.actions.push(Action::Debug(debug::DebugAction::Showing(loading)));
+        tx.request_poll();
+    }
+    // The Network pane (and a live Preferences pane) lists again every few seconds while it is
+    // on screen and the window shows; otherwise nothing is asked for and no wake is scheduled.
     if s.visible
         && let Some((udid, android)) = s.debug_target()
     {
         s.debug.aim(&udid, android);
-        if let Some(secs) = s.debug.stream_due(&udid, t) {
+        if let Some(secs) = s.debug.due(&udid, t) {
             tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
         }
     }
     // The Tools pane's section a pin, the palette or a Customize press asked for: scrolled into
     // view once the pane is the one shown.
-    if s.debug.tab == debug::Tab::Device
+    if sidebar::on_screen(s) == Some(sidebar::PaneId::Tools)
         && let Some(id) = s.tool_ui.reveal.take()
     {
         tx.scroll_into_view(format!("tools-section-{id}"));
@@ -1456,16 +1359,15 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // widen or narrow the fit.
         if first {
             if s.panes.keep_window.take().is_none_or(|udid| s.selected.as_ref() != Some(&udid)) {
-                let (w, h) = fit_window(size, form_factor, bezel, bleed, paired);
-                let to = (w + panes::chrome_delta(&s.prefs.current, true), h);
+                let to = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
                 s.fitted_to = Some(to);
                 tx.resize_window(to);
             } else {
                 s.fitted_to = None;
             }
         } else if at_fit {
-            let (w, h) = fit_window(size, form_factor, bezel, bleed, paired);
-            let to = fit_on_display((w + panes::chrome_delta(&s.prefs.current, true), h), placement.as_ref());
+            let fit = fit_window_for(size, form_factor, bezel, bleed, panes::chrome_delta(&s.prefs.current, true), paired);
+            let to = fit_on_display(fit, placement.as_ref());
             s.fitted_to = Some(to);
             tx.resize_window(to);
         }
@@ -1595,7 +1497,12 @@ fn toggle_carplay(s: &mut State) {
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R the resource panel ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if panes::on_key(s, k, tx) || popout::on_key(s, k, tx) || list::on_key(s, k, tx) || palette::on_key(s, k, tx) {
+    if panes::on_key(s, k, tx)
+        || sidebar::on_key(s, k, tx)
+        || popout::on_key(s, k, tx)
+        || list::on_key(s, k, tx)
+        || palette::on_key(s, k, tx)
+    {
         return true;
     }
     let action = if k.key == rune::Key::Command('3') && !k.mods.shift {
@@ -1670,9 +1577,13 @@ const MAX_WINDOW_W: f32 = 1440.0;
 /// ([`panes::TITLE_H`]), then the gaps, the status line and the bottom margin.
 const FIT_CHROME_H: f32 = panes::TITLE_H + 60.0;
 
-/// The window that fits a device screen of `size` pixels: the sidebar (240), the gutters (32),
-/// the screen at [`android::SCREEN_POINTS`] tall (at least 420 wide, for the toolbar) and the
-/// Android panel (340); [`FIT_CHROME_H`] of toolbar and status around it. A device with a bezel
+/// The panes and gutters a fitted window budgets beside the screen: the device list's default
+/// width, the stage's gutters (32) and the right sidebar's default width.
+const CHROME_W: f32 = panes::SIDEBAR_DEFAULT + 32.0 + panes::INSPECTOR_DEFAULT;
+
+/// The window that fits a device screen of `size` pixels: [`CHROME_W`] of panes and gutters,
+/// the screen at [`android::SCREEN_POINTS`] tall (at least 420 wide, for the toolbar);
+/// [`FIT_CHROME_H`] of toolbar and status around it. A device with a bezel
 /// ([`controls::bezel`]) has a [`bezel::BAND`] of stage around its screen on every side, which the
 /// window budgets on top, so the screen is drawn at the size it has without one. With the 3D view
 /// on, `bleed` is the body's reach past its screen ([`scene::bleed`], zero otherwise) and the
@@ -1684,8 +1595,15 @@ const FIT_CHROME_H: f32 = panes::TITLE_H + 60.0;
 /// reach beside it in the margin ([`scene::fit_bleed`]) (in 3D too: the margin comes out of
 /// the screen there, which is a little smaller than the flat view's). Other form factors (an
 /// unfolded foldable, automotive, TV) keep the full-height screen.
-fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], paired: bool) -> (f32, f32) {
-    const CHROME_W: f32 = 240.0 + 32.0 + 340.0;
+///
+/// `delta` is how much wider (negative: narrower or hidden) the panes are than the default layout
+/// ([`panes::chrome_delta`]). The window widens or narrows by as much, except a capped landscape
+/// tablet's, which stays at [`MAX_WINDOW_W`] and gives the screen what the panes leave: with the
+/// right sidebar's 440-point default (#662, 100 more than the old panel) its screen is 728 points
+/// wide, about 12% smaller than before; narrowed back to 340 it is 828 again, and with the
+/// sidebar hidden (⌘⌥I) it is 1168.
+fn fit_window_for(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], delta: f32, paired: bool) -> (f32, f32) {
+    let chrome = CHROME_W + delta;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
     let full_w = android::SCREEN_POINTS * aspect;
     let band = if bezel { bezel::BAND } else { 0.0 };
@@ -1693,14 +1611,20 @@ fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bl
     // So does a pair (#506): the head unit beside the phone is several screens wide, and the
     // fit would ask for a window about 4000 points across.
     let screen_w = if form_factor == Some(FormFactor::Tablet) || paired {
-        let room = MAX_WINDOW_W - CHROME_W;
+        let room = MAX_WINDOW_W - chrome;
         full_w.min(room - 2.0 * band).min(room / (1.0 + 2.0 * bleed[0]))
     } else {
         full_w
     };
     let screen_h = screen_w / aspect;
     let (pad_x, pad_y) = (band.max(screen_w * bleed[0]), band.max(screen_h * bleed[1]));
-    (CHROME_W + (screen_w + 2.0 * pad_x).max(420.0), screen_h + 2.0 * pad_y + FIT_CHROME_H)
+    (chrome + (screen_w + 2.0 * pad_x).max(420.0), screen_h + 2.0 * pad_y + FIT_CHROME_H)
+}
+
+/// [`fit_window_for`] with the default panes.
+#[cfg(test)]
+fn fit_window(size: (u32, u32), form_factor: Option<FormFactor>, bezel: bool, bleed: [f32; 2], paired: bool) -> (f32, f32) {
+    fit_window_for(size, form_factor, bezel, bleed, 0.0, paired)
 }
 
 // Headless scenes have no live device to size the window by; tests that poll the fit set this to
@@ -1812,101 +1736,101 @@ fn screenshot(s: &State) -> Option<String> {
     None
 }
 
+/// A headless scene: its name and what it does to a fresh window.
+type Scene = (&'static str, fn(&mut State));
+
+/// The headless scenes (`--scene`), before the sidebar's pane scenes ([`sidebar::SCENES`]).
+static SCENES: &[Scene] = &[
+    ("demo", demo),
+    ("android", android_scene),
+    ("foldable", foldable_scene),
+    ("folded", folded_scene),
+    ("tablet", tablet_scene),
+    ("ipad", ipad_scene),
+    ("watch", watch_scene),
+    ("tv", tv_scene),
+    ("apple-watch", apple_watch_scene),
+    ("apple-tv", apple_tv_scene),
+    ("auto", auto_scene),
+    ("carplay", carplay_scene),
+    ("carplay-pair", scene::carplay_pair_scene),
+    ("vision-pro", vision_pro_scene),
+    ("android-xr", android_xr_scene),
+    ("glasses", glasses_scene),
+    ("iphone-pro", iphone_pro_scene),
+    ("pixel-pro", pixel_pro_scene),
+    ("watch-ultra", watch_ultra_scene),
+    ("turned", turned_scene),
+    ("turned-tablet", turned_tablet_scene),
+    ("empty", empty),
+    ("screenshot", |s| {
+        demo(s);
+        shot_preview::demo_shots(s, 2);
+    }),
+    ("android-screenshot", |s| {
+        android_scene(s);
+        shot_preview::demo_shots(s, 1);
+    }),
+    ("sidebar-hidden", panes::sidebar_hidden_scene),
+    ("inspector-hidden", panes::inspector_hidden_scene),
+    ("panes-hidden", panes::panes_hidden_scene),
+    ("panes-wide", panes::panes_wide_scene),
+    ("toggled-list", panes::toggled_list_scene),
+    ("toggled-panel", panes::toggled_panel_scene),
+    ("panel-empty", panes::panel_empty_scene),
+    ("resources", resources::scene),
+    ("resources-memory", resources::memory_scene),
+    ("popped", popout::scene),
+    ("admission", admission::scene),
+    ("admission-many", admission::many_scene),
+    ("list-booted", list::booted_scene),
+    ("list-search", list::search_scene),
+    ("list-many", list::many_scene),
+    ("list-many-light", list::many_light_scene),
+    ("list-sort", list::sort_scene),
+    ("toolbar-crowded", view::crowded_toolbar_scene),
+    ("toolbar-empty", view::empty_toolbar_scene),
+    ("light", light_scene),
+    ("light-panes-hidden", light_panes_hidden_scene),
+    ("new-device", new_device::scene),
+    ("new-device-android", new_device::android_scene),
+    ("network", network_scene),
+    ("network-light", network_light_scene),
+    ("network-android", network_android_scene),
+    ("network-inspected", network_inspected_scene),
+    ("android-light", android_light_scene),
+    ("tools-customize", tools::customize_scene),
+    ("tools-pinned", tools::pinned_scene),
+    ("palette", palette::scene),
+    ("palette-light", palette::light_scene),
+    ("palette-android", palette::android_scene),
+    ("tool-confirm", palette::confirm_scene),
+    // The sidebar's panes, each on both platforms and in both themes (#662).
+    ("sidebar-narrow", sidebar::narrow_scene),
+    ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
+    ("sidebar-wide", sidebar::wide_scene),
+    ("title-menu", device_menu::menu_scene),
+    ("title-menu-light", device_menu::menu_light_scene),
+    ("title-menu-open-in", device_menu::open_in_scene),
+    ("title-rename", device_menu::rename_scene),
+    ("title-rename-light", device_menu::rename_light_scene),
+    ("title-rename-error", device_menu::rename_error_scene),
+    ("row-menu", device_menu::row_menu_scene),
+    ("row-menu-light", device_menu::row_menu_light_scene),
+    ("confirm-delete", device_menu::confirm_scene),
+    ("confirm-delete-light", device_menu::confirm_light_scene),
+];
+
 fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: &[
-            ("demo", demo),
-            ("android", android_scene),
-            ("foldable", foldable_scene),
-            ("folded", folded_scene),
-            ("tablet", tablet_scene),
-            ("ipad", ipad_scene),
-            ("watch", watch_scene),
-            ("tv", tv_scene),
-            ("apple-watch", apple_watch_scene),
-            ("apple-tv", apple_tv_scene),
-            ("auto", auto_scene),
-            ("carplay", carplay_scene),
-            ("carplay-pair", scene::carplay_pair_scene),
-            ("vision-pro", vision_pro_scene),
-            ("android-xr", android_xr_scene),
-            ("glasses", glasses_scene),
-            ("iphone-pro", iphone_pro_scene),
-            ("pixel-pro", pixel_pro_scene),
-            ("watch-ultra", watch_ultra_scene),
-            ("turned", turned_scene),
-            ("turned-tablet", turned_tablet_scene),
-            ("empty", empty),
-            ("screenshot", |s| {
-                demo(s);
-                shot_preview::demo_shots(s, 2);
-            }),
-            ("android-screenshot", |s| {
-                android_scene(s);
-                shot_preview::demo_shots(s, 1);
-            }),
-            ("sidebar-hidden", panes::sidebar_hidden_scene),
-            ("inspector-hidden", panes::inspector_hidden_scene),
-            ("panes-hidden", panes::panes_hidden_scene),
-            ("panes-wide", panes::panes_wide_scene),
-            ("toggled-list", panes::toggled_list_scene),
-            ("toggled-panel", panes::toggled_panel_scene),
-            ("panel-empty", panes::panel_empty_scene),
-            ("resources", resources::scene),
-            ("resources-memory", resources::memory_scene),
-            ("popped", popout::scene),
-            ("admission", admission::scene),
-            ("admission-many", admission::many_scene),
-            ("list-booted", list::booted_scene),
-            ("list-search", list::search_scene),
-            ("list-many", list::many_scene),
-            ("list-many-light", list::many_light_scene),
-            ("list-sort", list::sort_scene),
-            ("toolbar-crowded", view::crowded_toolbar_scene),
-            ("toolbar-empty", view::empty_toolbar_scene),
-            ("light", light_scene),
-            ("light-panes-hidden", light_panes_hidden_scene),
-            ("new-device", new_device::scene),
-            ("new-device-android", new_device::android_scene),
-            ("split", split_scene),
-            ("split-light", split_light_scene),
-            ("split-stacked", split_stacked_scene),
-            ("split-tablet", split_tablet_scene),
-            ("split-android", split_android_scene),
-            ("network", network_scene),
-            ("network-light", network_light_scene),
-            ("network-android", network_android_scene),
-            ("network-inspected", network_inspected_scene),
-            ("panel-network", panel_network_scene),
-            ("panel-network-light", panel_network_light_scene),
-            ("panel-storage", panel_storage_scene),
-            ("panel-processes", panel_processes_scene),
-            ("android-panel-network", android_panel_network_scene),
-            ("android-light", android_light_scene),
-            ("tools-customize", tools::customize_scene),
-            ("tools-pinned", tools::pinned_scene),
-            ("palette", palette::scene),
-            ("palette-light", palette::light_scene),
-            ("palette-android", palette::android_scene),
-            ("tool-confirm", palette::confirm_scene),
-            ("title-menu", device_menu::menu_scene),
-            ("title-menu-light", device_menu::menu_light_scene),
-            ("title-menu-open-in", device_menu::open_in_scene),
-            ("title-rename", device_menu::rename_scene),
-            ("title-rename-light", device_menu::rename_light_scene),
-            ("title-rename-error", device_menu::rename_error_scene),
-            ("row-menu", device_menu::row_menu_scene),
-            ("row-menu-light", device_menu::row_menu_light_scene),
-            ("confirm-delete", device_menu::confirm_scene),
-            ("confirm-delete-light", device_menu::confirm_light_scene),
-        ],
+        scenes: Box::leak([SCENES, &sidebar::SCENES[..]].concat().into_boxed_slice()),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some(panes::MIN_WINDOW),
-        ..AppSpec::new("simee", (1240.0, 870.0), init, admission::view)
+        ..AppSpec::new("simee", (1340.0, 870.0), init, admission::view)
     };
     // Live Rust editing runs the spec its own way, without the visibility hook.
     #[cfg(feature = "hot")]
@@ -1996,7 +1920,7 @@ mod tests {
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = init();
         scene(&mut s);
-        let mut rt = Runtime::new(s, view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
         rt.frame(0.0);
         rt
     }
@@ -2319,10 +2243,11 @@ mod tests {
             Some("pixel_9 · Android · Phone · Booted"),
             "the details are the title's tooltip"
         );
-        for key in ["back-button", "home-button", "recents-button", "lock-button", "rotate-button", "android-panel", "log-0", "log-3"] {
+        for key in ["back-button", "home-button", "recents-button", "lock-button", "rotate-button", "android-tools-pane", "log-0", "log-3"]
+        {
             assert!(rt.find(key).is_some(), "{key} rendered");
         }
-        for key in ["appearance-button", "debug-panel", "fold-half", "crown-up"] {
+        for key in ["appearance-button", "ios-tools", "fold-half", "crown-up"] {
             assert!(rt.find(key).is_none(), "{key} is iOS- or form-factor-specific");
         }
         press(&mut rt, "back-button");
@@ -3139,10 +3064,11 @@ mod tests {
     }
 
     #[test]
-    fn debug_panel_tabs_render_and_queue_actions() {
+    fn the_tools_pane_renders_and_its_panes_load_in_the_sidebar() {
         let mut rt = runtime(demo);
         for key in [
-            "debug-panel",
+            "pane-host",
+            "sidebar-tabs",
             "ios-kind",
             "ios-runtime",
             "overlay-blended-layers",
@@ -3162,35 +3088,32 @@ mod tests {
         );
         rt.state.actions.clear();
         rt.poll = Some(poll);
-        // #641: shaping, storage and processes are the panel's sections, never the canvas's.
-        let panel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("debug-panel")).expect("the panel").target;
+        // #662: network, storage and processes are the sidebar's panes, never the canvas's.
+        let panel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pane-host")).expect("the sidebar").target;
         let inside = |rt: &Runtime<State>, key: &str| {
             let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
             e.target[0] >= panel[0] && e.target[0] < panel[0] + panel[2]
         };
-        for (tab, row, section) in [
-            ("section-network", "net-lte", debug::Tab::Network),
-            ("section-network", "socket-0", debug::Tab::Network),
-            ("section-network", "traffic-0", debug::Tab::Network),
-            ("section-storage", "container-0", debug::Tab::Storage),
-            ("section-processes", "process-0", debug::Tab::Processes),
+        for (tab, row, pane) in [
+            ("sidebar-tab-network", "net-lte", sidebar::PaneId::Network),
+            ("sidebar-tab-network", "net-traffic", sidebar::PaneId::Network),
+            ("sidebar-tab-network", "requests", sidebar::PaneId::Network),
+            ("sidebar-tab-storage", "container-0", sidebar::PaneId::Storage),
+            ("sidebar-tab-processes", "process-0", sidebar::PaneId::Processes),
         ] {
             press(&mut rt, tab);
             rt.frame(1.0 / 60.0);
-            assert_eq!(rt.state.debug.tab, section, "{tab}");
-            assert!(inside(&rt, row), "{row} is in the panel on {tab}");
-            assert!(rt.find("split").is_none(), "the canvas is still the device's alone on {tab}");
+            assert_eq!(rt.state.debug.pane, Some(pane), "{tab}");
+            assert!(inside(&rt, row), "{row} is in the sidebar on {tab}");
+            let stage = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stage")).expect("the stage").target;
+            assert!(panel[0] >= stage[0] + stage[2] - 0.5, "the canvas is still the device's alone on {tab}");
         }
-        press(&mut rt, "section-network");
+        press(&mut rt, "sidebar-tab-network");
         assert!(rt.find("net-boot").is_some() && inside(&rt, "net-boot"), "Shape every process");
-        press(&mut rt, "section-device");
-        assert!(rt.find("overlay-blended-layers").is_some(), "the controls are the Device section");
-        // The streams' toggles open them beside the device, pressed while in front.
-        press(&mut rt, "stream-network");
-        assert_eq!(rt.state.prefs.current.split.shown(), Some(split::View::Network));
-        assert!(rt.find("requests").is_some() && rt.find("requests-empty").is_some(), "no activity yet");
-        press(&mut rt, "stream-logs");
-        assert_eq!(rt.state.prefs.current.split.tabs, [split::View::Network, split::View::Logs], "two streams at most");
+        assert!(rt.find("requests-empty").is_some(), "no activity yet");
+        press(&mut rt, "sidebar-tab-tools");
+        assert!(rt.find("overlay-blended-layers").is_some(), "the controls are the Tools pane");
+        press(&mut rt, "sidebar-tab-logs");
         rt.poll = None;
         rt.state.actions.clear();
         press(&mut rt, "logs-2m");
@@ -3367,7 +3290,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.wake_deadline(), None, "a still window sleeps");
         let before = rt.state.selected.clone();
-        for key in ["device-row:B2", "home-button", "overlay-blended-layers", "text-larger", "debug-reload"] {
+        for key in ["device-row:B2", "home-button", "overlay-blended-layers", "text-larger", "pane-reload"] {
             press(&mut rt, key);
             assert!(rt.state.actions.is_empty(), "{key}: performed in its frame");
             assert_eq!(rt.wake_deadline(), None, "{key}: no wake, the window sleeps");
@@ -3566,7 +3489,7 @@ mod tests {
         // A Pixel Tablet in landscape would be 1828 points wide at full height: it is shorter.
         let (w, h) = fit_window((2560, 1600), tablet, false, [0.0; 2], false);
         assert_eq!(w, MAX_WINDOW_W);
-        let screen = (w - 612.0, h - FIT_CHROME_H);
+        let screen = (w - CHROME_W, h - FIT_CHROME_H);
         assert!((screen.0 / screen.1 - 1.6).abs() < 1e-3, "the screen keeps its aspect: {screen:?}");
     }
 
@@ -3576,7 +3499,7 @@ mod tests {
     fn only_tablets_are_shown_shorter_to_fit_a_laptop() {
         let full = |(w, h): (u32, u32)| {
             let screen_w = android::SCREEN_POINTS * w as f32 / h as f32;
-            (240.0 + 32.0 + screen_w.max(420.0) + 340.0, android::SCREEN_POINTS + FIT_CHROME_H)
+            (CHROME_W + screen_w.max(420.0), android::SCREEN_POINTS + FIT_CHROME_H)
         };
         for (size, ff) in [
             ((2208, 1840), FormFactor::Foldable),
@@ -3588,6 +3511,26 @@ mod tests {
         }
         assert_eq!(fit_window((2208, 1840), None, false, [0.0; 2], false), full((2208, 1840)), "an unknown form factor keeps its size");
         assert_eq!(fit_window((2560, 1600), Some(FormFactor::Tablet), false, [0.0; 2], false).0, MAX_WINDOW_W);
+    }
+
+    /// #662: a capped landscape tablet's fit budgets the panes as they are. At the defaults its
+    /// screen is 728 points wide; a sidebar narrowed by 100 gives it back the 828 it had, hidden
+    /// gives it all of the cap but the list, and the window stays at the cap. Other devices' windows move
+    /// by the panes' difference, as before.
+    #[test]
+    fn a_tablets_fit_gives_the_screen_what_the_panes_leave() {
+        let tablet = Some(FormFactor::Tablet);
+        let screen = |delta: f32| {
+            let (w, h) = fit_window_for((2560, 1600), tablet, false, [0.0; 2], delta, false);
+            assert_eq!(w, MAX_WINDOW_W.min(CHROME_W + delta + android::SCREEN_POINTS * 1.6), "{delta}");
+            (h - FIT_CHROME_H) * 1.6
+        };
+        assert!((screen(0.0) - 728.0).abs() < 0.5, "{}", screen(0.0));
+        assert!((screen(-100.0) - 828.0).abs() < 0.5, "{}", screen(-100.0));
+        let hidden = screen(-crate::panes::INSPECTOR_DEFAULT);
+        assert!((hidden - (MAX_WINDOW_W - CHROME_W + crate::panes::INSPECTOR_DEFAULT)).abs() < 0.5, "hidden: {hidden}");
+        let phone = fit_window((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], false);
+        assert_eq!(fit_window_for((720, 1280), Some(FormFactor::Phone), false, [0.0; 2], -100.0, false), (phone.0 - 100.0, phone.1));
     }
 
     /// A device with a bezel has a band of stage around its screen: the window budgets it, so
@@ -3608,18 +3551,40 @@ mod tests {
         assert!(fit_window((402, 874), phone, true, [0.02; 2], true).0 < MAX_WINDOW_W, "a small margin needs no holding");
     }
 
+    /// #655 and #662 together: a pair's window is held to the laptop width with the sidebar open
+    /// too, the panes' width counted inside the cap, so the screen gives up what the panes take.
+    #[test]
+    fn a_pairs_fit_counts_the_open_sidebar_inside_the_cap() {
+        let mut s = init();
+        scene::carplay_pair_scene(&mut s);
+        s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
+        assert!(scene::paired(&s), "the scene is a pair");
+        let open = panes::chrome_delta(&s.prefs.current, true);
+        s.prefs.current.inspector.visible = false;
+        let hidden = panes::chrome_delta(&s.prefs.current, true);
+        assert!(hidden < open, "hiding the sidebar narrows the panes: {hidden} < {open}");
+        let (size, bleed) = ((402, 874), [2.4, 0.18]);
+        let phone = Some(FormFactor::Phone);
+        let with = fit_window_for(size, phone, true, bleed, open, true);
+        let without = fit_window_for(size, phone, true, bleed, hidden, true);
+        assert!(with.0 <= MAX_WINDOW_W + 1.0 && without.0 <= MAX_WINDOW_W + 1.0, "{with:?} {without:?}");
+        assert!(with.1 < without.1, "the screen is shown shorter for the sidebar: {with:?} {without:?}");
+        let unheld = fit_window_for(size, phone, true, bleed, open, false);
+        assert!(unheld.0 > 1.5 * MAX_WINDOW_W, "without the pair the fit is {} wide", unheld.0);
+    }
+
     #[test]
     fn the_fitted_window_budgets_the_bezel_band() {
         let band = 2.0 * bezel::BAND;
         let phone = fit_window((720, 1280), Some(FormFactor::Phone), true, [0.0; 2], false);
-        assert_eq!(phone, (612.0 + android::SCREEN_POINTS * 0.5625 + band, android::SCREEN_POINTS + FIT_CHROME_H + band));
+        assert_eq!(phone, (CHROME_W + android::SCREEN_POINTS * 0.5625 + band, android::SCREEN_POINTS + FIT_CHROME_H + band));
         let tablet = fit_window((2560, 1600), Some(FormFactor::Tablet), true, [0.0; 2], false);
         assert_eq!(tablet.0, MAX_WINDOW_W, "a landscape tablet stays within the laptop cap");
-        assert_eq!(tablet.1, (MAX_WINDOW_W - 612.0 - band) / 1.6 + FIT_CHROME_H + band);
+        assert_eq!(tablet.1, (MAX_WINDOW_W - CHROME_W - band) / 1.6 + FIT_CHROME_H + band);
         // No bezel, no band: a TV is the window it had.
         assert_eq!(
             fit_window((1920, 1080), Some(FormFactor::Tv), false, [0.0; 2], false),
-            (612.0 + android::SCREEN_POINTS * 1920.0 / 1080.0, android::SCREEN_POINTS + FIT_CHROME_H)
+            (CHROME_W + android::SCREEN_POINTS * 1920.0 / 1080.0, android::SCREEN_POINTS + FIT_CHROME_H)
         );
     }
 
@@ -3640,10 +3605,10 @@ mod tests {
     }
 
     /// The screen's rect, and the window, when `scene`'s device is fitted (for the 3D view or not)
-    /// and shown with the 3D view on or off, the stage split open or not. The headless layout has
+    /// and shown with the 3D view on or off, with the sidebar's `pane` selected. The headless layout has
     /// its own chrome around the stage, so the viewport is the fitted window moved by the
     /// difference: the stage is as big as the fit budgets.
-    fn fitted_screen(scene: fn(&mut State), fit_3d: bool, show_3d: bool, split: bool) -> ([f32; 4], (f32, f32)) {
+    fn fitted_screen(scene: fn(&mut State), fit_3d: bool, show_3d: bool, pane: sidebar::PaneId) -> ([f32; 4], (f32, f32)) {
         let layout = |s: State, size: (f32, f32)| {
             let mut rt = Runtime::new(s, view::view, size, Env::new(true, 2.0));
             for _ in 0..30 {
@@ -3665,10 +3630,8 @@ mod tests {
         let form_factor = s.selected_info().and_then(|i| i.form_factor);
         let (w, h) = fit_window(s.screen_size(), form_factor, bezel, scene::bleed(&s), false);
         s.view3d.on = show_3d;
-        let size = (w - 612.0 + chrome.0, h - FIT_CHROME_H + chrome.1);
-        if split {
-            s.prefs.current.split.toggle(split::View::Logs);
-        }
+        let size = (w - CHROME_W + chrome.0, h - FIT_CHROME_H + chrome.1);
+        s.prefs.current.pane = Some(pane);
         let rt = layout(s, size);
         (rt.presented("device-screen").expect("the screen").0, (w, h))
     }
@@ -3681,8 +3644,8 @@ mod tests {
     fn a_fitted_window_shows_the_same_screen_flat_and_in_3d() {
         let scenes = [("landscape phone", turned_scene as fn(&mut State)), ("foldable", foldable_scene), ("portrait phone", android_scene)];
         for (name, scene) in scenes {
-            let (flat, flat_window) = fitted_screen(scene, false, false, false);
-            let (face_on, window) = fitted_screen(scene, true, true, false);
+            let (flat, flat_window) = fitted_screen(scene, false, false, sidebar::PaneId::Tools);
+            let (face_on, window) = fitted_screen(scene, true, true, sidebar::PaneId::Tools);
             let what = format!("{name}: flat {flat:?} in {flat_window:?}, 3D {face_on:?} in {window:?}");
             assert!(flat[3] >= android::SCREEN_POINTS - 1.0, "{what}");
             for i in 2..4 {
@@ -3700,8 +3663,8 @@ mod tests {
     /// there, the margin comes out of it (the window can't grow past a laptop's display).
     #[test]
     fn a_landscape_tablet_stays_within_the_laptop_cap_in_3d() {
-        let (flat, flat_window) = fitted_screen(tablet_scene, false, false, false);
-        let (face_on, window) = fitted_screen(tablet_scene, true, true, false);
+        let (flat, flat_window) = fitted_screen(tablet_scene, false, false, sidebar::PaneId::Tools);
+        let (face_on, window) = fitted_screen(tablet_scene, true, true, sidebar::PaneId::Tools);
         assert_eq!((flat_window.0, window.0), (MAX_WINDOW_W, MAX_WINDOW_W));
         assert!(face_on[2] < flat[2] && face_on[2] > flat[2] * 0.95, "flat {flat:?}, 3D {face_on:?}");
         // The budget, not the cap alone: the 3D screen is the room over the body's reach, and it
@@ -3711,24 +3674,23 @@ mod tests {
         s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
         let bleed = scene::bleed(&s);
         assert!(bleed[0] > 0.0, "a tablet has a body: {bleed:?}");
-        let budget = (MAX_WINDOW_W - 612.0) / (1.0 + 2.0 * bleed[0]);
+        let budget = (MAX_WINDOW_W - CHROME_W) / (1.0 + 2.0 * bleed[0]);
         assert!((face_on[2] - budget).abs() < 1.0, "3D screen {face_on:?} is the room over the bleed {budget}");
         assert!((face_on[2] / face_on[3] - 1.6).abs() < 1e-2, "{face_on:?}");
     }
 
-    /// With the stage split open the fit is what it was (the window is sized for the device
-    /// alone), and the device's half is sized as its stage always was: the flat screen fills the
-    /// half less the band, 3D face on less the body's margin, no more than its bleed (about 5%)
-    /// smaller than the flat one in the same window.
+    /// #662: the canvas holds the device alone whatever pane the sidebar shows, so the fit and
+    /// the screen are the same with the Network pane (the widest content) as with Tools, flat and
+    /// in 3D: nothing a pane shows takes room from the device.
     #[test]
-    fn a_split_stage_sizes_the_devices_half_the_same_flat_and_in_3d() {
-        let (flat, window) = fitted_screen(turned_scene, true, false, true);
-        let (face_on, same) = fitted_screen(turned_scene, true, true, true);
-        assert_eq!(window, same);
-        let (alone, alone_window) = fitted_screen(turned_scene, true, true, false);
-        assert_eq!(window, alone_window, "the split doesn't change the fit");
-        assert!(face_on[2] < alone[2] && flat[2] < alone[2], "the half is smaller than the stage: {alone:?} {flat:?} {face_on:?}");
-        assert!(face_on[2] <= flat[2] && face_on[2] > flat[2] * 0.93, "flat {flat:?}, 3D {face_on:?}");
+    fn the_sidebars_pane_never_changes_the_fit_or_the_screen() {
+        for show_3d in [false, true] {
+            let (tools, window) = fitted_screen(turned_scene, true, show_3d, sidebar::PaneId::Tools);
+            for pane in sidebar::PaneId::ALL {
+                let (screen, same) = fitted_screen(turned_scene, true, show_3d, pane);
+                assert_eq!((screen, same), (tools, window), "{pane:?}, 3D {show_3d}");
+            }
+        }
     }
 
     /// The window a polled runtime asked for, after its first fit (the placement is read as that
@@ -3891,15 +3853,17 @@ mod tests {
     }
 
     /// The panel shows whether or not a screen does: selecting a shut-down device keeps it, with
-    /// a note, and the gauge button to the resource panel stays in reach.
+    /// a note, and the gauge button to the resource panel stays in reach. Its tab bar stays too
+    /// (#662): each pane says why it's empty.
     #[test]
     fn the_panel_stays_with_no_device_on_screen() {
         let mut rt = polled_runtime(demo);
-        assert!(rt.find("debug-panel").is_some());
+        assert!(rt.find("pane-host").is_some() && rt.find("ios-tools").is_some());
         rt.state.offline_screen = false;
         rt.state.actions.push(Action::Select("B2".into()));
         rt.frame(1.0 / 60.0);
-        assert!(rt.find("debug-panel").is_none() && rt.find("inspector-empty").is_some(), "the panel says why it's empty");
+        assert!(rt.find("pane-host").is_some() && rt.find("sidebar-tabs").is_some() && rt.find("ios-tools").is_none());
+        assert!(rt.find("pane-no-device").is_some(), "the pane says why it's empty");
         assert!(rt.find("resources-toggle").is_some());
         assert!(rt.find("inspector-toggle").is_some() && rt.find("sidebar-toggle").is_some());
         assert!(rt.state.panes.changes.is_empty());
