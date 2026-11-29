@@ -405,12 +405,15 @@ fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
 
 /// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
 fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
-    let sha = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
-    let Some(cert) = added_roots(d)?.into_iter().find(|c| c.sha256 == sha) else {
-        if system_roots(d).is_ok_and(|roots| roots.iter().any(|c| c.sha256 == sha)) {
-            return Err("that is one of the runtime's own roots: simee removes only roots added to the device".into());
-        }
-        return Err(format!("no CA with SHA-256 {sha} on this device: `certs` lists them"));
+    let given = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+    let added = added_roots(d)?;
+    let system = system_roots(d).unwrap_or_default();
+    let all = added.iter().chain(&system).map(|c| c.sha256.as_str());
+    let Some(sha) = sim_core::cert::resolve(&given, all)? else {
+        return Err(format!("no CA with SHA-256 {given} on this device: `certs` lists them"));
+    };
+    let Some(cert) = added.into_iter().find(|c| c.sha256.eq_ignore_ascii_case(&sha)) else {
+        return Err("that is one of the runtime's own roots: simee removes only roots added to the device".into());
     };
     if !keychain_distrust(d, &sha)? {
         return Err(format!("the trust store has `{}` but no row matched its SHA-256", cert.label()));

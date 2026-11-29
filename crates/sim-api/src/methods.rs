@@ -647,7 +647,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "certs",
         "device; iOS: set?",
         "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
-         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable and simee \
+         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee \
          (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
          trusted (iOS: null, its per-root trust settings aren't read). Android: the \
          store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
@@ -665,7 +665,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "cert_remove",
         "device, fingerprint; iOS: set?",
-        "Stop trusting a CA added to the device, by its SHA-256 as certs lists it (colons and case don't matter): Android's \
+        "Stop trusting a CA added to the device, by its SHA-256 or the start of it, at least 16 hex digits as `certs` prints them (colons and case don't matter; a start that fits several CAs is refused with them named): Android's \
          user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA \
          the image or runtime ships is refused",
     ),
