@@ -313,6 +313,9 @@ A pane whose data a platform can't supply yet still shows, with an empty state t
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
 to do (select one, boot it, or that it's out in its own window).
 
+[Frame rate](#frame-rate) (⌘⌥F) isn't a pane: it is a HUD pinned inside the stage's corner, over
+the device, never the sidebar, and it takes no input.
+
 **Choosing a pane:** its tab, the … menu, ⌘⌥1 to ⌘⌥9 (the tenth pane, Camera, has no digit), ⌘⌥L and ⌘⌥N, the View menu's Logs and
 Network, an Android tool chip, the Android Tools pane's log button, or the stage toolbar's Logs
 button (pressed again, it goes back to the pane before). Choosing shows the sidebar if it is
@@ -405,30 +408,46 @@ Its rows and columns follow AutoMobile's desktop network table:
   Retry.
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
-  process id, protocol, category, local and remote ends, and the API method it came from),
-  Headers, Request and Response. Run (replay) is there, dimmed with its reason. With no row
-  selected it says "Select a request to inspect headers and timing".
+  process id, protocol, content type, time to first byte, how inspection saw it, category, local
+  and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
+  Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
+  other text as it is, binary as its size, with a line giving its type, size, a gzip or deflate
+  undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
+  Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
+  request to inspect headers and timing".
+- **Inspect HTTPS** (#182) is a chip at the top of the Network pane, beside the shaping presets (its help says
+  whether it is on and how many hosts are pinned; while on, or when left over, a line under the
+  presets says so). It calls `network_inspect`: the device
+  trusts this host's simee CA and its proxy decrypts HTTPS until it is turned off
+  ([api.md](api.md#https-inspection-network_inspect)). The macOS desktop is built with inspection;
+  a Linux build says it has none when pressed. When a simee that exited (a crashed desktop, a
+  one-shot `simee call`) left the device trusting its CA or pointed at its dead proxy, the line
+  says so and the chip reads **Clean up** (**Clean up HTTPS inspection** to a screen reader), which turns it off from its record.
+  The desktop lists requests with `reveal: true`: the person at it sees their app's headers and
+  bodies as sent, where an MCP agent's listing has credentials redacted.
 
-The layout, columns, tabs and controls are the same on both platforms. A field simee can't fill
-yet shows "—", and its tooltip says why. What fills each row:
+The layout, columns, tabs and controls are the same on both platforms, and so are the words for a
+field simee can't fill: "—", with a tooltip saying why. What fills each row:
 
 | Field | iOS | Android |
 |-------|-----|---------|
 | Sockets as rows (`connections`) | each socket with a remote end, by process, while open; closed when gone, timed by when it was last seen | the same, by app; a socket no process could be matched to has no app |
-| Proxied requests (`network_flows`) | with the shaping proxy on: each plain HTTP request, HTTPS tunnel (`CONNECT`) and SOCKS tunnel, with method, host, port, bytes each way, duration and outcome | none: the emulator's NAT keeps no per-flow history (#646) |
-| Category | HTTP, HTTPS, SOCKS from the proxy; DNS (port 53), TCP, UDP from sockets | DNS, TCP, UDP |
-| Status | the outcome (ok, refused, failed, open, closed); no HTTP status (#645) | the socket's outcome; no HTTP status (#646) |
-| Host | the proxy's host name; a socket's address (#651) | a socket's address (#651) |
-| Path | — (#645) | — (#646) |
-| Size | the proxy's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP | a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root for them, so an image without `su 0` shows —); — for UDP |
-| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a socket's start, so no row has it yet, #649) | ≈ time seen open (the same) |
-| App | the socket's process; — for a proxied request (#650) | the socket's app |
-| Headers, bodies | — (#645; HTTPS needs #182) | — (#646, #647) |
+| Proxied requests (`network_flows`) | through the shaping proxy (shaping or Inspect HTTPS on): each plain HTTP request, HTTPS tunnel (`CONNECT`) and SOCKS tunnel; with Inspect HTTPS, each decrypted request instead of its tunnel | with Inspect HTTPS on, the same, through the proxy the guest is pointed at; none with it off: the emulator's NAT keeps no per-flow history |
+| Category | HTTP, HTTPS, SOCKS from the proxy; DNS (port 53), TCP, UDP from sockets | the same |
+| Status | a decrypted request's HTTP status; else the outcome (ok, refused, failed, open, closed) | the same |
+| Host | the request's host; a socket's address (#651) | the same |
+| Path | a decrypted request's path and query; — for a tunnel or socket | the same |
+| Size | a decrypted request's body sizes; a tunnel's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP (#649) | a decrypted request's body sizes; a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root, so an image without `su 0` shows —); — for UDP |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a start, so no row has it yet, #649) | the same |
+| App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
+| Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | dimmed (#648) | dimmed (#648) |
 
-Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied
-requests and sockets of every category, an HTTPS request selected) and `network-android` (an
-Android phone's sockets, a DNS lookup selected) show it.
+A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
+Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
+decrypted requests and sockets of every category, an HTTPS tunnel selected), `network-inspected`
+(a decrypted request's JSON response) and `network-android` (an Android phone's rows, the same
+ones, a DNS lookup selected) show it.
 
 ### Tools pane
 
@@ -676,8 +695,8 @@ screen at least 420), double-click it for the default width. To hide and show th
   stage shows and however crowded its toolbar is (the toolbar gives way, never them), are pressed
   while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
-  checked while it shows, and the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
-  screen;
+  checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
+  screen, and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
 - the shortcuts alone on every platform.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
@@ -740,6 +759,34 @@ The panel samples at most once a second, on a thread of its own, and only while 
 in a hidden panel, or with the window hidden it asks for nothing and schedules no wake. A sample
 that changes nothing shown draws no frame. Its visibility and sort persist in the settings file
 (`resources`). The headless scenes `resources` and `resources-memory` show it with fixed data.
+
+## Frame rate
+
+⌘⌥F or View > Frame Rate (checked while on) shows a small translucent readout over the stage's
+top-left corner (`desktop/src/hud.rs`, #667): the frames the device presented in the last second
+(`60 fps`, or `idle` for a still screen, never `0 fps` in red), and on its second line the long
+frames over the last 5 s (`jank 2`) coloured green at none, amber at one or more, red at five or
+more (the thresholds the frame monitor and #670's budgets share), with `view 60`, the frames this
+window took for the device in the last second, so a slow device is told apart from a slow window.
+It is the one thing on the canvas besides the device: every data view is in the panel or the
+split.
+
+The counts come from the always-on frame monitor (#665, the API's `frames`), host-side on both
+platforms: on iOS the capture thread stamps each new frame it shows (it wakes on the framebuffer's
+frame callback); on Android emu stamps every guest post, and while the readout shows, a thread
+asks emu's console for its rollup once a second and stops when it's hidden. Where the monitor
+can't be read (a stock emulator, an emu from before it, no running device) the readout says `—`
+and why on its second line, in the same place and size. On iOS 26.5 the frame callback ticks
+10 times a second on a still screen: it reads about 10 fps, but `idle` (no animation in the last
+second) and no long frames, since those ticks are slower than an animation's (over 50 ms apart).
+
+It is drawn by the window over the stage, never into the device's frames: screenshots, streams
+and recordings don't have it. It is inert: touches, drags and keys go through it to the device.
+It samples once a second and redraws only when what it says changed; off, it samples nothing and
+schedules no wake. In the 3D view it stays in the stage's corner, in screen space, not on the
+model. Each window keeps its own: the main window's in the settings file as `frame_rate`, each
+pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
+off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
 
 ## Admission before a boot
 

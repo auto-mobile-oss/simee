@@ -31,14 +31,27 @@ use crate::tools::{self, VIEW_TOOL};
 
 /// The tools every client confirms: they delete a device or data that nothing replaces (a file, an
 /// app and its data, a container, the keychain, a preference), kill a process, (for `shutdown`)
-/// stop a device this client didn't boot, or (`unlink`) unpair a watch, which CoreSimulator may shut
-/// down and erase as it does. A policy may add tools (`confirm`).
-pub const CONFIRM: &[&str] =
-    &["delete", "erase", "kill", "clear_container", "reset_keychain", "rm", "uninstall", "prefs_delete", "shutdown", "unlink"];
+/// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
+/// down and erase as it does, or (`network_inspect`) add a root CA to a device and decrypt its
+/// HTTPS, or take both away. A policy may add tools (`confirm`).
+pub const CONFIRM: &[&str] = &[
+    "delete",
+    "erase",
+    "kill",
+    "clear_container",
+    "reset_keychain",
+    "rm",
+    "uninstall",
+    "prefs_delete",
+    "shutdown",
+    "unlink",
+    "network_inspect",
+];
 
-/// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key, and
-/// `console` for a command that stops the emulator or deletes a snapshot.
-pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console"];
+/// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
+/// `console` for a command that stops the emulator or deletes a snapshot, and `network_flows`
+/// with `reveal: true` (decrypted bodies and credential headers as sent).
+pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -57,6 +70,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "shutdown" => "for a device this client didn't boot",
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
+        "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
         _ => "every time",
     };
     format!(
@@ -170,7 +184,7 @@ impl Safety {
     /// Looks at a call before it runs.
     pub fn check(&self, backend: &dyn Backend, client: &str, tool: &str, args: &Value) -> Verdict {
         let policy = self.policy_for(client);
-        if policy.read_only && !tools::read_only(tool) {
+        if policy.read_only && !tools::read_only_call(tool, args) {
             return Verdict::Refuse(read_only_refusal(tool));
         }
         if tool == "console"
@@ -591,6 +605,14 @@ fn what_it_does(
         "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
+        "network_inspect" if args.get("on") == Some(&Value::Bool(true)) => format!(
+            "make {on} trust this host's simee root CA and decrypt its HTTPS: requests' headers and bodies (tokens, cookies) are \
+             recorded"
+        ),
+        "network_inspect" => format!("turn HTTPS inspection off on {on}: its simee CA and proxy setting are removed"),
+        "network_flows" => {
+            format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
+        }
         "console" => {
             let commands = console_commands(args).join("; ").replace(['\r', '\n'], " ");
             match sometimes {
@@ -640,6 +662,8 @@ enum Destructive {
     Console(sim_core::console::Effects),
     /// A batch of preferences with a delete in it.
     Deletes,
+    /// A `network_flows` that reveals secrets (`reveal: true`).
+    Reveals,
 }
 
 /// The commands a `console` call sends.
@@ -664,6 +688,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             // An op that isn't an object is the method's to refuse; one that says `delete` at all is asked about.
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
+        "network_flows" => (!tools::read_only_call(tool, args)).then_some(Destructive::Reveals),
         _ => None,
     }
 }
@@ -722,7 +747,7 @@ impl Guard {
     /// What the policy says about a call, before it runs: the read-only rule and, for a client
     /// limited to some devices, every device the call names.
     fn authorize(&self, method: &str, params: &Value) -> Result<(), String> {
-        if self.policy.read_only && !tools::read_only(method) {
+        if self.policy.read_only && !tools::read_only_call(method, params) {
             return Err(read_only_refusal(method));
         }
         if self.policy.devices.is_none() {

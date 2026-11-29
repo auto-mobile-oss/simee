@@ -24,6 +24,7 @@ mod android_files;
 mod android_net;
 mod android_notify;
 mod android_state;
+mod android_ui_updates;
 mod camera;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod camera_device;
@@ -32,6 +33,8 @@ mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
 mod forward;
+pub mod frames;
+mod inspect;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]

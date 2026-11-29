@@ -3,6 +3,7 @@
 
 pub mod body;
 pub mod carplay;
+pub mod compose_inspector;
 pub mod console;
 pub mod contrast;
 pub mod debug;
@@ -16,6 +17,7 @@ pub mod fold;
 pub mod form_factor;
 pub mod frame;
 pub mod framebuffer;
+pub mod frames;
 pub mod fuzzy;
 pub mod geometry;
 pub mod gesture;

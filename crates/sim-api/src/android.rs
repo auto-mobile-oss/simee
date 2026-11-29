@@ -523,10 +523,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
         m if crate::android_controls::METHODS.contains(&m) => crate::android_controls::call(&d, m, p),
-        "network_shape" | "network_state" | "network_clear" | "connections" | "traffic" => {
+        "network_shape" | "network_state" | "network_clear" | "network_flows" | "network_inspect" | "connections" | "traffic" => {
             crate::android_net::call(&android, &d, method, p)
         }
+        m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
+        "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);

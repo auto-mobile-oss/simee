@@ -10,6 +10,17 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 filter = 'package(simee-emu-gfxstream) & test(=metal::tests::on_metal::a_color_buffer_heap_is_copied_into_a_bgra_surface_byte_for_byte)'
 success-output = "immediate"
 
+# The Chromium WHEP tests each start a MediaMTX and a headless Chromium and wait on real video: one
+# at a time (their timings are measured, and a few browsers at once would only measure each other),
+# and a minute before a test counts as slow. Overrides in the default profile apply to every profile.
+[test-groups]
+whep-browser = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(simee-whep-tests)'
+test-group = 'whep-browser'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 [profile.ci]
 fail-fast = false
 retries = 1

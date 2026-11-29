@@ -32,6 +32,10 @@ pub struct FakeEmulator {
     pub loss_fails: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What the fake's `frames stats` answers: a scrolling list's last 5 s, with two long frames.
+pub const FAKE_FRAME_STATS: &str = "fps=59.80 frames=299 window_s=5.000 p50_ms=16.67 p95_ms=17.20 p99_ms=34.10 long=2 \
+                                    idle_s=0.000 idle=0 vsync_hz=60 total=12000 since_s=200.000";
+
 /// Starts a fake emulator for AVD `avd` and advertises it in `android`'s running dir, so the AVD
 /// lists as booted. `screenshot <path>` writes a 2x1 PNG; `car get`/`car list` answer with
 /// vehicle HAL readings.
@@ -104,6 +108,10 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         }
                         ["ping"] => "I am alive!\r\nOK".to_owned(),
                         ["frames"] => "3\r\nOK".to_owned(),
+                        // A scrolling list's last 5 s, with two long frames; a stock console refuses it.
+                        ["frames", "stats", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["frames", "stats", ..] if no_loss => "3\r\nOK".to_owned(),
+                        ["frames", "stats", ..] => FAKE_FRAME_STATS.to_owned() + "\r\nOK",
                         ["rotation"] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["rotation"] => format!("rotation: {}\r\nOK", turned.lock().expect("rotation")),
                         ["fold", "status"] if stock => "KO: Usage: \"fold\"".to_owned(),
@@ -525,6 +533,21 @@ impl FakeAdb {
     pub fn image(&self, kind: &str) {
         std::fs::write(self.log.with_file_name(kind), b"").expect("image flag");
     }
+
+    /// Makes the guest have no root shell (`su`), as a google_play image.
+    pub fn no_root(&self) {
+        self.image("noroot");
+    }
+
+    /// Whether the simee CA is in the fake guest's system store now.
+    pub fn ca_trusted(&self) -> bool {
+        self.log.with_file_name("ca.trusted").exists()
+    }
+
+    /// The fake guest's global HTTP proxy, if set.
+    pub fn http_proxy(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("http_proxy")).ok().map(|s| s.trim().to_owned()).filter(|s| s != ":0")
+    }
 }
 
 const FAKE_ADB: &str = r#"echo "$*" >> "$(dirname "$0")/adb.log"
@@ -813,6 +836,8 @@ shell)
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
     "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
+    # The foreground app's frame report (#665's Tier B).
+    "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
@@ -870,6 +895,19 @@ shell)
       echo '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0'
       [ -e "$d/gearhead.server" ] && echo '   1: 00000000:149D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 2 1 0'
       true;;
+    # sim_android::inspect: the global HTTP proxy is `http_proxy` beside the script; the simee CA
+    # is `ca.trusted` (`noroot`: no su, as a google_play image).
+    "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
+    "settings delete global http_proxy") rm -f "$d/http_proxy";;
+    "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    "echo @simee-ca:install;"*)
+      echo @simee-ca:install
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else touch "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "echo @simee-ca:remove;"*)
+      echo @simee-ca:remove
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else rm -f "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "ls /system/etc/security/cacerts/"*)
+      [ -e "$d/ca.trusted" ] && echo "${2#ls /system/etc/security/cacerts/}" | cut -d' ' -f1; true;;
     "settings get global airplane_mode_on") cat "$(dirname "$0")/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
@@ -908,3 +946,67 @@ shell)
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
 "#;
+
+const COMPOSE_START: &str =
+    "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
+const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
+
+/// The script behind [`compose_guest`]: `ps`, the probe, `push`, and an app whose "agent" writes
+/// the files beside the script that `start` and `stop` name.
+const COMPOSE_GUEST: &str = r#"here="$(dirname "$0")"
+echo "$*" >> "$here/adb.log"
+[ "$1" = "-s" ] && shift 2
+flag() { [ -e "$here/$1" ]; }
+case "$1 $2" in
+  "push "*) echo "1 file pushed"; exit 0;;
+  "shell ps -A -o PID,USER,NAME")
+printf '  PID USER NAME\n    1 root init\n 4321 u0_a190 com.example.app\n 4400 u0_a190 com.example.app:remote\n 4500 u0_a191 com.example.application\n  800 system com.android.settings\n'; exit 0;;
+  "shell echo abi "*)
+echo "abi $(cat "$here/abi" 2>/dev/null || echo arm64-v8a)"
+if flag user; then echo "debuggable 0"; else echo "debuggable 1"; fi
+if flag closed; then echo "threads 4321 0"; echo "threads 4400 0"; else echo "threads 4321 1"; echo "threads 4400 1"; fi
+flag norunas || echo "runas /data/user/0/com.example.app"
+echo "data dataDir=/data/user/0/com.example.app"
+if flag pushed; then echo "pushed /data/local/tmp/$(cat "$here/pushed")"; else echo "pushed /data/local/tmp/simee-compose-inspector-*.so"; fi
+exit 0;;
+  "shell "*"attach-agent"*"=start,"*)
+if flag nocompose; then
+  printf 'simee-compose-inspector 1\nstatus error no Compose runtime found\nend\n' > "$here/start-4321"
+else
+  cp "$here/start.txt" "$here/start-4321"
+fi
+flag silent || cp "$here/start-4321" "$here/start-4400"
+flag unplaced || echo placed
+exit 0;;
+  "shell "*"attach-agent"*"=stop,"*)
+cp "$here/stop.txt" "$here/stop-4321"
+case "$2" in *"for p in 4321 4400;"*) cp "$here/stop.txt" "$here/stop-4400";; esac
+echo "Total frames rendered: 120"; echo "Total frames rendered: 3"; exit 0;;
+  "shell "*"cat start-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/start-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell "*"cat stop-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/stop-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell rm -f /data/local/tmp/"*) exit 0;;
+  "shell "*"rm -f "*) exit 0;;
+esac
+echo "fake guest: unhandled: $*" >&2
+exit 2
+"#;
+
+/// Makes the `adb` in `platform_tools` a guest for the Compose inspector: an app
+/// `com.example.app` with a second process, whose "agent" answers `start` with [`COMPOSE_START`]
+/// and `stop` with a report of one composable, `Counter`, with 5 starts and 2 skips in each
+/// process. `flags` change what the guest is: `closed` (no process allows an agent),
+/// `norunas` (the app isn't debuggable), `user` (not a userdebug image), `pushed` (the agent is
+/// already in /data/local/tmp), `nocompose` (start answers an error), `silent` (the second
+/// process never answers), `unplaced` (the copy into the app fails). Calls are logged to
+/// `adb.log` beside it, as [`fake_adb`]'s are.
+pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
+    std::fs::create_dir_all(platform_tools).expect("platform-tools");
+    write_script(&platform_tools.join("adb"), COMPOSE_GUEST);
+    std::fs::write(platform_tools.join("start.txt"), COMPOSE_START).expect("start");
+    std::fs::write(platform_tools.join("stop.txt"), COMPOSE_STOP).expect("stop");
+    for flag in flags {
+        let body =
+            if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
+        std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}

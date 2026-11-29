@@ -87,6 +87,8 @@ pub struct Hub {
     returned: Vec<Returned>,
     /// Pop-outs' sidebars as they changed, by device, for the main window's settings.
     panels: Vec<(String, crate::sidebar::Popout)>,
+    /// Pop-outs' framerate HUDs as they were turned on or off, by device, for the settings.
+    frame_rates: Vec<(String, bool)>,
     /// Wakes the main window for what's returned.
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
@@ -192,6 +194,8 @@ pub struct Popped {
     pub shape: Shape,
     /// Finds an Android device for its console work (the main window's backend).
     pub backend: Option<sim_android::Android>,
+    /// A headless scene's fixed frame rollup, for the framerate HUD.
+    pub scene_frames: Option<sim_core::frames::Rollup>,
 }
 
 impl Popped {
@@ -257,6 +261,14 @@ pub struct Window {
     synced: Option<crate::sidebar::Popout>,
     /// Hidden or minimised: its Network requests stream asks for nothing.
     hidden: bool,
+    /// Its framerate HUD (#667): on or off for this window, as the hub last heard it, and what
+    /// it shows.
+    pub frame_rate: bool,
+    frame_rate_synced: Option<bool>,
+    pub hud: crate::hud::Hud,
+    /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
+    #[cfg(target_os = "macos")]
+    app: Option<rune::AppHandle<Window>>,
 }
 
 impl crate::debug::Queue for Window {
@@ -397,6 +409,7 @@ fn move_out(s: &mut State) -> bool {
         turn: s.screen_rotation(),
         shape: s.shape,
         backend: s.android_backend.clone(),
+        scene_frames: s.hud_scene,
         info,
     };
     // The main window's next device presents into a surface of its own.
@@ -408,12 +421,16 @@ fn move_out(s: &mut State) -> bool {
     let frame = s.prefs.current.popouts.get(&udid).copied().filter(|f| f.width > 0.0 && f.height > 0.0);
     // Its own sidebar, as it was the last time this device was out (#662).
     let panel = s.prefs.current.popout_panes.get(&udid).copied().unwrap_or_default();
+    // Its framerate HUD, as it was the last time this device was out (#667).
+    let frame_rate = s.prefs.current.popout_frame_rate.get(&udid).copied().unwrap_or(false);
     let mut w = Window {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
         synced: Some(panel),
         panel,
+        frame_rate,
+        frame_rate_synced: Some(frame_rate),
         ..Window::default()
     };
     w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
@@ -497,7 +514,16 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
     // View items (⌘⌥S, ⌘⌥I, ⌘⌥R) leave with it and can't change the main window's panes from here
     // (#560). An App without items would leave the bar to the main window's.
     #[cfg(target_os = "macos")]
-    let app = app.menu_item(
+    let app = menu(w.frame_rate).into_iter().fold(app, rune::App::menu_item);
+    #[cfg(target_os = "macos")]
+    let w = Window { app: Some(app.handle()), ..w };
+    rune::WindowSpec::from_app(key, app).state(w).options(rune::WindowOptions { position, ..rune::WindowOptions::default() })
+}
+
+/// A pop-out's View menu: Pop Back In, and its own Frame Rate (checked while its HUD is on).
+#[cfg(target_os = "macos")]
+fn menu(frame_rate: bool) -> Vec<rune::MenuItem<Window>> {
+    vec![
         rune::MenuItem::new("Pop Back In", |w: &mut Window, tx: &mut Tx| {
             w.actions.push(Action::PopIn(w.udid().unwrap_or_default().to_owned()));
             tx.request_poll();
@@ -506,8 +532,53 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         .menu("View")
         .key_equivalent("cmd+shift+o".parse().expect("a valid shortcut"))
         .keys_first(),
-    );
-    rune::WindowSpec::from_app(key, app).state(w).options(rune::WindowOptions { position, ..rune::WindowOptions::default() })
+        rune::MenuItem::new("Frame Rate", |w: &mut Window, tx: &mut Tx| {
+            w.frame_rate = !w.frame_rate;
+            tx.request_poll();
+        })
+        .id("popout-frame-rate")
+        .menu("View")
+        .key_equivalent("cmd+alt+f".parse().expect("a valid shortcut"))
+        .keys_first()
+        .checked(frame_rate),
+    ]
+}
+
+/// A pop-out's framerate HUD (#667): sampled from its own device while on; a change goes to the
+/// settings through the main window, and to its menu's checkmark.
+fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
+    let on = w.frame_rate && !w.hidden && w.device.as_ref().is_some_and(|d| !d.stopped());
+    let source = match w.device.as_ref() {
+        _ if !on => crate::hud::Source::Nothing,
+        Some(Popped { live: Some(l), .. }) => crate::hud::Source::Ios {
+            monitor: &l.shared.monitor,
+            view_frames: u64::from(l.shared.frames.load(std::sync::atomic::Ordering::Relaxed)),
+        },
+        Some(Popped { screen: Some(sc), backend, .. }) => {
+            crate::hud::Source::Android { udid: &sc.udid, backend: backend.as_ref(), view_frames: sc.frames_read() }
+        }
+        Some(Popped { scene_frames: Some(r), .. }) => crate::hud::Source::Fixed(*r),
+        _ => crate::hud::Source::Nothing,
+    };
+    let mut changed = w.hud.poll(on, t, source, tx);
+    if w.frame_rate_synced != Some(w.frame_rate)
+        && let Some(udid) = w.udid().map(str::to_owned)
+    {
+        changed = true;
+        w.frame_rate_synced = Some(w.frame_rate);
+        #[cfg(target_os = "macos")]
+        if let Some(app) = &w.app
+            && let Err(e) = app.set_menu(menu(w.frame_rate))
+        {
+            eprintln!("simee-desktop: pop-out View menu: {e}");
+        }
+        let mut hub = w.hub.borrow_mut();
+        hub.frame_rates.push((udid, w.frame_rate));
+        if let Some(wake) = &hub.main_waker {
+            wake();
+        }
+    }
+    changed
 }
 
 /// Every main-window poll: brings handed-back devices home and pops out a pending one once
@@ -518,6 +589,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // Each pop-out's sidebar goes to the settings by device, as its frame does.
     for (udid, panel) in std::mem::take(&mut s.popouts.hub.borrow_mut().panels) {
         s.prefs.current.popout_panes.insert(udid, panel);
+    }
+    for (udid, on) in std::mem::take(&mut s.popouts.hub.borrow_mut().frame_rates) {
+        s.prefs.current.popout_frame_rate.insert(udid, on);
     }
     for r in returned {
         move_in(s, r);
@@ -729,8 +803,12 @@ fn on_close(w: &mut Window, _: &mut Tx) {
 fn on_quit(_: &mut Window, _: &mut Tx) {}
 
 /// A hidden or minimised pop-out's Android screen reads no frames, as the main window's doesn't.
-fn on_visibility(w: &mut Window, visible: bool, _: &mut Tx) {
+fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
     w.hidden = !visible;
+    if visible && w.frame_rate {
+        // Its HUD resumes sampling at once.
+        tx.wake_after(std::time::Duration::from_millis(1));
+    }
     if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
         sc.set_visible(visible);
     }
@@ -746,6 +824,12 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
         Some(crate::panes::ViewItem::Data(pane)) => Some(pane),
         Some(crate::panes::ViewItem::Inspector) => {
             w.panel.open = !w.panel.open;
+            tx.request_poll();
+            return true;
+        }
+        // This window's own framerate HUD (#667).
+        Some(crate::panes::ViewItem::FrameRate) => {
+            w.frame_rate = !w.frame_rate;
             tx.request_poll();
             return true;
         }
@@ -839,16 +923,16 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         screen(d)
     };
     // The device alone in its canvas (#662), with the window's sidebar beside it when open.
-    let mut below = col()
-        .key("popout-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(16.0)
-        .pt(4.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(col().key("popout-area").w_full().grow(1.0).min_h(0.0).child(body));
+    let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+        col()
+            .key("popout-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body)
+            // Its framerate HUD over the stage's corner (#667): inert.
+            .children((w.frame_rate && !d.stopped()).then(|| crate::hud::overlay(&w.hud.readout()))),
+    );
     if let Some(msg) = &w.status {
         below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
@@ -1060,6 +1144,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     {
         tx.wake_after(std::time::Duration::from_secs_f64(secs.max(0.05)));
     }
+    changed |= poll_hud(w, t, tx);
     // Its sidebar goes to the settings, by device, through the main window.
     if w.synced != Some(w.panel)
         && let Some(udid) = w.udid().map(str::to_owned)
@@ -1446,6 +1531,46 @@ mod tests {
         act(&mut main, Action::PopOut("pixel_9".into()));
         let pixel = take_window(&mut main, "pixel_9");
         assert!(!pixel.state.panel.open);
+    }
+
+    /// #667: a pop-out has its own framerate HUD, toggled with ⌘⌥F, over its stage's corner,
+    /// inert, and remembered by device through the main window; the main window's is its own.
+    #[test]
+    fn a_pop_out_has_its_own_framerate_hud() {
+        let cmd_alt_f = KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let scene = |s: &mut State| {
+            two_running(s);
+            s.hud_scene = Some(crate::hud::scene_rollup(58.0, 1));
+        };
+        let mut main = main_window(scene);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        assert!(win.find(crate::hud::KEY).is_none(), "off in a new pop-out");
+        win.key(cmd_alt_f);
+        for _ in 0..80 {
+            win.frame(1.0 / 60.0);
+        }
+        assert!(win.state.frame_rate);
+        let hud = win.elements().into_iter().find(|e| e.key.as_deref() == Some(crate::hud::KEY)).expect("the HUD");
+        let area = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-area")).expect("the stage");
+        assert!(hud.inert);
+        assert!(
+            (hud.rect[0] - area.rect[0] - crate::hud::INSET).abs() < 0.5 && (hud.rect[1] - area.rect[1] - crate::hud::INSET).abs() < 0.5
+        );
+        let rate = win.elements().into_iter().find(|e| e.key.as_deref() == Some("fps-hud-rate")).and_then(|e| e.text);
+        assert_eq!(rate.as_deref(), Some("58 fps"), "the same readout as the main window's");
+        settle(&mut main);
+        assert_eq!(main.state.prefs.current.popout_frame_rate.get("A1"), Some(&true), "saved by device");
+        assert!(!main.state.prefs.current.frame_rate, "the main window's is its own");
+        // Back in and out again: on, as it was.
+        let (x, y) = win.find("popin-button").expect("pop back in");
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        settle(&mut main);
+        act(&mut main, Action::PopOut("A1".into()));
+        let again = take_window(&mut main, "A1");
+        assert!(again.state.frame_rate);
     }
 
     /// #560: popping a device out and back in leaves the main window's panes as they were (the
@@ -1885,6 +2010,7 @@ mod tests {
             turn: Rotation::Deg0,
             shape: Shape::Rounded,
             backend: None,
+            scene_frames: None,
         }
     }
 }

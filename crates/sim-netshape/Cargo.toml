@@ -15,8 +15,25 @@ include = ["/Cargo.toml", "/LICENSE", "/native", "/src", "/tests"]
 [lib]
 doctest = false
 
+[features]
+# HTTPS inspection (#182): the shaping proxy decrypts CONNECT tunnels with a per-host simee CA
+# (rustls with ring, rcgen, the Mozilla roots for checking origins). Off by default, as sim-mcp's
+# `tls` is: ring builds C, which the cross-target clippy (`scripts/check.sh`, macOS to Linux and
+# back) has no C toolchain for. Without it the proxy logs connections as before, and
+# `network_inspect` answers that this build has no inspection.
+inspect = ["dep:rustls", "dep:rcgen", "dep:ring", "dep:webpki-roots"]
+
 [dependencies]
+base64.workspace = true
+flate2.workspace = true
 serde.workspace = true
+rustls = { workspace = true, optional = true, features = ["tls12"] }
+rcgen = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

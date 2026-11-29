@@ -24,11 +24,12 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
+//! network-inspected,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm); a release
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -52,6 +53,7 @@ mod data;
 mod debug;
 mod device;
 mod device_menu;
+mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
 mod ios;
@@ -212,6 +214,9 @@ pub struct State {
     /// (the scanner has its own).
     ctx: Option<Result<Context, String>>,
     android_backend: Option<sim_android::Android>,
+    /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
+    pub hud: hud::Hud,
+    pub hud_scene: Option<sim_core::frames::Rollup>,
     /// Lists devices off the UI thread.
     scanner: Option<scan::Scanner>,
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
@@ -574,6 +579,8 @@ fn init() -> State {
         offline_carplay: None,
         ctx: None,
         android_backend: None,
+        hud: hud::Hud::default(),
+        hud_scene: None,
         scanner: None,
         android: None,
         android_for: None,
@@ -946,6 +953,30 @@ fn network_android_scene(s: &mut State) {
     sidebar::scene(s, sidebar::PaneId::Network, true, true);
 }
 
+/// `network-inspected` (#182): the Network pane with HTTPS inspection on, a decrypted HTTPS
+/// request selected, its JSON response body loaded and pretty-printed in the Response tab.
+fn network_inspected_scene(s: &mut State) {
+    network_scene(s);
+    let st = &mut s.debug.requests;
+    let feed = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).map(|r| (r.id, r.seq()));
+    if let Some((id, Some(seq))) = feed {
+        st.selected = None;
+        st.select(id);
+        let _ = st.take_body_request();
+        let body = sim_netshape::capture::Body {
+            content_type: Some("application/json".into()),
+            size: 9_412,
+            encoding: "utf8".into(),
+            data: r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":42,"title":"Tide tables"}],"next":3}"#.into(),
+            ..Default::default()
+        };
+        let flow = sim_netshape::proxy::Flow { seq, response_body: Some(body), ..Default::default() };
+        st.attach_bodies(seq, Ok(Some(&flow)));
+        st.detail = requests::Detail::Response;
+    }
+    s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -1011,8 +1042,12 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 /// The window went off screen or came back: a hidden window's Android screen reads no frames.
-fn on_visibility(s: &mut State, visible: bool, _: &mut Tx) {
+fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     s.visible = visible;
+    if visible && s.prefs.current.frame_rate {
+        // Its framerate HUD resumes sampling at once.
+        tx.wake_after(std::time::Duration::from_millis(1));
+    }
     if let Some(sc) = &s.screen {
         sc.set_visible(visible);
     }
@@ -1377,6 +1412,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= hud::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed
@@ -1743,6 +1779,10 @@ static SCENES: &[Scene] = &[
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
+    // The framerate HUD (#667).
+    ("hud", hud::scene),
+    ("hud-android", hud::scene_android),
+    ("hud-3d", hud::scene_3d),
     ("screenshot", |s| {
         demo(s);
         shot_preview::demo_shots(s, 2);
@@ -1777,6 +1817,7 @@ static SCENES: &[Scene] = &[
     ("network", network_scene),
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
+    ("network-inspected", network_inspected_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),
