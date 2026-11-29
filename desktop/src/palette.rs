@@ -400,7 +400,7 @@ fn sheet(s: &State, tool: &Tool, t: Theme) -> El {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(format!("{}. This can't be undone.", tool.about)).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(text(format!("{}. {}", tool.about, tool.asks.unwrap_or_default())).font(type_::BODY).color(t.text_secondary).wrap())
         .child(buttons);
     col()
         .key("tool-confirm-scrim")
@@ -688,7 +688,27 @@ mod tests {
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
         press(&mut rt, "tool-confirm-cancel");
         assert!(rt.state.actions.is_empty());
-        // Android's destructive methods say how to reach them and run nothing.
+        // The iOS reboot is one Return away in the palette: it asks too.
+        open_with(&mut rt);
+        typed(&mut rt, "shape every");
+        assert_eq!(first(&rt), "palette-tool:network_shape:boot");
+        key(&mut rt, Key::Enter);
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
+        assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.asks == Some("The device reboots to apply it.")));
+        press(&mut rt, "tool-confirm-cancel");
+        assert!(rt.state.actions.is_empty());
+        // Chips that only show a pane or say how to reach them never ask, on either platform:
+        // `kill` shows Processes, `erase` says how.
+        for scene in [crate::android_scene as fn(&mut State), crate::demo] {
+            let mut rt = window(scene);
+            rt.poll = None;
+            open_with(&mut rt);
+            typed(&mut rt, "kill");
+            assert_eq!(first(&rt), "palette-tool:kill");
+            key(&mut rt, Key::Enter);
+            assert!(rt.state.palette.pending.is_none() && info(&rt, "tool-confirm-sheet").is_none());
+            assert_eq!(rt.state.actions, [Action::Debug(DebugAction::Tab(Tab::Processes))], "it only shows the pane");
+        }
         let mut rt = window(crate::android_scene);
         rt.poll = None;
         press(&mut rt, "tool-erase");

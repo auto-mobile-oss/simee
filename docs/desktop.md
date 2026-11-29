@@ -380,15 +380,17 @@ only the tools differ. From the top: **Run a tool…** (the [command palette](#c
   `clear_status_bar`, `network_clear`, and the contrast, hardware keyboard and mute switches); the
   rest need a target or values and say how to reach them (`simee <method> …`). Each chip's tooltip
   has the method's description and what a press does.
-- **Destructive tools ask first.** `reset_keychain` (and any tool marked `destructive`, such as
-  `erase`, `uninstall`, `rm`, `clear_container` and `kill` when they run) shows a sheet with Cancel
-  focused, from its button, the palette or a pin; Escape cancels.
+- **A tool that can't be taken back asks first.** `reset_keychain` and iOS's "Shape every process
+  (reboots)" show a sheet with Cancel focused, from their button, the palette or a pin; Escape
+  cancels. A tool that only shows a pane (`kill`, `rm`, `clear_container`, `processes`) or says how
+  to reach it never asks: nothing happens until its own pane's button is pressed.
 - **Can't use it.** A tool the device can't use is dimmed with the reason: `audio_mute` below API
   35, `push` on a Play Store image (no root), `fold` off a foldable, `rotary` off a watch, `xr` and
   `touchpad` off an XR device, `vehicle` off Automotive, and `car_start`/`car_stop` off a phone.
 
-iOS's panel lists its controls; the other methods iOS serves are reachable from the palette only,
-which says the `simee` command for those that need values. The headless scenes `android` and
+Both platforms list every method the API has for them, as chips in the same sections; iOS's
+hand-built controls come first in sections of their own (and stand in for the methods they are).
+The palette says the `simee` command for a tool that needs values. The headless scenes `android` and
 `android-light` show Android's list, `demo` iOS's, and `tools-customize` (a collapsed section, a
 hidden one, a pin, and Customize open) and `tools-pinned` (Android with pins, two sections
 collapsed and one moved) the organization.
