@@ -62,5 +62,7 @@ pub mod vhal;
 pub mod wear;
 pub mod window;
 pub mod worker;
+pub mod xcode;
+pub mod xcode_host;
 pub mod xr;
 pub mod yuv;

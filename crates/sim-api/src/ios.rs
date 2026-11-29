@@ -250,7 +250,7 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
 /// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
 fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
     let data = d.data_path();
-    let mut cmd = std::process::Command::new("xcrun");
+    let mut cmd = sim_core::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);
