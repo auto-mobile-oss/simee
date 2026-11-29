@@ -347,11 +347,9 @@ impl std::fmt::Display for Busy {
 /// a `-read-only` emu skips `simee/instance.lock`, so that lock alone misses it.
 pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option<Busy> {
     let real = dir.canonicalize().ok();
-    let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| {
-        match r.avd_dir.as_deref() {
-            Some(d) => d == dir || (real.is_some() && d.canonicalize().ok() == real),
-            None => r.avd_name == name,
-        }
+    let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| match r.avd_dir.as_deref() {
+        Some(d) => d == dir || (real.is_some() && d.canonicalize().ok() == real),
+        None => r.avd_name == name,
     });
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));

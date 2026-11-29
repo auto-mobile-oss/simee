@@ -254,23 +254,31 @@ fn known_homes_puts_the_current_one_first_once() {
     assert_eq!(homes, vec![Home { path: cur, sources: vec!["env", "registry"] }, Home { path: other, sources: vec!["registry"] }]);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_image_a_running_emulator_uses_is_in_use_from_a_home_nobody_scanned() {
     let f = Fixture::new("running-unknown");
     // A stock emulator from a custom ANDROID_AVD_HOME: no scanned home lists its AVD.
     let custom = f.root.join("custom-avd/studio.avd");
-    write(&custom.join("config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    // An image only that emulator uses.
+    let image = "system-images/android-34/default/arm64-v8a";
+    write(&f.sdk.join(image).join("system.img"), "system");
+    write(&custom.join("config.ini"), &format!("image.sysdir.1={image}/\n"));
+    // A live process stands in for the stock emulator (a dead pid's advertisement is ignored).
+    let mut child = std::process::Command::new("sleep").arg("60").spawn().expect("sleep");
     write(
-        &f.running.join("pid_424242.ini"),
+        &f.running.join(format!("pid_{}.ini", child.id())),
         &format!("avd.name=studio\navd.dir={}\nport.serial=5560\nport.adb=5561\n", custom.display()),
     );
     let v = inventory(&f.scan(false), Some("system_image")).expect("inventory");
-    let i35 = item(&v, "system_image", "system-images;android-35;default;arm64-v8a");
+    let i35 = item(&v, "system_image", "system-images;android-34;default;arm64-v8a");
     assert_eq!(i35["in_use"], true);
     assert_eq!(i35["in_use_by"], serde_json::json!(["emulator-5560"]));
     assert_eq!(i35["referenced_by"][0]["kind"], "running_avd");
     assert_eq!(i35["referenced_by"][0]["id"], "studio");
     assert!(i35["note"].is_null(), "something uses it: {i35:#}");
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[test]

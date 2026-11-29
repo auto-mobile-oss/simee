@@ -47,12 +47,8 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 None => Default::default(),
             };
             let (kind, sizes) = options(p)?;
-            let scan = Scan {
-                sdk_root: env.sdk_root.clone(),
-                homes: known_homes(&env.avd_home, reg),
-                running_dir: emu_avd::running_dir(),
-                sizes,
-            };
+            let scan =
+                Scan { sdk_root: env.sdk_root.clone(), homes: known_homes(&env.avd_home, reg), running_dir: emu_avd::running_dir(), sizes };
             let mut out = inventory(&scan, kind)?;
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
@@ -335,7 +331,13 @@ fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64
 
 /// `<sdk>/system-images/<api>/<tag>/<abi>` holding a kernel or a system image, as `runtimes`
 /// lists them, each with the AVDs and goldens that name it.
-fn system_images(sdk: &Path, avds: &[AvdRow], running_avds: &[RunningAvd], goldens: &[(Item, PathBuf)], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+fn system_images(
+    sdk: &Path,
+    avds: &[AvdRow],
+    running_avds: &[RunningAvd],
+    goldens: &[(Item, PathBuf)],
+    size: &dyn Fn(&Path) -> Option<u64>,
+) -> Vec<Item> {
     let mut dirs = Vec::new();
     for api in subdirs(&sdk.join("system-images")) {
         for tag in subdirs(&api) {
