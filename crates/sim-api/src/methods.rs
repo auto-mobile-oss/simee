@@ -92,7 +92,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that \
          isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While \
          parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that \
-         needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, \
+         needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), \
          and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
          stopped, procs, passes, gone and stop_ms",
     ),

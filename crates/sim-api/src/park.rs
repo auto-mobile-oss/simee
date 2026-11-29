@@ -29,6 +29,10 @@ const SWEEP_PASSES: usize = 3;
 /// passes take milliseconds; this bounds a stuck one).
 const PARK_WAIT: Duration = Duration::from_secs(60);
 
+/// Passes a park makes checking calls aboard outside the board's lock before it checks what
+/// boarded meanwhile under it ([`Board::begin_park`]).
+const UNLOCKED_PASSES: usize = 3;
+
 /// Where ledgers live: `<simee state>/parked`.
 pub(crate) fn default_dir() -> Result<PathBuf, String> {
     crate::state_dir().map(|d| d.join(PARKED_DIR)).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
@@ -355,7 +359,7 @@ impl Board {
     pub(crate) fn begin_park(&self, mut names: impl FnMut(&Flight) -> bool) -> Result<Parking<'_>, String> {
         let mut checked: BTreeMap<u64, bool> = BTreeMap::new();
         let mut f = self.lock();
-        loop {
+        for _ in 0..UNLOCKED_PASSES {
             let unchecked: Vec<(u64, Flight)> =
                 f.aboard.iter().filter(|(id, _)| !checked.contains_key(id)).map(|(id, fl)| (*id, fl.clone())).collect();
             if unchecked.is_empty() {
@@ -366,6 +370,12 @@ impl Board {
                 checked.insert(id, names(&fl));
             }
             f = self.lock();
+        }
+        // Calls still boarding after those passes (a busy server) are checked under the lock, so
+        // a park never chases them indefinitely.
+        let late: Vec<u64> = f.aboard.keys().filter(|id| !checked.contains_key(id)).copied().collect();
+        for id in late {
+            checked.insert(id, names(&f.aboard[&id]));
         }
         let mut busy: Vec<&str> =
             f.aboard.iter().filter(|(id, _)| checked.get(id) == Some(&true)).map(|(_, fl)| fl.method.as_str()).collect();
