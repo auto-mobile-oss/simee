@@ -591,8 +591,9 @@ alone.
   Studio and `perf_record_delete` removes one. The store's retention (`perf_retention`'s
   `records_gb`, all records together) prunes them after each dump and its permissions apply
   (0700 directories, 0600 manifest); the hprof is made 0600 here, as it holds the app's memory,
-  tokens included. Before the pull, a dump is refused unless the host keeps 1 GiB free where the
-  store lives, with the sizes and `SIMEE_PERF_DIR` in the error. The hprof opens in Android Studio
+  tokens included. Before the pull, a dump is refused if it is bigger than `records_gb` (the store would
+  delete a record that big as it added it; raise it with `perf_retention`), or unless the host keeps
+  1 GiB free where the store lives, with the sizes and `SIMEE_PERF_DIR` in the error. The hprof opens in Android Studio
   after `hprof-conv`.
 - **`mem_history`** has no Android counterpart: it asks who allocated one address, and
   malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
