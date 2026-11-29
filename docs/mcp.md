@@ -115,7 +115,9 @@ crate:
   checks every advertised `default` against what the dispatchers do without the key (the options
   each parses the parameters into, with the key and without), so a default the server doesn't apply
   can't be advertised. A parameter's type comes from its name, in `crates/sim-api/src/schema.rs`; a
-  test lists any name that doesn't have one yet.
+  test lists any name that doesn't have one yet. A tool that takes `bundle_id` on Android devices also
+  advertises `package`, its Android alias (the package name; give one, not both), and `bundle_id`
+  stays the required name.
   JSON Schema can't say "one of `ticks` or `delta`" without `anyOf` at the top, which tool
   clients refuse, so such a group's members are each optional and their descriptions say which they
   go with; `required` holds what every platform needs. A test checks the lists against the
