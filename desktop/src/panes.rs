@@ -424,17 +424,25 @@ pub fn narrow_note(s: &State) -> Option<&'static str> {
 /// A pane comes and goes by sliding (#846): it moves out through its outer edge and in from it
 /// ([`Transition::move_edge`]), while the stage and everything in it ease to their new places on
 /// the same curve ([`slide_commit`]), so the pane's inner edge and the stage's stay together and
-/// the screen moves with the stage rather than on springs of its own. The toggles are pinned
-/// over the top areas, first in the tree for focus order and painted over the columns
-/// ([`toggles`]), so they stay put while the columns move. `leading` is what the traffic lights
-/// take (`Cx::titlebar_inset`).
-pub fn layout(s: &State, t: Theme, leading: f32, sidebar: El, stage: El, platform: El) -> El {
+/// the screen moves with the stage rather than on springs of its own. Under Reduce Motion
+/// (`reduce_motion`, `Cx::is_reduced_motion`) a pane comes and goes at once, with no slide and no
+/// fade. The toggles are pinned over the top areas after the columns, so they paint over them
+/// and stay put while the columns move, and under every sheet, menu and palette the view adds
+/// after this row ([`toggles`]). `leading` is what the traffic lights take
+/// (`Cx::titlebar_inset`).
+pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: El, stage: El, platform: El) -> El {
     let mut root = row().key("window").w_full().h_full().fill(t.bg).on_layout(|s: &mut State, r: [f32; 4]| {
         s.panes.window_w = r[2];
         fit(s);
     });
-    root = root.children(toggles(s, t, leading));
-    let motion = |e: El, edge: Edge| e.transition(Transition::move_edge(edge)).transition_motion(slide(true), slide(false));
+    let motion = |e: El, edge: Edge| {
+        if reduce_motion {
+            // Rune's default exit is a fade; an instant one unmounts the pane at once.
+            e.transition(Transition::opacity()).transition_motion(Anim::INSTANT, Anim::INSTANT)
+        } else {
+            e.transition(Transition::move_edge(edge)).transition_motion(slide(true), slide(false))
+        }
+    };
     if shown(s, Side::Sidebar) {
         let w = shown_width(s, Side::Sidebar);
         let pane = sidebar.w(w).min_w(w).child(handle(Side::Sidebar, t).pin(None, Some(0.0), Some(-HANDLE / 2.0), Some(0.0)));
@@ -447,13 +455,15 @@ pub fn layout(s: &State, t: Theme, leading: f32, sidebar: El, stage: El, platfor
         let pane = panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0)));
         root = root.child(motion(pane, Edge::Trailing));
     }
-    root
+    root.children(toggles(s, t, leading))
 }
 
-/// Whether the latest pane change opened one: the window eases on the opening curve then, else
-/// on the closing one.
+/// Whether the latest pane change made by hand opened one: the window eases on the opening curve
+/// then, else on the closing one. A pane [`fit`] collapses or restores alongside it (`Narrow`,
+/// `Room`) follows: the stage moves with the pane that was asked for.
 fn opening(s: &State) -> bool {
-    s.panes.changes.last().is_none_or(|c| c.shown)
+    let chosen = s.panes.changes.iter().rev().find(|c| c.target != Target::Resources && !matches!(c.cause, Cause::Narrow | Cause::Room));
+    chosen.or(s.panes.changes.last()).is_none_or(|c| c.shown)
 }
 
 /// Lays out a commit that showed or hid a pane on the slide's curve ([`slide`]) instead of each
@@ -462,13 +472,34 @@ pub fn slide_commit(s: &State, tx: &mut Tx) {
     tx.motion_curve(slide(opening(s)));
 }
 
+/// Which of the list and the panel are on screen.
+fn on_screen(s: &State) -> [bool; 2] {
+    [shown(s, Side::Sidebar), shown(s, Side::Inspector)]
+}
+
+/// Runs `act` and, when it showed or hid the list or the panel, slides the commit
+/// ([`slide_commit`]). Every way to show or hide a pane (its toggle, the View menu and its
+/// shortcuts, the list's Resources item, the palette, a queued [`crate::Action::Pane`]) goes
+/// through here, so the pane and the stage always move together.
+pub fn sliding<R>(s: &mut State, tx: &mut Tx, act: impl FnOnce(&mut State) -> R) -> R {
+    let before = on_screen(s);
+    let out = act(s);
+    if on_screen(s) != before {
+        slide_commit(s, tx);
+    }
+    out
+}
+
 /// The two toggles, pinned to the window's top corners where their slots are ([`toggle_slot`]):
 /// the list's just past the traffic lights, the panel's [`TOGGLE_INSET`] from the right edge.
+/// They come after the columns in the tree and keep the default paint order, so the columns
+/// can't cover them and a modal's scrim, which comes later still, dims them (#846). The list's
+/// is still the first Tab stop, as it was in the list's top area.
 fn toggles(s: &State, t: Theme, leading: f32) -> [El; 2] {
     let top = Some((TITLE_H - TOGGLE_SIZE.1) / 2.0);
-    let list = pane_toggle(s, Side::Sidebar, t).pin(Some(leading.max(0.0) + TOGGLE_INSET), top, None, None);
+    let list = pane_toggle(s, Side::Sidebar, t).pin(Some(leading.max(0.0) + TOGGLE_INSET), top, None, None).tab_index(1);
     let panel = pane_toggle(s, Side::Inspector, t).pin(None, top, Some(TOGGLE_INSET), None);
-    [list, panel].map(|e| e.paint_order(1))
+    [list, panel]
 }
 
 /// The room a top area keeps for `side`'s toggle, which is pinned over it ([`toggles`]): the
@@ -646,8 +677,7 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
 /// framerate HUD; ⌘⌥L and ⌘⌥N pick the sidebar's Logs and Network panes.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = ViewItem::for_key(k) else { return false };
-    item.perform(s, Cause::Key);
-    item.glide(s, tx);
+    sliding(s, tx, |s| item.perform(s, Cause::Key));
     tx.request_poll();
     true
 }
@@ -749,18 +779,10 @@ impl ViewItem {
         }
     }
 
-    /// A pane it showed or hid slides (#846, [`slide_commit`]).
-    fn glide(self, s: &State, tx: &mut Tx) {
-        if matches!(self, ViewItem::Sidebar | ViewItem::Inspector | ViewItem::Resources) {
-            slide_commit(s, tx);
-        }
-    }
-
     /// Picked in the View menu (macOS only; tests pick items directly).
     #[cfg(any(target_os = "macos", test))]
     pub fn pick(self, s: &mut State, tx: &mut Tx) {
-        self.perform(s, Cause::Menu);
-        self.glide(s, tx);
+        sliding(s, tx, |s| self.perform(s, Cause::Menu));
         tx.request_poll();
     }
 }
@@ -807,8 +829,7 @@ pub fn pane_toggle(s: &State, side: Side, t: Theme) -> El {
         Side::Inspector => ("inspector-toggle", &crate::icons::SIDEBAR_RIGHT, ViewItem::Inspector),
     };
     glyph_toggle(key, glyph, item.title(s), &item.shortcut(), shown(s, side), t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-        toggle(s, side, Cause::Button);
-        slide_commit(s, tx);
+        sliding(s, tx, |s| toggle(s, side, Cause::Button));
     })
 }
 
@@ -1010,10 +1031,18 @@ mod tests {
     use rune::{Env, Mods, Runtime};
 
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
+        runtime_with(scene, true)
+    }
+
+    /// The window for `scene`, with the app's poll or (`polled` false: a scene the poll would
+    /// change, as the admission sheet's demo device list) without it.
+    fn runtime_with(scene: fn(&mut State), polled: bool) -> Runtime<State> {
         let mut s = crate::init();
         scene(&mut s);
-        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
-        rt.poll = Some(crate::poll);
+        let mut rt = Runtime::new(s, crate::admission::view, (1240.0, 870.0), Env::new(true, 2.0));
+        if polled {
+            rt.poll = Some(crate::poll);
+        }
         rt.on_key = Some(crate::on_key);
         rt.frame(0.0);
         rt
@@ -1815,14 +1844,156 @@ mod tests {
         rt.pointer_up(x + 40.0, y);
     }
 
-    /// #846: under Reduce Motion a pane shows and hides at once.
+    /// #846: under Reduce Motion a pane shows and hides at once: the stage jumps, and the pane
+    /// neither slides nor fades (it is gone the next frame, and back whole the frame after).
     #[test]
     fn reduce_motion_lands_a_pane_at_once() {
         let mut rt = runtime(crate::demo);
         rt.set_system_reduced_motion(true);
+        rt.update(|_, _| {});
+        rt.frame(1.0 / 60.0);
+        let list_w = info(&rt, "sidebar").rect[2];
         rt.key(cmd_alt('s'));
         rt.frame(1.0 / 60.0);
         assert_eq!(info(&rt, "stage").rect[0], 0.0);
+        let gone = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar")).map(|e| (e.rect, e.opacity));
+        assert!(gone.is_none(), "the list doesn't fade out: it's gone: {gone:?}");
+        rt.key(cmd_alt('i'));
+        rt.frame(1.0 / 60.0);
+        assert!(target(&rt, "pane-host").is_none(), "the panel doesn't fade out: it's gone");
+        rt.key(cmd_alt('s'));
+        rt.frame(1.0 / 60.0);
+        let list = info(&rt, "sidebar");
+        assert_eq!((list.rect[0], list.rect[2], list.opacity), (0.0, list_w, 1.0), "the list is back whole, not fading in");
+        assert_eq!(info(&rt, "stage").rect[0], list_w);
+    }
+
+    /// #846: a toggle pressed again mid-slide turns the pane back from where it is: the stage
+    /// never jumps, the pane's edge stays on the stage's, and it lands open.
+    #[test]
+    fn reversing_a_slide_continues_from_where_it_is() {
+        let mut rt = runtime(crate::demo);
+        let screen = target(&rt, "device-screen").unwrap();
+        let toggles = [target(&rt, "sidebar-toggle").unwrap(), target(&rt, "inspector-toggle").unwrap()];
+        let list_w = target(&rt, "sidebar").unwrap()[2];
+        let close = frames_after(&mut rt, |rt| rt.key(cmd_alt('s')), 6);
+        let back = frames_after(&mut rt, |rt| rt.key(cmd_alt('s')), 30);
+        let all: Vec<Frame> = close.into_iter().chain(back).collect();
+        assert_slides_together(&all, (screen[2], screen[3]), toggles, "reversed");
+        for (k, w) in all.windows(2).enumerate() {
+            let step = (w[1].stage[0] - w[0].stage[0]).abs();
+            assert!(step < list_w * 0.2, "frame {k}: the stage moves {step:.1} pt in a frame, a jump");
+        }
+        let turn = &all[5..8];
+        assert!(turn.iter().all(|f| f.stage[0] > 0.0 && f.stage[0] < list_w), "it turns mid-way: {turn:?}");
+        assert_eq!(all.last().unwrap().stage[0], list_w, "and lands open");
+    }
+
+    /// #846: the stage eases on the curve of the pane that was asked for, even when the window
+    /// collapses or restores the other pane for room in the same change.
+    #[test]
+    fn the_curve_follows_the_pane_asked_for_not_the_one_fit_moves() {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        s.prefs.current.sidebar.visible = false;
+        s.panes.window_w = STAGE_MIN + Side::Sidebar.range().min + Side::Inspector.range().min - 1.0;
+        fit(&mut s);
+        assert!(shown(&s, Side::Inspector), "room for the panel alone");
+        toggle(&mut s, Side::Sidebar, Cause::Button);
+        assert!(shown(&s, Side::Sidebar) && !shown(&s, Side::Inspector), "the list in, the panel out for room");
+        assert_eq!(s.panes.changes.last().map(|c| c.cause), Some(Cause::Narrow), "fit's change comes last");
+        assert!(opening(&s), "the list opened: the opening curve");
+        toggle(&mut s, Side::Sidebar, Cause::Button);
+        assert!(!shown(&s, Side::Sidebar) && shown(&s, Side::Inspector), "the list out, the panel back");
+        assert_eq!(s.panes.changes.last().map(|c| c.cause), Some(Cause::Room));
+        assert!(!opening(&s), "the list closed: the closing curve");
+    }
+
+    /// #846: every way to show a hidden pane slides it with the stage, not only the toggles and
+    /// ⌘⌥S/⌘⌥I: ⌘⌥L and ⌘⌥N, the list's Resources item, the admission sheet's "why", the
+    /// palette, and a queued `Action::Pane`.
+    #[test]
+    fn every_way_to_show_a_pane_slides_it() {
+        fn hidden(s: &mut State) {
+            crate::demo(s);
+            s.prefs.current.inspector.visible = false;
+        }
+        fn admission_hidden(s: &mut State) {
+            crate::admission::scene(s);
+            s.prefs.current.inspector.visible = false;
+        }
+        fn press(rt: &mut Runtime<State>, key: &str) {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        type Act = fn(&mut Runtime<State>);
+        type Scene = fn(&mut State);
+        let ways: [(&str, Scene, bool, Act); 6] = [
+            ("⌘⌥L", hidden, true, |rt| rt.key(cmd_alt('l'))),
+            ("⌘⌥N", hidden, true, |rt| rt.key(cmd_alt('n'))),
+            ("the Resources item", hidden, true, |rt| press(rt, "resources-toggle")),
+            ("the admission sheet's why", admission_hidden, false, |rt| press(rt, "admission-why")),
+            ("the palette", hidden, true, |rt| {
+                rt.key(KeyEvent { key: Key::Command('p'), mods: Mods { cmd: true, shift: true, ..Mods::default() } });
+                settle(rt);
+                rt.key(KeyEvent::from(Key::Text("network".into())));
+                settle(rt);
+                assert!(rt.state.palette.open, "the palette is open");
+                rt.key(KeyEvent::from(Key::Enter));
+            }),
+            ("Action::Pane", hidden, true, |rt| {
+                rt.update(|s, tx| {
+                    s.actions.push(crate::Action::Pane(crate::sidebar::PaneId::Logs));
+                    tx.request_poll();
+                })
+            }),
+        ];
+        for (what, scene, polled, act) in ways {
+            let mut rt = runtime_with(scene, polled);
+            settle(&mut rt);
+            assert!(target(&rt, "pane-host").is_none(), "{what}: the panel starts hidden");
+            let screen = target(&rt, "device-screen").unwrap();
+            let toggles = [target(&rt, "sidebar-toggle").unwrap(), target(&rt, "inspector-toggle").unwrap()];
+            let right = |f: &Frame| 1240.0 - (f.stage[0] + f.stage[2]);
+            let frames = frames_after(&mut rt, act, 20);
+            assert_slides_together(&frames, (screen[2], screen[3]), toggles, what);
+            let end = right(frames.last().unwrap());
+            assert!(end > 100.0, "{what}: the panel opened: {end}");
+            let mid = frames.iter().map(right).find(|r| *r > 0.0).expect("it moves");
+            assert!(mid < end * 0.9, "{what}: it slides in, not at once: {mid} of {end}");
+        }
+    }
+
+    /// #846: the toggles paint under every modal's scrim, as they did inside the columns: the
+    /// New device sheet, the palette, its tool confirmation and the admission sheet each dim them.
+    #[test]
+    fn a_modal_scrim_dims_the_toggles() {
+        type Scene = fn(&mut State);
+        let scenes: [(&str, Scene, bool); 4] = [
+            ("new-device", crate::new_device::scene, true),
+            ("palette", crate::palette::scene, true),
+            ("tool-confirm", crate::palette::confirm_scene, true),
+            ("admission", crate::admission::scene, false),
+        ];
+        for (what, scene, polled) in scenes {
+            let mut rt = runtime_with(scene, polled);
+            settle(&mut rt);
+            let scale = 2.0;
+            let full = |r: [f32; 4]| r[0] <= 0.5 && r[1] <= 0.5 && r[2] >= 1240.0 * scale - 1.0 && r[3] >= 870.0 * scale - 1.0;
+            let scrim = rt.instances.iter().rposition(|i| full(i.rect) && i.fill[3] > 0.0).unwrap_or_else(|| panic!("{what}: a scrim"));
+            assert!(scrim > 0, "{what}: the scrim isn't the window's own background");
+            for key in ["sidebar-toggle", "inspector-toggle"] {
+                let r = target(&rt, key).unwrap_or_else(|| panic!("{what}: {key} is on screen")).map(|v| v * scale);
+                let within = |q: [f32; 4]| {
+                    q[0] >= r[0] - 0.5 && q[1] >= r[1] - 0.5 && q[0] + q[2] <= r[0] + r[2] + 0.5 && q[1] + q[3] <= r[1] + r[3] + 0.5
+                };
+                let drawn: Vec<usize> = rt.instances.iter().enumerate().filter(|(_, i)| within(i.rect)).map(|(k, _)| k).collect();
+                assert!(!drawn.is_empty(), "{what}: {key}'s glyph is drawn");
+                let last = *drawn.last().unwrap();
+                assert!(last < scrim, "{what}: {key} (drawn at {last}) paints under the scrim (at {scrim})");
+            }
+        }
     }
 
     /// #846: the toggles are pinned over the top areas, not in them: a press on one is the

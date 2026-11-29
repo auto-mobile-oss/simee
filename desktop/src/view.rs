@@ -27,7 +27,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let root = crate::panes::layout(s, t, leading, sidebar(s, t, clock, leading), stage(s, &tools, t, clock, leading), panel);
+    let root = crate::panes::layout(
+        s,
+        t,
+        leading,
+        cx.is_reduced_motion(),
+        sidebar(s, t, clock, leading),
+        stage(s, &tools, t, clock, leading),
+        panel,
+    );
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -397,7 +405,7 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         s,
         t,
     )
-    .on_press(|s: &mut State| crate::resources::toggle(s, crate::panes::Cause::Button));
+    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)));
     let (dot, word, help) = match &s.socket {
         Some(sock) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
         None => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
@@ -803,8 +811,9 @@ pub const LOG_TAIL: usize = 4;
 pub fn android_tools(s: &State, head: El, t: Theme) -> El {
     let logs = crate::sidebar::PaneId::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
-        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t)
-            .on_press(move |s: &mut State| crate::sidebar::select(s, logs, crate::panes::Cause::Button)),
+        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            crate::panes::sliding(s, tx, |s| crate::sidebar::select(s, logs, crate::panes::Cause::Button))
+        }),
     );
     col()
         .key("android-tools-pane")

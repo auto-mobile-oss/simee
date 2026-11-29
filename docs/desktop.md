@@ -730,8 +730,13 @@ screen at least 420), double-click it for the default width. To hide and show th
 A pane slides in and out through its outer edge while the stage widens or narrows with it, on
 the curves measured from Finder's sidebar (#846): about 0.18 s easing out to open, 0.19 s easing
 in and out to close (`panes::SLIDE_OPEN`, `SLIDE_CLOSE`). The screen moves with the stage at its
-size, and the toggles stay put. Under Reduce Motion it lands at once; dragging a pane's edge
-follows the pointer.
+size, and the toggles stay put (a sheet, menu or the palette over the window dims them with the
+columns). Every way to show or hide a pane slides the same way: the toggles, the View menu and
+its shortcuts, the list's Resources item, the palette and the admission sheet's "why" alike
+(`panes::sliding`). When the window collapses or restores the other pane for room in the same
+change, the stage follows the curve of the pane that was asked for; a toggle pressed again
+mid-slide turns the pane back from where it is. Under Reduce Motion a pane lands at once, with no
+slide and no fade; dragging a pane's edge follows the pointer.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
