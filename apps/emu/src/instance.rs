@@ -192,7 +192,12 @@ impl Instance {
                 let claim = claim_port(&lock_dir, p).with_context(|| format!("console port {p} {}", emu_avd::PORT_TAKEN))?;
                 (p, claim)
             }
-            None => pick_port(&lock_dir, PORTS, port_free).context("no free console/adb port pair in 5554..5682")?,
+            None => {
+                let range = emu_avd::emu_ports().map_err(|e| anyhow::anyhow!(e))?;
+                pick_port(&lock_dir, range.clone(), port_free).with_context(|| {
+                    format!("no free console/adb port pair in {}..{} ({} sets the range)", range.start(), range.end(), emu_avd::PORTS_VAR)
+                })?
+            }
         };
         // Opened once per process, not per boot: a guest reset (a panic's reboot) keeps what
         // the boot before it wrote, panic text included.
@@ -478,10 +483,6 @@ impl Instance {
         })
     }
 }
-
-/// Console ports stock and simee pick from (adb is each one + 1); stock's ceiling.
-#[cfg_attr(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
-pub const PORTS: std::ops::RangeInclusive<u16> = 5554..=5682;
 
 /// Claims console port `port` for this process: its lock file, held until the returned file is
 /// dropped or the process exits. None when another simee instance holds it.
@@ -1664,6 +1665,21 @@ mod tests {
         drop(picked);
         assert_eq!(pick_port(&dir, 5600..=5682, |_| true).map(|(p, _)| p), Some(5600));
         assert!(pick_port(&dir, 5600..=5602, |_| false).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses() {
+        let dir = std::env::temp_dir().join(format!("emu-range-{}", std::process::id()));
+        let range = emu_avd::parse_ports("5700-5704").expect("range");
+        // A fake probe: the pair at 5700 is in use, so the lowest free even port is 5702.
+        let a = pick_port(&dir, range.clone(), |p| !(5700..=5701).contains(&p)).expect("a port");
+        assert_eq!(a.0, 5702);
+        let b = pick_port(&dir, range.clone(), |p| !(5700..=5701).contains(&p)).expect("a port");
+        assert_eq!(b.0, 5704, "5702 is claimed now");
+        assert!(pick_port(&dir, range.clone(), |p| !(5700..=5701).contains(&p)).is_none(), "the range is full");
+        drop((a, b));
+        assert_eq!(pick_port(&dir, range, |_| true).map(|(p, _)| p), Some(5700));
         let _ = std::fs::remove_dir_all(dir);
     }
 

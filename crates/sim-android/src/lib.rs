@@ -539,7 +539,7 @@ impl Android {
         let devices: Vec<Device> = avds.iter().map(|a| self.device(a)).collect::<Result<_, _>>()?;
         let taken: Vec<u16> = running.iter().flat_map(|r| [r.console_port, r.adb_port]).collect();
         let to_start = devices.iter().filter(|d| d.running.is_none()).count();
-        let last = *emu_ports().end();
+        let last = *emu_ports()?.end();
         let handed = allocate_ports(to_start, first_port, last, &taken, &free)?;
         // Where a device whose pair was taken after all (another farm, or a bare emu started by
         // another tool, claimed it between our probe and emu's claim) looks for its next one.
@@ -672,9 +672,12 @@ pub struct BootOutcome {
     pub result: Result<Duration, String>,
 }
 
-/// The console ports emulators use (stock's range: 5554 to 5682, adb on each + 1).
-pub fn emu_ports() -> std::ops::RangeInclusive<u16> {
-    5554..=5682
+pub use emu_avd::{parse_ports, set_ports_override};
+
+/// The console ports simee's boots pick from, adb on each + 1: `$SIMEE_EMU_PORTS` (or the desktop's
+/// setting) when set, else stock's range, 5554 to 5682. An unusable variable is an error.
+pub fn emu_ports() -> Result<std::ops::RangeInclusive<u16>, String> {
+    emu_avd::emu_ports()
 }
 
 /// How many other pairs [`Android::boot_many`] tries for a device whose emu reports its pair
@@ -972,7 +975,10 @@ impl Device {
     ) -> Result<(), String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
-        d.boot_launching(android, timeout, || d.launch_command(None, audio), launching)
+        // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
+        // so a range that can't be read is refused here, before it launches anything.
+        let launching = || emu_avd::emu_ports().map(|_| ()).and_then(|()| launching());
+        d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
     }
 
     /// This AVD as it runs now, when this `Device` (read earlier) says it isn't running but an
@@ -1005,6 +1011,10 @@ impl Device {
         }
         if let Some(port) = port {
             cmd.args(["-port", &port.to_string()]);
+        }
+        // The range a desktop setting configured reaches emu too (the variable is inherited as is).
+        if let Ok(Some(range)) = emu_avd::configured_ports() {
+            cmd.env(emu_avd::PORTS_VAR, format!("{}-{}", range.start(), range.end()));
         }
         // The cameras simee linked (`camera_link`, `boot` with `camera_back`): they win over
         // config.ini, so they come back on every boot.
@@ -2397,6 +2407,31 @@ esac
         // room for a loaded host, where the fake adb's spawn alone can take a second.
         assert!(took < Duration::from_secs(5), "from the log, not the process exit: {took:?}");
         assert_eq!(adb_runs(&runs), 1, "no adb until the line, then one confirmation");
+    }
+
+    #[test]
+    fn a_configured_range_bounds_the_ports_and_a_full_one_refuses() {
+        let range = emu_avd::parse_ports("5700-5706").expect("range");
+        let (first, last) = (*range.start(), *range.end());
+        // The fake probe says 5702's console port is in use: it's skipped, the rest go lowest first.
+        let free = |p: u16| p != 5702;
+        assert_eq!(allocate_ports(2, first, last, &[], &free), Ok(vec![5700, 5704]));
+        assert_eq!(allocate_ports(3, first, last, &[], &free), Ok(vec![5700, 5704, 5706]), "5706 is the range's last");
+        let e = allocate_ports(4, first, last, &[], &free).expect_err("full");
+        assert!(e.starts_with("only 3 free") && e.contains("5700..5706"), "{e}");
+        assert!(allocate_ports(1, first, last, &[5700, 5701, 5704, 5705, 5706], &free).is_err(), "nothing left");
+    }
+
+    #[test]
+    fn an_explicit_port_is_passed_to_emu_as_is() {
+        let f = fixture("explicit-port");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("phone").expect("device");
+        let args = |p| d.launch_command(p, false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let a = args(Some(5554));
+        let at = a.iter().position(|x| x == "-port").expect("-port");
+        assert_eq!(a[at + 1], "5554", "an explicit port is never moved into the range");
+        assert!(!args(None).iter().any(|x| x == "-port"), "emu picks from the range itself");
     }
 
     #[test]

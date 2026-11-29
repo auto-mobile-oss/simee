@@ -155,8 +155,11 @@ fn sample(pid: i32) -> Option<sim_debug::process::Sample> {
     })
 }
 
-/// `connections`: the internet sockets of the processes of `tree`, as `lsof -i` showed them.
-fn connections_in(tree: &[i32]) -> Vec<sim_debug::net::Connection> {
+/// `connections`: the internet sockets of the processes of `tree`, as `lsof -i` showed them. With
+/// `bytes`, each connected socket also gets the bytes `nettop` lists for its flow: one process
+/// spawn, only when a socket has a remote end, which is why it is asked for (a `nettop` that fails
+/// leaves the rows without bytes). Without it nothing is spawned.
+fn connections_in(tree: &[i32], bytes: bool) -> Vec<sim_debug::net::Connection> {
     let mut sockets = Vec::new();
     for &pid in tree {
         let found = sim_coresim::procs::sockets(pid);
@@ -172,7 +175,16 @@ fn connections_in(tree: &[i32]) -> Vec<sim_debug::net::Connection> {
             local: s.local,
             remote: s.remote,
             tcp_state: s.tcp_state,
+            bytes_in: None,
+            bytes_out: None,
+            opened: None,
         }));
+    }
+    if bytes && sockets.iter().any(|s| !s.remote.ip().is_unspecified()) {
+        let pids: Vec<i32> = sockets.iter().map(|s| s.pid).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        if let Ok(flows) = sim_debug::net::flows(&pids) {
+            sim_debug::net::attach_flows(&mut sockets, &flows);
+        }
     }
     sim_debug::net::connections(&sockets)
 }
@@ -2283,7 +2295,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
             kill_in(&device_tree(&s.device(p)?.info().udid)?, pid, signal)
         }
-        "connections" => serde_json::to_value(connections_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
+        "connections" => {
+            let bytes = opt_bool(p, "bytes")?.unwrap_or(false);
+            serde_json::to_value(connections_in(&device_tree(&s.device(p)?.info().udid)?, bytes)).map_err(err)
+        }
         "traffic" => serde_json::to_value(sim_debug::net::traffic(&device_tree(&s.device(p)?.info().udid)?)?).map_err(err),
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => mem_tool(s, method, p),
         "containers" => {
@@ -3352,7 +3367,7 @@ mod tests {
         let exe = std::env::current_exe().expect("exe").canonicalize().expect("canonical");
         assert_eq!((rows[0].pid, rows[0].ppid, Path::new(&rows[0].path)), (me, std::os::unix::process::parent_id() as i32, exe.as_path()));
         assert!(rows[0].rss_kb > 0);
-        let conns = connections_in(&tree);
+        let conns = connections_in(&tree, false);
         assert!(
             conns.iter().any(|c| c.pid == me && c.protocol == "TCP" && c.local == format!("127.0.0.1:{port}") && c.state == "LISTEN"),
             "{conns:?}"

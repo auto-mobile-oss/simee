@@ -3,12 +3,12 @@
 //! read by the caller and passed in) and are shown as `lsof -nP -i -F pcPnT` printed them.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
 /// One open socket.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
     pub pid: i32,
     pub process: String,
@@ -16,6 +16,15 @@ pub struct Connection {
     pub local: String,
     pub remote: String,
     pub state: String,
+    /// Bytes the socket has received and sent (TCP only, and only where the platform counts them
+    /// per socket); absent otherwise, so a caller that doesn't fill them still parses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_in: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_out: Option<u64>,
+    /// Unix milliseconds when the socket was opened, where the platform reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<u64>,
 }
 
 /// Bytes a process has sent and received.
@@ -41,6 +50,10 @@ pub struct Socket {
     pub remote: SocketAddr,
     /// A TCP socket's state (`TSI_S_*`).
     pub tcp_state: Option<i32>,
+    /// What the platform counted for this socket, when it did.
+    pub bytes_in: Option<u64>,
+    pub bytes_out: Option<u64>,
+    pub opened: Option<u64>,
 }
 
 impl Connection {
@@ -55,6 +68,9 @@ impl Connection {
             local: endpoint(socket.local),
             remote,
             state: socket.tcp_state.map(tcp_state).unwrap_or_default(),
+            bytes_in: socket.bytes_in,
+            bytes_out: socket.bytes_out,
+            opened: socket.opened,
         }
     }
 }
@@ -126,6 +142,9 @@ pub(crate) fn parse_lsof(text: &str) -> Vec<Connection> {
                     local: String::new(),
                     remote: String::new(),
                     state: String::new(),
+                    bytes_in: None,
+                    bytes_out: None,
+                    opened: None,
                 });
             }
             "n" => {
@@ -162,6 +181,92 @@ pub fn parse_nettop(text: &str) -> HashMap<i32, (String, u64, u64)> {
         .collect()
 }
 
+/// Bytes one flow of a process has moved, as `nettop` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flow {
+    pub pid: i32,
+    /// The IP protocol number: 6 (TCP) or 17 (UDP).
+    pub protocol: i32,
+    pub local: SocketAddr,
+    pub remote: SocketAddr,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+/// Parses `nettop -n -x -L 1 -J bytes_in,bytes_out` CSV without `-P`: a `name.pid` row per
+/// process, each followed by its flows (`tcp4 <local><-><remote>,in,out,`). A flow row belongs to
+/// the process row above it; a row that isn't a connected flow (a listener, a process total) is
+/// skipped.
+pub fn parse_nettop_flows(text: &str) -> Vec<Flow> {
+    let mut pid = None;
+    let mut out = Vec::new();
+    for line in text.lines().skip(1) {
+        let mut cols = line.split(',');
+        let Some(id) = cols.next().map(str::trim) else { continue };
+        let Some((head, ends)) = id.split_once(' ').filter(|(_, e)| e.contains("<->")) else {
+            pid = id.rsplit_once('.').and_then(|(_, p)| p.parse().ok());
+            continue;
+        };
+        let protocol = match head {
+            "tcp4" | "tcp6" | "tcp" => 6,
+            "udp4" | "udp6" | "udp" => 17,
+            _ => continue,
+        };
+        let (Some(pid), Some((local, remote))) = (pid, ends.split_once("<->")) else { continue };
+        let (Some(local), Some(remote)) = (flow_addr(local), flow_addr(remote)) else { continue };
+        let (Some(bytes_in), Some(bytes_out)) =
+            (cols.next().and_then(|c| c.trim().parse().ok()), cols.next().and_then(|c| c.trim().parse().ok()))
+        else {
+            continue;
+        };
+        out.push(Flow { pid, protocol, local, remote, bytes_in, bytes_out });
+    }
+    out
+}
+
+/// One end of a flow: `10.0.0.2:5000` or `10.0.0.2.5000`, `fe80::1%en0.5000` or `[fe80::1]:5000`;
+/// `*` addresses and ports (an unconnected end) don't parse.
+fn flow_addr(text: &str) -> Option<SocketAddr> {
+    let text = text.trim();
+    if let Ok(addr) = text.parse() {
+        return Some(addr);
+    }
+    // The port follows the last `:` or `.`; the scope of a link-local address (`%en0`) isn't part of it.
+    [':', '.'].into_iter().find_map(|sep| {
+        let (host, port) = text.rsplit_once(sep)?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let host = host.split_once('%').map_or(host, |(h, _)| h);
+        Some(SocketAddr::new(host.parse::<IpAddr>().ok()?, port.parse().ok()?))
+    })
+}
+
+/// Reads the flows of `pids` through `nettop`: one process spawn, which lists every flow the
+/// kernel keeps for those processes, so it costs what the kernel's statistics query does and is
+/// run once per `connections` call.
+pub fn flows(pids: &[i32]) -> Result<Vec<Flow>, String> {
+    let mut args: Vec<String> = ["-n", "-x", "-L", "1", "-J", "bytes_in,bytes_out"].map(String::from).to_vec();
+    for pid in pids {
+        args.push("-p".into());
+        args.push(pid.to_string());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(parse_nettop_flows(&crate::run("/usr/bin/nettop", &args)?))
+}
+
+/// Gives each connected socket the bytes of the flow `nettop` listed for the same process and
+/// pair of ends; a socket with no such flow keeps none (the flow closed before the read, or it
+/// isn't one nettop lists).
+pub fn attach_flows(sockets: &mut [Socket], flows: &[Flow]) {
+    let by_ends: HashMap<(i32, i32, SocketAddr, SocketAddr), &Flow> =
+        flows.iter().map(|f| ((f.pid, f.protocol, f.local, f.remote), f)).collect();
+    for s in sockets.iter_mut().filter(|s| !s.remote.ip().is_unspecified()) {
+        if let Some(f) = by_ends.get(&(s.pid, s.protocol, s.local, s.remote)) {
+            s.bytes_in = Some(f.bytes_in);
+            s.bytes_out = Some(f.bytes_out);
+        }
+    }
+}
+
 /// Traffic of the given processes, busiest first.
 pub fn traffic(pids: &[i32]) -> Result<Vec<Traffic>, String> {
     let all = parse_nettop(&crate::run("/usr/bin/nettop", &["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"])?);
@@ -190,7 +295,10 @@ mod tests {
                 protocol: "TCP".into(),
                 local: "10.0.0.2:5000".into(),
                 remote: "17.1.2.3:443".into(),
-                state: "ESTABLISHED".into()
+                state: "ESTABLISHED".into(),
+                bytes_in: None,
+                bytes_out: None,
+                opened: None,
             }
         );
         assert_eq!((c[1].protocol.as_str(), c[1].local.as_str(), c[1].remote.as_str()), ("UDP", "*:5353", ""));
@@ -214,6 +322,9 @@ mod tests {
             local: local.parse().expect("local"),
             remote: remote.parse().expect("remote"),
             tcp_state,
+            bytes_in: None,
+            bytes_out: None,
+            opened: None,
         }
     }
 
@@ -263,9 +374,106 @@ mod tests {
                     local: f[4].parse().expect("local"),
                     remote: f[5].parse().expect("remote"),
                     tcp_state: (state >= 0).then_some(state),
+                    bytes_in: None,
+                    bytes_out: None,
+                    opened: None,
                 }
             })
             .collect()
+    }
+
+    /// `nettop -n -x -L 1 -J bytes_in,bytes_out -p <pid>...`'s layout (nettop(1); the review of #688
+    /// checked it against a real `nettop` on macOS: a CSV row per process, its connections under
+    /// it, a trailing comma on each row, a listener's counters empty, IPv4 ends as `a.b.c.d:port`,
+    /// IPv6 ends as `addr.port`, a process name with spaces as is). The rows here are written to
+    /// that layout, not recorded.
+    const NETTOP_FLOWS: &str = ",bytes_in,bytes_out,
+MobileSafari.42,6000,1300,
+tcp4 10.0.0.2:5000<->17.1.2.3:443,5120,1034,
+tcp6 [2600::bd0b]:52592<->[2620:149:a28:f000::1]:443,880,266,
+tcp4 *:8080<->*:*,,,
+udp4 10.0.0.2:5353<->224.0.0.251:5353,10,20,
+Google Chrome H.96918,3,4,
+tcp6 2620:149:a28:f000::5.52600<->2620:149:a28:f000::1.443,30,40,
+nsurlsessiond.43,7,8,
+tcp4 10.0.0.2:5000<->17.1.2.3:443,7,8,
+";
+
+    #[test]
+    fn nettop_flows_belong_to_the_process_row_above_them() {
+        let flows = parse_nettop_flows(NETTOP_FLOWS);
+        let got: Vec<(i32, i32, String, String, u64, u64)> =
+            flows.iter().map(|f| (f.pid, f.protocol, f.local.to_string(), f.remote.to_string(), f.bytes_in, f.bytes_out)).collect();
+        let want = |pid, p, l: &str, r: &str, i, o| (pid, p, l.to_owned(), r.to_owned(), i, o);
+        assert_eq!(
+            got,
+            vec![
+                want(42, 6, "10.0.0.2:5000", "17.1.2.3:443", 5120, 1034),
+                want(42, 6, "[2600::bd0b]:52592", "[2620:149:a28:f000::1]:443", 880, 266),
+                want(42, 17, "10.0.0.2:5353", "224.0.0.251:5353", 10, 20),
+                want(96918, 6, "[2620:149:a28:f000::5]:52600", "[2620:149:a28:f000::1]:443", 30, 40),
+                want(43, 6, "10.0.0.2:5000", "17.1.2.3:443", 7, 8),
+            ],
+            "the process totals and the listener are not flows"
+        );
+    }
+
+    #[test]
+    fn a_flows_ends_are_read_in_each_spelling_nettop_and_netstat_use() {
+        let addr = |t: &str| flow_addr(t).map(|a| a.to_string());
+        assert_eq!(addr("10.0.0.2:5000").as_deref(), Some("10.0.0.2:5000"));
+        assert_eq!(addr("10.0.0.2.5000").as_deref(), Some("10.0.0.2:5000"));
+        assert_eq!(addr("fe80::1%en0.5000").as_deref(), Some("[fe80::1]:5000"));
+        assert_eq!(addr("2620:149:a28:f000::1.443").as_deref(), Some("[2620:149:a28:f000::1]:443"));
+        assert_eq!(addr("[::1]:80").as_deref(), Some("[::1]:80"));
+        assert_eq!(addr("*:*"), None);
+        assert_eq!(addr("*.8080"), None);
+        assert_eq!(parse_nettop_flows(",bytes_in,bytes_out,\n"), []);
+        assert_eq!(
+            parse_nettop_flows("tcp4 1.2.3.4:5<->6.7.8.9:10,1,2,\n"),
+            [],
+            "no process row above the flow, and the header is line one"
+        );
+    }
+
+    #[test]
+    fn sockets_take_the_bytes_of_their_own_flow() {
+        let mut sockets = vec![
+            sock(42, 7, 6, "10.0.0.2:5000", "17.1.2.3:443", Some(4)),
+            sock(43, 7, 6, "10.0.0.2:5000", "17.1.2.3:443", Some(4)),
+            sock(42, 8, 6, "10.0.0.2:5001", "17.1.2.3:443", Some(4)),
+            sock(42, 9, 17, "10.0.0.2:5353", "224.0.0.251:5353", None),
+            sock(42, 3, 6, "0.0.0.0:8080", "0.0.0.0:0", Some(1)),
+        ];
+        attach_flows(&mut sockets, &parse_nettop_flows(NETTOP_FLOWS));
+        let rows = connections(&sockets);
+        let counted: Vec<(i32, &str, Option<u64>, Option<u64>)> =
+            rows.iter().map(|c| (c.pid, c.local.as_str(), c.bytes_in, c.bytes_out)).collect();
+        assert_eq!(
+            counted,
+            [
+                (42, "*:8080", None, None),
+                (42, "10.0.0.2:5000", Some(5120), Some(1034)),
+                (42, "10.0.0.2:5001", None, None),
+                (42, "10.0.0.2:5353", Some(10), Some(20)),
+                (43, "10.0.0.2:5000", Some(7), Some(8)),
+            ],
+            "the pid is part of the key (two processes may share ends), a socket with no flow keeps none, a listener has none"
+        );
+    }
+
+    #[test]
+    fn counters_are_left_out_of_the_json_when_unknown_and_older_rows_still_parse() {
+        let none = &connections(&[sock(1, 1, 6, "1.2.3.4:5", "6.7.8.9:10", Some(4))])[0];
+        let json = serde_json::to_value(none).expect("json");
+        assert!(json.get("bytes_in").is_none() && json.get("bytes_out").is_none() && json.get("opened").is_none(), "{json}");
+        let old = r#"{"pid":1,"process":"p","protocol":"TCP","local":"a","remote":"b","state":"ESTABLISHED"}"#;
+        assert_eq!(serde_json::from_str::<Connection>(old).expect("old row").bytes_in, None);
+        let mut full = none.clone();
+        (full.bytes_in, full.bytes_out, full.opened) = (Some(5), Some(6), Some(1_700_000_000_000));
+        let json = serde_json::to_value(&full).expect("json");
+        assert_eq!((&json["bytes_in"], &json["bytes_out"], &json["opened"]), (&5.into(), &6.into(), &1_700_000_000_000u64.into()));
+        assert_eq!(serde_json::from_value::<Connection>(json).expect("round trip"), full);
     }
 
     #[test]

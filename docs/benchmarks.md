@@ -1392,6 +1392,13 @@ Claims that would belong in the README once someone runs them:
   the emulator package (`-provision-renderer -dry-run`), which wasn't run without the owner's
   go-ahead; the host load was also 15 to 17, not under 16.
 
+- What `connections` with `bytes` costs (#649) on a quiet host. Only a smoke measurement from the
+  review of #688 (2026-11-29, a Mac with a booted emulator, API 36, not a quiet-host run, so not
+  publishable): the `nettop -n -x -L 1 -J bytes_in,bytes_out -p <pid>...` spawn it adds on iOS takes
+  26 ms wall and 0.02 s CPU for one pid, 34 ms and 0.03 s for four, on top of the 2.5 ms,
+  spawn-free call in the introspection table above; the desktop's Network requests stream asks
+  every 2 seconds, about 1.5% of a core per window with the stream in front. On Android `ss -tine`
+  as root adds about 0.00 s inside the one adb call.
 - The idle cost of a `net-segment` (#539): host CPU and resident memory of an emu process with a
   second NIC joined to a segment of two and of four members, against the same AVD with none, on a
   quiet host after boot (`emu -avd <avd> -net-segment dir=<dir>,subnet=1,member=<k>`, then

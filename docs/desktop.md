@@ -376,8 +376,8 @@ yet shows "—", and its tooltip says why. What fills each row:
 | Status | the outcome (ok, refused, failed, open, closed); no HTTP status (#645) | the socket's outcome; no HTTP status (#646) |
 | Host | the proxy's host name; a socket's address (#651) | a socket's address (#651) |
 | Path | — (#645) | — (#646) |
-| Size | the proxy's bytes; — for a socket (#649) | — (#649) |
-| Duration | the proxy's; a socket's ≈ time seen open | ≈ time seen open |
+| Size | the proxy's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP | a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root for them, so an image without `su 0` shows —); — for UDP |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a socket's start, so no row has it yet, #649) | ≈ time seen open (the same) |
 | App | the socket's process; — for a proxied request (#650) | the socket's app |
 | Headers, bodies | — (#645; HTTPS needs #182) | — (#646, #647) |
 | Run (replay) | dimmed (#648) | dimmed (#648) |
@@ -539,6 +539,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 | --- | --- |
 | `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
 | `SIMEE_ANDROID_SERIALS=a,b` | Lists only the running emulators with those adb serials (`emulator-5700,emulator-5702`). A shut-down AVD has no serial, so it isn't listed; set it empty to list no Android device. |
+| `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
 | `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |
 

@@ -654,7 +654,14 @@ net_sockets() {
 '@net:udp' \
 '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops' \
 '  100: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000  1021        0 18005 2 0000000000000000 0' \
-'@net:udp6' '@net:fd' '/proc/612/fd:' 'lrwx------ 1 system system 64 2026-11-28 10:00 300 -> socket:[18003]' '' \
+'@net:udp6'
+  # `ss -tine`'s part, only when the listing asked for it (the shell command has `echo @net:ss;`).
+  if [ "$ss" = 1 ]; then
+    printf '%s\n' '@net:ss' \
+'ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10086 ino:18002 sk:1a cgroup:/ <->' \
+'	 cubic rto:204 rtt:3.1/1.5 mss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1900 bytes_received:51200 segs_out:20 segs_in:60'
+  fi
+  printf '%s\n' '@net:fd' '/proc/612/fd:' 'lrwx------ 1 system system 64 2026-11-28 10:00 300 -> socket:[18003]' '' \
 '/proc/4321/fd:' 'lrwx------ 1 u0_a86 u0_a86 64 2026-11-28 10:00 57 -> socket:[18002]' \
 'lrwx------ 1 u0_a86 u0_a86 64 2026-11-28 10:00 58 -> socket:[18004]'
   net_owners
@@ -892,7 +899,9 @@ shell)
     "cmd connectivity airplane-mode enable") echo 1 > "$(dirname "$0")/airplane";;
     "cmd connectivity airplane-mode disable") echo 0 > "$(dirname "$0")/airplane";;
     # sim_android::net's socket listing, as root (google_apis has su), and its traffic counters.
-    *"echo @net:fd;"*) net_sockets;;
+    *"echo @net:fd;"*)
+      case "$2" in *"echo @net:ss;"*) ss=1;; *) ss=0;; esac
+      net_sockets;;
     # sim_android::net's listening ports: the same tables (8080 listens on IPv6).
     "echo @net:tcp; cat /proc/net/tcp; "*) net_sockets;;
     *"mAppUidStatsMap"*) net_traffic;;
