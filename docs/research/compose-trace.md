@@ -4,8 +4,8 @@ Spike #721 (milestone #663): count a Jetpack Compose app's recompositions withou
 app. The graphics stack can't see recomposition, which happens on the CPU in the app before
 anything is drawn. The Compose runtime, though, writes trace sections around its own work in every
 build, and the device's `perfetto` records them. This note says what is written, by which builds,
-what it costs, and how simee turns a capture into `ui_updates`' result
-([ui-updates.md](ui-updates.md), source `trace`).
+what it costs, and how simee turns a capture into the result `ui_updates` returns for its source
+`trace` (the shape #721 to #724 share: `sim_core::ui_updates::UiUpdates`).
 
 **Verdict: shipped.** Passes, frames and durations come from any Compose app, debug or minified
 release, with nothing added to it. Per-composable counts come from an app that bundles
@@ -18,8 +18,8 @@ way at all.
   load 20 to 130 on 16 cores, other lanes' builds and devices). Counts don't depend on load.
   Times do: each time below says how it was taken, and none is a `docs/benchmarks.md` row.
 - Guests: `emu` on the SDK's arm64 images. API 36 `google_apis` (userdebug,
-  `BE2A.250530.026.F3`), API 36 `google_apis_playstore` (user build, `BE2A.250530.026.D1`), API 30
-  `google_apis` (userdebug). 720x1280, 60 Hz.
+  `BE2A.250530.026.F3`), API 36 `google_apis_playstore` (user build, `BE2A.250530.026.D1`), API 33 and API 30 `google_apis`
+  (userdebug). 720x1280, 60 Hz.
 - A sample app, [compose-trace/sample](compose-trace/sample): a counter, a `LazyColumn` of 500
   rows and an infinite animation, about 110 lines. Each composable counts its own runs in a
   `SideEffect` and the app prints the counts to logcat, so every capture has the app's own number
@@ -80,6 +80,7 @@ The Settings app on the image writes them with an older runtime that has no `And
 | API 36 user (Play) | debug | yes |
 | API 36 user (Play) | release, minified, no `<profileable>` | yes |
 | API 36 user (Play) | release with `<profileable android:shell="true"/>` | yes |
+| API 33 userdebug | release, minified | yes |
 | API 30 userdebug | release, minified | yes |
 | a user image older than Android 12 | release without `<profileable android:shell="true"/>` | not measured |
 
@@ -105,7 +106,8 @@ egg. All four that were captured write the sections:
 | SystemUI | shade opened and closed | 6 s | 90 | 1 | 1 | 2.3 ms |
 
 The Play Store's sign-in page (user image) drew 62 frames in 6 s and wrote no Compose section: it
-is drawn with views. The launcher is the same. simee refuses those with that reason.
+is drawn with views. The launcher and Gmail's welcome page are the same. simee refuses those with
+that reason.
 
 ## Accuracy
 
@@ -118,6 +120,7 @@ The sample's `ticker` mode changes the counter N times, 50 ms apart. Each change
 | 9 | API 36 userdebug | plain, profileable, traced, legacy, legacynobin; debug and release | 9 of 9 (100, 100, 100, 100, 100, 100, 98, 100, 99) |
 | 25 | API 36 userdebug | traced and legacy release, each naming mode | 25 of 25 (98 to 100 each) |
 | 5 | API 36 user | plain, plain debug, profileable, traced, legacy | 5 of 5 (19 or 20 each) |
+| 3 | API 33 userdebug | plain, traced, legacy | 3 of 3 (20 each) |
 | 8 | API 30 userdebug | plain, traced, legacy, legacynobin | 8 of 8 (20 each) |
 
 A count below N is the app's own: two changes landed in one frame, and Compose recomposed once.
@@ -356,6 +359,7 @@ recorded.
 - Android 9 and 10 have `perfetto` but ship the tracing service disabled (`persist.traced.enable`,
   per Perfetto's documentation), and nothing older than API 30 was run.
 - A user image older than Android 12 and a release app: unmeasured (above).
+- One measurement per app at a time: two at once would start and stop the same tracer.
 - Windows hosts: the capture is plain `adb`; not run there.
 
 ## Not built
