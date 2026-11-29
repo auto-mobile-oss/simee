@@ -382,15 +382,19 @@ mod tests {
             .collect()
     }
 
-    /// `nettop -n -x -L 1 -J bytes_in,bytes_out`'s layout (nettop(1): a CSV row per process, its
-    /// connections under it, a trailing comma on each row, a listener's counters empty). Written
-    /// from that layout, not recorded on a Mac: no host here has `nettop`.
+    /// `nettop -n -x -L 1 -J bytes_in,bytes_out -p <pid>...`'s layout (nettop(1); the review of #688
+    /// checked it against a real `nettop` on macOS: a CSV row per process, its connections under
+    /// it, a trailing comma on each row, a listener's counters empty, IPv4 ends as `a.b.c.d:port`,
+    /// IPv6 ends as `addr.port`, a process name with spaces as is). The rows here are written to
+    /// that layout, not recorded.
     const NETTOP_FLOWS: &str = ",bytes_in,bytes_out,
 MobileSafari.42,6000,1300,
 tcp4 10.0.0.2:5000<->17.1.2.3:443,5120,1034,
 tcp6 [2600::bd0b]:52592<->[2620:149:a28:f000::1]:443,880,266,
 tcp4 *:8080<->*:*,,,
 udp4 10.0.0.2:5353<->224.0.0.251:5353,10,20,
+Google Chrome H.96918,3,4,
+tcp6 2620:149:a28:f000::5.52600<->2620:149:a28:f000::1.443,30,40,
 nsurlsessiond.43,7,8,
 tcp4 10.0.0.2:5000<->17.1.2.3:443,7,8,
 ";
@@ -407,6 +411,7 @@ tcp4 10.0.0.2:5000<->17.1.2.3:443,7,8,
                 want(42, 6, "10.0.0.2:5000", "17.1.2.3:443", 5120, 1034),
                 want(42, 6, "[2600::bd0b]:52592", "[2620:149:a28:f000::1]:443", 880, 266),
                 want(42, 17, "10.0.0.2:5353", "224.0.0.251:5353", 10, 20),
+                want(96918, 6, "[2620:149:a28:f000::5]:52600", "[2620:149:a28:f000::1]:443", 30, 40),
                 want(43, 6, "10.0.0.2:5000", "17.1.2.3:443", 7, 8),
             ],
             "the process totals and the listener are not flows"

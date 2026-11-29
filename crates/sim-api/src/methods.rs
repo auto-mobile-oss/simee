@@ -391,7 +391,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by \
          the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for \
          one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the \
-         counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info, in the same adb call); UDP rows and \
+         counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and \
          sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it",
     ),
     (

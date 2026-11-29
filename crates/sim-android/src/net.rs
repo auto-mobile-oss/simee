@@ -74,8 +74,9 @@ echo @net:packages; pm list packages -U'; \
 if su 0 true 2>/dev/null; then echo @net:root; su 0 sh -c \"$s\"; else sh -c \"$s\"; fi";
 
 /// `ss`'s TCP counters per socket inode ([`parse_ss`]): `-e` prints the inode, `-i` the counters.
-/// A guest with no `ss` prints nothing here.
-const SS: &str = "echo @net:ss; ss -tine 2>/dev/null; ";
+/// A guest with no `ss` prints nothing here. Its errors stay in the part (`2>&1`): as the shell
+/// user `ss` can't open netlink, says so, and falls back to `/proc/net` lines with no counters.
+const SS: &str = "echo @net:ss; ss -tine 2>&1; ";
 
 /// The per-uid counters: xt_qtaguid where the kernel still has it (Android 9 and older), else the
 /// first `dumpsys` that prints the eBPF map (connectivity's from Android 12, netstats', netd's on
@@ -403,10 +404,17 @@ fn parts(out: &str) -> HashMap<&str, String> {
 /// line with `ino:<n>` opens a socket, and the `bytes_received:` and `bytes_acked:` tokens on it
 /// and on the lines under it (the default layout indents the `-i` info below the socket's line;
 /// `-O` puts it all on one) belong to it. `ss` prints a counter only once it is above zero, so a
-/// socket whose info line is there but has neither counter has moved nothing, and one with no info
-/// line (a short read) says nothing.
+/// socket whose netlink info line is there (it has `mss:`, `rtt:` or `segs_out:`) but neither
+/// counter has moved nothing, and one with no info line (a short read) says nothing.
+///
+/// Without root `ss` can't open netlink (`Cannot open netlink socket: Permission denied`) and
+/// reads `/proc/net` instead, printing one line per socket with `rto:`, `cwnd:` and the like but
+/// no byte counters and none of those three fields: nothing was counted, so nothing is returned.
 fn parse_ss(text: &str) -> HashMap<u64, (u64, u64)> {
     let mut map = HashMap::new();
+    if text.contains("Cannot open netlink socket") {
+        return map;
+    }
     let mut current: Option<u64> = None;
     for line in text.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -415,7 +423,7 @@ fn parse_ss(text: &str) -> HashMap<u64, (u64, u64)> {
             current = Some(inode);
         }
         let Some(inode) = current else { continue };
-        let info = tokens.iter().any(|t| t.starts_with("rto:") || t.starts_with("cwnd:") || t.starts_with("mss:"));
+        let info = ["mss:", "rtt:", "segs_out:"].iter().any(|k| tokens.iter().any(|t| t.starts_with(k)));
         if !info && value("bytes_received:").is_none() && value("bytes_acked:").is_none() {
             continue;
         }
@@ -713,6 +721,40 @@ ESTAB 0 0 [::ffff:10.0.2.15]:45056 [::ffff:216.58.46.46]:443 uid:10086 ino:18004
         // A socket with a header and no info line says nothing; garbage and a missing `ss` give none.
         assert!(parse_ss("ESTAB 0 0 a:1 b:2 uid:1 ino:9 sk:3\n").is_empty());
         assert!(parse_ss("").is_empty() && parse_ss("garbage\n\t cubic rto:1 bytes_acked:9\n").is_empty());
+    }
+
+    /// `ss -tine` as the shell user (no `su 0`: Play images and user builds), recorded by the review of
+    /// #688 on an API 36 emulator: netlink is refused, and `ss` falls back to `/proc/net`, one line per
+    /// socket with no byte counters. The refusal went to stderr, which `SS` keeps.
+    const SS_NO_ROOT: &str = "Cannot open netlink socket: Permission denied
+State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10144 ino:18002 sk:0 rto:0.26 ato:0.04 qack:16 cwnd:10 reordering:0
+";
+
+    #[test]
+    fn ss_without_root_has_no_counters_so_a_socket_reports_none_not_zero() {
+        assert!(parse_ss(SS_NO_ROOT).is_empty(), "{:?}", parse_ss(SS_NO_ROOT));
+        // The same line without the refusal message (a build that prints none) is still no counters:
+        // it has none of the fields only the netlink form prints.
+        let line = SS_NO_ROOT.lines().last().expect("a socket line");
+        assert!(parse_ss(line).is_empty() && parse_ss(&format!("{line}\n\t {line}\n")).is_empty());
+        let rooted = listing(true).replace(SS, SS_NO_ROOT);
+        let found = sockets_from(&rooted).expect("sockets");
+        assert!(
+            found.sockets.iter().all(|s| s.bytes_in.is_none() && s.bytes_out.is_none()),
+            "none, not 0 B: {:?}",
+            found.sockets.iter().map(|s| (s.bytes_in, s.bytes_out)).collect::<Vec<_>>()
+        );
+        // The listing as the shell user (no root marker) is the same.
+        assert!(sockets_from(&listing(false).replace(SS, SS_NO_ROOT)).expect("sockets").sockets.iter().all(|s| s.bytes_in.is_none()));
+    }
+
+    #[test]
+    fn the_ss_part_runs_inside_the_rooted_shell_when_su_works() {
+        let script = SOCKETS.replace("{ss}", super::SS);
+        let (inner, outer) = script.split_once("if su 0 true").expect("the root check");
+        assert!(inner.contains("ss -tine") && !outer.contains("ss -tine"), "ss is part of `s`, which su 0 runs: {script}");
+        assert!(outer.contains("su 0 sh -c"), "{outer}");
     }
 
     #[test]
