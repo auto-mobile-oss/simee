@@ -182,7 +182,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `delete` | Android, iOS | device; iOS: set? | Delete a device |
 | `boot` | Android, iOS | device, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: audio?(false), camera_back?, camera_front? | Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s) |
 | `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), park_spare?, set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
-| `park` | iOS | device, force?(false), set? | Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns stopped, procs, passes, gone and stop_ms |
+| `park` | iOS | device, force?(false), set? | Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns stopped, procs, passes, gone and stop_ms |
 | `unpark` | iOS | device, ready?(true), ready_timeout_s?(30), set? | Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms (null without ready) or ready false with ready_error |
 | `admission_check` | Android, iOS | platform(ios\|android), form_factor?(phone), count?(1) | Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (on an idle sampler the check takes one sample, or two 250 ms apart where Linux counts throttle events, and judges that with the kernel's own load average; `host_basis` says so) (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`. See [Admission](#admission) |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard |
@@ -212,6 +212,9 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
 | `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
 | `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
+| `perf_check` | Android, iOS | device, budget \| baseline, app?, from?, to?, last_s?, fail_on?(error\|warning\|never), tolerance?, form_factor?, platform?(ios\|android) | Hold a window (default the last 900 s) of a device's recorded metrics to a budget (TOML or JSON: inline, a list of rules, or a `.toml`/`.json` path the server reads) and/or a saved baseline (alone, it checks each metric's p50 within `tolerance`, default 0.1, of the baseline's). Returns each rule's `value`, `limit`, `baseline`, `delta`, `delta_pct`, `noise`, `score` and `verdict` (`pass`, `warn`, `fail`, `not_evaluated` with a `reason`), `counts`, and an overall `verdict` and `passed`; a failed check is kept as a `budget_breach` record over the window (`record`). See "Budgets and regression checks" |
+| `perf_baseline` | Android, iOS | device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight? | Save a window's statistics per metric (every metric recorded, or `metrics`), with each level's noise, as baseline `name` of the device; replaces one of that name, or with `weight` in (0, 1] folds the window into it while it is unexpired; trusted for `ttl_d` days. Returns the baseline, `merged` and `replaced` |
+| `perf_baselines` | Android, iOS | device?, name? | Saved baselines (one device's): name, window, `created`, `updated`, `expires`, `expired`, `runs`, metric names; with `device` and `name`, that baseline with every statistic |
 | `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and deletes what is now too old or over `records_gb` (`records_gb: 0` deletes every record, and no record can be added), returning `pruned` |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
@@ -592,8 +595,11 @@ farm's view in [farm.md](farm.md#parking-spares)).
     for one that returns nothing). `shutdown` and `erase` unpark without waiting; `delete`
     unparks, shuts the device down, then deletes it.
   - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
-    (CoreSimulatorService, libproc, the display's last frame), leave it parked; an object result
-    gains `parked: true`.
+    (CoreSimulatorService, libproc, the display's last frame), leave it parked. An object result
+    (`info`, `screen`, `screenshot`) gains `parked: true`; `processes` answers a list, which
+    carries no flag (`devices` says whether a device is parked). A record whose root isn't the
+    device's running `launchd_sim` (it shut down or rebooted outside simee, and no server swept
+    the record) is stale: the read removes it and doesn't say `parked`.
   - **Never looks:** `devices`, `devices_usage`, the listings, `park`, `unpark`, `boot_many`, and
     the methods named by a stream's or a capture's id (`stream_status`, `stream_stop`,
     `audio_capture_stop`).
@@ -856,7 +862,7 @@ On iOS, if cfprefsd's final synchronize fails after the keys were handed to it, 
 keys sent and says some may already be live in the running app.
 It answers `{store, keys, visible, app, note?}`.
 
-**Watching.** `prefs_watch {device, bundle_id, store?, cursor?, wait_ms?}` works like `logs`'
+**Watching.** `prefs_watch {device, bundle_id, store?, cursor?, wait_ms?, stop?}` works like `logs`'
 `stream`: the first call (no `cursor`) starts a feed of the app's stores (or one) in the process
 that answers (a `simee serve` keeps it between commands) and returns `{cursor, events: []}`. A call
 with that cursor returns the changes since, oldest first, and the next cursor:
@@ -965,3 +971,84 @@ until then the store answers empty. The format, and what it costs, is
 ← {"id":null,"ok":true,"result":{"device":"Pixel_9","from":…,"to":…,"series":[{"metric":"cpu.pct","unit":"% of a core",
     "tier":"mid","step_ms":10000,"raw":false,"points":[{"t":…,"min":…,"max":…,"mean":…,"p95":…,"count":10},…]}],"records":[]}}
 ```
+
+### Budgets and regression checks (`perf_check`)
+
+`perf_check` holds a window of a device's series to a **budget**, a **baseline**, or both (#670).
+The rules, statistics and verdicts are the same on both platforms. The logic is
+`sim_core::perf::budget`, and why it works this way is in
+[research/perf-budgets.md](research/perf-budgets.md).
+
+A budget is a TOML or JSON document. Each rule is a metric, a statistic, a comparison, a limit and
+a severity, written as one line or as a table:
+
+```toml
+# perf-budget.toml
+app = "com.example.app"            # optional: only for this app (perf_check's `app`)
+form_factor = "phone"              # optional: only for this form factor (perf_check's `form_factor`)
+rules = [
+  "frames.fps p50 >= 55 error",
+  "frames.long per_min <= 3 warning",
+  "frames.interval_p95_ms <= 18",          # the statistic defaults to p50, the severity to error
+  "mem.footprint growth <= 1.5x",          # growth: the last tenth of the window over the first
+  "cpu.pct mean <= 80",
+  "startup.cold p50 <= 800 ms",            # units convert: ms, s, B, KB, MB, GB, KiB, MiB, GiB, %
+  "frames.fps p50 >= 0.9x baseline",       # relative to the baseline's same statistic
+  { metric = "cpu.pct", stat = "p95", op = "<", limit = 90, severity = "warning" },
+]
+```
+
+- **Statistics**: `mean`, `min`, `max`, `p50` (`median`), `p90`, `p95`, `p99`, `last`, `sum`, `per_s`,
+  `per_min`, `growth`, `count`, `stddev`. Percentiles are nearest-rank. A window the raw tier
+  still keeps (24 h by default) is read sample by sample, so every statistic is exact. An older
+  window is read from rollups: there the percentiles, `stddev` and `growth` come from each point's
+  mean, and the outcome says `exact: false`.
+- **Several budgets**: `[[budget]]` tables (JSON: `{"budgets": [...]}`), each with its own `app`,
+  `form_factor` and `rules`. A check uses the rules of every budget that applies to its `app` and
+  `form_factor`. A budget that names neither applies to every check. When no budget applies, the
+  error lists the budgets the document has. A bare list of rules is a budget for any app.
+- **Absolute limits** are hard lines: a value past the limit is a breach.
+- **Baseline limits** (`1.2x baseline`) are regression checks. A breach needs the value to be past
+  `factor × baseline` **and** at least 3 times the combined noise away from the baseline (`score`
+  ≥ 3). The noise (`noise`) combines both windows' standard errors, each estimated from five
+  chunks of its window, with the spread between the runs a baseline has folded in. A change past
+  the factor but within the noise passes, and its `reason` says so. With only `baseline` and no
+  budget, the check makes these rules itself: each metric's p50 (`frames.long`: `per_min`) within
+  `tolerance` of the baseline's, in the direction that is better for it (`frames.fps` higher;
+  frames, CPU, memory, energy and startup times lower).
+- **Verdicts**: each rule is `pass`, `warn` (a `warning` rule breached), `fail` (an `error` rule
+  breached) or `not_evaluated`, with a `reason` and never a silent pass. A rule is `not_evaluated`
+  when the window has no samples of its metric, when the metric is the other platform's
+  (`native.android.*` on iOS), or when the baseline is missing, expired or lacks that statistic.
+  The check fails when a breach reaches `fail_on`: `error` (the default), `warning` or `never`.
+  It is `not_evaluated`, not passed, when no rule could be evaluated at all.
+- **Breach records**: a failed check is kept as a `budget_breach` record over `[from, to]`. Its
+  artifact `check.json` is the whole report, and its `summary` holds the breached rules. So
+  `perf_series` over that window returns the breach with the chart.
+- **Baselines**: `perf_baseline {device, name, last_s}` saves every statistic of each metric in
+  the window, with each level's noise, to `baselines/<device>/<name>.json` in the store. Recording
+  the same name replaces the baseline. With `weight` (for example 0.3), the new window is folded
+  into the baseline as a weighted mean, and the gap between runs widens its noise. A baseline
+  expires `ttl_d` days (30 by default) after it was last recorded.
+- **The platform** decides which metrics are another platform's: a simulator UDID is iOS, and any
+  other id is Android unless `platform` says otherwise.
+
+In CI, `simee perf check` prints a line per rule. It exits 1 when the check fails and 3 when no
+rule could be evaluated. A `--budget` file is read by the CLI and sent as text.
+
+```bash
+simee perf baseline Pixel_9 main --last 5m            # once, on a known-good build
+simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.example.app --last 60s
+```
+
+```text
+→ {"method": "perf_check", "params": {"device": "Pixel_9", "budget": ["frames.fps p50 >= 55"], "last_s": 60}}
+← {"id":null,"ok":true,"result":{"verdict":"fail","passed":false,"fail_on":"error","counts":{"fail":1,"not_evaluated":0,"pass":0,"warn":0},
+    "results":[{"rule":"frames.fps p50 >= 55","metric":"frames.fps","stat":"p50","op":">=","severity":"error","unit":"frames/s",
+    "value":43.0,"limit":55.0,"baseline":null,"delta":null,"delta_pct":null,"noise":null,"score":null,"samples":60,"exact":true,
+    "verdict":"fail","reason":null}],"device":"Pixel_9","platform":"android","from":…,"to":…,"baseline":null,
+    "record":{"id":"budget_breach-…","kind":"budget_breach",…}}}
+```
+
+The desktop's Performance pane doesn't draw breach markers or a pass/fail line yet. That waits
+on the sidebar's Performance pane (#662), and the live rules on the in-memory head come with it.

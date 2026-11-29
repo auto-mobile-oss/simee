@@ -337,8 +337,8 @@ sidebar's 280-point minimum the request detail's tabs wrap onto a second line, a
 host breaks inside the word, so nothing runs past the window's edge.
 
 **Width and persistence:** the sidebar's width is the inspector's: 440 points by default, the
-Network table's Time to Path columns (the table scrolls sideways when narrower), 280 at least and
-1100 at most, so it can widen to the whole table. The window opens 1340 points wide (100 more than
+Network table's columns on two lines a row (narrower than 380 points, that table scrolls
+sideways), 280 at least and 1100 at most, wide enough for the whole table on one line. The window opens 1340 points wide (100 more than
 before the panes), and a fitted window budgets the panes as they are: a landscape tablet, whose
 fit is capped at 1440 points for a laptop's display, gives its screen what the panes leave, which
 at the 440 default is 728 points (about 12% less than the 828 before #662). Narrowing the sidebar
@@ -415,9 +415,12 @@ window on screen; otherwise it asks for nothing.
 Its rows and columns follow AutoMobile's desktop network table:
 
 - **Columns:** Time, Method, Status, Host, Path, Size (sent and received), Duration, App, Category
-  and Error. The table scrolls sideways, its header stays on top, and the status is coloured by
-  outcome: green for 2xx or a request that went through, yellow for 3xx, red for 4xx, 5xx, 0, a
-  refusal or a failure.
+  and Error, on one line where the pane is wide enough for all of them (1074 points). In a
+  narrower pane (the sidebar's 440-point default) each row takes two lines: Status, Method, Host
+  and Path, then Time, Size, Duration and App; Category is the tabs' and Error the row's tooltip
+  (#803). The table scrolls sideways when even that doesn't fit, its header stays on top, and
+  the status is coloured by outcome: green for 2xx or a request that went through, yellow for
+  3xx, red for 4xx, 5xx, 0, a refusal or a failure.
 - **Around it:** a search over host, app, method, status and error; category tabs with counts
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
   at; "No network activity captured on this device" with nothing yet; and the listing's error with
@@ -666,7 +669,8 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 | Variable | Effect |
 | --- | --- |
 | `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
-| `SIMEE_ANDROID_SERIALS=a,b` | Lists only the running emulators with those adb serials (`emulator-5700,emulator-5702`). A shut-down AVD has no serial, so it isn't listed; set it empty to list no Android device. |
+| `SIMEE_ANDROID_SERIALS=a,b` | Lists only the AVDs running on those adb serials (`emulator-5700,emulator-5702`), and keeps listing each one after the first scan that sees it on one: through a shutdown, a restart on another port (Restart, `SIMEE_EMU_PORTS`) and the next boot (#659). An AVD it hasn't seen running on a listed serial since the window started isn't listed; set it empty to list no Android device. |
+| `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
 | `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |

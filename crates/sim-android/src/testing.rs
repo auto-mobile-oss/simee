@@ -1116,6 +1116,33 @@ shell)
 esac
 "#;
 
+/// A fake adb for `ui_updates`' Compose trace source (`crate::compose_trace`), which answers from
+/// files beside the script: `pidof` from `pid` (no file: not running), the `getprop`s from
+/// `debuggable` and `sdk`, `dumpsys package` from `dumpsys`, each `am broadcast` from the file
+/// named for its action's last word (`START`, `ENABLE_TRACING`, ...; "result=0", as from a missing
+/// receiver, without one), `exec-out ... perfetto` with the file `trace`, `exec-out tail` with
+/// `in-process`, and the n-th `stat` with the file `stat-<n>`. Calls are logged to `adb.log`.
+pub const FAKE_COMPOSE_ADB: &str = r#"d="$(dirname "$0")"
+echo "$*" >> "$d/adb.log"
+[ "$1" = "-s" ] && shift 2
+answer() { if [ -e "$d/$1" ]; then cat "$d/$1"; else echo "Broadcast completed: result=0"; fi; }
+case "$1 $2" in
+  "shell pidof -s "*) [ -e "$d/pid" ] && cat "$d/pid" || exit 1;;
+  "shell getprop ro.debuggable") cat "$d/debuggable";;
+  "shell getprop ro.build.version.sdk") cat "$d/sdk";;
+  "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
+  "shell dumpsys package "*) cat "$d/dumpsys";;
+  "shell am broadcast -a "*) a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
+  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
+  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
+  "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;
+  "shell cat /data/local/tmp/simee-compose-trace-"*) [ -e "$d/perfetto.log" ] && cat "$d/perfetto.log";;
+  "shell rm -rf "*|"shell mkdir -p "*) ;;
+  "push "*) [ -e "$d/push-fails" ] && { echo "adb: error: failed to copy" >&2; exit 1; }; echo "1 file pushed";;
+  *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
 const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";

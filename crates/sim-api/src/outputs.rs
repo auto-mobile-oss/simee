@@ -205,6 +205,29 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "perf_retention",
         "{root: string, retention: @perf_retention, changed: boolean, pruned?: {segments: number, segment_bytes: number, records: number, record_bytes: number}}",
     ),
+    // #670: a check's report, a saved baseline, and the list of them.
+    (
+        "perf_check",
+        r#"{verdict: "pass"|"fail"|"not_evaluated", passed: boolean, fail_on: "error"|"warning"|"never",
+            counts: {pass: number, warn: number, fail: number, not_evaluated: number},
+            results: [{rule: string, metric: string, stat: string, op: "<="|"<"|">="|">", severity: "warning"|"error",
+                unit: string|null, value: number|null, limit: number|null, baseline: number|null, delta: number|null,
+                delta_pct: number|null, noise: number|null, score: number|null, samples: number, exact: boolean,
+                verdict: "pass"|"warn"|"fail"|"not_evaluated", reason: string|null}],
+            device: string, app: string|null, platform: "ios"|"android", form_factor: string|null, from: number, to: number,
+            baseline: object|null, record: object|null, record_error?: string}"#,
+    ),
+    (
+        "perf_baseline",
+        r#"{name: string, device: string, app?: string, from: number, to: number, created: number, updated: number,
+            expires: number, expired: boolean, runs: number, weight: number,
+            metrics: {*: {unit?: string, samples: number, stats: {*: number}, spread: {*: number}}}, merged?: boolean, replaced?: boolean}"#,
+    ),
+    (
+        "perf_baselines",
+        r#"{baselines: [{name: string, device: string, app: string|null, from: number, to: number, created: number, updated: number,
+            expires: number, expired: boolean, runs: number, metrics: [string]}]} | {name: string, device: string, metrics: object}"#,
+    ),
     ("screen", "{width: number, height: number}"),
     (
         "screenshot",
