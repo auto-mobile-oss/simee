@@ -161,6 +161,22 @@ impl Adb {
         said_failed("memory warning", &out)?;
         Ok(package)
     }
+
+    /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B), by default the foreground
+    /// app's: one shell, run only when asked.
+    pub fn app_frame_stats(&self, package: Option<&str>) -> Result<sim_core::frames::AppFrameStats, String> {
+        let package = match package {
+            Some(p) => package_name(p)?.to_owned(),
+            None => {
+                let lines = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true";
+                let out = self.shell(lines, self.deadlines.query)?;
+                foreground_package(&out).ok_or("no app is in the foreground; give `bundle_id`")?
+            }
+        };
+        let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
+        sim_core::frames::AppFrameStats::parse_gfxinfo(&package, &out)
+            .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))
+    }
 }
 
 impl Android {
@@ -233,6 +249,9 @@ mod tests {
 case "$2" in
   "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true")
     [ -e "$(dirname "$0")/nofg" ] || echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
+  "dumpsys gfxinfo com.example.app")
+    printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+  "dumpsys gfxinfo "*) echo "No process found for: ${2#dumpsys gfxinfo }";;
   "am send-trim-memory com.example.app RUNNING_CRITICAL"|"am send-trim-memory com.android.systemui RUNNING_CRITICAL") ;;
   "am send-trim-memory "*)
     proc="${2#am send-trim-memory }"
@@ -401,6 +420,25 @@ esac
         let none = adb.memory_warning(None).expect_err("nothing in front");
         assert_eq!(none, "no app is in the foreground; give `bundle_id`");
         assert_eq!(f.shells().len(), 5, "the bad name never reached adb");
+    }
+
+    #[test]
+    fn an_apps_frame_report_is_the_foreground_apps_or_the_one_named() {
+        let f = fixture("gfxinfo", 36, true);
+        let adb = f.adb();
+        let s = adb.app_frame_stats(None).expect("the foreground app's");
+        assert_eq!((s.package.as_str(), s.total_frames, s.janky_frames, s.p95_ms), ("com.example.app", 120, 6, Some(19.0)));
+        let gone = adb.app_frame_stats(Some("com.example.gone")).expect_err("not running");
+        assert!(gone.contains("has no frame report"), "{gone}");
+        assert!(adb.app_frame_stats(Some("a;reboot")).is_err());
+        assert_eq!(
+            f.shells(),
+            [
+                "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
+                "dumpsys gfxinfo com.example.app",
+                "dumpsys gfxinfo com.example.gone",
+            ]
+        );
     }
 
     /// What a booted guest leaves in `dir/simee/`.

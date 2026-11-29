@@ -275,6 +275,10 @@ impl Instance {
             }
         }
         let display = gpu_lib64.as_ref().map(|_| std::sync::Arc::new(emu_vmm::display::FrameStore::default()));
+        // The frame monitor's long frames are judged against the panel the guest paces to.
+        if let Some(d) = &display {
+            d.set_vsync_hz(f64::from(avd.vsync_hz()));
+        }
         let watch = display.clone().filter(|_| follows_rotation(avd));
         let logcat =
             logcat_sink(opts, watch).with_context(|| format!("opening -logcat-output {}", opts.logcat_output.as_deref().unwrap_or("")))?;

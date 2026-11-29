@@ -17,6 +17,9 @@ pub struct Shared {
     /// Device framebuffer size in pixels, packed `w << 16 | h`; 0 until the first frame.
     pub size: AtomicU32,
     pub frames: AtomicU32,
+    /// When the capture thread saw each new frame (#665's iOS monitor, read by the framerate HUD,
+    /// [`crate::hud`]): woken by the framebuffer's frame callback, it stamps the frames it shows.
+    pub monitor: Mutex<sim_core::frames::FrameMonitor>,
     /// On a device with two built-in screens (the iPhone Duo), the screen ID of the one shown (the
     /// one in use), whose digitizer touches go to; 0 for the main digitizer.
     pub screen_id: AtomicU32,
