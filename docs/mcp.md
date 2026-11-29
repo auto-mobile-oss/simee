@@ -142,7 +142,11 @@ crate:
   shift between pages. Without `limit` or `cursor` the result is the whole list, as before.
 - A failing method is a tool result with `isError: true` and its message, so the agent can correct
   itself; protocol errors are for unknown tools and malformed requests.
-- `screenshot` returns an image block (and the size). It doesn't take the API's `path`: writing a
+- `screenshot` returns an image block (and the size): a full-size PNG by default. Its description
+  recommends `max_size: 1024` and `format: "jpeg"` for reading the screen, a small fraction of the
+  PNG's bytes; the block's `mimeType` follows the format, and a resized image's structure adds
+  `image_width` and `image_height` beside the screen's `width` and `height` (coordinates stay in
+  the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
   `structuredContent`.

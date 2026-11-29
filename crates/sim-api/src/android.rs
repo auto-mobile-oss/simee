@@ -13,8 +13,8 @@ use sim_core::hid::Direction;
 use sim_core::xr::XrCommand;
 
 use crate::params::{
-    button, need_str, opt_bool, opt_u64, png_result, reading_json, str_param, swipe_samples, tap_samples, touch_sample, vehicle_area,
-    vehicle_value,
+    button, need_str, opt_bool, opt_u64, reading_json, shaped_png_result, shot_shape, str_param, swipe_samples, tap_samples, touch_sample,
+    vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -495,10 +495,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_state::is_method(m) => crate::android_state::call(&android, &d, m, p),
         // The guest's layout, which tap, swipe and touch take (a folded foldable's outer screen).
         "screen" => d.layout_size().map(|(w, h)| json!({"width": w, "height": h})),
-        // The emulator's own PNG, passed through: with `path` it writes the file itself.
+        // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
+        // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
         "screenshot" => match str_param(p, "path") {
-            Some(path) => d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h})),
-            None => d.screenshot_png().and_then(|(w, h, png)| png_result(w, h, png, p)),
+            Some(path) if shot_shape(p)?.is_default() => {
+                d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
+            }
+            _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
         },
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -929,17 +932,27 @@ mod tests {
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: from the file\n").expect("logcat");
         adb.logcat(&serial, &["11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]);
         let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs");
+        // The stream fills on its own thread, and its first call waits only for adb's first line:
+        // on a loaded host a call can answer before the rest of the backlog (#762). Poll until
+        // `word` has arrived, then return that answer.
+        let until = |s: &mut Session, word: &str| {
+            let start = std::time::Instant::now();
+            loop {
+                let lines = stream(s);
+                if lines.as_array().is_some_and(|l| l.iter().any(|l| l.as_str().is_some_and(|l| l.contains(word)))) {
+                    return lines;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "`{word}` reaches the stream: {lines}");
+                sleep(Duration::from_millis(10));
+            }
+        };
         assert_eq!(
-            stream(&mut s),
+            until(&mut s, "two"),
             json!(["init: FATAL", "11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]),
             "the console's critical lines, then the stream: not the file"
         );
         adb.logcat(&serial, &["11-29 10:00:02.000 1 1 E live: three"]);
-        let start = std::time::Instant::now();
-        while !stream(&mut s).as_array().is_some_and(|l| l.iter().any(|l| l.as_str().is_some_and(|l| l.contains("three")))) {
-            assert!(start.elapsed() < Duration::from_secs(5), "the new line reaches the stream");
-            sleep(Duration::from_millis(10));
-        }
+        until(&mut s, "three");
         let started = adb.calls().iter().filter(|c| c.starts_with("logcat ")).count();
         assert_eq!(started, 1, "later calls answer from the one stream: {:?}", adb.calls());
         // `lines` caps what is answered, the console's share included.
