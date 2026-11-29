@@ -1061,7 +1061,10 @@ mod tests {
         ] {
             assert!(keys.contains(&k), "{k}");
         }
-        assert_eq!(ids(Platform::Ios), ["overlays", "accessibility", "hardware", "audio", "biometrics", "status-bar", "location"]);
+        assert_eq!(
+            ids(Platform::Ios),
+            ["overlays", "accessibility", "hardware", "audio", "biometrics", "status-bar", "location", "dev-overlays"]
+        );
         let all = Registry::standard().tools(&c);
         assert!(all.iter().any(|t| t.id == "push" && !t.listed), "an iOS method with no control: for the palette");
         assert!(!all.iter().any(|t| t.id == "memory_warning" && !t.listed), "a control isn't also a chip");
@@ -1291,6 +1294,7 @@ mod tests {
                 ("audio", true, false),
                 ("status-bar", false, false),
                 ("location", false, true),
+                ("dev-overlays", false, false),
             ]
         );
         assert_eq!(next.prefs.current.tool_layout.favorites, ["memory_warning"]);

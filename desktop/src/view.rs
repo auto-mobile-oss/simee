@@ -566,7 +566,9 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .min_h(0.0)
             .child(body)
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
-            .children(crate::hud::main_overlay(s)),
+            .children(crate::hud::main_overlay(s))
+            // The dev overlays' readout (#190), over the opposite corner.
+            .children(crate::overlays::readout(s)),
     );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
@@ -638,6 +640,10 @@ fn screen(s: &State) -> El {
     let device = device
         .focusable(true)
         .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+            // The ruler and the magnifier take the drag instead of the device (#190).
+            if crate::overlays::on_drag(s, d) {
+                return;
+            }
             let (w, h) = s.screen_size();
             let to_device = |x: f32, y: f32| (x / d.w.max(1.0) * w as f32, y / d.h.max(1.0) * h as f32);
             let (x, y) = to_device(d.x, d.y);
@@ -654,6 +660,7 @@ fn screen(s: &State) -> El {
             s.bezel.screen = r;
         })
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
+            crate::overlays::on_pointer(s, &p);
             if s.stylus && !p.pressing {
                 let (w, h) = s.screen_size();
                 let (vw, vh) = s.screen_view;
@@ -661,11 +668,16 @@ fn screen(s: &State) -> El {
             }
         })
         .on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| {
+            if !inside {
+                crate::overlays::on_leave(s);
+            }
             if s.stylus && !inside {
                 s.inputs.push(Input::Leave);
             }
         })
         .on_key(device_key);
+    // The dev overlays (#190): inert layers over the screen, nothing when they're off.
+    let device = crate::overlays::layer(device, s);
     // An image or a movie dropped on the screen links the back camera (`camera_tool`).
     let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();

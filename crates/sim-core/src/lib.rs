@@ -35,6 +35,7 @@ pub mod logcat;
 pub mod mark;
 pub mod net;
 pub mod network;
+pub mod overlay;
 pub mod pacing;
 pub mod park;
 // Not on wasm: the store is files on the host.
