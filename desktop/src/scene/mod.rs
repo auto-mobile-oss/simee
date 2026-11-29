@@ -8,8 +8,9 @@
 //! depth targets, sampling the screen element's rect of that copy, and draws the result into the
 //! slot, which hides the flat screen. So whatever the flat view shows (an iOS IOSurface sampled
 //! in place, Android's frames, a turned panel, an iPhone Duo's screen in use) is on the body,
-//! with no CPU copy of any pixel: the copy is one GPU texture copy per drawn frame. Rune can't
-//! hand a compositor a `NativeSurface`'s texture yet (anomalyco/rune#2546, simee#192).
+//! with no CPU copy of any pixel: the copy is one GPU texture copy per drawn frame.
+//! (`Frame::surface_texture` imports a `NativeSurface`'s texture, but only for the iOS IOSurface;
+//! the backdrop copy serves every device alike, so it stays the one path.)
 //!
 //! Both of Rune's backends draw it: its native Metal backend (macOS's default) has depth
 //! attachments and MSAA resolves since anomalyco/rune#2563 (simee#193), and wgpu's
@@ -1575,11 +1576,7 @@ mod tests {
     fn scroll_momentum_continues_a_pan_but_never_freezes_a_view_change() {
         let mut v = View::new(Preset::ThreeQuarter);
         v.slot = SLOT;
-        let coast = || {
-            let mut e = WheelEvent::new(20.0, 0.0).precise(true);
-            e.momentum = true;
-            e
-        };
+        let coast = || WheelEvent::new(20.0, 0.0).precise(true).momentum(true);
         // A flick: the fingers pan, then the pan coasts on.
         v.wheel(&WheelEvent::new(40.0, 0.0).precise(true), 0.0);
         v.wheel(&coast(), 0.02);

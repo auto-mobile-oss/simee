@@ -679,8 +679,7 @@ fn screen(s: &State) -> El {
             }
             if s.stylus && !p.pressing {
                 let (w, h) = s.screen_size();
-                let (vw, vh) = s.screen_view;
-                s.inputs.push(Input::Hover(p.x / vw.max(1.0) * w as f32, p.y / vh.max(1.0) * h as f32));
+                s.inputs.push(Input::Hover(p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
             }
         })
         .on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| {
