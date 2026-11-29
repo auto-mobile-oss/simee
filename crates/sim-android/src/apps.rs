@@ -47,11 +47,18 @@ pub struct Deadlines {
     pub start: Duration,
     /// Everything else (`cmd package`, `pidof`, `pm list`, `am force-stop`): answers at once.
     pub query: Duration,
+    /// How long `am dumpheap`'s file may sit unchanged before it counts as written (`mem`).
+    pub dump_poll: Duration,
 }
 
 impl Default for Deadlines {
     fn default() -> Self {
-        Deadlines { install: Duration::from_secs(300), start: Duration::from_secs(30), query: Duration::from_secs(10) }
+        Deadlines {
+            install: Duration::from_secs(300),
+            start: Duration::from_secs(30),
+            query: Duration::from_secs(10),
+            dump_poll: Duration::from_millis(500),
+        }
     }
 }
 
