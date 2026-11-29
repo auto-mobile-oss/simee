@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(run(&mut f, "memory", json!({"target_mib": 0})).expect("let go")["target_bytes"], json!(0));
         assert_eq!(console(&f), ["memory", "memory target 512", "memory target 0"]);
         let all = run(&mut f, "memory", json!({"target_mib": 2048})).expect_err("all of it");
-        assert!(all.contains("all of the guest's 2048 MiB"), "{all}");
+        assert!(all.contains("give at most 1792 MiB"), "{all}");
         console(&f);
         for (p, says) in [
             (json!({"target_mib": -1}), "target_mib must be a whole number of MiB"),

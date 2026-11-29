@@ -250,7 +250,7 @@ impl Hardware {
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["memory"] => {}
             ["memory", "target", mib] => match mib.parse::<u64>() {
-                Ok(mib) => match target_refusal(mib, Some(FAKE_GUEST_TOTAL)) {
+                Ok(mib) => match target_refusal(mib, FAKE_GUEST_TOTAL, Some(FAKE_GUEST_TOTAL)) {
                     Some(why) => return format!("KO: {why}"),
                     None => self.balloon_mib = mib,
                 },

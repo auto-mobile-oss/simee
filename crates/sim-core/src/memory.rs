@@ -147,12 +147,27 @@ pub fn target_pages(mib: u64) -> Result<u32, String> {
         .ok_or_else(|| format!("a balloon target of {mib} MiB is past the 16 TiB virtio's page count holds"))
 }
 
-/// Why a target of `mib` MiB can't go to a guest with `total` bytes of memory: the balloon would
-/// take all of it. `None` when it fits, or when the guest's total isn't known yet.
-pub fn target_refusal(mib: u64, total: Option<u64>) -> Option<String> {
-    let total = total?;
-    (mib.saturating_mul(1 << 20) >= total)
-        .then(|| format!("a balloon target of {mib} MiB is all of the guest's {} MiB; give less", total >> 20))
+/// What the balloon always leaves the guest: the larger of 256 MiB and a tenth of its memory.
+pub fn target_headroom(total: u64) -> u64 {
+    (256 << 20).max(total / 10)
+}
+
+/// Why a target of `mib` MiB can't go to a guest booted with `ram_bytes` of RAM whose kernel
+/// reports `mem_total` (`MemTotal`, known once the driver sends its first statistics): the
+/// balloon would leave it less than [`target_headroom`]. The bound holds from boot, before the
+/// guest's own total is known, so a target set while the balloon waits can't outgrow the guest.
+/// `None` when it fits.
+pub fn target_refusal(mib: u64, ram_bytes: u64, mem_total: Option<u64>) -> Option<String> {
+    let total = mem_total.map_or(ram_bytes, |t| t.min(ram_bytes));
+    let most = total.saturating_sub(target_headroom(total));
+    (mib.saturating_mul(1 << 20) > most).then(|| {
+        format!(
+            "a balloon target of {mib} MiB leaves the guest's {} MiB less than {} MiB; give at most {} MiB",
+            total >> 20,
+            target_headroom(total) >> 20,
+            most >> 20
+        )
+    })
 }
 
 /// The resident set in bytes from `/proc/<pid>/status`'s text (`VmRSS:  1234 kB`).
@@ -219,9 +234,18 @@ mod tests {
         assert!(target_pages(16 << 20).expect_err("16 TiB").contains("past the 16 TiB"));
         assert_eq!(target_command(512), Ok("memory target 512".into()));
         assert!(target_command(u64::MAX).is_err());
-        assert_eq!(target_refusal(512, Some(2 << 30)), None);
-        assert_eq!(target_refusal(4096, None), None, "unknown total: the guest decides");
-        assert!(target_refusal(2048, Some(2 << 30)).expect("all of it").contains("all of the guest's 2048 MiB"));
+        assert_eq!(target_refusal(512, 2 << 30, Some(2 << 30)), None);
+        assert_eq!(target_refusal(1792, 2 << 30, None), None, "2 GiB less 256 MiB of headroom");
+        let over = target_refusal(1793, 2 << 30, None).expect("past the headroom, total unknown");
+        assert!(over.contains("leaves the guest's 2048 MiB less than 256 MiB; give at most 1792 MiB"), "{over}");
+        assert!(target_refusal(999_999, 2 << 30, None).is_some(), "bounded by RAM before MemTotal is known");
+        // The kernel's MemTotal (RAM less what it reserves) tightens the bound once known.
+        assert!(target_refusal(1792, 2 << 30, Some(1900 << 20)).is_some());
+        assert_eq!(target_refusal(1644, 2 << 30, Some(1900 << 20)), None);
+        // Larger guests keep a tenth.
+        assert_eq!(target_headroom(8 << 30), (8 << 30) / 10);
+        assert!(target_refusal(7372, 8 << 30, None).is_none());
+        assert!(target_refusal(7373, 8 << 30, None).is_some());
     }
 
     #[test]

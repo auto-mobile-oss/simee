@@ -417,6 +417,8 @@ fn boot(
             audio: inst.audio_tap.clone(),
             fold: fold.clone(),
             balloon: inst.balloon.clone(),
+            guest_ram_bytes: inst.plan(opts).ram_bytes,
+            software_mode: false,
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;

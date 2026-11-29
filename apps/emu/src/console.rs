@@ -37,6 +37,11 @@ pub struct ConsoleInfo {
     pub fold: Option<Arc<crate::fold::Foldable>>,
     /// The virtio-balloon's handle (`-balloon`), for `memory`.
     pub balloon: Option<Arc<emu_vmm::virtio::balloon::Control>>,
+    /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
+    /// asks the balloon for more than this less its headroom, even before the guest says its own.
+    pub guest_ram_bytes: u64,
+    /// Software mode (QEMU's TCG): no balloon device, whatever `-balloon` says.
+    pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
     pub rotation_unknown: bool,
@@ -598,13 +603,23 @@ const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(5
 /// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
 /// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
 /// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
-fn memory(balloon: Option<&emu_vmm::virtio::balloon::Control>, args: &[&str], host_rss: Option<u64>) -> String {
+/// A target is bounded by `ram_bytes`, the guest's RAM as booted, and once the guest reports it,
+/// by its `MemTotal` (`sim_core::memory::target_refusal`). `software` names why there's no
+/// balloon when there isn't one.
+fn memory(
+    balloon: Option<&emu_vmm::virtio::balloon::Control>,
+    ram_bytes: u64,
+    software: bool,
+    args: &[&str],
+    host_rss: Option<u64>,
+) -> String {
     use emu_vmm::virtio::balloon::stat;
     use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
     const USAGE: &str = "KO: usage: memory | memory target <MiB>";
     let Some(b) = balloon else {
         return match args {
             [] => format!("{}\r\nOK", Report::without_balloon(host_rss).to_line()),
+            ["target", ..] if software => "KO: no balloon: software mode has no balloon device (-balloon needs a hypervisor boot)".into(),
             ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
             _ => USAGE.into(),
         };
@@ -617,7 +632,7 @@ fn memory(balloon: Option<&emu_vmm::virtio::balloon::Control>, args: &[&str], ho
                 Ok(p) => p,
                 Err(e) => return format!("KO: {e}"),
             };
-            if let Some(why) = target_refusal(mib, b.snapshot().stat(stat::MEMTOT)) {
+            if let Some(why) = target_refusal(mib, ram_bytes, b.snapshot().stat(stat::MEMTOT)) {
                 return format!("KO: {why}");
             }
             b.set_target(pages);
@@ -812,7 +827,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
-        "memory" => memory(info.balloon.as_deref(), &words[1..], host_rss()),
+        "memory" => memory(info.balloon.as_deref(), info.guest_ram_bytes, info.software_mode, &words[1..], host_rss()),
         "fold" if words.get(1) == Some(&"status") => crate::fold::status(info.fold.as_deref()),
         "fold" | "unfold" | "posture" => crate::fold::console(info.fold.as_deref(), words),
         // Stock: rotate the device 90° clockwise. Gravity in device coordinates turns the
@@ -1031,6 +1046,8 @@ mod tests {
             audio: Arc::default(),
             fold,
             balloon: None,
+            guest_ram_bytes: 2 << 30,
+            software_mode: false,
             rotation_unknown: false,
         }
     }
@@ -1205,21 +1222,35 @@ mod tests {
         use sim_core::memory::{Balloon, Report};
         let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
         // Without -balloon: the host's side only, and no target to set.
-        let plain = parse(&memory(None, &[], Some(300 << 20)));
+        const RAM: u64 = 2 << 30;
+        let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20)));
         assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
-        assert!(memory(None, &["target", "256"], None).contains("start emu with -balloon"));
+        assert!(memory(None, RAM, false, &["target", "256"], None).contains("start emu with -balloon"));
+        // Software mode takes -balloon but has no device: say so, not "start emu with -balloon".
+        let soft = memory(None, RAM, true, &["target", "256"], None);
+        assert!(soft.starts_with("KO: ") && soft.contains("software mode has no balloon"), "{soft}");
+        assert_eq!(parse(&memory(None, RAM, true, &[], None)).balloon, Balloon::None);
         // A balloon no driver has taken yet: the target is kept for when one does.
         let b = emu_vmm::virtio::balloon::Control::default();
-        let r = parse(&memory(Some(&b), &[], None));
+        let r = parse(&memory(Some(&b), RAM, false, &[], None));
         assert_eq!((r.balloon, r.target_bytes, r.guest_free_bytes, r.host_rss_bytes), (Balloon::Waiting, 0, None, None));
-        let r = parse(&memory(Some(&b), &["target", "256"], Some(1 << 30)));
+        let r = parse(&memory(Some(&b), RAM, false, &["target", "256"], Some(1 << 30)));
         assert_eq!((r.target_bytes, r.balloon_bytes, r.host_rss_bytes), (256 << 20, 0, Some(1 << 30)));
         assert_eq!(b.snapshot().target_pages, 65_536, "4 KiB pages");
-        assert_eq!(parse(&memory(Some(&b), &["target", "0"], None)).target_bytes, 0, "0 lets it all go");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "0"], None)).target_bytes, 0, "0 lets it all go");
         for bad in [&["target"][..], &["target", "-1"], &["target", "lots"], &["size"], &["target", "1", "2"]] {
-            assert_eq!(memory(Some(&b), bad, None), "KO: usage: memory | memory target <MiB>", "{bad:?}");
+            assert_eq!(memory(Some(&b), RAM, false, bad, None), "KO: usage: memory | memory target <MiB>", "{bad:?}");
         }
-        assert!(memory(Some(&b), &["target", "99999999999"], None).contains("past the 16 TiB"));
+        assert!(memory(Some(&b), RAM, false, &["target", "99999999999"], None).contains("past the 16 TiB"));
+        // Still waiting, so MemTotal is unknown: the booted RAM bounds the target, with headroom,
+        // and a refused target leaves the one before it standing.
+        memory(Some(&b), RAM, false, &["target", "512"], None);
+        for over in ["999999", "2048", "1793"] {
+            let r = memory(Some(&b), RAM, false, &["target", over], None);
+            assert!(r.starts_with("KO: ") && r.contains("give at most 1792 MiB"), "{over}: {r}");
+        }
+        assert_eq!((b.snapshot().active, b.snapshot().target_pages), (false, 512 * 256), "the refused targets weren't stored");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "1792"], None)).target_bytes, 1792 << 20, "RAM less 256 MiB fits");
         // The console's own command reads this process's memory.
         let info = console(FormFactor::Phone);
         let r = parse(&run(&info, "memory"));

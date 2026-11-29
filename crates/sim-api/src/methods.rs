@@ -725,8 +725,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what \
          the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, \
          caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks \
-         the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused at or past all of it; needs \
-         -balloon), then reports; the guest gives memory back under pressure on its own",
+         the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused past the guest's RAM less 256 MiB or a tenth, whichever is \
+         more, from boot on; needs -balloon, which software mode lacks), then reports; the guest gives memory back under pressure on its own",
     ),
     (
         "sensor",
