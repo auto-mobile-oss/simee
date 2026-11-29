@@ -40,6 +40,7 @@ emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream"
 emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.2.0" }
 emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.2.0" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.2.0" }
+emu-hostfs = { package = "simee-emu-hostfs", path = "crates/emu-hostfs", version = "=0.2.0" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.2.0" }
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.2.0" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.2.0" }
@@ -140,7 +141,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
-# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-gfxstream (the renderer),
+# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-hostfs (hole punching), emu-kvm (Linux KVM), emu-gfxstream (the renderer),
 # sim-winpipe (Windows named-pipe identity and access lists),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function) and
 # apps/emu (one signal-mask function, so `deny` there instead of `forbid`).

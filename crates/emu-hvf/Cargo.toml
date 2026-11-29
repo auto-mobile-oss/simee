@@ -16,6 +16,7 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
 doctest = false
 
 [dependencies]
+emu-hostfs.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]

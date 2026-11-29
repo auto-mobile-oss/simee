@@ -10,6 +10,7 @@
 //! `unzip` on their `PATH`.
 
 pub mod dhu;
+pub mod local;
 mod manifest;
 pub mod renderer;
 
@@ -520,7 +521,7 @@ pub fn write_sparse(mut src: impl std::io::Read, dst: &std::fs::File) -> std::io
     // ranges as holes by themselves, and each punch is a journal transaction there, so only APFS.
     let punch = |start: u64, end: u64| {
         if cfg!(target_os = "macos") {
-            let _ = emu_hvf::host::punch_hole(dst, start, end - start);
+            let _ = emu_hostfs::punch_hole(dst, start, end - start);
         }
     };
     loop {

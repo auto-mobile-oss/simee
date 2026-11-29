@@ -2117,6 +2117,7 @@ dependencies = [
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-sdk",
  "simee-encode",
  "simee-host",
  "simee-netshape",
@@ -2261,11 +2262,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-hostfs"
+version = "0.2.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "simee-emu-hvf"
 version = "0.2.0"
 dependencies = [
  "libc",
  "rustix",
+ "simee-emu-hostfs",
  "thiserror 2.0.21",
 ]
 
@@ -2289,7 +2298,7 @@ dependencies = [
  "roxmltree",
  "sha1_smol",
  "simee-core",
- "simee-emu-hvf",
+ "simee-emu-hostfs",
  "thiserror 2.0.21",
 ]
 

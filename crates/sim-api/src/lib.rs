@@ -59,6 +59,7 @@ pub mod settle;
 mod shrink;
 pub mod shutdown;
 mod stream;
+mod tooling;
 mod transport;
 mod usage;
 

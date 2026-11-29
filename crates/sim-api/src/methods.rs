@@ -52,6 +52,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
+        "tooling_inventory",
+        "kind?(system_image|renderer|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden), sizes?(true)",
+        "What the Android tools take on this host, changing nothing: system images, simee's renderer revisions, the SDK's own \
+         emulator package (listed with whether emu loads its lib64, never managed), platform-tools, the SDK's .downloads, and in \
+         every known AVD home (this one and those simee has created devices in) its AVDs, .avd directories no .ini points at, and \
+         goldens. Each item has its revision, allocated bytes, last use, what references it (AVDs, goldens), whether a running \
+         device uses it (null when not detected), and who installed it; sizes false skips the size walk",
+    ),
+    (
         "device_types",
         "platform?; iOS: set?",
         "List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, \
@@ -973,6 +982,8 @@ const ANDROID_ONLY: &[&str] = &[
     "car_start",
     "car_stop",
     "mem_meminfo",
+    // The host's Android SDK, AVD homes and goldens (#859); Apple's tools come with #865.
+    "tooling_inventory",
 ];
 
 /// The platforms whose devices `method` works on.
@@ -1058,10 +1069,35 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     s.ios.use_set(set);
     let prior = ensure_unparked(s, method, p, passive)?;
     let result = routed(s, method, p);
+    if let Ok(made) = &result {
+        remember_home(s, method, p, made);
+    }
     match prior {
         Prior::Untouched => result,
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
         Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
+    }
+}
+
+/// After a device was made (`create`, `clone`, `import`), records where it lives in the tooling
+/// registry (`tooling::registry`): its AVD home, or its iOS device set when the call named one. Best
+/// effort: an unwritable state directory only means the inventory doesn't know the home.
+fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
+    use crate::tooling::registry::{Kind, remember};
+    if !matches!(method, "create" | "clone" | "import") {
+        return;
+    }
+    let Some(state) = crate::state_dir() else { return };
+    match made.get("platform").and_then(Value::as_str) {
+        Some("android") => {
+            let _ = remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home);
+        }
+        Some("ios") => {
+            if let Ok(Some(set)) = device_set(s, p) {
+                let _ = remember(&state, Kind::DeviceSet, std::path::Path::new(&set));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1858,6 +1894,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
         "help" => Ok(METHODS
             .iter()
             .map(|(m, params, doc)| {
