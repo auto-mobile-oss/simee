@@ -7,11 +7,13 @@
 //! series/<device>/writer.lock                the one writer's lock (store::Writer)
 //! records/<device>/<id>/manifest.json        a record and its artifact (record)
 //! records/index.jsonl                        every manifest, append-only
+//! baselines/<device>/<name>.json             saved windows a check compares with (baseline)
 //! retention.json                             how long each tier and the records are kept
 //! ```
 //!
 //! Raw samples are kept 24 h, 10 s rollups (min, max, mean, p95, count) 7 days and 1 min rollups
-//! 90 days, by default. The format and its measured costs: docs/research/perf-store.md.
+//! 90 days, by default. The format and its measured costs: docs/research/perf-store.md. Budgets,
+//! baselines and the checks over them (#670) are [`budget`], [`baseline`] and [`stats`].
 //!
 //! Unlike the rest of this crate, this module reads and writes files: it is the store's whole
 //! logic, tested against temporary directories, so every front end (the API, the desktop) shares
@@ -27,8 +29,11 @@ use std::path::Path;
 
 use crate::hostfs::OpenOptionsExt;
 
+pub mod baseline;
+pub mod budget;
 pub mod codec;
 pub mod record;
+pub mod stats;
 pub mod store;
 pub mod tier;
 

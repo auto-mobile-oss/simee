@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
+use sim_core::screenshot::Format;
 
 #[derive(Parser)]
 #[command(name = "simee", version, about = "Create, boot and drive iOS simulator and Android emulator devices")]
@@ -268,13 +269,13 @@ enum Cmd {
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
         device: String,
-        /// Where to write the image; `-` writes it to stdout. A `.jpg` or `.jpeg` path is JPEG unless `--format` says otherwise.
+        /// Where to write the image; `-` writes it to stdout. A `.jpg` or `.jpeg` path is JPEG unless `--format` says otherwise (a note on stderr says so).
         path: String,
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
         /// Shrink each side by this factor (over 0, at most 1).
-        #[arg(long, conflicts_with = "max_size")]
+        #[arg(long, conflicts_with = "max_size", value_parser = sim_core::screenshot::parse_scale)]
         scale: Option<f64>,
         /// Shrink so the longest side is at most this many pixels (0: full size).
         #[arg(long)]
@@ -480,7 +481,8 @@ enum Cmd {
         command: CameraCmd,
     },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
-    /// how long they are kept. The store is `~/.simee/perf` (or `$SIMEE_PERF_DIR`).
+    /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
+    /// `$SIMEE_PERF_DIR`).
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,
@@ -719,7 +721,16 @@ fn main() -> Result<()> {
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     transport.set = set;
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-    run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock())
+    let ran = run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock());
+    // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
+    match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
+        Err(Ok(exit)) => {
+            eprintln!("{exit}");
+            std::process::exit(exit.code);
+        }
+        Err(Err(e)) => Err(e),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// `simee mcp` on SIGINT or SIGTERM: the servers stop taking tool calls (each is answered
@@ -1204,6 +1215,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["path"] = json!(absolute(&path));
                 let reply = call("screenshot", params)?;
                 check_shot_reply(&ask, &reply)?;
+                // Viewers and agents go by the extension: say when the bytes disagree with it (#801).
+                let written = if ask.jpeg { Format::Jpeg } else { Format::Png };
+                if let Some(note) = sim_core::screenshot::extension_note(std::path::Path::new(&path), written) {
+                    writeln!(err, "simee: {note}")?;
+                }
             }
         }
         Cmd::Tap { device, x, y, hold, display } => {
@@ -1652,6 +1668,18 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_non_finite_scale_is_refused_before_any_call() {
+        // #799: JSON can't carry NaN or infinity, so they would arrive as no `scale` at all and come
+        // back full size; the command line refuses them with the method's own message.
+        for (value, shown) in [("nan", "NaN"), ("NaN", "NaN"), ("inf", "inf"), ("0", "0"), ("1.5", "1.5")] {
+            let e = Cli::try_parse_from(["simee", "screenshot", "pixel", "a.png", "--scale", value]).err().expect(value).to_string();
+            assert!(e.contains(&format!("`scale` must be over 0 and at most 1 (screenshots only shrink), not {shown}")), "{value}: {e}");
+        }
+        let ok = Cli::try_parse_from(["simee", "screenshot", "pixel", "a.png", "--scale", "0.5"]).expect("a factor");
+        assert!(matches!(ok.command, Cmd::Screenshot { scale: Some(0.5), .. }));
+    }
+
     /// A reply without the shape that was asked for (an older server ignoring the parameters) fails.
     #[test]
     fn a_screenshot_reply_must_carry_the_shape_asked_for() {
@@ -1940,6 +1968,25 @@ mod tests {
         assert!(std::fs::read(&jpg).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
         let (_, failed) = output_bytes(&mut local, &["screenshot", "pixel", "-", "--format", "webp"]);
         assert!(failed.expect("refused").contains("WebP"));
+        // A format that disagrees with the extension is written as asked, with a note (#801);
+        // one that agrees, or a path without an image extension, says nothing.
+        let png_path = root.join("odd.png");
+        let shown = png_path.display();
+        for transport in [&mut local, &mut server] {
+            let (out, note, failed) = outputs(transport, &["screenshot", "pixel", png_path.to_str().expect("path"), "--format", "jpeg"]);
+            assert_eq!((out.as_str(), note, failed), ("", format!("simee: writing JPEG to {shown}, whose extension says PNG\n"), None));
+            assert!(std::fs::read(&png_path).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
+            let (_, note, _) = outputs(transport, &["screenshot", "pixel", jpg.to_str().expect("path"), "--format", "png"]);
+            assert!(note.contains("writing PNG to") && note.contains("whose extension says JPEG"), "{note}");
+            assert_eq!(outputs(transport, &["screenshot", "pixel", jpg.to_str().expect("path")]).1, "", "a .jpg is JPEG by itself");
+        }
+        // A path whose directory is missing is named, here and on the server (#801).
+        let missing = root.join("no-such-dir").join("e.png");
+        for transport in [&mut local, &mut server] {
+            let failed = outputs(transport, &["screenshot", "pixel", missing.to_str().expect("path")]).2.expect("refused");
+            let dir = missing.parent().expect("dir").display();
+            assert!(failed.contains(&format!("can't write {}: its directory {dir} doesn't exist", missing.display())), "{failed}");
+        }
         std::fs::remove_file(&socket).ok();
         std::fs::remove_dir_all(root).ok();
     }

@@ -1,9 +1,11 @@
 //! Which devices the window lists and selects: the whole host by default, or only what an
 //! automated run names (#554), so a smoke lane, a farm or a test never lists, auto-selects or
 //! boots the owner's devices. `SIMEE_SET` limits iOS to one CoreSimulator device set (as the API's
-//! `set` does; `SIMEE_IOS_DEVICE_SET`, which the API honours, is the fallback), and
-//! `SIMEE_ANDROID_SERIALS` limits Android to the running emulators with those adb serials. A
-//! custom `ANDROID_AVD_HOME` already sets which AVDs exist (`emu_avd::Env::from_env`).
+//! `set` does; `SIMEE_IOS_DEVICE_SET`, which the API honours, is the fallback). Android is limited
+//! by AVD name (#659): `SIMEE_ANDROID_AVDS` names the AVDs, running or not, and
+//! `SIMEE_ANDROID_SERIALS` names adb serials, whose AVDs the window lists from the first scan that
+//! sees them running on one and keeps through shutdown, restart (on any port) and boot. A custom
+//! `ANDROID_AVD_HOME` already sets which AVDs exist (`emu_avd::Env::from_env`).
 
 use sim_core::device::{self, DeviceInfo};
 use sim_core::platform::Platform;
@@ -12,6 +14,8 @@ use sim_core::platform::Platform;
 pub const SET_ENV: &str = "SIMEE_SET";
 /// The environment variable naming the adb serials (comma separated) the window lists.
 pub const SERIALS_ENV: &str = "SIMEE_ANDROID_SERIALS";
+/// The environment variable naming the AVDs (comma separated) the window lists, running or not.
+pub const AVDS_ENV: &str = "SIMEE_ANDROID_AVDS";
 
 /// What the window may list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,14 +24,19 @@ pub struct Scope {
     pub ios_set: Option<String>,
     /// The serials Android devices are limited to; `None` lists every AVD.
     pub serials: Option<Vec<String>>,
+    /// The AVDs Android devices are limited to, by name; `None` names none.
+    pub avds: Option<Vec<String>>,
+    /// The AVDs seen running on one of `serials`: the window's from then on.
+    pub seen: Vec<String>,
 }
 
 impl Scope {
-    /// From `SIMEE_SET` (else `SIMEE_IOS_DEVICE_SET`) and `SIMEE_ANDROID_SERIALS`. A set that isn't
-    /// an absolute path is an error, never the default set.
+    /// From `SIMEE_SET` (else `SIMEE_IOS_DEVICE_SET`), `SIMEE_ANDROID_SERIALS` and
+    /// `SIMEE_ANDROID_AVDS`. A set that isn't an absolute path is an error, never the default set.
     pub fn from_env() -> Result<Scope, String> {
         let var = |k: &str| std::env::var(k).ok();
-        Scope::parse(var(SET_ENV).as_deref(), var(device::DEVICE_SET_ENV).as_deref(), var(SERIALS_ENV).as_deref())
+        let scope = Scope::parse(var(SET_ENV).as_deref(), var(device::DEVICE_SET_ENV).as_deref(), var(SERIALS_ENV).as_deref())?;
+        Ok(scope.with_avds(var(AVDS_ENV).as_deref()))
     }
 
     /// [`Scope::from_env`] over the given values.
@@ -37,13 +46,17 @@ impl Scope {
             Some(path) => device::device_set(Some(path), None).map_err(|e| e.replace("set must", &format!("{SET_ENV} must")))?,
             None => device::device_set(None, ios_device_set)?,
         };
-        let serials = serials.map(|list| list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect());
-        Ok(Scope { ios_set, serials })
+        Ok(Scope { ios_set, serials: serials.map(list), ..Scope::default() })
+    }
+
+    /// This scope with Android limited to the AVDs `avds` names (comma separated) as well.
+    pub fn with_avds(self, avds: Option<&str>) -> Scope {
+        Scope { avds: avds.map(list), ..self }
     }
 
     /// Whether the scope limits either platform.
     pub fn is_scoped(&self) -> bool {
-        self.ios_set.is_some() || self.serials.is_some()
+        self.ios_set.is_some() || self.limits_android()
     }
 
     /// Makes the desktop's own API calls (and the socket it serves) use this scope's iOS set:
@@ -55,20 +68,32 @@ impl Scope {
         }
     }
 
-    /// Whether Android is limited to named serials.
+    /// Whether Android is limited to named serials or AVDs.
     pub fn limits_android(&self) -> bool {
-        self.serials.is_some()
+        self.serials.is_some() || self.avds.is_some()
     }
 
-    /// `devices` without the Android ones this scope leaves out: an AVD stays only while it runs
-    /// with a listed serial (`running` is each running AVD's name and serial). iOS devices are
-    /// limited by the set the service opens, not here.
-    pub fn retain_android(&self, devices: &mut Vec<DeviceInfo>, running: &[(String, String)]) {
-        let Some(serials) = &self.serials else { return };
-        devices.retain(|d| {
-            d.platform != Platform::Android || running.iter().any(|(name, serial)| *name == d.udid && serials.contains(serial))
-        });
+    /// `devices` without the Android ones this scope leaves out: an AVD stays when it's named, or
+    /// once it has run with a listed serial (`running` is each running AVD's name and serial), in
+    /// this scan or an earlier one. iOS devices are limited by the set the service opens, not here.
+    pub fn retain_android(&mut self, devices: &mut Vec<DeviceInfo>, running: &[(String, String)]) {
+        if !self.limits_android() {
+            return;
+        }
+        let serials = self.serials.as_deref().unwrap_or_default();
+        for (name, _) in running.iter().filter(|(_, serial)| serials.contains(serial)) {
+            if !self.seen.contains(name) {
+                self.seen.push(name.clone());
+            }
+        }
+        let named = self.avds.as_deref().unwrap_or_default();
+        devices.retain(|d| d.platform != Platform::Android || named.contains(&d.udid) || self.seen.contains(&d.udid));
     }
+}
+
+/// A comma-separated list's entries, trimmed, without empty ones.
+fn list(csv: &str) -> Vec<String> {
+    csv.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
 /// The device a selection query (`SIMEE_DEVICE`: a UDID or AVD name, or `booted`) means among
@@ -119,7 +144,7 @@ mod tests {
 
     #[test]
     fn no_variables_scope_nothing() {
-        let scope = Scope::parse(None, None, None).expect("parses");
+        let mut scope = Scope::parse(None, None, None).expect("parses");
         assert_eq!(scope, Scope::default());
         let mut all = mixed();
         scope.retain_android(&mut all, &running());
@@ -128,16 +153,52 @@ mod tests {
 
     #[test]
     fn serials_keep_only_running_emulators_with_those_serials() {
-        let scope = Scope::parse(None, None, Some(" emulator-5700 ,,emulator-5800")).expect("parses");
+        let mut scope = Scope::parse(None, None, Some(" emulator-5700 ,,emulator-5800")).expect("parses");
         assert_eq!(scope.serials.as_deref(), Some(&["emulator-5700".to_owned(), "emulator-5800".to_owned()][..]));
         let mut all = mixed();
         scope.retain_android(&mut all, &running());
         assert_eq!(udids(&all), ["A1", "lane"], "iOS untouched; the owner's emulator and a shut-down AVD are gone");
     }
 
+    /// #659: `SIMEE_ANDROID_AVDS` keeps the AVDs it names, running or not; with serials too, an
+    /// AVD is the window's by either. An empty list names none.
+    #[test]
+    fn avds_keep_the_named_avds_whether_or_not_they_run() {
+        let mut scope = Scope::parse(None, None, None).expect("parses").with_avds(Some(" off ,lane,,"));
+        assert_eq!(scope.avds.as_deref(), Some(&["off".to_owned(), "lane".to_owned()][..]));
+        assert!(scope.limits_android() && scope.is_scoped());
+        let mut all = mixed();
+        scope.retain_android(&mut all, &running());
+        assert_eq!(udids(&all), ["A1", "lane", "off"], "the owner's running emulator is gone");
+        let mut both = Scope::parse(None, None, Some("emulator-5554")).expect("parses").with_avds(Some("off"));
+        let mut all = mixed();
+        both.retain_android(&mut all, &running());
+        assert_eq!(udids(&all), ["A1", "mine", "off"]);
+        let mut none = Scope::parse(None, None, None).expect("parses").with_avds(Some(""));
+        let mut all = mixed();
+        none.retain_android(&mut all, &running());
+        assert_eq!(udids(&all), ["A1"]);
+    }
+
+    /// #659: an AVD seen on a listed serial stays listed once it stops, or runs on another port.
+    #[test]
+    fn an_avd_seen_on_a_listed_serial_stays_the_windows() {
+        let mut scope = Scope::parse(None, None, Some("emulator-5700")).expect("parses");
+        let mut all = mixed();
+        scope.retain_android(&mut all, &running());
+        assert_eq!(udids(&all), ["A1", "lane"]);
+        let mut all = mixed();
+        scope.retain_android(&mut all, &[]);
+        assert_eq!(udids(&all), ["A1", "lane"], "shut down: still listed");
+        let mut all = mixed();
+        scope.retain_android(&mut all, &[("lane".into(), "emulator-5800".into())]);
+        assert_eq!(udids(&all), ["A1", "lane"], "on another port");
+        assert_eq!(scope.seen, ["lane"]);
+    }
+
     #[test]
     fn an_empty_serial_list_lists_no_android_device() {
-        let scope = Scope::parse(None, None, Some("")).expect("parses");
+        let mut scope = Scope::parse(None, None, Some("")).expect("parses");
         let mut all = mixed();
         scope.retain_android(&mut all, &running());
         assert_eq!(udids(&all), ["A1"]);
