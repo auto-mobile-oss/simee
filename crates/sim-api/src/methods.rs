@@ -92,7 +92,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that \
          isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While \
          parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that \
-         needs the device running unparks it first, info, processes, screen and screenshot answer from the host with parked: true, \
+         needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), \
          and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
          stopped, procs, passes, gone and stop_ms",
     ),
@@ -2051,6 +2051,52 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    /// `call` boards a call that needs its device running for as long as it runs, on its main
+    /// path (an Android `apps` here, held in a fake adb until released), and leaves once it ends:
+    /// what keeps a park in this process from freezing it midway.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_that_reaches_its_device_is_aboard_while_it_runs() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-aboard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        let avd = "aboardprobe";
+        android.create(avd, "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let _emulator = sim_android::testing::fake_emulator(&android, avd);
+        let tools = root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&tools).expect("platform-tools");
+        let release = tools.join("release");
+        sim_android::testing::write_script(
+            &tools.join("adb"),
+            &format!("while [ ! -f '{}' ]; do sleep 0.02; done\nexit 1\n", release.display()),
+        );
+        let mut s = Session::with_android(android);
+        assert!(!crate::park::BOARD.flying("apps", avd));
+        // The call runs here (a session stays on its thread); a watcher releases adb once it
+        // sees the call aboard, or after its deadline.
+        let watcher = {
+            let release = release.clone();
+            std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while !crate::park::BOARD.flying("apps", avd) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let aboard = crate::park::BOARD.flying("apps", avd);
+                std::fs::write(&release, "").expect("release");
+                aboard
+            })
+        };
+        let _ = call(&mut s, "apps", &json!({"device": avd, "platform": "android"}));
+        assert!(watcher.join().expect("watcher"), "aboard while it runs");
+        assert!(!crate::park::BOARD.flying("apps", avd), "left once it ended");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn host_returns_the_snapshot_averages_and_verdict() {
