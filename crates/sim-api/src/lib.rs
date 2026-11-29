@@ -25,6 +25,7 @@ mod android_mem;
 mod android_net;
 mod android_notify;
 mod android_state;
+mod android_ui_updates;
 mod camera;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod camera_device;

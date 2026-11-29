@@ -11,6 +11,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod compose_inspector;
 pub mod console;
 pub mod controls;
 pub mod dhu;
