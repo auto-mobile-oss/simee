@@ -623,6 +623,21 @@ pub(crate) fn call_with_load(
                     host_load.unwrap_or(0.0)
                 ));
             }
+            if let Some(b) = saved.as_ref() {
+                if let (None, Some(theirs)) = (app, b.app.as_deref()) {
+                    notes.push(format!(
+                        "baseline `{}` was recorded for app {theirs}, and the check names no `app`: whether it is the same app wasn't checked",
+                        b.name
+                    ));
+                }
+                if b.metrics.values().any(|m| m.exact.is_none()) {
+                    notes.push(format!(
+                        "baseline `{}` was recorded before baselines kept whether they were read from raw samples: its statistics are \
+                         compared as if read the same way as this window; fold in a run with `weight` (or `replace: true`) to record it",
+                        b.name
+                    ));
+                }
+            }
             if let Some(b) = saved.as_ref().filter(|b| b.runs < 3) {
                 notes.push(format!(
                     "baseline `{}` has {} run{}: its noise is what one window shows, not how runs differ; fold in 3 or more with perf_baseline's `weight`",
@@ -688,7 +703,17 @@ pub(crate) fn call_with_load(
                 _ => (run, false),
             };
             store.baselines().save(&saved).map_err(err)?;
+            let mut notes = Vec::new();
+            if budget::loaded(saved.host_load) {
+                notes.push(format!(
+                    "{} recorded on a loaded host ({:.2} runnable tasks a CPU): checks won't judge regressions against `{name}` \
+                     until it is recorded again on a quiet host with `replace: true`",
+                    if merged { "a run folded in was" } else { "it was" },
+                    saved.host_load.unwrap_or(0.0)
+                ));
+            }
             let mut v = serde_json::to_value(&saved).map_err(err)?;
+            v["notes"] = json!(notes);
             v["expired"] = json!(false);
             v["merged"] = json!(merged);
             v["replaced"] = json!(old.is_some() && !merged);
@@ -1121,6 +1146,47 @@ mod tests {
         let mut stray = p;
         stray["tolerance"] = json!(0.2);
         assert!(call(s, "perf_check", stray, NOW).expect_err("tolerance").contains("for a check against a baseline alone"));
+    }
+
+    #[test]
+    fn a_loaded_run_warns_and_a_skipped_app_check_is_said() {
+        let t = toggled("notes");
+        let s = &t.0;
+        let busy = |p: Value| call_with_load(s, "perf_baseline", &p, NOW, &mut |_| Ok(()), &|| Some(1.5));
+        let b = busy(json!({"device": "pixel", "name": "main", "app": "com.a", "from": OFF.0, "to": OFF.1})).expect("baseline");
+        assert!(b["notes"][0].as_str().is_some_and(|n| n.contains("loaded host (1.50") && n.contains("`replace: true`")), "{b:#}");
+        let quiet = |p: Value| call_with_load(s, "perf_baseline", &p, NOW, &mut |_| Ok(()), &|| Some(0.2));
+        let b =
+            quiet(json!({"device": "pixel", "name": "main", "app": "com.a", "from": OFF.0, "to": OFF.1, "replace": true})).expect("again");
+        assert_eq!(b["notes"], json!([]), "a quiet recording warns of nothing");
+        let v = call(s, "perf_check", json!({"device": "pixel", "baseline": "main", "from": ON.0, "to": ON.1}), NOW).expect("check");
+        let notes: Vec<&str> = v["notes"].as_array().expect("notes").iter().filter_map(Value::as_str).collect();
+        assert!(notes.iter().any(|n| n.contains("recorded for app com.a") && n.contains("names no `app`")), "{notes:?}");
+    }
+
+    #[test]
+    fn a_baseline_from_before_exactness_was_kept_is_judged_with_a_note() {
+        let t = toggled("pre-exact");
+        let s = &t.0;
+        call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1}), NOW).expect("baseline");
+        // Rewrite it as #787 wrote baselines: no `exact`, no `host_load`.
+        let path = s.root().join("baselines").join("pixel").join("main.json");
+        let mut old: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        old.as_object_mut().expect("baseline").remove("host_load");
+        for m in old["metrics"].as_object_mut().expect("metrics").values_mut() {
+            m.as_object_mut().expect("metric").remove("exact");
+        }
+        std::fs::write(&path, serde_json::to_vec(&old).expect("bytes")).expect("write");
+        let v = call(s, "perf_check", json!({"device": "pixel", "baseline": "main", "from": ON.0, "to": ON.1}), NOW).expect("check");
+        assert_eq!((v["verdict"].as_str(), v["counts"]["not_evaluated"].as_u64()), (Some("fail"), Some(0)), "{v:#}");
+        assert!(
+            v["notes"].as_array().expect("notes").iter().any(|n| n.as_str().is_some_and(|n| n.contains("before baselines kept"))),
+            "{v:#}"
+        );
+        // Folding a run in records it.
+        let b = call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1, "weight": 0.5}), NOW)
+            .expect("fold");
+        assert_eq!(b["metrics"]["frames.fps"]["exact"], true);
     }
 
     /// docs/api.md's example budget and commands work as written (the CLI's are these calls).

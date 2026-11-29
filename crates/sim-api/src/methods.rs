@@ -378,8 +378,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "perf_baseline",
         "device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight?, replace?",
-        "Save a window's statistics per metric, with their noise, as a named baseline perf_check compares with; replaces one of \
-         the same name, or folds the window in at `weight` (0-1] while it is unexpired; trusted for `ttl_d` days",
+        "Save a window's statistics per metric, with their noise, as a named baseline perf_check compares with; an unexpired one \
+         of the same name takes the window folded in at `weight` (0-1], and is refused otherwise unless `replace: true` starts \
+         it over; trusted for `ttl_d` days",
     ),
     ("perf_baselines", "device?, name?", "List saved baselines (one device's), or one baseline's statistics with `name`"),
     (

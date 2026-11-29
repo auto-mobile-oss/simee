@@ -639,12 +639,13 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
             at.app.unwrap_or_default()
         )),
         Some(b) => match b.metrics.get(&rule.metric).and_then(|m| m.stat(rule.stat).map(|v| (v, m.spread(rule.stat), m))) {
-            Some((_, _, m)) if exact_over(m.exact, rule.stat) != w.exact(rule.stat) => Err(format!(
+            // An unknown (a baseline from before exactness was kept) compares as read the same way.
+            Some((_, _, m)) if m.exact.is_some_and(|e| exact_over(e, rule.stat) != w.exact(rule.stat)) => Err(format!(
                 "baseline `{}`'s `{} {}` was read {} and this window's {}: they don't compare",
                 b.name,
                 rule.metric,
                 rule.stat,
-                if m.exact { "from raw samples" } else { "from rollups' means" },
+                if m.exact == Some(true) { "from raw samples" } else { "from rollups' means" },
                 if w.exact(rule.stat) { "from raw samples" } else { "from rollups' means" }
             )),
             Some((v, spread, _)) => Ok((v, spread)),
@@ -708,10 +709,13 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
             o.limit = Some(limit);
             let baseline_load = at.baseline.and_then(|b| b.host_load);
             if loaded(at.host_load) || loaded(baseline_load) {
-                let (when, l) =
-                    if loaded(at.host_load) { ("this check ran", at.host_load) } else { ("the baseline was recorded", baseline_load) };
+                let (when, l, fix) = if loaded(at.host_load) {
+                    ("this check ran", at.host_load, "check again on a quieter host")
+                } else {
+                    ("the baseline was recorded", baseline_load, "record the baseline again on a quiet host with `replace: true`")
+                };
                 o.reason = Some(format!(
-                    "the host was loaded ({:.2} runnable tasks a CPU) when {when}: a regression can't be told from the host's slowdown",
+                    "the host was loaded ({:.2} runnable tasks a CPU) when {when}: a regression can't be told from the host's slowdown; {fix}",
                     l.unwrap_or(0.0)
                 ));
                 return o;

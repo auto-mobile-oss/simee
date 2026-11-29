@@ -41,9 +41,11 @@ pub struct MetricBaseline {
     /// Samples behind it (the last run's).
     pub samples: u64,
     /// Whether its window was raw samples (every statistic exact), not rollups' means: a check
-    /// compares a percentile only with one read the same way.
-    #[serde(default)]
-    pub exact: bool,
+    /// compares a percentile only with one read the same way. `None`: unknown, a baseline recorded
+    /// before this was kept (simee 0.2's first `perf_baseline`); it is compared as if read the same
+    /// way as the check's window, and a run folded in sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<bool>,
     /// Each statistic by name (`p50`, `per_min`...).
     pub stats: BTreeMap<String, f64>,
     /// Each level's noise by name: its standard error. A statistic without one has none measured.
@@ -67,7 +69,7 @@ impl MetricBaseline {
                 spread.insert(s.as_str().to_owned(), e);
             }
         }
-        Some(MetricBaseline { unit: unit.map(str::to_owned), samples: w.samples(), exact: w.raw(), stats, spread })
+        Some(MetricBaseline { unit: unit.map(str::to_owned), samples: w.samples(), exact: Some(w.raw()), stats, spread })
     }
 
     pub fn stat(&self, s: Stat) -> Option<f64> {
@@ -84,8 +86,12 @@ impl MetricBaseline {
     pub fn merge(&self, new: &MetricBaseline, weight: f64) -> MetricBaseline {
         let w = weight.clamp(f64::MIN_POSITIVE, 1.0);
         let mut out = new.clone();
-        // A mix of raw and rolled-up runs is exact only if both were.
-        out.exact = self.exact && new.exact;
+        // A mix of raw and rolled-up runs is exact only if both were; an unknown one takes the
+        // new run's (a baseline recorded before exactness was kept is repaired by folding in).
+        out.exact = match (self.exact, new.exact) {
+            (Some(a), Some(b)) => Some(a && b),
+            (a, b) => b.or(a),
+        };
         for (name, n) in &new.stats {
             let Some(o) = self.stats.get(name) else { continue };
             out.stats.insert(name.clone(), (1.0 - w) * o + w * n);
@@ -337,18 +343,40 @@ mod tests {
         assert_eq!(b.app.as_deref(), Some("com.example"), "kept when the run names none");
         assert_eq!(b.metrics["frames.fps"].stat(Stat::Mean), Some(55.0));
         assert_eq!(b.metrics["cpu.pct"].stat(Stat::Mean), Some(10.0), "a metric the run lacks is kept");
-        assert!(b.metrics["frames.fps"].exact, "two raw runs stay exact");
+        assert_eq!(b.metrics["frames.fps"].exact, Some(true), "two raw runs stay exact");
         // The host load is the highest of the runs, and a rolled-up run makes the mix inexact.
         let mut loaded = first.clone();
         loaded.host_load = Some(0.4);
         let mut run = Baseline::new("main", "pixel", None, (0, 1), 2 * day, 30);
         run.host_load = Some(1.6);
         let mut rolled = metric(&[50.0; 20]);
-        rolled.exact = false;
+        rolled.exact = Some(false);
         run.metrics.insert("frames.fps".into(), rolled);
         let b = loaded.merge(run, 0.5);
         assert_eq!(b.host_load, Some(1.6));
-        assert!(!b.metrics["frames.fps"].exact);
+        assert_eq!(b.metrics["frames.fps"].exact, Some(false));
+    }
+
+    /// A baseline file as #787's `perf_baseline` wrote it: no `exact` per metric, no `host_load`.
+    const PRE_EXACT: &str = r#"{"name": "main", "device": "pixel", "from": 0, "to": 60000, "created": 5, "updated": 5,
+        "expires": 9999999999999, "runs": 1, "weight": 1.0,
+        "metrics": {"frames.fps": {"unit": "frames/s", "samples": 60, "stats": {"p50": 59.5, "mean": 59.4},
+            "spread": {"p50": 0.1, "mean": 0.1}}}}"#;
+
+    #[test]
+    fn a_baseline_from_before_exactness_was_kept_loads_as_unknown_and_folding_repairs_it() {
+        let t = temp("pre-exact");
+        fs::create_dir_all(t.0.join("pixel")).expect("dir");
+        fs::write(t.0.join("pixel").join("main.json"), PRE_EXACT).expect("write");
+        let b = Baselines::new(&t.0).load("pixel", "main").expect("load").expect("there");
+        assert_eq!((b.metrics["frames.fps"].exact, b.host_load), (None, None), "unknown, not rollups");
+        assert_eq!(b.metrics["frames.fps"].stat(Stat::P50), Some(59.5));
+        let mut run = Baseline::new("main", "pixel", None, (0, 1), 10, 30);
+        run.metrics.insert("frames.fps".into(), metric(&[60.0; 20]));
+        assert_eq!(b.merge(run, 0.5).metrics["frames.fps"].exact, Some(true), "a raw run folded in makes it known");
+        // Written back, an unknown stays absent rather than becoming `false`.
+        let json = serde_json::to_value(&b).expect("json");
+        assert!(json["metrics"]["frames.fps"].get("exact").is_none(), "{json}");
     }
 
     #[test]
