@@ -151,12 +151,13 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
     let busy = f.job.map(|job| format!("Wait for {job} to finish"));
     let shut = d.state == DeviceState::Shutdown;
     // Copies, erases and deletes need the device shut down (the API refuses a running one).
-    let stopped = |verb: &str| busy.clone().or_else(|| (!shut).then(|| format!("Shut down {} to {verb} it", d.name)));
+    let stopped = |verb: &str| busy.clone().or_else(|| (!shut).then(|| format!("Shut down {} to {verb} it", crate::list::display_name(d))));
     let mut out = Vec::new();
 
     let mut main = Item::new(Pick::MainWindow, "Main Window", 'm');
     main.checked = !f.popped;
-    let own_why = (!f.popped && d.state != DeviceState::Booted).then(|| format!("Boot {} to open it in its own window", d.name));
+    let own_why = (!f.popped && d.state != DeviceState::Booted)
+        .then(|| format!("Boot {} to open it in its own window", crate::list::display_name(d)));
     let mut own = Item::new(Pick::OwnWindow, "New Window", 'n').why(own_why);
     own.checked = f.popped;
     own.shortcut = Some("⌘⇧O");
@@ -167,7 +168,7 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
     out.push(Entry::Item(Item::new(Pick::Duplicate, "Duplicate", 'u').why(stopped("duplicate"))));
     out.push(Entry::Separator);
 
-    let restart_why = busy.clone().or_else(|| f.popped.then(|| format!("Pop {} back in to restart it", d.name)));
+    let restart_why = busy.clone().or_else(|| f.popped.then(|| format!("Pop {} back in to restart it", crate::list::display_name(d))));
     let lifecycle = match d.state {
         DeviceState::Shutdown => vec![Item::new(Pick::Boot, "Boot", 'b').why(busy.clone())],
         DeviceState::Booted => {
@@ -345,13 +346,15 @@ pub fn pick(s: &mut State, udid: &str, pick: Pick, tx: &mut Tx) {
         Pick::Boot => s.actions.push(Action::Boot(udid.to_owned())),
         Pick::ShutDown => shut_down(s, &d),
         Pick::Restart => restart(s, &d),
-        Pick::Erase | Pick::Delete => s.device_menu.confirm = Some(Confirm { udid: udid.to_owned(), name: d.name.clone(), pick }),
-        Pick::Reveal => start(s, Asked::Reveal { name: d.name.clone() }, "info", target(&d), tx),
+        Pick::Erase | Pick::Delete => {
+            s.device_menu.confirm = Some(Confirm { udid: udid.to_owned(), name: crate::list::display_name(&d), pick })
+        }
+        Pick::Reveal => start(s, Asked::Reveal { name: crate::list::display_name(&d) }, "info", target(&d), tx),
         Pick::Copy if d.platform == Platform::Ios => {
             tx.copy(d.udid.clone());
-            s.status = Some(format!("Copied the UDID of {}", d.name));
+            s.status = Some(format!("Copied the UDID of {}", crate::list::display_name(&d)));
         }
-        Pick::Copy => start(s, Asked::Copy { name: d.name.clone() }, "info", target(&d), tx),
+        Pick::Copy => start(s, Asked::Copy { name: crate::list::display_name(&d) }, "info", target(&d), tx),
     }
     tx.request_poll();
 }
@@ -374,7 +377,7 @@ fn duplicate(s: &mut State, d: &DeviceInfo) {
     let name = copy_name(d, &s.devices);
     let mut p = target(d);
     p["name"] = json!(name);
-    job(s, d, "Duplicating…", "clone", p, format!("Duplicated {} as {name}", d.name), false);
+    job(s, d, "Duplicating…", "clone", p, format!("Duplicated {} as {name}", crate::list::display_name(d)), false);
 }
 
 /// A free name for a copy of `d`: `iPhone 17 copy` (then `copy 2`, …) for iOS; an AVD id,
@@ -383,7 +386,7 @@ fn duplicate(s: &mut State, d: &DeviceInfo) {
 pub fn copy_name(d: &DeviceInfo, devices: &[DeviceInfo]) -> String {
     let taken = |n: &str| devices.iter().any(|o| o.udid.eq_ignore_ascii_case(n) || o.name.eq_ignore_ascii_case(n));
     let (base, sep) = match d.platform {
-        Platform::Ios => (format!("{} copy", d.name), " "),
+        Platform::Ios => (format!("{} copy", crate::list::display_name(d)), " "),
         Platform::Android => (format!("{}_copy", d.udid), "_"),
     };
     (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{sep}{n}") }).find(|n| !taken(n)).unwrap_or(base)
@@ -400,7 +403,7 @@ fn shut_down(s: &mut State, d: &DeviceInfo) {
     if shown(s, &d.udid) {
         s.actions.push(Action::Shutdown);
     } else {
-        job(s, d, "Shutting down…", "shutdown", target(d), format!("Shut down {}", d.name), false);
+        job(s, d, "Shutting down…", "shutdown", target(d), format!("Shut down {}", crate::list::display_name(d)), false);
     }
 }
 
@@ -429,12 +432,12 @@ pub fn answer(s: &mut State, yes: bool) {
     let Some(d) = s.devices.iter().find(|d| d.udid == c.udid).cloned() else { return };
     // Checked again: the device may have booted while the sheet was up.
     if d.state != DeviceState::Shutdown {
-        s.status = Some(format!("Shut down {} first", d.name));
+        s.status = Some(format!("Shut down {} first", crate::list::display_name(&d)));
         return;
     }
     match c.pick {
-        Pick::Erase => job(s, &d, "Erasing…", "erase", target(&d), format!("Erased {}", d.name), false),
-        Pick::Delete => job(s, &d, "Deleting…", "delete", target(&d), format!("Deleted {}", d.name), true),
+        Pick::Erase => job(s, &d, "Erasing…", "erase", target(&d), format!("Erased {}", crate::list::display_name(&d)), false),
+        Pick::Delete => job(s, &d, "Deleting…", "delete", target(&d), format!("Deleted {}", crate::list::display_name(&d)), true),
         _ => {}
     }
 }
@@ -680,7 +683,7 @@ pub fn title(s: &State, t: Theme) -> El {
         return area.child(rename_field(r, &s.device_menu.name, type_::SECTION, s.dark, t));
     }
     let udid = d.udid.clone();
-    let name = text(d.name.clone())
+    let name = text(crate::list::display_name(d))
         .key("device-title")
         .font(type_::SECTION)
         .color(t.text)
@@ -694,7 +697,7 @@ pub fn title(s: &State, t: Theme) -> El {
     let chevron = row()
         .key(CHEVRON_KEY)
         .role("button")
-        .label(format!("Actions for {}", d.name))
+        .label(format!("Actions for {}", crate::list::display_name(d)))
         .help("Rename, duplicate, erase, delete and more")
         .checked(open)
         .h(24.0)
@@ -713,7 +716,7 @@ pub fn title(s: &State, t: Theme) -> El {
 pub fn details(s: &State) -> Option<String> {
     let d = s.selected_info()?;
     let state = if s.jobs.booting(&d.udid) && d.state != DeviceState::Booted { "Booting" } else { d.state.as_str() };
-    Some(format!("{} · {} · {state}", d.name, d.label()))
+    Some(format!("{} · {} · {state}", crate::list::display_name(d), d.label()))
 }
 
 /// A menu's card.
@@ -734,7 +737,7 @@ pub fn menu(s: &State, t: Theme) -> Option<El> {
         Place::Title => CHEVRON_KEY.to_owned(),
         Place::Row => crate::view::row_key("device-row", &d.udid),
     };
-    let mut menu = card(col().key("device-menu").label(format!("Actions for {}", d.name)), t)
+    let mut menu = card(col().key("device-menu").label(format!("Actions for {}", crate::list::display_name(d))), t)
         .anchored(anchor, Side::Bottom, Align::Start, 4.0)
         .modal(true, close)
         .on_key(menu_key);
