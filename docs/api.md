@@ -685,7 +685,10 @@ longer keeps `from`; raw samples are rolled up to the step and rollups merged (t
 the largest of its parts', an upper bound).
 
 One process writes a device's series (it holds `series/<device>/writer.lock`); others read the
-blocks on disk, which trail the writer by up to 120 samples (one block). The samplers that write
+blocks on disk, which trail the writer by at most 10 s. The writer prunes to the retention each
+time an hour closes. A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
+dumps and traces). What a crash can lose is in the research page. The samplers that write
 the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
 until then the store answers empty. The format, and what it costs, is
 [research/perf-store.md](research/perf-store.md).

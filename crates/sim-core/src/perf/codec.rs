@@ -264,6 +264,15 @@ pub fn metric_of(payload: &[u8]) -> Option<&str> {
     std::str::from_utf8(payload.get(1..1 + len)?).ok()
 }
 
+/// A payload's metric, sample count and first timestamp, read without decoding its samples.
+pub fn header(payload: &[u8]) -> Option<(&str, usize, i64)> {
+    let metric = metric_of(payload)?;
+    let at = 1 + metric.len() + 1;
+    let n = u16::from_le_bytes(payload.get(at..at + 2)?.try_into().ok()?) as usize;
+    let first = i64::from_be_bytes(payload.get(at + 2..at + 10)?.try_into().ok()?);
+    Some((metric, n, first))
+}
+
 /// Decodes a payload [`encode`] wrote.
 pub fn decode(payload: &[u8]) -> Result<Block, CodecError> {
     let short = CodecError::Corrupt("header ends early");
@@ -351,6 +360,7 @@ mod tests {
     fn round_trip(columns: usize, times: &[i64], values: &[f64]) -> usize {
         let bytes = encode("cpu.pct", columns, times, values).expect("encode");
         assert_eq!(metric_of(&bytes), Some("cpu.pct"));
+        assert_eq!(header(&bytes), Some(("cpu.pct", times.len(), times[0])));
         let b = decode(&bytes).expect("decode");
         assert_eq!((b.metric.as_str(), b.columns, b.times.as_slice()), ("cpu.pct", columns, times));
         let same = b.values.iter().zip(values).all(|(a, e)| a.to_bits() == e.to_bits());

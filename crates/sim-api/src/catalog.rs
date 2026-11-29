@@ -60,10 +60,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_start" => Danger,
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
-        // The performance store: reads, opening a record on the host, and deleting (retention prunes).
+        // The performance store: reads, opening a record on the host, and deleting. Retention reads
+        // with no parameters and sets with them; data past it is pruned as hours close anyway.
         "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
         "perf_record_open" => Act,
-        "perf_record_delete" | "perf_retention" => Destroy,
+        "perf_retention" => Set,
+        "perf_record_delete" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections" | "traffic" | "containers"
         | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env"

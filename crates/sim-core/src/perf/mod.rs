@@ -16,6 +16,16 @@
 //! Unlike the rest of this crate, this module reads and writes files: it is the store's whole
 //! logic, tested against temporary directories, so every front end (the API, the desktop) shares
 //! one implementation.
+//!
+//! Records hold heap dumps and traces (app memory: tokens, user data), so the store is private:
+//! its directories are made (or repaired to) 0700 and its files 0600 ([`private_dir`],
+//! [`private_file`]). Windows has no modes; the user's profile directory's ACL keeps it theirs.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+
+use crate::hostfs::OpenOptionsExt;
 
 pub mod codec;
 pub mod record;
@@ -46,6 +56,56 @@ pub fn valid_device(id: &str) -> bool {
     (1..=128).contains(&id.len()) && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Makes `dir` (and its missing parents) and makes it this user's alone: 0700, repaired if it
+/// exists with group or other bits. Fails when it exists and isn't a directory.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::other(format!("{} isn't a directory", dir.display())));
+    }
+    #[cfg(unix)]
+    {
+        use crate::hostfs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+/// Options that create a file only this user can read (0600).
+pub fn private_file() -> OpenOptions {
+    let mut o = OpenOptions::new();
+    o.mode(0o600);
+    o
+}
+
+/// Flushes `dir`'s entries (a rename, a new file) to disk, where the host can (unix; Windows
+/// can't open a directory as a file, and its renames are journaled).
+pub fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    let _ = File::open(dir).and_then(|d| d.sync_all());
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Replaces `path` with `bytes` so a crash or power loss leaves the old file or the new one, never
+/// an empty or partial one: a private temporary file beside it, synced, renamed over it, then the
+/// directory synced.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| io::Error::other(format!("{} has no directory", path.display())))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let mut f = private_file().write(true).create(true).truncate(true).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    sync_dir(dir);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +126,30 @@ mod tests {
         }
         assert_eq!(unit("energy.w"), Some("W"));
         assert_eq!(unit("native.x"), None);
+    }
+
+    #[test]
+    fn the_store_is_private() {
+        let root = std::env::temp_dir().join(format!("simee-perf-private-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let file = root.join("f.json");
+        replace_file(&file, b"one").expect("write");
+        replace_file(&file, b"two").expect("replace");
+        assert_eq!(fs::read(&file).expect("read"), b"two");
+        assert_eq!(fs::read_dir(&root).expect("dir").count(), 1, "no temporary file left");
+        assert!(private_dir(&file).is_err(), "a file isn't a directory");
+        #[cfg(unix)]
+        {
+            use crate::hostfs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).expect("loosen");
+            private_dir(&root).expect("repair");
+            let mode = |p: &Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode(&root), 0o700);
+            assert_eq!(mode(&file), 0o600);
+            private_dir(&root.join("a").join("b")).expect("nested");
+            assert_eq!(mode(&root.join("a").join("b")), 0o700);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

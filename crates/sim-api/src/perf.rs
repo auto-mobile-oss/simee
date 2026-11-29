@@ -293,10 +293,10 @@ mod tests {
         let v = call(s, "perf_series", json!({"device": "pixel", "metrics": ["cpu.pct"], "last_s": 3600}), now).expect("last hour");
         assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["step_ms"].as_i64()), (Some("raw"), Some(6000)));
         assert_eq!(v["series"][0]["points"][1]["count"], 6);
-        // A 1 min step from the closed hour's rollups.
+        // A 1 min step: the closed hour's 60 rollups, and the open hour's 100 s rolled up from raw.
         let v = call(s, "perf_series", json!({"device": "pixel", "metrics": ["cpu.pct"], "from": T0, "to": now, "step_s": 60}), now)
             .expect("1m");
-        assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["points"].as_array().map(Vec::len)), (Some("long"), Some(60)));
+        assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["points"].as_array().map(Vec::len)), (Some("long"), Some(62)));
         for (p, want) in [
             (json!({"device": "pixel"}), "missing `metrics`"),
             (json!({"metrics": ["cpu.pct"]}), "missing"),

@@ -80,7 +80,7 @@ fn main() {
         let started = Instant::now();
         let s = store.query("bench", "cpu.pct", Window { from, to: now, step_ms: 10_000 }, now, &[]).expect("query");
         query_ms.push(started.elapsed().as_secs_f64() * 1e3);
-        assert_eq!((s.tier, s.points.len()), (Tier::Mid, 8640));
+        assert!(s.tier == Tier::Mid && s.points.len() >= 8640, "{:?} {}", s.tier, s.points.len());
         let started = Instant::now();
         for m in METRICS {
             store.query("bench", m, Window { from, to: now, step_ms: 10_000 }, now, &[]).expect("query");
