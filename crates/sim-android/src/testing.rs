@@ -525,6 +525,21 @@ impl FakeAdb {
     pub fn image(&self, kind: &str) {
         std::fs::write(self.log.with_file_name(kind), b"").expect("image flag");
     }
+
+    /// Makes the guest have no root shell (`su`), as a google_play image.
+    pub fn no_root(&self) {
+        self.image("noroot");
+    }
+
+    /// Whether the simee CA is in the fake guest's system store now.
+    pub fn ca_trusted(&self) -> bool {
+        self.log.with_file_name("ca.trusted").exists()
+    }
+
+    /// The fake guest's global HTTP proxy, if set.
+    pub fn http_proxy(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("http_proxy")).ok().map(|s| s.trim().to_owned()).filter(|s| s != ":0")
+    }
 }
 
 const FAKE_ADB: &str = r#"echo "$*" >> "$(dirname "$0")/adb.log"
@@ -863,6 +878,19 @@ shell)
       echo '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0'
       [ -e "$d/gearhead.server" ] && echo '   1: 00000000:149D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 2 1 0'
       true;;
+    # sim_android::inspect: the global HTTP proxy is `http_proxy` beside the script; the simee CA
+    # is `ca.trusted` (`noroot`: no su, as a google_play image).
+    "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
+    "settings delete global http_proxy") rm -f "$d/http_proxy";;
+    "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    "echo @simee-ca:install;"*)
+      echo @simee-ca:install
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else touch "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "echo @simee-ca:remove;"*)
+      echo @simee-ca:remove
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else rm -f "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "ls /system/etc/security/cacerts/"*)
+      [ -e "$d/ca.trusted" ] && echo "${2#ls /system/etc/security/cacerts/}" | cut -d' ' -f1; true;;
     "settings get global airplane_mode_on") cat "$(dirname "$0")/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.

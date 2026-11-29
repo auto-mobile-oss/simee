@@ -163,20 +163,10 @@ pub enum Tls {
 }
 
 /// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
-/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere.
+/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere
+/// ([`sim_core::hostfs::state_dir`], which HTTPS inspection's CA shares).
 pub fn state_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Application Support/simee"));
-    }
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".local/state")))
-        .map(|d| d.join("simee"))
+    sim_core::hostfs::state_dir()
 }
 
 /// The token file used when given none.

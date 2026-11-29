@@ -18,6 +18,24 @@ pub use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 pub use windows::{CommandExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
+/// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
+/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. `None` with no home.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|h| h.join("Library/Application Support/simee"));
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".local/state")))
+        .map(|d| d.join("simee"))
+}
+
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
 /// only. Windows reports the length: std has no allocated size there.
 pub fn allocated_bytes(meta: &Metadata) -> u64 {

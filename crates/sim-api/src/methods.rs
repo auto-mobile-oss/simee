@@ -500,21 +500,29 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_state",
         "device; iOS: set?",
-        "Current profile, proxy port and injection state (Android: the console's `network status`, as network_status, and airplane \
-         mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port \
-         null, injected false)",
+        "Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, \
+         and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each \
+         way; proxy_port is the inspection proxy's, null while not inspecting; injected false)",
     ),
     (
         "network_flows",
-        "device, set?",
-        "Connections through the device's shaping proxy: host, bytes, duration, outcome (not on Android: the emulator's NAT keeps \
-         only its live flows, with no history or byte counts per flow; connections lists the open sockets)",
+        "device, since?, seq?, bodies?; iOS: set?",
+        "Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with \
+         status, url, headers, protocol and body sizes. since: only flows after that seq. seq: that flow, with its bodies. \
+         bodies: include them (Android: only while inspecting)",
+    ),
+    (
+        "network_inspect",
+        "device, on, body_limit?(bytes, default 1048576); iOS: set?",
+        "Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on \
+         (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. \
+         Off removes the CA. Needs the `inspect` build feature",
     ),
     (
         "network_clear",
         "device; iOS: set?",
-        "Remove shaping: clear the device proxy, stop the proxy, remove injection (Android: `network speed full`, `network delay none`, \
-         `network loss none` under simee's emu, and airplane mode off)",
+        "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA (Android: \
+         `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off)",
     ),
     (
         "audio_state",
@@ -801,6 +809,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_shape",
     "network_state",
     "network_clear",
+    // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
+    "network_flows",
+    "network_inspect",
     // Android: the guest's /proc and package manager over adb; emu's hardware definitions (#420).
     "settle",
     "profile",
@@ -3325,6 +3336,10 @@ pub(crate) mod tests {
         ("kill", "the probe's pid is 1, init, which kill refuses without force (its own tests read its parameters)"),
         ("link", "takes `devices`, not `device`, and a headset-phone pair: links.rs runs it on its fakes"),
         ("link_status", "refuses a device in no link before it reads more: links.rs runs it on its fakes"),
+        (
+            "network_flows",
+            "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
+        ),
     ];
 
     /// The parameters an iOS dispatcher arm reads with `need_*` or reports missing, found in its

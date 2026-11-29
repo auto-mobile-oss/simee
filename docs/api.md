@@ -130,7 +130,7 @@ server's HID client outlives the command). The output is byte for byte the same.
 - **Never forwarded** (`sim_api::IN_CALLER`): `boot` and `boot_many` (on Android both start `emu` as a child of the
   calling process; on a server it would be the server's child, in its process group, killed by
   Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`,
-  `network_clear` (the shaping proxy is a thread of the process that starts it),
+  `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns). These always run in the caller, and need no handshake.
 
@@ -256,9 +256,10 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `crash_reports` | iOS | device | Host crash reports for this device |
 | `info` | Android, iOS | device | Paths and identity |
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
-| `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port and injection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port null, injected false) |
-| `network_flows` | iOS | device, set? | Connections through the device's shaping proxy: host, bytes, duration, outcome (not on Android: the emulator's NAT keeps only its live flows, with no history or byte counts per flow; connections lists the open sockets) |
-| `network_clear` | Android, iOS | device; iOS: set? | Remove shaping: clear the device proxy, stop the proxy, remove injection (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
+| `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port is the inspection proxy's, null while not inspecting; injected false) |
+| `network_flows` | Android, iOS | device, since?, seq?, bodies?; iOS: set? | Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with status, url, headers, protocol and body sizes. since: only flows after that seq. seq: that flow, with its bodies. bodies: include them (Android: only while inspecting) |
+| `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA, which the device trusts only while on (iOS: its keychain; Android: its system CA store until reboot, needs a google_apis image). Pinned hosts pass through. Off removes the CA. Needs the `inspect` build feature |
+| `network_clear` | Android, iOS | device; iOS: set? | Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
 | `audio_state` | Android, iOS | device; iOS: set? | Device audio settings. iOS: the routed host UIDs and volume, and every host audio device. Android: from `dumpsys audio`, the media stream's volume (as audio_volume's level) and mute, every stream's index, range, mute and output devices, the ringer mode and the audio focus stack with its owner; no host devices (emu plays on the host's default output) |
 | `audio_volume` | Android, iOS | device, level(0-100); iOS: set? | Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images) |
 | `audio_route` | iOS | device, scope(input\|output), uid \| "default" | Pin the device's input or output to a host device (any device, including loopback); applies to clients started afterwards |
@@ -334,6 +335,81 @@ says what an agent needs to choose and call it. The rest is here.
 - `launch`: `restart` false brings a running app to the front (Android: `am start -S` otherwise); it returns the pid, and on
   Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
   `mem_leaks` and `mem_history` read.
+
+## HTTPS inspection (`network_inspect`)
+
+`network_inspect {device, on: true}` (#182) makes the device's proxy decrypt its HTTPS, so
+`network_flows` lists each request with its status, URL, headers and bodies; `on: false` undoes it.
+It is off by default and per device, on iOS and Android alike. It needs a build with the `inspect`
+feature (`cargo build -p simee --features inspect`; the macOS desktop has it): it uses rustls and
+rcgen on ring, whose C the cross-target clippy can't build, so it is off by default as `tls` is. A
+build without it answers `network_inspect {on: true}` with that.
+
+**The CA.** One per host install, made on first use in simee's state directory (`inspect/` under
+`$SIMEE_STATE_DIR`, `~/Library/Application Support/simee` on macOS, `~/.local/state/simee`
+elsewhere): `ca.pem` and `ca.key`, the key mode 0600 in a 0700 directory (a key file others can
+read is refused). It is an ECDSA P-256 CA named `simee inspection CA <id>`, valid two years and
+replaced in its last 30 days. The key never leaves the host and is never logged or returned:
+results carry the certificate's subject, SHA-256, expiry and file. Each host the device asks for
+gets a leaf certificate signed by it (397 days, the most Apple's clients accept), made once and
+cached.
+
+**What the device trusts, and only while inspection is on.**
+
+- **iOS:** the CA as a trusted root through `simctl keychain <udid> add-root-cert` (in the device's
+  own set; the device must be booted). Off deletes its row from the device's trust store
+  (`TrustStore.sqlite3`, which `simctl` can't remove from) and restarts the device's trustd. The
+  device's proxy is the shaping proxy (`configd_sim`), started for inspection if shaping hadn't
+  started it, and stopped again on off; shaping keeps applying.
+- **Android:** apps targeting API 24 and later ignore user CAs, so the CA goes in the system store,
+  as root (`su`, which google_apis images have; a google_play image is refused with that reason):
+  a tmpfs over `/system/etc/security/cacerts` holding the image's CAs and simee's
+  (`<subject_hash_old>.0`), and on Android 14 and later that store bind-mounted over Conscrypt's
+  `/apex/com.android.conscrypt/cacerts` in zygote's and each app's mount namespace. The image's
+  disks don't change. The guest's global HTTP proxy (`settings put global http_proxy`) points at
+  a proxy on the host's loopback that the guest reaches at 10.0.2.2. That proxy doesn't shape:
+  the emulator's NAT still does (`network_shape`). Off clears the guest's proxy, unmounts the
+  stores and stops the proxy. A guest reboot drops the stores (its proxy setting stays): call
+  `network_inspect {on: true}` again after one.
+- An app already running may keep the trust it loaded until it restarts.
+
+**What is decrypted.** Every `CONNECT` tunnel through the proxy while it is on, with this order of
+fallbacks, none of which weakens what the device checks:
+
+1. Traffic that isn't TLS, or a TLS hello whose ALPN isn't HTTP (`h2`, `http/1.1`), passes
+   through as it is (`inspect: "passthrough"`, `inspect_note` says why).
+2. simee connects to the origin itself, offering the device's ALPNs and checking the origin's
+   certificate against the Mozilla roots. When that fails (a private CA, an expired certificate),
+   the tunnel passes through untouched, so the device sees the origin's real certificate and
+   decides for itself.
+3. The device gets simee's leaf and the origin's ALPN choice. When it refuses the certificate (a
+   pinned host) or closes within 2 s of the handshake without a request (OkHttp's pinner does), the
+   flow is `inspect: "pinned"` and that host's tunnels pass through from then on (`network_state`
+   lists it under `pinned`). That first connection fails once; the app's retry goes through.
+4. Otherwise each HTTP/1.1 request (keep-alive and pipelined ones each their own) or HTTP/2
+   stream is a flow of its own, `inspect: "decrypted"`, shaped as the tunnel was. Plain HTTP
+   requests through the proxy are logged the same way while inspection is on (`inspect: "plain"`).
+
+**Flows.** `network_flows` keeps its fields (`started`, `started_ms`, `seq`, `method`, `host`,
+`port`, `outcome`, bytes each way, `millis`) and adds, only where they are known: `status`,
+`scheme`, `path`, `url`, `protocol` (`http/1.1`, `h2`), `request_headers` and `response_headers`
+(`[name, value]` pairs in order; HTTP/2's pseudo-headers are the method, path and status),
+`request_body_size` and `response_body_size`, `content_type`, `ttfb_ms` (to the response head),
+`inspect` and `inspect_note`. A reader that predates them, or a proxy with inspection off, sees
+none of them. `since: <seq>` lists only newer flows. Bodies (`request_body`, `response_body`:
+`content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
+gzip or deflate `Content-Encoding` was undone) come only with `seq` (one flow) or `bodies: true`.
+
+**Bounds.** Each body keeps at most `body_limit` bytes (default 1 MiB, 1 KiB to 16 MiB); the log
+keeps 500 flows and at most 64 MiB of bodies, dropping the oldest bodies first. Bodies may hold
+secrets: they stay in the proxy's memory, never on disk, and go when the proxy stops.
+
+**Where it runs.** Like `network_shape`, the proxy is a thread of the process that called it
+(`network_inspect` is never forwarded to `simee serve`): the desktop or `simee mcp` keeps it for as
+long as they run. A one-shot `simee call network_inspect` leaves the device pointed at a proxy that
+ended with the command; turn it off with `network_inspect {on: false}` (or `network_clear`), which
+also ends inspection. In MCP it is destructive (it changes what the device trusts), so a client
+confirms it as it does `network_shape`, and it is in the `network` toolset, not `core`.
 
 ## Admission
 

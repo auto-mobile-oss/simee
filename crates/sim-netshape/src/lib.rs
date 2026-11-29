@@ -272,9 +272,12 @@ pub fn profile_path(udid: &str) -> PathBuf {
 
 /// Writes a device's profile; running injected apps pick it up within a quarter second.
 pub fn write_profile(udid: &str, profile: &Profile) -> Result<PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = profile_path(udid);
     std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
+    // A name of this write's own: two writers of one profile at once each rename a whole file.
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{n}", std::process::id()));
     std::fs::write(&tmp, profile.to_conf()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(path)
