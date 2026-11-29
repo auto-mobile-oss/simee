@@ -641,13 +641,9 @@ fn screen(s: &State) -> El {
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
     let turn = s.screen_rotation();
     let device = match (&s.live, &s.screen) {
-        // An iPhone Duo's inner screen is stored on its side: turned upright as it draws (#880).
-        (Some(_), _) if turn != Rotation::Deg0 => {
-            turned_with(device, turn, ratio, corners, "device-pixels", rune::ImageFilter::Linear, |e| {
-                e.native_surface(&s.native, SurfaceFit::Fill)
-            })
-        }
-        (Some(_), _) => device.native_surface(&s.native, SurfaceFit::Fill),
+        // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
+        // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).
+        (Some(_), _) => live_surface(device, &s.native, turn, ratio, corners, "device-pixels"),
         (None, Some(sc)) if turn != Rotation::Deg0 => turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => turned(device, &s.pixels, turn, ratio, corners),
@@ -780,6 +776,17 @@ pub fn turned_as(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, 
     turned_with(device, turn, ratio, corners, key, filter, |e| e.pixels_fit(pixels, SurfaceFit::Fill))
 }
 
+/// A live iOS device's framebuffer, presented zero-copy (`crate::surface`), in `device`'s box:
+/// turned `turn` (the window's whole turn: an iPhone Duo's stored one, then the device's
+/// orientation, [`crate::live_turn_of`]), as an iPhone rotated from anywhere shows (#800). The
+/// turned picture is keyed `key`.
+pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32, key: &str) -> El {
+    match turn {
+        Rotation::Deg0 => device.native_surface(native, SurfaceFit::Fill),
+        _ => turned_with(device, turn, ratio, corners, key, rune::ImageFilter::Linear, |e| e.native_surface(native, SurfaceFit::Fill)),
+    }
+}
+
 /// [`turned_as`] with the picture's source set by `source` (pixels, or a live native surface).
 pub fn turned_with(
     device: El,
@@ -878,6 +885,56 @@ mod tests {
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
+    }
+
+    /// A live iOS device's screen as the window draws it, from what its capture thread shares.
+    struct Turning {
+        shared: std::sync::Arc<crate::device::Shared>,
+        native: rune::NativeSurface,
+    }
+
+    fn turning_view(t: &Turning, _: &mut rune::Cx<Turning>) -> El {
+        let (w, h) = t.shared.size().unwrap_or((1, 1));
+        let ratio = w as f32 / h.max(1) as f32;
+        let device = el().key("device-screen").aspect_fit(ratio);
+        let device = live_surface(device, &t.native, t.shared.rotation(), ratio, 0.0, "device-surface");
+        col().w_full().h_full().center().child(device)
+    }
+
+    /// #800: an iPhone turned from outside the window (the CLI, the API, MCP) turns the window's
+    /// screen: the capture thread reads the device's orientation into what it shares, the screen's
+    /// box takes the turned shape and the framebuffer, still the panel's, is drawn turned into it.
+    #[test]
+    fn a_live_iphone_turned_from_outside_is_drawn_turned() {
+        use sim_core::hid::Orientation;
+
+        let shared = std::sync::Arc::new(crate::device::Shared::default());
+        shared.size.store((1206 << 16) | 2622, std::sync::atomic::Ordering::Relaxed);
+        let native = rune::NativeSurface::new();
+        let frame = rune::native_surface::ByteFrame {
+            width: 2,
+            height: 4,
+            format: rune::native_surface::Format::Bgra,
+            color: Default::default(),
+            planes: [vec![7; 32], Vec::new()],
+        };
+        native.push_bytes(frame, 1).expect("a frame");
+        let mut rt = Runtime::new(Turning { shared: shared.clone(), native }, turning_view, (1200.0, 1200.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        let ([.., w, h], _) = rt.presented("device-screen").expect("the screen");
+        assert!(h > w * 2.0, "portrait: {w}x{h}");
+        assert!(rt.find("device-surface").is_none(), "upright, the box shows the surface itself");
+        // The capture thread's read of a rotation made elsewhere.
+        assert!(rt.update_if(|t, _| t.shared.follow(Some(Orientation::LandscapeRight), false)));
+        // The box springs to its new shape.
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let ([x, y, w, h], _) = rt.presented("device-screen").expect("the screen");
+        assert!(w > h * 2.0, "landscape: {w}x{h}");
+        let ([sx, sy, sw, sh], _) = rt.presented("device-surface").expect("the turned framebuffer");
+        // Its upright bounding box is the screen's own.
+        assert!((sx - x).abs() < 1.0 && (sy - y).abs() < 1.0 && (sw - w).abs() < 1.0 && (sh - h).abs() < 1.0, "{:?}", [sx, sy, sw, sh]);
     }
 
     fn info(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
