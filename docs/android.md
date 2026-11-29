@@ -1185,3 +1185,5 @@ cargo c && cargo lint && cargo t    # check, clippy -D warnings, tests (no hyper
 make run AVD=<name>                 # boot with the console on stdout
 cd desktop && cargo test            # headless Rune view tests
 ```
+
+<!-- ci-speed demo: a docs-only change. Not for merging. -->
