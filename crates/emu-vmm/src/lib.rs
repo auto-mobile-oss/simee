@@ -2,7 +2,7 @@
 //! images on Hypervisor.framework.
 //!
 //! The device models and the vCPU threads' shared half ([`vcpu`]) build and test on any host; the
-//! machine that runs them needs a hypervisor backend ([`hv`]: Hypervisor.framework on Apple
+//! machine that runs them needs a hypervisor backend (`hv`: Hypervisor.framework on Apple
 //! silicon) and the GPU renderer.
 
 pub mod acpi;
