@@ -24,7 +24,7 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
-//! network-inspected,
+//! network-inspected, network-replay,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
@@ -1081,6 +1081,25 @@ fn network_inspected_scene(s: &mut State) {
     s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
 }
 
+/// `network-replay`: the decrypted request of `network-inspected` run again (#648), its Replay
+/// Result above the original's response.
+fn network_replay_scene(s: &mut State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    let Some((id, Some(seq))) = st.selection().map(|r| (r.id, r.seq())) else { return };
+    st.run(id);
+    let _ = st.take_replay_request();
+    st.attach_replay(
+        seq,
+        Ok(serde_json::json!({
+            "status": 200, "status_text": "OK", "millis": 214, "ttfb_ms": 188, "error": null,
+            "response_headers": [["content-type", "application/json"], ["cache-control", "no-store"]],
+            "response_body": {"content_type": "application/json", "size": 96, "encoding": "utf8",
+                "data": r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":43,"title":"Harbour map"}],"next":3}"#},
+        })),
+    );
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -2043,6 +2062,7 @@ static SCENES: &[Scene] = &[
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
     ("network-inspected", network_inspected_scene),
+    ("network-replay", network_replay_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),

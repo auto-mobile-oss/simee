@@ -34,7 +34,8 @@ use crate::tools::{self, VIEW_TOOL};
 /// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
 /// down and erase as it does, (`network_inspect`) add a root CA to a device and decrypt its
 /// HTTPS, or take both away, (`cert_install`, `cert_remove`) add any root CA to a device, which
-/// lets whoever holds its key read the device's TLS, or take one away, or delete performance history nothing replaces (`perf_record_delete`
+/// lets whoever holds its key read the device's TLS, or take one away, (`network_replay`) send a captured request again with the device's
+/// credentials, or delete performance history nothing replaces (`perf_record_delete`
 /// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
 /// at `records_gb: 0`). A policy may add tools (`confirm`).
 pub const CONFIRM: &[&str] = &[
@@ -51,6 +52,7 @@ pub const CONFIRM: &[&str] = &[
     "network_inspect",
     "cert_install",
     "cert_remove",
+    "network_replay",
     "perf_record_delete",
     "perf_retention",
     "tooling_stage",
@@ -724,6 +726,10 @@ fn what_it_does(
             let which = if digits >= 64 { format!("with SHA-256 `{print}`") } else { format!("whose SHA-256 starts `{print}`") };
             format!("remove the CA {which} from {on}: apps stop trusting it, and inspection through it stops working")
         }
+        "network_replay" => format!(
+            "send request {} captured on {on} again, with its headers and credentials as sent: the server may act on it twice",
+            args.get("flow").map_or_else(|| "?".to_owned(), Value::to_string)
+        ),
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }

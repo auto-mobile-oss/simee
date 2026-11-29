@@ -68,6 +68,8 @@ pub enum Tag {
     CameraDone,
     /// `network_har`: the file written, for the status line.
     Har,
+    /// `network_replay` of one proxied request (its seq), for the detail's Replay Result.
+    Replay(u64),
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -226,7 +228,8 @@ impl Tag {
             | Tag::CameraLinks
             | Tag::CameraDone
             | Tag::CertChange => Lane::Quick,
-            Tag::Mem => Lane::Tools,
+            // A replay waits on a server (up to 30 s): never in front of the quick commands.
+            Tag::Mem | Tag::Replay(_) => Lane::Tools,
             Tag::Processes
             | Tag::Connections
             | Tag::Traffic
@@ -507,6 +510,10 @@ impl Debug {
                 // A selected request's bodies, as soon as it is selected.
                 if let Some(seq) = self.requests.take_body_request() {
                     self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq, "reveal": true}));
+                }
+                // Run: the person at the desktop sees their own app's answer, credentials included.
+                if let Some(seq) = self.requests.take_replay_request() {
+                    self.submit(udid, Tag::Replay(seq), "network_replay", json!({"flow": seq, "reveal": true}));
                 }
                 if now >= self.next_stream {
                     if self.sockets_pending == 0 {
@@ -795,6 +802,12 @@ impl Debug {
                     self.mem.error = Some(e);
                     continue;
                 }
+                Err(e) if matches!(tag, Tag::Replay(_)) => {
+                    if let Tag::Replay(seq) = tag {
+                        self.requests.attach_replay(seq, Err(e));
+                    }
+                    continue;
+                }
                 Err(e) if tag == Tag::Har => {
                     status = Some(format!("HAR export failed: {e}"));
                     continue;
@@ -877,6 +890,7 @@ impl Debug {
                     status = Some("camera: done".into());
                 }
                 Tag::Har => status = Some(crate::requests::har_saved(&value)),
+                Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
                 Tag::Certs => self.certs.listed(&value),
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {

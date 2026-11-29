@@ -361,6 +361,16 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(may_confirm("network_har") && confirm_sentence("network_har").contains("bodies: true"));
     let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "network_har", &har) else { panic!("a read-only client writes no file") };
     assert!(why.contains("read-only"), "{why}");
+    // A replay sends a request again with the device's credentials: asked every time, never by a
+    // read-only client.
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "network_replay", &json!({"device": "phone", "flow": 7})) else {
+        panic!("a replay must be confirmed")
+    };
+    assert!(c.message.contains("request 7") && c.message.contains("twice"), "{}", c.message);
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "network_replay", &json!({"device": "phone", "flow": 7})) else {
+        panic!("a read-only client can't replay")
+    };
+    assert!(why.contains("read-only"), "{why}");
 }
 
 /// `trust: "manual"` is for an image without root (the API refuses it elsewhere), so its confirmation
