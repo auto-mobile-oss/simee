@@ -118,7 +118,44 @@ during a flip leaves the flip to land. A new change sets off from wherever the l
 track had reached, and a drag stops the camera there; scroll momentum carries on only a scroll
 nothing has taken over from. Scripted timelines (#254) reuse it, with `Motion::go_with` to pick
 each step's easing. Nothing redraws while nothing moves: `poll` asks for frames only while a transition runs,
-plus one to land it. This view moves one device; arranging several in one scene is #155's part 3.
+plus one to land it. This view moves one device; arranging several in one scene is #155's part 3, of which a pair (below) is the first case.
+
+### An iPhone and its CarPlay head unit (#506)
+
+The headless `carplay-pair` scene (`SIMEE_VIEW=3d cargo run --features tooling -- --snap x.png
+--scene carplay-pair`) draws an iPhone 17 and the `CarPlay-800x480` head unit in one 3D scene, each
+showing its own live screen. CarPlay is a projection on the phone, not a second device
+(`docs/design/device-links.md`: it is outside the link store), so the head unit is the phone's
+`scene::Companion`, not a linked member. Rows: the head unit is the car module's CarPlay row
+(`sim_core::body`, source note there: Apple's 800×480 minimum display at a nominal 7.5 inch panel,
+housing, keys, knob and dash estimated).
+
+- **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, level with
+  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's dash, the widest part of
+  its box (the dash extends 40 mm past the housing each side), so the housing itself stands about
+  70 mm from the phone. "Front faces in one plane" is the plane of the head unit's knob tip, the
+  front of its box, which is level with the phone's glass: the head unit's screen is about 12 mm
+  behind it. Bodies are drawn at their real size and are never scaled to match each other.
+- **Camera.** The camera fits the box both fill. Face on is anchored on the phone: its screen is
+  1:1 with its own flat element, as for any single body. The head unit is not scaled to match it:
+  its screen is drawn at the real-size ratio to the phone's, 163 mm against 68 mm, so about 2.4
+  times the phone's width (within 3%: its glass is a little behind the phone's). Its pixels land at
+  whatever that makes them, not 1:1: two bodies at real size can't both be 1:1 on one camera.
+- **Margins.** A body alone has the same margin on both sides, its widest reach. A pair has one
+  per side (`scene::reach`, `scene::shares`): the left is the phone's own bezel, and the right
+  holds the head unit, as a share of what the left leaves (`scene::inner_right`), so a left held
+  to the 24-point band doesn't leave the right wider than the head unit needs. The box both fill
+  then spans the slot with at most about a tenth empty each side, and the phone's screen is as
+  wide as that lets it be (the pair is about 365 mm across, so it is under a fifth of the stage's
+  width). The window's fit is held to the laptop width for a pair, as a tablet's is
+  (`fit_window`, `scene::fit_bleed`).
+- **Flat screens.** The scene samples a flat element per screen from the backdrop copy: the phone's
+  `device-screen`, and the head unit's `companion-screen` in the stage's right margin
+  (`scene::companion_rect` is where it lies; a test holds it to the view's layout). With 3D off
+  only the phone shows.
+- **Not yet.** A booted iPhone shows either its own screen or its CarPlay display in the window
+  today (one capture at a time, #505), so the live window can't feed both at once yet; the
+  `carplay-pair` scene feeds both with synthetic frames. Touches on the 3D screens are #156.
 
 When a screen is on the back of the device (a folded book's cover screen), every view looks at
 the back. A turned device rolls the body with its panel, so the screen reads as the flat view
