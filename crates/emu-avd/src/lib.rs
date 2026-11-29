@@ -267,10 +267,17 @@ pub fn set_ports_override(range: std::ops::RangeInclusive<u16>) {
 /// The configured range: `$SIMEE_EMU_PORTS`, else the one set with [`set_ports_override`], else
 /// none. A variable that is set but isn't a range is an error, never silently the default.
 pub fn configured_ports() -> std::result::Result<Option<std::ops::RangeInclusive<u16>>, String> {
-    match std::env::var(PORTS_VAR) {
-        Ok(v) => parse_ports(&v).map(Some),
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{PORTS_VAR} is not valid text")),
-        Err(std::env::VarError::NotPresent) => Ok(PORTS_OVERRIDE.get().cloned()),
+    configured_ports_from(std::env::var_os(PORTS_VAR).as_deref(), PORTS_OVERRIDE.get())
+}
+
+/// [`configured_ports`] over a given variable value and override, not the process's.
+pub fn configured_ports_from(
+    var: Option<&std::ffi::OsStr>,
+    ovr: Option<&std::ops::RangeInclusive<u16>>,
+) -> std::result::Result<Option<std::ops::RangeInclusive<u16>>, String> {
+    match var {
+        Some(v) => parse_ports(v.to_str().ok_or_else(|| format!("{PORTS_VAR} is not valid text"))?).map(Some),
+        None => Ok(ovr.cloned()),
     }
 }
 
@@ -1041,8 +1048,12 @@ pub fn process_runs_avd(pid: i32, name: &str) -> bool {
 /// The console port among the listening `ports` of an emulator started without `-port`: the
 /// lowest even port in the emulator range (5554..=5682, or the configured one) whose adb port (next) listens too.
 pub fn console_port_from_listening(ports: &[u16]) -> Option<u16> {
-    let configured = configured_ports().ok().flatten();
-    let in_range = |p: &u16| STOCK_PORTS.contains(p) || configured.as_ref().is_some_and(|r| r.contains(p));
+    console_port_from_listening_in(ports, configured_ports().ok().flatten().as_ref())
+}
+
+/// [`console_port_from_listening`] with the configured range given, not read from the process.
+pub fn console_port_from_listening_in(ports: &[u16], configured: Option<&std::ops::RangeInclusive<u16>>) -> Option<u16> {
+    let in_range = |p: &u16| STOCK_PORTS.contains(p) || configured.is_some_and(|r| r.contains(p));
     ports.iter().copied().filter(|p| in_range(p) && p % 2 == 0 && ports.contains(&(p + 1))).min()
 }
 
@@ -1237,8 +1248,26 @@ mod tests {
         assert!(!qemu_args_run_avd("qemu -avd other -writable-system lane", "lane"));
         assert!(!qemu_args_run_avd("qemu -avd lane2 -no-window", "lane"));
         assert!(!qemu_args_run_avd("vim -avd lane", "lane"), "not a qemu");
-        assert_eq!(console_port_from_listening(&[51686, 5555, 5554, 5555, 8080]), Some(5554));
-        assert_eq!(console_port_from_listening(&[5554]), None, "an adb port must listen too");
+        assert_eq!(console_port_from_listening_in(&[51686, 5555, 5554, 5555, 8080], None), Some(5554));
+        assert_eq!(console_port_from_listening_in(&[5554], None), None, "an adb port must listen too");
+    }
+
+    #[test]
+    fn the_configured_range_comes_from_the_variable_then_the_override() {
+        use std::ffi::OsStr;
+        let ovr = 5900..=5998;
+        assert_eq!(configured_ports_from(None, None), Ok(None));
+        assert_eq!(configured_ports_from(None, Some(&ovr)), Ok(Some(5900..=5998)));
+        assert_eq!(configured_ports_from(Some(OsStr::new("5700-5798")), Some(&ovr)), Ok(Some(5700..=5798)), "the variable wins");
+        assert!(configured_ports_from(Some(OsStr::new("nope")), Some(&ovr)).is_err(), "a bad variable is never the default");
+    }
+
+    #[test]
+    fn a_configured_range_adds_to_the_stock_one_when_finding_a_console_port() {
+        let range = 5700..=5798;
+        assert_eq!(console_port_from_listening_in(&[5700, 5701], Some(&range)), Some(5700));
+        assert_eq!(console_port_from_listening_in(&[5700, 5701], None), None, "outside the stock range");
+        assert_eq!(console_port_from_listening_in(&[5700, 5701, 5554, 5555], Some(&range)), Some(5554));
     }
 
     #[test]

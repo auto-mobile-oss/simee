@@ -268,8 +268,7 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
 
 /// The first console port `boot_many` hands out: `first_port` (default the first of the range:
 /// 5554, or `SIMEE_EMU_PORTS`'s), even and in the range.
-fn first_port(p: &Value) -> Result<u16, String> {
-    let ports = sim_android::emu_ports()?;
+fn first_port(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<u16, String> {
     match opt_u64(p, "first_port") {
         None => Ok(*ports.start()),
         Some(n) => u16::try_from(n)
@@ -288,7 +287,12 @@ pub(crate) fn boot_options(p: &Value) -> Result<(Duration, bool), String> {
 
 /// `boot_many`'s boot timeout and first console port.
 pub(crate) fn boot_many_options(p: &Value) -> Result<(Duration, u16), String> {
-    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p)?))
+    boot_many_options_in(p, &sim_android::emu_ports()?)
+}
+
+/// [`boot_many_options`] over a given console-port range, not the process's configured one.
+pub(crate) fn boot_many_options_in(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<(Duration, u16), String> {
+    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p, ports)?))
 }
 
 /// `import`'s `allow_mismatch` (default false: only the exported revision of the system image).
@@ -624,6 +628,19 @@ mod tests {
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
     use crate::methods::{Session, call};
+
+    #[test]
+    fn boot_many_starts_at_the_first_port_of_the_range_it_is_given() {
+        let first = |p: Value, r: std::ops::RangeInclusive<u16>| super::boot_many_options_in(&p, &r).map(|o| o.1);
+        assert_eq!(first(json!({}), emu_avd::STOCK_PORTS), Ok(5554));
+        assert_eq!(first(json!({}), 5700..=5798), Ok(5700), "a configured range's first port is the default");
+        assert_eq!(first(json!({"first_port": 5710}), 5700..=5798), Ok(5710));
+        assert_eq!(
+            first(json!({"first_port": 5554}), 5700..=5798),
+            Err("first_port must be a console port from 5700 to 5798".to_string()),
+            "the stock range doesn't apply once another is configured"
+        );
+    }
 
     /// A session over a running AVD `phone` whose adb is the fake. Keep the returned emulator:
     /// it answers the console for as long as it lives.
