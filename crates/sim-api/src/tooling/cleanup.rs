@@ -2,8 +2,9 @@
 //!
 //! Called as it is by default, it deletes nothing: it returns the candidates (what, where, how
 //! big, why, and what would keep each one), what it keeps and why, and a `plan_token`. Running
-//! it takes a second call with `dry_run: false` and that token: a fresh plan from the same
-//! options must name exactly the reviewed candidates, or nothing runs and the new plan comes back
+//! it takes a second call with `dry_run: false` and that token. That runs the candidates of the
+//! reviewed plan (the dry run saved it) and no others, reporting what an earlier call of the run
+//! already did as `already_done`; a token nothing matches runs nothing and the new plan comes back
 //! (`sim_core::tooling_cleanup`). Then every candidate is checked again right before it is touched
 //! (a device that booted meanwhile, a pin, the package lock) and goes through the policy's
 //! `delete` class (`apply` for a compaction): `ask` needs `confirm: true`.
@@ -408,6 +409,57 @@ fn plan_json(plan: &Plan, token: &str, inv: &Value) -> Value {
     })
 }
 
+// ----- reviewed plans ---------------------------------------------------------------------------
+
+/// How many saved plans are kept, and for how long.
+const KEEP_PLANS: usize = 16;
+const PLAN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// `<state>/tooling/plans`: each dry run's plan under its token, so the call that runs it runs the
+/// candidates that were reviewed: what a first attempt already did (an `auto` class runs without
+/// asking, and the repeat after a confirmation follows it) is then reported as done, not read as a
+/// changed plan.
+fn plans_dir(state: &Path) -> PathBuf {
+    state.join(super::registry::DIR).join("plans")
+}
+
+/// Saves a plan under its token; best effort (a plan that can't be saved still runs when a fresh
+/// plan hashes to its token), and old ones go.
+fn save_plan(state: &Path, token: &str, candidates: &[Candidate]) {
+    let dir = plans_dir(state);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(candidates) {
+        let _ = std::fs::write(dir.join(format!("{token}.json")), bytes);
+    }
+    let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    let now = SystemTime::now();
+    for (i, (at, path)) in files.iter().enumerate() {
+        let old = now.duration_since(*at).is_ok_and(|age| age > PLAN_MAX_AGE);
+        if (i >= KEEP_PLANS || old) && path != &dir.join(format!("{token}.json")) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The plan saved under `token`, if it is there, intact (it hashes to `token` with `options`) and
+/// the token is shaped like one.
+fn load_plan(state: &Path, token: &str, options: &str) -> Option<Vec<Candidate>> {
+    if !plan::is_token(token) {
+        return None;
+    }
+    let bytes = std::fs::read(plans_dir(state).join(format!("{token}.json"))).ok()?;
+    let candidates: Vec<Candidate> = serde_json::from_slice(&bytes).ok()?;
+    plan::token_matches(token, options, &candidates).then_some(candidates)
+}
+
 /// `tooling_cleanup`.
 pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     let rules = Rules::read(v.host.state);
@@ -419,6 +471,7 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
         out["policy_note"] = json!(note);
     }
     if o.dry_run {
+        save_plan(v.host.state, &token, &p.candidates);
         out["dry_run"] = json!(true);
         out["executed"] = json!(false);
         out["next"] = json!(if p.candidates.is_empty() {
@@ -437,15 +490,24 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
                 .into(),
         );
     };
-    if !plan::token_matches(given, &o.canonical(), &p.candidates) {
+    // The reviewed candidates: the saved plan of that token, else a fresh plan that hashes to it.
+    let reviewed = load_plan(v.host.state, given, &o.canonical())
+        .or_else(|| plan::token_matches(given, &o.canonical(), &p.candidates).then(|| p.candidates.clone()));
+    let Some(reviewed) = reviewed else {
+        save_plan(v.host.state, &token, &p.candidates);
         out["executed"] = json!(false);
         out["status"] = json!("replanned");
         out["note"] = json!(
-            "what a cleanup would remove changed since that plan (or the options differ): nothing was changed. Review this plan, then repeat with its `plan_token`"
+            "that plan isn't known any more, or the options differ from it: nothing was changed. Review this plan, then repeat with its `plan_token`"
         );
         return Ok(out);
-    }
-    let (picked, unknown) = plan::select(&p.candidates, o.only.as_deref(), &o.devices, o.all_devices);
+    };
+    let reviewed_lines: std::collections::BTreeSet<String> = reviewed.iter().map(Candidate::line).collect();
+    out["plan_token"] = json!(given.trim().to_ascii_lowercase());
+    out["candidates"] = json!(reviewed);
+    // Offered now but not reviewed: never run by this call.
+    out["new_since_plan"] = json!(p.candidates.iter().filter(|c| !reviewed_lines.contains(&c.line())).map(|c| &c.path).collect::<Vec<_>>());
+    let (picked, unknown) = plan::select(&reviewed, o.only.as_deref(), &o.devices, o.all_devices);
     if !unknown.is_empty() {
         return Err(format!("not in the plan: {} (the plan's `candidates` give ids and paths)", unknown.join(", ")));
     }
@@ -454,6 +516,7 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     let freed: u64 = results.iter().filter_map(|r| r["freed_bytes"].as_u64()).sum();
     out["executed"] = json!(true);
     out["done"] = json!(count("deleted") + count("compacted"));
+    out["already_done"] = json!(count("already_done"));
     out["freed_bytes"] = json!(freed);
     out["needs_confirmation"] = json!(count("needs_confirmation") > 0);
     if count("needs_confirmation") > 0 {
@@ -498,6 +561,10 @@ fn run(v: &CleanView, rules: &Rules, o: &Options, picked: &[&Candidate]) -> Vec<
 }
 
 fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate) -> Value {
+    // Gone since the plan: an earlier call of this run (the policy let some go unasked) did it.
+    if !Path::new(&c.path).exists() {
+        return result(c, "already_done", json!({"reason": "it is gone since the plan: an earlier call did it"}));
+    }
     // Right before it is touched: what the plan saw may be old.
     let inv = (v.host.inventory)();
     let item = row(&inv, c);
@@ -542,7 +609,16 @@ fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate) -> Value {
         return result(c, "cancelled", json!({"reason": "cancelled before it was touched"}));
     }
     match c.step {
-        Step::Compact => compact(c),
+        Step::Compact => {
+            // A switch of the image holds its package lock; compaction writes the image's files.
+            let Some(_lock) = v.host.sdk.try_lock_package(&c.policy_id) else {
+                return result(c, "busy", json!({"reason": format!("a stage, apply or rollback of {} is running", c.policy_id)}));
+            };
+            if compactable_bytes(Path::new(&c.path)) < MIN_COMPACT_BYTES {
+                return result(c, "already_done", json!({"reason": "nothing left to compact: an earlier call did it"}));
+            }
+            compact(c)
+        }
         Step::Delete => delete(v, c),
     }
 }
@@ -635,8 +711,9 @@ fn delete(v: &CleanView, c: &Candidate) -> Value {
             json!({"reason": format!("{} isn't a plain entry inside {}: not removed", path.display(), root.display())}),
         );
     }
-    // A stage, apply or rollback of the package holds its lock while it works on these.
-    let _lock = if matches!(c.kind.as_str(), "staged" | "previous") {
+    // A stage, apply or rollback of the package holds its lock while it works on these (an image's
+    // too; the renderer's install takes none, so for it the lock only keeps two cleanups apart).
+    let _lock = if matches!(c.kind.as_str(), "staged" | "previous" | "system_image" | "renderer") {
         match v.host.sdk.try_lock_package(&c.policy_id) {
             Some(l) => Some(l),
             None => return result(c, "busy", json!({"reason": format!("a stage, apply or rollback of {} is running", c.policy_id)})),

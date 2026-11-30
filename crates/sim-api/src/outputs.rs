@@ -188,7 +188,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                 id: string, path: string, bytes?: number, reason: string, device: boolean, policy_id: string, last_used_unix?: number, home?: string}],
             kept: [{kind: string, id: string, path: string, why: string}], avd_homes: [object],
             reclaimable_bytes: number, compactable_bytes: number, device_bytes: number,
-            next?: string, done?: number, freed_bytes?: number, needs_confirmation?: boolean,
+            next?: string, done?: number, already_done?: number, new_since_plan?: [string], freed_bytes?: number, needs_confirmation?: boolean,
             results?: [{id: string, kind: string, step: string, path: string, status: string, reason?: string, freed_bytes?: number}],
             note?: string, policy_note?: string}"#,
     ),

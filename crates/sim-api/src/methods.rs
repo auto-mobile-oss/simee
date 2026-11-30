@@ -117,14 +117,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          revisions retention lets go of, and `system_image`s nothing references. `compact: true` adds compactions: holes punched in \
          the zero runs of idle images, nothing lost (`compactable_bytes`; reads every image once). `include_devices: true` lists \
          AVDs (with size and last use) and orphan directories that aren't empty, which run only by name. Running it takes \
-         `dry_run: false` with the same options and the `plan_token`: a fresh plan must name exactly the reviewed candidates, \
-         or nothing runs and the new plan comes back as `status: replanned`. `only` limits a run to some candidates of the plan \
+         `dry_run: false` with the same options and the `plan_token`: it runs the candidates of that reviewed plan (kept under \
+         `<state dir>/tooling/plans/`), never one that appeared since (`new_since_plan` lists them); one an earlier call of the \
+         same run already did is `already_done`, so the repeat after a confirmation finishes what the first call left. A token \
+         that isn't known any more, or options that differ, run nothing and return a new plan as `status: replanned`. `only` limits a run to some candidates of the plan \
          (ids or paths). Every candidate is checked again right before it is touched (in use, unknown, referenced, pinned, a \
          stage or apply holding its package) and goes through the policy's `delete` class (`apply` for a compaction): `ask` needs \
          `confirm: true`, `auto` runs only for what nothing references or uses and the lock doesn't name. Devices are never \
          deleted by default: `devices` names the ones to delete, each its own confirmation; `all_devices` deletes every one the \
          plan lists and also needs `confirm_all_devices`. Per item `status`: `deleted`, `compacted`, `needs_confirmation`, \
-         `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `failed`, `cancelled`. The SDK's `emulator` package and \
+         `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `already_done`, `failed`, `cancelled`. The SDK's `emulator` package and \
          `platform-tools` are never offered; iOS (device caches, unused runtimes) is not built yet",
     ),
     (

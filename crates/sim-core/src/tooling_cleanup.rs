@@ -9,11 +9,11 @@
 
 use std::fmt::Write;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// What a candidate's step does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     /// Punch holes in the zero runs of an image's files: nothing is lost, space comes back.
@@ -36,7 +36,7 @@ pub const ORDER: &[&str] =
     &["system_image_compact", "downloads", "staged", "previous", "orphan_avd_dir", "golden", "renderer", "system_image", "avd"];
 
 /// One thing a cleanup would change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub step: Step,
     /// An inventory kind, or `staged`, `previous` (the rollback copies) and `partial_download`.
@@ -55,15 +55,16 @@ pub struct Candidate {
     /// The package id the policy, pins and lock file know it by (`simee-renderer` for every
     /// renderer revision).
     pub policy_id: String,
+    #[serde(default)]
     pub last_used_unix: Option<u64>,
     /// The AVD home of an AVD, orphan or golden.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
 }
 
 impl Candidate {
     /// The line the token hashes: what and where, not how big.
-    fn line(&self) -> String {
+    pub fn line(&self) -> String {
         format!("{}\t{}\t{}\t{}", self.step.name(), self.kind, self.id, self.path)
     }
 
@@ -96,6 +97,11 @@ pub fn token(options: &str, candidates: &[Candidate]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+/// Whether `text` has the shape of a token ([`token`]'s output): safe to use in a file name.
+pub fn is_token(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Whether `given` is the token of this plan; the comparison ignores case and whitespace around it.

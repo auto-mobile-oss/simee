@@ -221,6 +221,17 @@ impl Safety {
         {
             return Verdict::Refuse(refusal);
         }
+        // `all_devices` deletes every AVD the plan lists, in homes and for devices the policy can't
+        // enumerate here: a client limited to some devices can only name its own.
+        if tool == "tooling_cleanup"
+            && policy.devices.is_some()
+            && sim_api::cleanup_executes(args)
+            && args.get("all_devices") == Some(&Value::Bool(true))
+        {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`tooling_cleanup` with `all_devices` deletes every device the plan lists, which this client's device policy doesn't allow: name the devices in `devices` (docs/mcp-safety.md)"
+            ));
+        }
         let mut changed: Option<Value> = None;
         if ADMITTED.contains(&tool)
             && let Err(refusal) = self.admit(&policy, tool, args, &mut changed)
@@ -516,6 +527,10 @@ fn device_param(tool: &str) -> Option<bool> {
 /// The devices a call names, as the client wrote them. A tool that needs a `device` and gets none
 /// means the booted one; one that only filters by it (`streams`) means all, which names none.
 fn device_queries(tool: &str, args: &Value) -> Vec<String> {
+    // The AVDs a cleanup run deletes by name: each is judged against the client's device limit.
+    if tool == "tooling_cleanup" {
+        return sim_api::cleanup_devices(args);
+    }
     if matches!(tool, "boot_many" | "link") {
         return args.get("devices").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     }

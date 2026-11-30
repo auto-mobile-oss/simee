@@ -577,7 +577,8 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         }
     }
 
-    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size)).collect();
+    let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_with(name, dir, scan.running_dir.as_deref(), &scan.args);
+    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size, &busy_check, stock_emulators)).collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
     let mut items: Vec<Item> = Vec::new();
@@ -670,7 +671,13 @@ fn avd_row(
 
 /// `.avd` directories in `home` that no AVD's pointer resolves to (`dirs`, canonical): left
 /// behind by deletes, invisible to `devices`.
-fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+fn orphan_dirs(
+    home: &Path,
+    dirs: &[PathBuf],
+    size: &dyn Fn(&Path) -> Option<u64>,
+    busy: &dyn Fn(&str, &Path) -> Option<emu_avd::Busy>,
+    stock_emulators: Option<bool>,
+) -> Vec<Item> {
     let mut out: Vec<Item> = std::fs::read_dir(home)
         .into_iter()
         .flatten()
@@ -691,6 +698,29 @@ fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64
                 path,
                 ..Item::default()
             };
+            // An emulator can run a directory whose pointer is gone (it read the config at boot): an
+            // advertisement or a held lock says so, and a stock emulator 36.x leaves neither.
+            let stem = item.id.strip_suffix(".avd").unwrap_or(&item.id).to_owned();
+            match busy(&stem, &item.path) {
+                Some(emu_avd::Busy::Advertised(r)) => {
+                    item.in_use = Some(true);
+                    item.in_use_by.push(r.serial());
+                }
+                Some(emu_avd::Busy::Locked(lock)) => {
+                    item.in_use = Some(true);
+                    item.in_use_by.push(lock.display().to_string());
+                }
+                None if stock_emulators != Some(false) => {
+                    item.in_use = None;
+                    item.note = Some(if stock_emulators.is_some() {
+                        "no <name>.ini points here, and a stock emulator is running that may use it without advertising it".into()
+                    } else {
+                        "no <name>.ini points here, and the host's processes can't be listed, so a running emulator can't be ruled out"
+                            .into()
+                    });
+                }
+                None => {}
+            }
             item.extra.insert("home".into(), json!(home));
             item.extra.insert("empty".into(), json!(empty));
             item

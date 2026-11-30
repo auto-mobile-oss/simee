@@ -380,6 +380,41 @@ fn a_stale_stock_advertisement_for_a_scanned_avd_does_not_mark_it_in_use() {
     assert_eq!(in_use(|_| None), false, "a pid that has gone");
 }
 
+/// An emulator can run a directory whose pointer is gone: an advertisement for it, a held lock, or
+/// a stock emulator that may run it without a pid file keep it from reading idle.
+#[test]
+fn an_orphan_directory_a_running_emulator_may_use_is_not_idle() {
+    let f = Fixture::new("orphan-busy");
+    let orphan = f.home.join("gone.avd");
+    let state = |v: &Value| {
+        let o = item(v, "orphan_avd_dir", "gone.avd");
+        (o["in_use"].clone(), o["in_use_by"].clone())
+    };
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(state(&v).0, false, "nothing runs it");
+
+    // An advertisement for it (pid 1 stands in for its emu).
+    write(
+        &f.running.join("pid_1.ini"),
+        &format!("avd.name=gone\navd.dir={}\nport.serial=5556\nport.adb=5557\nemulator=simee\n", orphan.display()),
+    );
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(state(&v), (serde_json::json!(true), serde_json::json!(["emulator-5556"])));
+    fs::remove_file(f.running.join("pid_1.ini")).expect("rm");
+
+    // A stock emulator running, which writes no pid file: unknown, never idle.
+    let mut scan = f.scan(false);
+    scan.processes = Some(vec![(1, "launchd".into()), (9, "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64".into())]);
+    let v = inventory(&scan, None).expect("inventory");
+    assert_eq!(state(&v).0, Value::Null);
+    assert!(item(&v, "orphan_avd_dir", "gone.avd")["note"].as_str().expect("note").contains("stock emulator"));
+
+    // Processes that can't be listed: unknown too.
+    scan.processes = None;
+    let v = inventory(&scan, None).expect("inventory");
+    assert_eq!(state(&v).0, Value::Null);
+}
+
 #[test]
 fn an_avd_directory_another_homes_pointer_names_is_not_an_orphan() {
     let f = Fixture::new("orphan-across");

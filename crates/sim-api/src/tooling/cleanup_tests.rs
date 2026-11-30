@@ -141,16 +141,112 @@ fn deleting_needs_the_token_of_a_reviewed_plan() {
 }
 
 #[test]
-fn a_plan_that_changed_since_the_review_is_replanned_not_run() {
+fn a_run_executes_the_reviewed_candidates_and_never_one_that_appeared_after() {
     let w = World::new("changed");
     let reviewed = token(&cleanup(&w.view(), &opts(json!({}))).expect("plan"));
     // Another image nobody uses shows up after the review.
     let extra = w.sdk.root().join("system-images/android-34/default/arm64-v8a");
     write(&extra.join("system.img"), b"system");
     let out = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": reviewed, "confirm": true}))).expect("run");
-    assert_eq!(out["status"], "replanned");
-    assert!(w.spare().is_dir() && extra.is_dir(), "neither was deleted");
-    assert_eq!(ids(&out, "candidates").len(), 2);
+    assert_eq!(out["done"], 1, "{out:#}");
+    assert!(!w.spare().exists(), "what was reviewed ran");
+    assert!(extra.is_dir(), "what wasn't reviewed didn't");
+    assert_eq!(out["plan_token"], reviewed.as_str(), "the reviewed token, not a new one");
+    assert_eq!(ids(&out, "candidates"), [SPARE]);
+    assert_eq!(out["new_since_plan"], json!([extra.display().to_string()]), "said, not run");
+}
+
+#[test]
+fn a_tampered_saved_plan_is_not_believed_and_an_unknown_token_replans() {
+    let w = World::new("tamper");
+    let reviewed = token(&cleanup(&w.view(), &opts(json!({}))).expect("plan"));
+    // A saved plan that no longer hashes to its token (edited to name another path) isn't believed.
+    let saved = plans_dir(&w.state).join(format!("{reviewed}.json"));
+    let forged = fs::read_to_string(&saved).expect("saved").replace("android-35", "android-36");
+    fs::write(&saved, forged).expect("forge");
+    // The fresh plan still hashes to the token here, so it is the one that runs...
+    let out = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": reviewed, "confirm": true}))).expect("run");
+    assert_eq!(out["done"], 1);
+    assert!(!w.spare().exists() && w.sdk.root().join("system-images/android-36/google_apis/arm64-v8a/system.img").is_file());
+    // ...and with nothing left to hash to it, the same token is unknown.
+    let again = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": reviewed, "confirm": true}))).expect("again");
+    assert_eq!(again["status"], "replanned", "{again:#}");
+    assert_eq!(again["executed"], false);
+}
+
+#[test]
+fn what_an_auto_class_ran_unasked_is_reported_done_when_the_confirmed_call_repeats() {
+    let w = World::new("partial");
+    // `delete` is auto, and a lock file (naming something else) lets it be: the unused image goes
+    // without asking, the device (never auto) waits for a yes.
+    w.set_state(&json!({"policy": {"delete": "auto"}}));
+    write(
+        &w.state.join("tooling/simee-tooling.lock"),
+        json!({"version": 1, "packages": [{"id": "platform-tools", "revision": "36"}]}).to_string().as_bytes(),
+    );
+    let tv = w.home.join("tv.avd");
+    write(&w.home.join("tv.ini"), format!("path={}\n", tv.display()).as_bytes());
+    write(&tv.join("config.ini"), b"image.sysdir.1=system-images/android-36/google_apis/arm64-v8a/\n");
+    let plan = opts(json!({"include_devices": true}));
+    let reviewed = token(&cleanup(&w.view(), &plan).expect("plan"));
+    let call = |confirm: bool| {
+        let o = opts(json!({"include_devices": true, "dry_run": false, "plan_token": reviewed, "devices": ["tv"], "confirm": confirm}));
+        cleanup(&w.view(), &o).expect("run")
+    };
+    let first = call(false);
+    let status =
+        |v: &Value, id: &str| v["results"].as_array().expect("results").iter().find(|r| r["id"] == id).expect(id)["status"].clone();
+    assert_eq!(status(&first, SPARE), "deleted", "{first:#}");
+    assert_eq!(status(&first, "tv"), "needs_confirmation");
+    assert!(!w.spare().exists() && tv.is_dir());
+    // The repeat is the same call with the person's yes: the plan on disk changed, the reviewed one didn't.
+    let second = call(true);
+    assert_eq!(second["status"], Value::Null, "not replanned: {second:#}");
+    assert_eq!(status(&second, SPARE), "already_done");
+    assert_eq!(status(&second, "tv"), "deleted");
+    assert_eq!(second["already_done"], 1);
+    assert!(!tv.exists());
+}
+
+#[test]
+fn a_compaction_waiting_for_a_yes_survives_the_unasked_deletes_before_it() {
+    let w = World::new("partial-compact");
+    w.set_state(&json!({"policy": {"delete": "auto"}}));
+    write(
+        &w.state.join("tooling/simee-tooling.lock"),
+        json!({"version": 1, "packages": [{"id": "platform-tools", "revision": "36"}]}).to_string().as_bytes(),
+    );
+    let dir = w.sdk.root().join("system-images/android-36/google_apis/arm64-v8a");
+    let mut data = vec![7u8; 8192];
+    data.extend(vec![0u8; 4 << 20]);
+    write(&dir.join("userdata.img"), &data);
+    let reviewed = token(&cleanup(&w.view(), &opts(json!({"compact": true}))).expect("plan"));
+    let call = |confirm: bool| {
+        cleanup(&w.view(), &opts(json!({"compact": true, "dry_run": false, "plan_token": reviewed, "confirm": confirm}))).expect("run")
+    };
+    let first = call(false);
+    let by =
+        |v: &Value, step: &str| v["results"].as_array().expect("results").iter().find(|r| r["step"] == step).expect(step)["status"].clone();
+    assert_eq!(by(&first, "delete"), "deleted", "{first:#}");
+    assert_eq!(by(&first, "compact"), "needs_confirmation", "compaction is the apply class: it asks");
+    let second = call(true);
+    assert_eq!(second["status"], Value::Null, "{second:#}");
+    assert_eq!(by(&second, "delete"), "already_done");
+    assert!(["compacted", "skipped"].contains(&by(&second, "compact").as_str().expect("status")), "{second:#}");
+    assert_eq!(fs::read(dir.join("userdata.img")).expect("read"), data);
+}
+
+#[test]
+fn a_package_lock_held_by_a_stage_or_apply_keeps_an_image_from_being_deleted_or_compacted() {
+    let w = World::new("locked");
+    let dir = w.sdk.root().join("system-images/android-36/google_apis/arm64-v8a");
+    write(&dir.join("userdata.img"), &[vec![7u8; 8192], vec![0u8; 4 << 20]].concat());
+    let reviewed = token(&cleanup(&w.view(), &opts(json!({"compact": true}))).expect("plan"));
+    let _held = [w.sdk.lock_package(SPARE).expect("lock"), w.sdk.lock_package(REFERENCED).expect("lock")];
+    let out = cleanup(&w.view(), &opts(json!({"compact": true, "dry_run": false, "plan_token": reviewed, "confirm": true}))).expect("run");
+    let statuses: Vec<&str> = out["results"].as_array().expect("results").iter().filter_map(|r| r["status"].as_str()).collect();
+    assert_eq!(statuses, ["busy", "busy"], "{out:#}");
+    assert!(w.spare().is_dir());
 }
 
 #[test]
