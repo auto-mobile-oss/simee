@@ -249,7 +249,18 @@ labels are the table's, in order; `sim-api` reads them from it.
 A second table, `AUTOMOBILE`, is what AutoMobile turns off in every simulator it creates
 (PosterBoard, chronod and liveactivitiesd: wallpaper, widgets and Live Activities), copied with
 AutoMobile's own measurements rather than measured here. `create {profile: "automobile"}` writes it
-before the first boot as AutoMobile does; `boot` and `profile` take it like `slim`. `slim` keeps
+before the first boot as AutoMobile does (on iOS 18.0, whose launchd reads only the overrides
+CoreSimulator writes at boot, nothing is written and the answer says `applied: false` with the
+reason: `boot {profile}` applies it there); `boot` and `profile` take it like `slim`. The
+overrides file may be XML (launchd's) or binary (AutoMobile's); simee reads both and writes XML.
+
+simee records which profiles it applied to a device, and what each of their labels was before
+the first of them, in `simee-profiles` beside the device's overrides file. `profile {undo: true}`
+puts back only the labels no other applied profile holds (undoing `automobile` leaves PosterBoard
+and chronod off while `slim` is applied, and the reverse) and leaves a label that was disabled
+before disabled; those are returned as `kept`. On a shut-down device it undoes a `create`
+preset in the overrides file itself, before any boot. A profile simee has no record of (applied by
+an older simee or by AutoMobile) is undone by enabling its labels, as before. `slim` keeps
 liveactivitiesd (`SLIM_KEPT`). [research/automobile-ios-defaults.md](research/automobile-ios-defaults.md)
 has AutoMobile's defaults, the comparison and the device check.
 
