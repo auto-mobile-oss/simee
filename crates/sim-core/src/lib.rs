@@ -85,6 +85,7 @@ pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_policy;
 pub mod vhal;
+pub mod vision;
 pub mod wear;
 pub mod webm;
 pub mod whep;

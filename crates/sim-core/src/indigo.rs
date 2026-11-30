@@ -22,6 +22,8 @@ const POINTER_BUTTON: u32 = 0x7a41;
 /// A message that creates or removes a HID service in the guest.
 const SERVICE: u32 = 0x7fff_0001;
 
+/// Within an event: its union of per-type fields.
+pub(crate) const UNION: usize = 0x10;
 /// Within an event: the timestamp, and the flag byte whose low bit says it is in nanoseconds
 /// (the guest converts it to its own clock; SimulatorKit's builders always set it).
 const TIMESTAMP: usize = 0x4;
@@ -79,14 +81,23 @@ fn get_u32(m: &[u8], at: usize) -> Option<u32> {
 /// An empty message of `count` events, each of `kind`, stamped `now_ns` (the host's
 /// `CLOCK_UPTIME_RAW` in nanoseconds).
 fn message(kinds: &[u32], now_ns: u64) -> Vec<u8> {
+    stamped(kinds, now_ns, true)
+}
+
+/// An empty message of one event per `kinds` entry, each stamped `stamp`: nanoseconds when
+/// `nanoseconds` (the flag the guest converts by), else the host's `mach_absolute_time` ticks
+/// (what visionOS's Paloma builders write, [`crate::vision`]).
+pub(crate) fn stamped(kinds: &[u32], stamp: u64, nanoseconds: bool) -> Vec<u8> {
     let mut m = vec![0; HEADER_SIZE + kinds.len() * EVENT_SIZE];
     put_u32(&mut m, STRIDE_OFFSET, EVENT_SIZE as u32);
     m[COUNT_OFFSET] = kinds.len() as u8;
     for (i, kind) in kinds.iter().enumerate() {
         let e = HEADER_SIZE + i * EVENT_SIZE;
         put_u32(&mut m, e, *kind);
-        m[e + TIMESTAMP..e + TIMESTAMP + 8].copy_from_slice(&now_ns.to_le_bytes());
-        m[e + FLAGS] |= 1;
+        m[e + TIMESTAMP..e + TIMESTAMP + 8].copy_from_slice(&stamp.to_le_bytes());
+        if nanoseconds {
+            m[e + FLAGS] |= 1;
+        }
     }
     m
 }
@@ -102,7 +113,7 @@ pub fn message_len(header: &[u8]) -> Option<usize> {
 /// held, sent to the pointer service `target`: the guest makes a relative pointer event of it.
 pub fn pointer_motion(dx: f64, dy: f64, buttons: u32, target: u32, now_ns: u64) -> Vec<u8> {
     let mut m = message(&[POINTER], now_ns);
-    let u = HEADER_SIZE + 0x10;
+    let u = HEADER_SIZE + UNION;
     put_f64(&mut m, u, dx);
     put_f64(&mut m, u + 0x8, dy);
     put_u32(&mut m, u + 0x18, buttons);
@@ -114,10 +125,10 @@ pub fn pointer_motion(dx: f64, dy: f64, buttons: u32, target: u32, now_ns: u64) 
 /// mask after the change), and the button event as its child, which is what makes it a click.
 pub fn pointer_button(button: PointerButton, pressed: bool, buttons: u32, target: u32, now_ns: u64) -> Vec<u8> {
     let mut m = message(&[POINTER, POINTER_BUTTON], now_ns);
-    let u = HEADER_SIZE + 0x10;
+    let u = HEADER_SIZE + UNION;
     put_u32(&mut m, u + 0x18, buttons);
     put_u32(&mut m, u + 0x1c, target);
-    let b = HEADER_SIZE + EVENT_SIZE + 0x10;
+    let b = HEADER_SIZE + EVENT_SIZE + UNION;
     put_u32(&mut m, b, buttons);
     put_u32(&mut m, b + 0x4, button.number());
     put_u32(&mut m, b + 0x8, u32::from(pressed));
