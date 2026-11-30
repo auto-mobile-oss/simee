@@ -244,8 +244,14 @@ impl RecordingStore {
     /// Deletes [`Self::prune_candidates`] for `quota`, re-checking each under its manifest lock
     /// so one pinned, restarted or deleted since the scan is skipped. Returns what was deleted.
     pub fn prune(&self, quota: u64) -> io::Result<Vec<Candidate>> {
+        self.prune_these(self.prune_candidates(quota)?)
+    }
+
+    /// The delete step of [`Self::prune`] for a scan's `candidates`, each re-checked under its
+    /// lock.
+    pub fn prune_these(&self, candidates: Vec<Candidate>) -> io::Result<Vec<Candidate>> {
         let mut done = Vec::new();
-        for c in self.prune_candidates(quota)? {
+        for c in candidates {
             match self.delete_if(&c.device, &c.id, |m, dir| match m {
                 Some(m) => prunable(m),
                 None => is_empty_husk(dir),
@@ -966,9 +972,9 @@ mod tests {
         // The scan sees an unkept, complete clip.
         let found = store.prune_candidates(0).unwrap();
         assert_eq!(found.len(), 1);
-        // Pinned between the scan and the delete.
+        // Pinned after the scan, before the delete.
         store.update("a", &id, |m| m.keep = true).unwrap();
-        assert!(store.prune(0).unwrap().is_empty());
+        assert!(store.prune_these(found.clone()).unwrap().is_empty());
         assert!(r.dir.join("video.webm").exists());
         // Restarted (live) after the scan: also kept.
         store
@@ -977,11 +983,11 @@ mod tests {
                 m.state = State::Recording;
             })
             .unwrap();
-        assert!(store.prune(0).unwrap().is_empty());
-        // Neighbouring behaviour: an eligible one is deleted.
+        assert!(store.prune_these(found.clone()).unwrap().is_empty());
+        assert!(r.dir.join("video.webm").exists());
+        // Neighbouring behaviour: still eligible, it is deleted.
         store.update("a", &id, |m| m.state = State::Complete).unwrap();
-        let done = store.prune(0).unwrap();
-        assert_eq!(done.len(), 1);
+        assert_eq!(store.prune_these(found).unwrap().len(), 1);
         assert!(!r.dir.exists());
     }
 
@@ -1029,13 +1035,15 @@ mod tests {
         let store = tmp.store();
         let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
         let before = fs::read(r.dir.join(MANIFEST)).unwrap();
-        // Unreadable but present, so not missing and not corrupt.
+        // A symlink loop: reading it fails with ELOOP even as root (where chmod 000 doesn't
+        // stop a read), and the error is neither missing nor corrupt. Rebuilding would replace it.
         fs::remove_file(r.dir.join(MANIFEST)).unwrap();
-        fs::create_dir(r.dir.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(MANIFEST, r.dir.join(MANIFEST)).unwrap();
         let err = store.recover("d").unwrap_err();
-        assert_ne!(err.kind(), io::ErrorKind::NotFound);
-        assert!(r.dir.join(MANIFEST).is_dir(), "nothing was rebuilt over it");
-        fs::remove_dir(r.dir.join(MANIFEST)).unwrap();
+        assert!(!matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData), "{err:?}");
+        assert!(fs::symlink_metadata(r.dir.join(MANIFEST)).unwrap().file_type().is_symlink(), "nothing was rebuilt over it");
+        // Neighbouring behaviour: with the manifest back, recover works.
+        fs::remove_file(r.dir.join(MANIFEST)).unwrap();
         fs::write(r.dir.join(MANIFEST), &before).unwrap();
         assert_eq!(store.recover("d").unwrap().partial.len(), 1);
     }
