@@ -9,8 +9,9 @@ pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 480;
 pub const SCALE: f64 = 2.0;
 
-/// The StarkConfig file, relative to the device's data directory. CoreSimulator resets it to
-/// `{stark: 0}` on every boot; the guest re-reads it whenever the TVOut screen's mode changes.
+/// The StarkConfig file, relative to the device's data directory. It can outlive a reboot (seen on
+/// iOS 26.5, #831), so detaching writes `{stark: 0}`; the guest re-reads it whenever the TVOut
+/// screen's mode changes.
 pub const CONFIG_PATH: &str = "Library/Application Support/Simulator/extended_display.plist";
 
 /// The StarkConfig plist (XML) that turns the car display on, or off.
