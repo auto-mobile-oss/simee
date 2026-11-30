@@ -454,7 +454,12 @@ pub(crate) fn read_regular(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     // Opened without waiting for a writer (a FIFO swapped in after any earlier look would
     // block `open`), then judged by the open handle, which can't be swapped.
-    let file = open_nonblocking(path).map_err(|e| at(&e))?;
+    let file = match open_nonblocking(path) {
+        Ok(f) => f,
+        // Windows refuses to open a directory at all ("Access is denied"): say what it is.
+        Err(_) if path.is_dir() => return Err(at(&"not a regular file")),
+        Err(e) => return Err(at(&e)),
+    };
     let meta = file.metadata().map_err(|e| at(&e))?;
     if !meta.is_file() {
         return Err(at(&"not a regular file"));
