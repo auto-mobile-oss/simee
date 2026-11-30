@@ -1021,7 +1021,7 @@ fn poll_hold(s: &mut State, t: f64, live: Display, tx: &mut Tx) -> bool {
     let folding_job = s.selected.as_deref().is_some_and(|d| s.jobs.label(d) == Some(crate::FOLDING));
     let running =
         s.hinge.track.as_ref().is_some_and(|k| k.moving(t)) || s.hinge.throttle.in_flight() || inbox(&s.hinge.inbox).sending || folding_job;
-    s.hinge.hold.running(t, running);
+    s.hinge.hold.running(t, running, s.hinge.throttle.sent_at());
     let active = s.hinge.hold.active(t);
     if let Some(l) = &s.live {
         l.shared.watch_blank.store(active, Ordering::Relaxed);
