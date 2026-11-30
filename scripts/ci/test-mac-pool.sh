@@ -271,7 +271,7 @@ cleanup_step
 check "cleanup: nothing left running, no warning (its own shells are left out)" "$(is test "$status" -eq 0 -a -z "$(grep '::warning' <<<"$out")")"
 check "cleanup: the job's home is removed" "$(is test ! -e "$work/runner-temp/simee-job")"
 printf '#!/usr/bin/env bash\nsleep 30\n' >"$target/left-behind.sh"
-bash "$target/left-behind.sh" &
+bash "$target/left-behind.sh" 2>/dev/null &
 left=$!
 sleep 1
 cleanup_step
@@ -302,6 +302,7 @@ check "ci.yml: the secret is only in the route step" "$(is test "${secret_line:-
 check "ci.yml: the route runs the base branch's script" "$(is grep -qF 'git show HEAD^1:scripts/ci/mac-pool-routing.sh' "$ci")"
 check "ci.yml: both macOS jobs read the gated outputs" "$(is test "$(grep -cE "runs-on: \\$\\{\\{ needs.changes.outputs.mac_(lint_test|emu_desktop) == 'self-hosted'" "$ci")" = 2)"
 action="$root/.github/actions/rust-toolchain/action.yml"
+# shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"
 
 if [ "$fails" -gt 0 ]; then

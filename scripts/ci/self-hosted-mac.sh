@@ -22,6 +22,7 @@
 #      RUNNER_ARCH (Actions); HEAD_REPO, PR_AUTHOR (setup); SIMEE_CI_TARGET_ROOT (default
 #      ~/worktrees.noindex/ci-targets) and SIMEE_CI_TARGET_MAX_GB (default 60), from the runner's
 #      .env; RUSTUP_HOME (default ~/.rustup).
+# shellcheck disable=SC2154 # RUNNER_*, GITHUB_JOB and GITHUB_ENV come from Actions
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

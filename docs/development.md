@@ -279,70 +279,99 @@ simee-mac`), installed in `~/actions-runner-simee-{1,2}` as LaunchAgents. The sa
 projects' runners, local simee work and the owner's own, so a job there must leave the owner's
 files, devices and processes alone.
 
-**Where each job runs.** The `changes` job picks, per run (`scripts/ci/mac-pool-routing.sh`, tests
-in `scripts/ci/test-mac-pool.sh`). A job goes to `simee-mac` only when all of these hold;
-otherwise it runs hosted:
+**Where each job runs.** The `changes` job picks, per run. A job goes to `simee-mac` only when
+all of these hold; otherwise it runs hosted:
 
 - the repository variable `SIMEE_MAC_POOL_ENABLED` is `true` (unset or anything else: every
   macOS job hosted, as before the pool existed);
-- the run is a push to main, or a pull request from a branch of this repository opened by
-  `kaeawc`. A fork's pull request, or another author's, always runs hosted;
-- a runner is free for it. With the secret `SIMEE_MAC_RUNNER_READ_TOKEN`, the routing lists the
-  repository's runners and gives each idle, online `simee-mac` runner to one job, `lint-test`
-  first: two free runners take both jobs, one takes `lint-test` (or `emu-desktop`, when
-  `lint-test` doesn't run), none sends both hosted. A failed or unreadable API call sends both
-  hosted. Without the secret, one runner is assumed free: `lint-test` on the Mac, `emu-desktop`
-  hosted.
+- the run is a pull request from a branch of this repository opened by `kaeawc`. A fork's pull
+  request, another author's, a push to main and a manual run always run hosted. Main never waits
+  on the Mac, and its hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
+  `rustup-*` cache entries every hosted job restores;
+- the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have one free for the
+  job: each idle, online `simee-mac` runner takes one job, `lint-test` first. Two free runners
+  take both jobs; one takes `lint-test` (or `emu-desktop`, when `lint-test` doesn't run); none
+  sends both hosted. No secret, a failed or slow API call or an unreadable answer sends both
+  hosted, so a Mac that is asleep or off never holds a run.
+
+The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it holds, the
+`changes` job's first step after checkout runs the base branch's copy of
+`scripts/ci/mac-pool-routing.sh` (`git show HEAD^1:...`), before any of the pull request's code,
+and it is the only step that gets the token. The `changes` job's `mac_*` outputs, which the jobs'
+`runs-on` read, apply the expression again, so the pull request's scope script
+(`scripts/ci-scope.py`) can only narrow the route. A change to the routing script takes effect
+once it is on main. `scripts/ci/test-mac-pool.sh` tests the scripts and checks this wiring.
 
 Runner status is read once, when the run starts: two runs routed at the same moment can both
 count the same idle runner, and the later job then waits for it. The advisory `mac-runner-queue`
 job (`scripts/ci/mac-queue-watchdog.sh`) warns, in its log and summary, when a job has waited
 more than 15 minutes for a self-hosted runner. It never cancels anything and always passes. The
-job summary of `changes` shows each run's routing.
+job summary of `changes` shows each run's routing. "Re-run failed jobs" keeps the run's first
+route; "Re-run all jobs" routes again.
 
-**On the Mac**, the `self-hosted-mac` action readies the job after checkout and cleans up at the
-end:
+**What the routing does not stop.** Under `pull_request` the workflow file and every script come
+from the pull request, so nothing in `ci.yml`, the routing or the `self-hosted-mac` action can keep
+a fork's code off the Mac: a fork can write `runs-on: [self-hosted, simee-mac]` itself, and the
+runners are registered whether or not the variable is on. The only control is the repository's
+fork approval setting (owner step 1). A job on the Mac runs as the owner's macOS user, with the
+owner's `gh` login, SSH agent and other runners' files in reach, so approve a fork's run only when
+it changes none of `.github/**`, `scripts/ci/**` or `scripts/ci-scope.py`. The same holds for
+pull requests opened as `kaeawc` by agents acting on public issue text: have them open pull
+requests as a bot or App login, which runs hosted. The `kvm-arm64` runner, when one is
+registered, is exposed the same way.
 
-- it refuses a run the rules above don't allow (a second check, in case the routing is wrong);
+**On the Mac** (`scripts/ci/self-hosted-mac.sh`, run by the `self-hosted-mac` action after
+checkout and at the end):
+
+- `setup` refuses a run the rules above don't allow. It is a second check against routing
+  mistakes, not a control: a pull request can edit it;
 - `CARGO_TARGET_DIR` and `CARGO_HOME` live in `~/worktrees.noindex/ci-targets/<runner>/` (outside
   the runner's work dir and Spotlight's index; the runner's `.env` can set
   `SIMEE_CI_TARGET_ROOT`), one target directory per job, kept between jobs so dependencies stay
-  built. A runner's directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job
-  starts;
+  built. They are shared by every job on that runner, which is fine while only the owner's pull
+  requests run there: a job that wrote into them could change what later jobs build. A runner's
+  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job starts and again
+  when one ends, so two runners stay near 120 GB between them;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),
   `SIMEE_PERF_DIR`, `SIMEE_SOCKET` and `SIMEE_DESKTOP_SETTINGS` point under `$RUNNER_TEMP`, so
   nothing reaches the owner's `~/.simee`, `~/Library` caches or default socket;
-- toolchains come from the owner's rustup (`RUSTUP_HOME`): the `rust-toolchain` action skips its
-  cache there, and installs the pinned toolchain only if it is missing. `cargo-nextest` installs
-  into the job's home, not `~/.cargo/bin`;
+- toolchains come from the owner's rustup (`RUSTUP_HOME`), read-only: the `rust-toolchain`
+  action checks that `rust-toolchain.toml`'s toolchain and the job's components are installed
+  instead of installing them, and `RUSTUP_AUTO_INSTALL=0` keeps rustup's proxies from installing
+  one. After a toolchain bump, the Mac's jobs fail saying what to run on the Mac
+  (`rustup toolchain install` in a simee checkout, or `rustup component add`). `cargo-nextest`
+  installs into the job's home, not `~/.cargo/bin`;
 - `DEVELOPER_DIR` is set for the job (`scripts/xcode-env.sh`, then the current selection, pinned),
   never `xcode-select`;
 - rust-cache is skipped (the target directory is the cache), and so is the hosted runner's
   simulator-service warm-up;
 - no `sudo`, and nothing signals a process by name. Chrome and MediaMTX run on temporary profiles
   and free ports and are stopped by the tests that start them; the runner stops anything else
-  its job started. The cleanup step lists any process still running from the job's directories
-  (without signalling it) and removes the job's home.
-
-Hosted jobs keep restoring the `macos`, `macos-release` and `desktop` rust-cache entries, but a
-job on the Mac saves none, so a push to main that runs there doesn't refresh them. After a change
-to `rust-toolchain.toml` or `Cargo.lock`, refresh them with a manual run, which always runs hosted:
-`gh workflow run ci.yml --ref main`.
+  its job started. `cleanup` lists any process still running from the job's directories or its
+  target directory (without signalling it) and removes the job's home.
 
 **Owner steps.**
 
-1. Fork pull requests must not run workflows unapproved, since a fork can edit `ci.yml` to ask
-   for `simee-mac` itself: Settings, Actions, General, "Approval for running fork pull request
-   workflows from contributors": require approval for all external contributors. Never approve
-   a fork's run that changes `.github/` or `scripts/ci/`.
-2. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo kaeawc/simee --body true`.
-   Any other value (`false`) sends every macOS job hosted from the next run on; jobs already
-   queued for the Mac stay queued until their run is cancelled or re-run.
-3. For live routing, create a fine-grained personal access token for `kaeawc/simee` only, with
-   repository permission **Administration: read**, and store it:
+1. Fork pull requests must not run workflows unapproved: Settings, Actions, General, "Approval
+   for running fork pull request workflows from contributors": **require approval for all
+   external contributors**
+   (`gh api -X PUT repos/kaeawc/simee/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`).
+   Do this while the runners are online, whether or not the pool is on. Never approve a fork's
+   run that changes `.github/**`, `scripts/ci/**` or `scripts/ci-scope.py`, or adds a workflow.
+2. Create a fine-grained personal access token for `kaeawc/simee` only, with repository
+   permission **Administration: read**, and store it:
    `gh secret set SIMEE_MAC_RUNNER_READ_TOKEN --repo kaeawc/simee`. Check it with
-   `GH_TOKEN=<token> gh api repos/kaeawc/simee/actions/runners --jq .total_count`. Until it
-   exists the static split applies.
+   `GH_TOKEN=<token> gh api repos/kaeawc/simee/actions/runners --jq .total_count`. Without it
+   every job stays hosted.
+3. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo kaeawc/simee --body true`.
+   Any other value (`false`) sends every macOS job hosted from the next run on; jobs already
+   queued for the Mac stay queued until their run is cancelled or all its jobs are re-run.
+4. Optional: keep the target directories out of Time Machine
+   (`tmutil addexclusion ~/worktrees.noindex/ci-targets`).
+
+Running the simee runners as a separate, non-admin macOS user (with the owner's home closed to
+it), or in a throwaway VM, would keep a job away from the owner's login, keys and files. Until
+then the approval rule in step 1 is what keeps other people's code off this machine.
 
 **Adding a runner.** Get a registration token (valid for an hour):
 `gh api -X POST repos/kaeawc/simee/actions/runners/registration-token --jq .token`. Unpack the
