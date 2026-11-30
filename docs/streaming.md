@@ -607,8 +607,10 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
 (docs/api.md, "Streams"), which the MCP server serves as the `stream` toolset:
 
 - `stream_start` (`device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000),
-  audio?(false), input?(false)`) → `{stream_id, whip_resource, lease_ttl_s, device}`, plus `input`
-  (boolean) and, when the server refused the channel, `input_note`, when `input` was asked for.
+  audio?(false), input?(false), own_encoder?(false)`) → `{stream_id, whip_resource, lease_ttl_s,
+  device, shared, fps, max_size}` (`max_size` is null at full size, `reason` says why `shared` is
+  false), plus `input` (boolean) and, when the server refused the channel, `input_note`, when
+  `input` was asked for.
 - `stream_status` (`stream_id`): the state, the stage timeline and the stats; renews the lease.
 - `stream_stop` (`stream_id`): ends the stream and sends the WHIP DELETE.
 - `streams` (`device?`): every stream of the process, without renewing anything.
@@ -623,6 +625,33 @@ valid `token`"), a device that isn't booted, `audio: true` (the Opus track is #2
 no encoder (macOS has VideoToolbox; Linux has OpenH264 in a build with `--features openh264`, and says how to get it). A failed start leaves nothing behind.
 The publisher's `KeyframeRequested` forces an IDR (counted as `pli` or `fir`), `BitrateEstimate`
 retargets the encoder, and `Disconnected` ends the stream.
+
+**One encoder per device (#1039).** Streams on one device in a process share one encode
+(`simee-encode`'s `hub`, design: docs/design/record-playback.md section 3): the first stream
+opens it and the loop runs until the last one stops, each stream receiving every access unit
+over a queue of its own (64 units). A stream that joins starts at an IDR (the hub makes one at
+once). A stream that falls behind loses units from its queue, asks for an IDR and picks up there,
+never holding the others back. The merge:
+
+- **fps and `max_size`** are the opener's. A `stream_start` that leaves them out joins and takes
+  them (the result says which: `fps`, `max_size`, `shared: true`); one that asks for different
+  values, or `own_encoder: true`, gets an encoder of its own (`shared: false` with a `reason`),
+  as before this change. A stream that opens the encoder answers `shared: false` too, with
+  the reason that nothing shared it yet.
+- **Keyframe interval**: the smallest any attached consumer asks; a viewer's PLI or FIR makes an
+  IDR for every consumer.
+- **Bitrate**: the encoder follows the highest bandwidth estimate among the streams (never below
+  the largest floor a consumer set, which streams don't). That is a regression against one
+  encoder per stream when two viewers' links differ: the slower one is sent more than its own
+  estimate allows, and `own_encoder: true` keeps a private, individually adapted encode for it.
+- Sharing is within a process (a stream in another process runs its own encoder; streams live in
+  the `simee serve` or MCP process, so that is the normal case).
+
+With one stream the loop, pacing and IDR cadence are the old ones, so no benchmark row changes
+(`docs/benchmarks.md` has none to move for this). The unit tests count one encode per frame
+with two consumers attached (`hub.rs`) and one encode loop per device in `sim-api`; what they
+can't cover is a real device's frames through the hub (iOS `IosSource`, Android's `EMUM` path),
+which wants a local run.
 
 **Stages and stats.** `stages` lists what the stream reached, in order, each in milliseconds
 since the request: `requested`, `first_encoded_frame`, `whip_connected` (the WHIP answer
