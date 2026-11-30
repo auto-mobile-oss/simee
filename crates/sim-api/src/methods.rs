@@ -53,24 +53,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
         "tooling_inventory",
-        "kind?(system_image|renderer|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden), sizes?(true)",
-        "What the Android tools take on this host, changing nothing: system images, simee's renderer revisions, the SDK's own \
-         emulator package (listed with whether emu loads its lib64, never managed), platform-tools, the SDK's .downloads, and in \
-         every known AVD home (this one and those simee has created devices in) its AVDs, .avd directories no .ini points at, and \
-         goldens. Each item has its revision, allocated bytes, last use, what references it (AVDs, goldens), whether a running \
-         device uses it (null when not detected), and who installed it; sizes false skips the size walk",
+        "platform?(android|ios), kind?(system_image|renderer|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
+         sim_runtime|sim_device), sizes?(true)",
+        "What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator \
+         package (never managed), platform-tools, .downloads, and in every known AVD home its AVDs, orphan .avd directories and \
+         goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device \
+         set, and `mismatches`, SDKs paired with a runtime build that isn't installed. Each item has its revision, allocated \
+         bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the \
+         size walk",
     ),
     (
         "tooling_check",
-        "platform?(android), channel?(stable|beta|dev|canary), refresh?, offline?",
-        "Which installed Android packages have a newer revision in Google's SDK manifests, changing nothing but the manifest cache \
-         (#860): system images, platform-tools and simee's renderer; the SDK's own `emulator` package is sdkmanager's and isn't \
-         checked. Each package is compared with the newest revision in the channel it was installed from (recorded when simee \
-         installed it; `channel`, default stable, for one sdkmanager installed) and the more conservative ones, and a newer \
-         install is `ahead`, never a downgrade. Reads the day's manifest cache and fetches a manifest older than that (never an \
-         archive); `refresh` fetches them all again, `offline` reads the cache only and says how old it is. A package no \
-         manifest lists is `unknown`, never up to date; `stale` says the manifests are old or some couldn't be read. The result is \
-         kept for the daily check's hint (`simee serve` runs one a day, reports only)",
+        "platform?(android|ios), channel?(stable|beta|dev|canary), refresh?, offline?",
+        "Which installed tools have a newer release, changing nothing but caches. Android: system images, platform-tools and \
+         simee's renderer against Google's SDK manifests, each in the channel it was installed from (`channel`, default stable, \
+         when unrecorded), never a downgrade (`ahead`); the SDK's own `emulator` is sdkmanager's. Reads the day's manifest cache, \
+         fetching older ones (never an archive); `refresh` fetches all, `offline` none; `unknown` is never up to date, `stale` \
+         says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against \
+         what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't \
+         installed)",
     ),
     (
         "tooling_stage",
@@ -1044,6 +1045,10 @@ impl Session {
 
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
+    // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
+    // device sets (#865), and their updates (#860).
+    "tooling_inventory",
+    "tooling_check",
     "help",
     "identity",
     "host",
@@ -1178,10 +1183,6 @@ const ANDROID_ONLY: &[&str] = &[
     "car_start",
     "car_stop",
     "mem_meminfo",
-    // The host's Android SDK, AVD homes and goldens (#859); Apple's tools come with #865.
-    "tooling_inventory",
-    // Newer revisions of what is installed, against the SDK manifests (#860).
-    "tooling_check",
     // Which updates need a person, and what is held back (#863).
     "tooling_policy",
     "tooling_pin",

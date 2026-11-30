@@ -33,6 +33,12 @@ fn candidate(dir: &str, source: Source) -> Candidate {
 
 /// The Xcode apps in `/Applications` and `~/Applications` (`Xcode*.app`), as developer directories.
 fn installed() -> Vec<Candidate> {
+    installed_dirs().iter().map(|d| candidate(d, Source::Installed)).collect()
+}
+
+/// The developer directories of the Xcode apps in `/Applications` and `~/Applications`
+/// (`Xcode*.app`), sorted.
+pub fn installed_dirs() -> Vec<String> {
     let mut roots = vec![Path::new("/Applications").to_path_buf()];
     if let Some(home) = std::env::var_os("HOME") {
         roots.push(Path::new(&home).join("Applications"));
@@ -50,7 +56,7 @@ fn installed() -> Vec<Candidate> {
         .map(|e| format!("{}/Contents/Developer", e.path().display()))
         .collect();
     apps.sort();
-    apps.iter().map(|d| candidate(d, Source::Installed)).collect()
+    apps
 }
 
 fn probe() -> Resolution {

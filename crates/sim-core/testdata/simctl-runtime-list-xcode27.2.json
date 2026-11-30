@@ -1,0 +1,243 @@
+{
+  "02D202E8-2AF5-485E-9DAA-6078E0A2FDA1" : {
+    "build" : "24S118",
+    "deletable" : true,
+    "identifier" : "02D202E8-2AF5-485E-9DAA-6078E0A2FDA1",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-29T20:32:55Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.WatchOS.SimulatorRuntime-v24.19.118.0.83aQaf",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_watchOSSimulatorRuntime\/3aff592da3c35d0a31902be45adcec78a043cc14.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_watchOSSimulatorRuntime\/3aff592da3c35d0a31902be45adcec78a043cc14.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.watchsimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.WatchOS.SimulatorRuntime-v24.19.118.0.83aQaf\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/watchOS 27.2.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.watchOS-27-2",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 3856669156,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.2"
+  },
+  "8F88370B-A837-4A8D-9E04-8A3D34410F45" : {
+    "build" : "24K150",
+    "deletable" : true,
+    "identifier" : "8F88370B-A837-4A8D-9E04-8A3D34410F45",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-24T23:21:24Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.AppleTVOS.SimulatorRuntime-v24.11.150.0.f4Owd7",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_appleTVOSSimulatorRuntime\/26e058a7e71f6667cf062c33c3b3d95705b35641.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_appleTVOSSimulatorRuntime\/26e058a7e71f6667cf062c33c3b3d95705b35641.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.appletvsimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.AppleTVOS.SimulatorRuntime-v24.11.150.0.f4Owd7\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/tvOS 27.2.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.tvOS-27-2",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 3753865700,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.2"
+  },
+  "9CEA1971-5CD6-4A22-A609-1422A43CC266" : {
+    "build" : "23O470",
+    "deletable" : true,
+    "identifier" : "9CEA1971-5CD6-4A22-A609-1422A43CC266",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-28T16:05:12Z",
+    "mountPath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/xrOS_23O470",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_xrOSSimulatorRuntime\/0607302fcf8bbe14f0ba219e92ea087a22b700b6.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_xrOSSimulatorRuntime\/0607302fcf8bbe14f0ba219e92ea087a22b700b6.asset\/AssetData\/Restore\/094-55732-082.dmg",
+    "platformIdentifier" : "com.apple.platform.xrsimulator",
+    "runtimeBundlePath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/xrOS_23O470\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/xrOS 26.5.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.xrOS-26-5",
+    "signatureState" : "Verified",
+    "sizeBytes" : 7277773057,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "26.5"
+  },
+  "9F0C032D-414E-4D59-8375-717B2FB57ADD" : {
+    "build" : "23L470",
+    "deletable" : true,
+    "identifier" : "9F0C032D-414E-4D59-8375-717B2FB57ADD",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-26T09:46:06Z",
+    "mountPath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/tvOS_23L470",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_appleTVOSSimulatorRuntime\/8db9de38a0d773c82fa1f1b3bf93d76bbbf51b7c.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_appleTVOSSimulatorRuntime\/8db9de38a0d773c82fa1f1b3bf93d76bbbf51b7c.asset\/AssetData\/Restore\/094-56238-081.dmg",
+    "platformIdentifier" : "com.apple.platform.appletvsimulator",
+    "runtimeBundlePath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/tvOS_23L470\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/tvOS 26.5.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.tvOS-26-5",
+    "signatureState" : "Verified",
+    "sizeBytes" : 3727213852,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "26.5"
+  },
+  "9F28042A-241A-44A6-A046-2E13770F8376" : {
+    "build" : "23F77",
+    "deletable" : true,
+    "identifier" : "9F28042A-241A-44A6-A046-2E13770F8376",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-30T13:33:11Z",
+    "mountPath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/iOS_23F77",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/af14d04fa4f5b29c2471951b01491c6403eab68f.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/af14d04fa4f5b29c2471951b01491c6403eab68f.asset\/AssetData\/Restore\/iOSSimulatorRuntime_Cryptex.dmg",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/iOS_23F77\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 26.5.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+    "signatureState" : "Verified",
+    "sizeBytes" : 10597197700,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "x86_64",
+      "arm64"
+    ],
+    "version" : "26.5"
+  },
+  "28CD665B-550E-4EE2-8009-F2A72011CAB7" : {
+    "build" : "24B91016s",
+    "deletable" : true,
+    "identifier" : "28CD665B-550E-4EE2-8009-F2A72011CAB7",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-30T11:32:05Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.2.91016.19.K2bFgk",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/246a2ca14728178a0982606799e2019b401aeace.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/246a2ca14728178a0982606799e2019b401aeace.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.2.91016.19.K2bFgk\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 27.2.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 8338867041,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.2"
+  },
+  "270B3256-A238-4D17-885D-1189A98ECB70" : {
+    "build" : "24B8117",
+    "deletable" : true,
+    "identifier" : "270B3256-A238-4D17-885D-1189A98ECB70",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-30T13:31:19Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.2.8117.0.ljtUZt",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/7a0695c167683c7fbc650e5913eca65d628b525d.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/7a0695c167683c7fbc650e5913eca65d628b525d.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.2.8117.0.ljtUZt\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 27.2.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 8315434484,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.2"
+  },
+  "8326D453-D5A7-430C-BF23-D7571A3A6D0E" : {
+    "build" : "24A434",
+    "deletable" : true,
+    "identifier" : "8326D453-D5A7-430C-BF23-D7571A3A6D0E",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-28T15:45:37Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.1.434.0.FE5qMC",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/3e800c38767f9f2c5fc86acdad7adf44565e051a.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/3e800c38767f9f2c5fc86acdad7adf44565e051a.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.1.434.0.FE5qMC\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 27.0.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 8067000161,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.0"
+  },
+  "61460377-5FA5-46FB-B624-5357FF6E7115" : {
+    "build" : "24J360",
+    "deletable" : true,
+    "identifier" : "61460377-5FA5-46FB-B624-5357FF6E7115",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-26T09:24:03Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/tvOS_24J360",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_appleTVOSSimulatorRuntime\/f6a3a9321156c52c0d245f50953d9867b2b139ab.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_appleTVOSSimulatorRuntime\/f6a3a9321156c52c0d245f50953d9867b2b139ab.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.appletvsimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/tvOS_24J360\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/tvOS 27.0.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.tvOS-27-0",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 3697822545,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.0"
+  },
+  "C9C842FB-A3AD-4E67-A925-BBC4823C26AE" : {
+    "build" : "24A94401",
+    "deletable" : true,
+    "identifier" : "C9C842FB-A3AD-4E67-A925-BBC4823C26AE",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-29T19:50:21Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/iOS_24A94401",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/4266289161b54ac4ce863602d1cfefece9db1349.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/4266289161b54ac4ce863602d1cfefece9db1349.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/iOS_24A94401\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 27.1.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 7873719649,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.1"
+  },
+  "CEECDCBA-CEEE-4C71-9F9C-F624C9514A59" : {
+    "build" : "23T570",
+    "deletable" : true,
+    "identifier" : "CEECDCBA-CEEE-4C71-9F9C-F624C9514A59",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-19T06:21:36Z",
+    "mountPath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/watchOS_23T570",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_watchOSSimulatorRuntime\/c523dafdf621ee4b7146d710acd2235b03562449.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_watchOSSimulatorRuntime\/c523dafdf621ee4b7146d710acd2235b03562449.asset\/AssetData\/Restore\/094-56758-089.dmg",
+    "platformIdentifier" : "com.apple.platform.watchsimulator",
+    "runtimeBundlePath" : "\/Library\/Developer\/CoreSimulator\/Volumes\/watchOS_23T570\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/watchOS 26.5.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.watchOS-26-5",
+    "signatureState" : "Verified",
+    "sizeBytes" : 3935033546,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "26.5"
+  },
+  "F46BA9F5-0908-4C78-B33D-3CE4A9BE9325" : {
+    "build" : "24N120",
+    "deletable" : true,
+    "identifier" : "F46BA9F5-0908-4C78-B33D-3CE4A9BE9325",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-11-29T15:36:53Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.XROS.SimulatorRuntime-v24.14.120.0.11HJGv",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_xrOSSimulatorRuntime\/c7808306262ca3d8a618e83435315e1e0c1730ac.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_xrOSSimulatorRuntime\/c7808306262ca3d8a618e83435315e1e0c1730ac.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.xrsimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.XROS.SimulatorRuntime-v24.14.120.0.11HJGv\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/xrOS 27.2.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.xrOS-27-2",
+    "signatureState" : "Unknown",
+    "sizeBytes" : 7605175796,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.2"
+  }
+}
