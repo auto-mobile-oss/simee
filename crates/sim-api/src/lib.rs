@@ -120,7 +120,7 @@ pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
 pub use inspect::reveals_secrets;
-pub use methods::{METHODS, Session, call as call_method, platforms};
+pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};
 pub use schema::input_schema;
@@ -226,14 +226,22 @@ struct Response<'a> {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<&'a Value>,
+    /// A deprecation notice for the method that answered (docs/api.md, "Deprecated methods").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'static str>,
 }
 
 /// Appends one method's response line (with its newline) to `out`, saying that `binary` raw bytes
 /// follow it when there are some.
 fn respond(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, out: &mut Vec<u8>) {
+    respond_warning(id, outcome, binary, None, out);
+}
+
+/// [`respond`], with the deprecation notice of the method that answered.
+fn respond_warning(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, warning: Option<&'static str>, out: &mut Vec<u8>) {
     let response = match outcome {
-        Ok(result) => Response { binary, error: None, id, ok: true, result: Some(result) },
-        Err(error) => Response { binary: None, error: Some(error), id, ok: false, result: None },
+        Ok(result) => Response { binary, error: None, id, ok: true, result: Some(result), warning },
+        Err(error) => Response { binary: None, error: Some(error), id, ok: false, result: None, warning },
     };
     // Serializing a `Value` and plain fields into memory cannot fail.
     serde_json::to_writer(&mut *out, &response).ok();
@@ -256,7 +264,7 @@ fn reply(line: &str, binary: bool, out: &mut Vec<u8>, call: impl FnOnce(&str, &V
         false => (call(&req.method, &req.params), None),
     };
     let bytes = bytes.filter(|_| outcome.is_ok());
-    respond(&req.id, &outcome, bytes.as_ref().map(Vec::len), out);
+    respond_warning(&req.id, &outcome, bytes.as_ref().map(Vec::len), methods::deprecation(&req.method), out);
     bytes
 }
 

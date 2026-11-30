@@ -277,8 +277,8 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `rm` | Android, iOS | device, path; iOS: set?; Android: root? | Remove a file or directory |
 | `du` | Android, iOS | device, path?; iOS: set?; Android: root? | Size in bytes (Android: of a path in an app's container) |
 | `clear_container` | Android, iOS | device, path; iOS: set?; Android: root?, pm_clear? | Empty a container (an app's data) without deleting it (Android: or a directory in one. pm_clear: true clears an app's whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, wipes its external dir and resets its runtime permissions) |
-| `defaults_read` | iOS | device, domain | Read a preferences domain |
-| `defaults_write` | iOS | device, domain, key, value, type? | Write a preference (type: string\|int\|float\|bool) |
+| `defaults_read` | iOS | device, domain | Deprecated, removed next release: use `prefs_read`. Read a preferences domain |
+| `defaults_write` | iOS | device, domain, key, value, type? | Deprecated, removed next release: use `prefs_write`. Write a preference (type: string\|int\|float\|bool) |
 | `prefs_stores` | Android, iOS | device, bundle_id | An app's preference stores, each with the id the other prefs_* methods take: Android `shared_prefs/<name>.xml` and DataStore `datastore/<name>.preferences_pb`, iOS the app's domain (its bundle id) and its app-group suites; any other iOS domain is reachable by its name |
 | `prefs_read` | Android, iOS | device, bundle_id, store?, fresh? | Every key of an app's preference stores (or one) with its typed value, {type, value}: string, int, long, float, double, bool, string_set (Android), date (ISO 8601), data (base64), array and dictionary (iOS; of typed values), and the read-only unsupported {native, raw} for what no type holds exactly. iOS reads integers as long and reals as double. Without store, each store answers {store, values} or {store, error}. fresh (iOS): read through cfprefsd, one in-device call, for writes it hasn't flushed to disk yet (it flushes about every 10 s) |
 | `prefs_write` | Android, iOS | device, bundle_id, store, key, value, type(string\|int\|long\|float\|double\|bool\|string_set\|date\|data\|array\|dictionary) | Set one key to a typed value (refused when the value isn't of its type or the store can't hold the type); visible says whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: a running Android app writes its old values back over the file), with a note on why |
@@ -967,7 +967,9 @@ One typed API over Android SharedPreferences and DataStore preferences and iOS u
 with no SDK in the app (`crates/sim-api/src/prefs.rs`). The iOS backend is implemented; the
 Android backend is not yet: every `prefs_*` call on an Android device checks its parameters and
 then fails with "app preferences (`prefs_*`) are not yet available on android devices".
-`defaults_read` and `defaults_write` are unchanged.
+`defaults_read` and `defaults_write` are deprecated (#177): they work as before for one release,
+then go. Their replies carry a top-level `"warning"` string beside `result`, `simee` prints it on
+stderr (`simee: warning: ...`), and their tool descriptions say so; use `prefs_read` and `prefs_write`.
 
 **Stores.** `prefs_stores {device, bundle_id}` lists the app's stores as
 `{id, kind, name, bundle_id, platform}` (`bundle_id` is the Android package name on Android); the
