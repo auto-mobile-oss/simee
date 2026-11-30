@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
+use sim_core::ios_memory::Accounting;
 use sim_host::usage::{Kind, Report};
 
 use crate::methods::Session;
@@ -30,7 +31,13 @@ pub(crate) fn labelled(s: &mut Session, report: &Report) -> Result<Value, String
         |avd| android.running_info(avd),
         |avd| android.guest_ram_resident(avd),
         sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+        &host_ios_memory(report),
     )
+}
+
+/// The running simulators' memory as the host sampler reads it, shared regions counted once.
+pub(crate) fn host_ios_memory(report: &Report) -> Accounting {
+    crate::ios_memory::accounting(report, &crate::ios_memory::HostSampler, std::env::consts::OS)
 }
 
 /// `report` as JSON, each device labelled from `ios` (by UDID) or `android` (by AVD name); a
@@ -42,12 +49,18 @@ pub(crate) fn labelled(s: &mut Session, report: &Report) -> Result<Value, String
 /// #1016; Linux samples are left alone) `footprint_bytes` loses that second count
 /// ([`sim_core::memory::single_count`]), the host's `devices_footprint_bytes` with it. The row
 /// says what it took off in `guest_ram_resident_bytes` (null: unmeasured, footprint as read).
+///
+/// A simulator row measured in `ios_memory` (#1101) takes its `footprint_bytes` from it: the
+/// device's own memory plus its share of the regions its processes map with other devices'
+/// (counted once on the host), with `private_bytes` and `shared_bytes` beside it. An unmeasured
+/// simulator keeps the footprint as read.
 pub(crate) fn rows(
     report: &Report,
     ios: &[DeviceInfo],
     android: impl Fn(&str) -> Option<DeviceInfo>,
     guest_resident: impl Fn(&str) -> Option<u64>,
     double_counts: bool,
+    ios_memory: &Accounting,
 ) -> Result<Value, String> {
     let mut v = serde_json::to_value(report).map_err(|e| e.to_string())?;
     let Some(rows) = v.get_mut("devices").and_then(Value::as_array_mut) else { return Ok(v) };
@@ -62,6 +75,12 @@ pub(crate) fn rows(
         row["platform"] = json!(kind.platform());
         row["form_factor"] = json!(info.as_ref().and_then(|i| i.form_factor));
         row["sub_platform"] = json!(info.as_ref().and_then(|i| i.sub_platform));
+        if let Some(m) = (kind == Kind::Simulator).then(|| ios_memory.devices.get(&d.id.to_uppercase())).flatten() {
+            devices_footprint = devices_footprint - d.footprint_bytes + m.footprint_bytes;
+            row["footprint_bytes"] = json!(m.footprint_bytes);
+            row["private_bytes"] = json!(m.private_bytes);
+            row["shared_bytes"] = json!(m.shared_bytes);
+        }
         if kind == Kind::Emu {
             let resident = guest_resident(&d.id);
             let single = sim_core::memory::single_count(d.footprint_bytes, resident, double_counts);
@@ -112,7 +131,7 @@ mod tests {
         let mut t = Tracker::new(4);
         t.update(at(0));
         t.update(at(1));
-        let v = rows(&t.report(), &[], |_| None, |avd| (avd == "fold").then_some(1500), true).expect("rows");
+        let v = rows(&t.report(), &[], |_| None, |avd| (avd == "fold").then_some(1500), true, &Accounting::default()).expect("rows");
         let by = |id: &str| v["devices"].as_array().expect("devices").iter().find(|d| d["id"] == id).expect(id).clone();
         assert_eq!((by("fold")["footprint_bytes"].as_u64(), by("fold")["guest_ram_resident_bytes"].as_u64()), (Some(2500), Some(1500)));
         let old = by("old");
@@ -134,7 +153,7 @@ mod tests {
         let mut t = Tracker::new(4);
         t.update(at(0));
         t.update(at(1));
-        let v = rows(&t.report(), &[], |_| None, |_| Some(1500), false).expect("rows");
+        let v = rows(&t.report(), &[], |_| None, |_| Some(1500), false, &Accounting::default()).expect("rows");
         assert_eq!(v["devices"][0]["footprint_bytes"], 4000, "KVM counts guest RAM once: nothing comes off");
         assert_eq!(v["host"]["devices_footprint_bytes"], 4000);
     }
@@ -160,6 +179,7 @@ mod tests {
             |avd| (avd == "fold").then(|| info("fold", "Pixel Fold", Platform::Android, FormFactor::Foldable)),
             |_| None,
             true,
+            &Accounting::default(),
         )
         .expect("rows");
         let got: Vec<(&str, &str, &str, Value, f64)> = v["devices"]
@@ -187,5 +207,37 @@ mod tests {
         assert_eq!(v["simee"]["id"], "simee");
         assert_eq!(v["host"]["cpus"], 4);
         assert!(v["host"]["devices_cpu_pct"]["1m"].as_f64().is_some_and(|c| (c - 130.0).abs() < 1e-9), "{}", v["host"]);
+    }
+
+    #[test]
+    fn a_measured_simulator_row_takes_its_counted_footprint() {
+        use sim_core::ios_memory::{ProcSample, Region, account};
+        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid] };
+        let devices = vec![g(Kind::Simulator, "aa", 1), g(Kind::Simulator, "bb", 2), g(Kind::Simulator, "cc", 3)];
+        let at = |s: u64| Observation {
+            at_ns: s * 1_000_000_000,
+            attribution: Attribution { devices: devices.clone(), simee: vec![] },
+            counters: (1..=3).map(|pid| (pid, Counters { start_ns: 1, footprint_bytes: 1000, ..Counters::default() })).collect(),
+            host_ticks: None,
+        };
+        let mut t = Tracker::new(4);
+        t.update(at(0));
+        t.update(at(1));
+        let p = |d: &str, private| ProcSample {
+            device: d.into(),
+            private_bytes: private,
+            shared: vec![Region { id: "cache".into(), bytes: 600 }],
+        };
+        let m = account(&[p("AA", 100), p("BB", 200)]);
+        let v = rows(&t.report(), &[], |_| None, |_| None, false, &m).expect("rows");
+        let by = |id: &str| v["devices"].as_array().expect("devices").iter().find(|d| d["id"] == id).expect(id).clone();
+        assert_eq!(
+            (by("aa")["footprint_bytes"].as_u64(), by("aa")["shared_bytes"].as_u64(), by("aa")["private_bytes"].as_u64()),
+            (Some(400), Some(600), Some(100))
+        );
+        assert_eq!(by("bb")["footprint_bytes"], 500);
+        assert_eq!(by("cc")["footprint_bytes"], 1000, "unmeasured: as read");
+        assert!(by("cc").get("shared_bytes").is_none());
+        assert_eq!(v["host"]["devices_footprint_bytes"], 1900, "the host total follows the rows: 400 + 500 measured, 1000 as read");
     }
 }

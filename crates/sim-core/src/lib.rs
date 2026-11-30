@@ -42,6 +42,7 @@ pub mod hprof;
 pub mod http_body;
 pub mod idle;
 pub mod indigo;
+pub mod ios_memory;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
