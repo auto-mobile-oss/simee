@@ -1,0 +1,615 @@
+# Record and play back a device
+
+Epic [#1031](https://github.com/kaeawc/simee/issues/1031). Research:
+[research/record-playback.md](../research/record-playback.md) (what simee captures today, prior
+art, the open questions). This is the design that research leads to. Nothing here is built.
+
+Statements about simee's code come from reading it at `5f7b40e`. A number marked *(unmeasured)* is
+arithmetic or an estimate; AGENTS.md's rule applies: it is not published, and
+[Measure before default](#measure-before-the-ring-is-on-by-default) lists what must be measured
+first.
+
+## Owner decisions (fixed, #1031)
+
+1. Playback **re-renders** a recording. It does not re-drive a live device.
+2. The user scrubs from the **Logs, Network and Events panes**; selecting a row seeks, and every
+   pane follows the playhead.
+3. Video is recorded live as **hardware H.264 segments**; on save or stop it is transcoded in the
+   background, at low priority, to **VP9 WebM**, and the WebM is what is kept.
+4. **One directory per recording.**
+5. Tracks: video and device audio; input; device events; logs; network; **CPU, memory and frame
+   stats**; markers; **Perfetto and xctrace attachments** placed on the timeline.
+6. A **record button on the device canvas**.
+7. An **always-on 60 s ring**, saved on demand, **off by default until measured**.
+
+Everything below serves these. Where the research proposed something else (fMP4 as the final
+container, re-driving), the owner's decision wins and the research note is the history.
+
+## 1. Directory layout
+
+A recording lives next to the perf store's `records/` and `series/`, under
+`recordings/<device>/<id>/`, made by the same `private_dir` / `private_file` helpers (0700 / 0600;
+`sim_core::perf::mod.rs`). `<device>` is the udid or AVD name as in the perf store (`valid_device`);
+`<id>` is `rec-<UTC yyyymmddThhmmss>-<4 hex>`, so a directory listing sorts by time.
+
+```text
+recordings/<device>/<id>/
+  manifest.json            versioned; the one file a reader opens first
+  video/                   live H.264, until the WebM is committed
+    init.mp4                 ftyp + moov with avcC, written at the first IDR
+    seg-000000.m4s ...       one moof+mdat per segment, 2 s, two 1 s GOPs
+    index.jsonl              {"seq","t_ns","end_ns","bytes","idr_t_ns":[...]} per sealed segment
+  video.webm               VP9 (+ Opus) WebM with Cues; replaces video/ and audio/ when committed
+  audio/                   live PCM, only when audio is on
+    seg-000000.pcm           s16le 48 kHz stereo, aligned to video segment starts
+    index.jsonl              {"seq","t_ns","samples"}: a gap is a missing t, never silence made up
+  events.jsonl             input, device, app and marker events, one JSON object per line
+  events.idx               seek index over events.jsonl
+  logs/<source>.jsonl      one file per source: logcat, unified-log, console
+  logs/<source>.idx
+  network/flows.jsonl      one line per flow (start, end, status, sizes, redaction-ready headers)
+  network/flows.idx
+  network/bodies/<flow>.bin   only when the recording asked for bodies
+  perf/samples.jsonl       {"t","m":"cpu.pct","v":12.5}: the perf store's window, copied in
+  perf/samples.idx
+  attachments/<file>       a Perfetto trace, an xctrace bundle, an hprof; one entry each in the manifest
+```
+
+- **Why one directory, plain files.** The owner asked for it, a crash leaves every file readable
+  (all appends; a torn last line is skipped, as `records/index.jsonl` already does), `rm -r` is
+  delete, and a tarball is export. A reader never needs the manifest to be final to open the video.
+- **Why separate per-track files.** The Logs, Network and Events panes each read their own track
+  for a time range without scanning the others.
+- **JSON-lines for events** over Perfetto protobuf (a writer plus bookkeeping for no gain; Perfetto
+  is an *export*) and over the perf store's Gorilla blocks (numeric series only).
+  `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
+  recording must outlive it.
+- **Seek index** (`*.idx`): fixed 16-byte little-endian entries `(t_ns: i64, byte_offset: u64)`,
+  appended every 256 lines or 1 s of recording time, whichever comes first. A reader binary-searches
+  `t_ns`, seeks, and reads forward. A torn tail entry is ignored, and the index is rebuilt by one
+  scan if it is missing or shorter than the data implies.
+- **Event line**: `{"t": ns, "d"?: ns, "track": "input|device|app|marker", "type": "tap",
+  "src": "api|desktop|display|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span, so a
+  `swipe` is a range. `args` are raw locally and redacted on export ([section 8](#8-redaction)).
+- **Log line**: `{"t": ns, "src_t"?: ns, "lvl": "E", "tag": "...", "pid": 1, "msg": "..."}`.
+  `src_t` is the source's own stamp, kept so a mapping can be redone.
+- **Flow line**: `{"t": ns, "end": ns, "method", "url", "status", "bytes_in", "bytes_out",
+  "ttfb_ms", "headers": {...}}`, a subset of the `network_flows` row.
+
+### The manifest
+
+`manifest.json` is rewritten atomically (`replace_file`) at start, at each state change and at
+stop. `schema_version` is 1; a reader refuses a higher version and says which simee wrote it.
+
+```json
+{
+  "schema_version": 1,
+  "id": "rec-20261130T121500-a3f9",
+  "simee_version": "0.x.y",
+  "device": {"id": "<udid|avd>", "name": "Pixel 9", "platform": "android",
+             "form_factor": "phone", "sub_platform": "aosp", "runtime": "android-36",
+             "screen": {"width": 1080, "height": 2400, "scale": 2.625}},
+  "state": "complete",
+  "origin": {"kind": "manual", "reason": null},
+  "span": {"t0_ns": 0, "t1_ns": 61230000000},
+  "clock": {
+    "base": "host-monotonic",
+    "source": "CLOCK_UPTIME_RAW",
+    "origin_mono_ns": 912345678901234,
+    "origin_unix_ns": 1795000000000000000,
+    "snapshots": [{"mono_ns": 912345678901234, "unix_ns": 1795000000000000000}],
+    "guest": {"kind": "hvf-vtimer", "vtimer_offset_ticks": 123456789, "cntfrq_hz": 24000000,
+              "timebase": {"numer": 125, "denom": 3},
+              "monotonic_pair": {"guest_ns": 5300000000, "host_mono_ns": 912350000000000,
+                                 "bracket_ns": 800000}}
+  },
+  "video": {"state": "webm", "codec": "vp9", "file": "video.webm", "width": 1280, "height": 576,
+            "fps_max": 30, "keyframe_interval_ms": 1000, "bytes": 4100000,
+            "shared_encoder": false, "transcode": {"preset": "size", "tool": "ffmpeg 7.1", "seconds": 38}},
+  "audio": {"state": "webm", "codec": "opus", "bitrate_bps": 48000},
+  "tracks": {
+    "events": {"file": "events.jsonl", "count": 412},
+    "logs": [{"source": "logcat", "file": "logs/logcat.jsonl", "count": 51230, "clock": "guest-monotonic"}],
+    "network": {"file": "network/flows.jsonl", "count": 87, "bodies": false},
+    "perf": {"file": "perf/samples.jsonl", "metrics": ["cpu.pct", "mem.footprint", "frames.fps", "frames.long"]}
+  },
+  "attachments": [{"name": "trace.perfetto", "path": "attachments/trace.perfetto", "kind": "perfetto",
+                   "t0_ns": 4000000000, "t1_ns": 19000000000, "record_id": "<perf record id>"}],
+  "markers": 3,
+  "redaction": {"state": "raw", "rules": 1},
+  "warnings": []
+}
+```
+
+- **`state`**: `recording` (live), `finalizing` (stop seen, files closing), `complete`, `partial`
+  (found `recording` after a crash; the tracks read as far as they go). `video.state` is `segments`
+  (H.264, playable), `transcoding`, `webm`, or `failed` (segments kept, `warnings` says why).
+- **`origin.kind`**: `manual` (record button / `record_start`), `ring_save`, `trigger` (a budget
+  breach or crash seen in logs, later).
+- **`span`** and every `t` in the track files are **nanoseconds from `clock.origin_mono_ns`**, so
+  all are non-negative and readable without the manifest's clock section. For a ring save the origin
+  is the start of the oldest retained segment.
+- **Attachments** carry `t0_ns`/`t1_ns`: a Perfetto or xctrace capture placed on the timeline as a
+  range track. `record_id` links to the perf store's record when one exists, so opening it in
+  Perfetto or Instruments uses `perf_record_open`.
+- **Markers** are events with `track: "marker"` (`{"type":"marker","args":{"label":...}}`), so
+  they seek and scroll like any event; `markers` is only their count for listings. Deleting one
+  appends `{"type":"marker_delete","args":{"of":<t>}}`; the file stays append-only.
+- **`warnings`**: machine-readable strings (`clock_skew:logcat`, `video_unredacted`,
+  `transcode_failed`, `gap:video:12.0-13.5`), shown by `recording`.
+
+## 2. One clock
+
+**The recording clock is the host's monotonic clock in nanoseconds**, the rest read as offsets from
+`origin_mono_ns`. On macOS the raw source is `CLOCK_UPTIME_RAW`, which is `mach_absolute_time()`
+converted by `mach_timebase_info`; on Linux it is `CLOCK_MONOTONIC`. It is the right base because
+emu's guest counter is derived from it (below), iOS simulator processes are host processes, and
+`Instant` already stamps frames.
+
+*One helper, `sim_core::clock::mono_ns()`*, reads the raw clock as an integer, because `Instant`
+is opaque across processes (emu is a separate process). It must not add `unsafe` to `sim-core`:
+use rustix's `clock_gettime` if it exposes `CLOCK_UPTIME_RAW` on Darwin (**check first**; macOS's
+`CLOCK_MONOTONIC` advances during sleep and is not `mach_absolute_time`). If it does not, the
+reader goes in `emu-hvf`'s `host` module, which AGENTS.md already allows `unsafe` for and which
+builds on every unix host. `Instant`-stamped frames convert with one `(Instant, mono_ns)` pair
+read together at the encoder's start: `mono = base + (instant - base_instant)`.
+
+| Source | Own clock | Mapping onto the recording clock | Error |
+| --- | --- | --- | --- |
+| Encoded video frames | `Instant` of capture (`PtsClock` origin) | the start pair above | sub-ms; arrival, not guest present time (below) |
+| Android frames from emu | host arrival of the `EMUF`/`EMUS` record | host `mono_ns` at arrival | display-server latency, a few ms *(unmeasured)* |
+| Android guest counter (`CNTVCT`) | emu sets `hv_vcpu_set_vtimer_offset(mach_absolute_time())` at vCPU start, so `host_ticks = CNTVCT + offset` | exact: `host_ns = (CNTVCT + offset) * numer / denom`; emu publishes `vtimer_offset_ticks`, `cntfrq_hz` and the timebase once (the running-instance file) | 0 |
+| Android guest `CLOCK_MONOTONIC` (logcat `-v monotonic,usec`, `getevent -t`, Perfetto BOOTTIME) | kernel's own zero, not the counter's | one calibration pair at record start: read guest monotonic over adb, bracketed by host reads before and after; the midpoint is the pair, half the bracket is `bracket_ns`. Rate is the counter's, so one pair maps everything | `bracket_ns` / 2, hundreds of µs *(unmeasured)* |
+| Guest suspend | BOOTTIME vs MONOTONIC differ | recorded as a `device` event if seen (`getprop` boot clocks); not expected on an emulator | recorded, not corrected |
+| logcat (Android) | guest monotonic via `-v monotonic,usec`; the line's batch also gets a host arrival stamp | the pair above; if `|mapped - arrival|` exceeds 2 s the file is stamped on arrival and `clock_skew:logcat` is a warning | per above |
+| iOS unified log | `machTimestamp` (host `mach_absolute_time` ticks) in `log stream --style ndjson` *(to verify per runtime)*; else the compact style's wall time | machTimestamp: exact, same clock; wall time: the wall-to-monotonic rule below | 0, or the snapshot interval's slew |
+| iOS HID, Android display lines | when simee sends | `mono_ns()` at the call; `d` is its return | µs |
+| Network flows | `started_ms` Unix ms plus `Instant` durations (`sim-netshape/capture.rs`) | **change the capture to stamp `mono_ns` on the exchange's start**; for flows already captured, the wall rule | exact, or the slew |
+| Perf store series | Unix ms (`perf/`) | the wall rule at save; `frames.*` samples already carry host monotonic ns | the slew |
+| Perfetto, xctrace attachments | BOOTTIME / host ticks | Android: the guest-monotonic pair, plus the BOOTTIME-MONOTONIC delta from the trace's own `ClockSnapshot`; iOS: host ticks, exact. Each attachment stores its own `t0_ns`/`t1_ns` placed by this mapping | per source |
+
+**Wall to monotonic.** `clock.snapshots` holds `(mono_ns, unix_ns)` pairs read together: one at
+start, one every 60 s, one at stop. For a wall time `w`, take the latest snapshot at or before it:
+`mono = snap.mono_ns + (w - snap.unix_ns)`. An NTP slew then appears as a step between snapshots
+and is bounded by one minute's worth of slew; no guess is made across a gap. The same table
+converts back for display (a wall clock in the log pane).
+
+**Why not Perfetto's multi-clock model whole.** Perfetto keeps each source's clock and resolves at
+read time through a snapshot graph. Here every source is converted **once, at capture**, and the
+source stamp is kept next to it (`src_t`) where one exists. That keeps every reader (the panes, the
+player, export) free of conversion code, and the manifest's `clock` is enough to redo a mapping.
+
+**Frame time.** A video frame's `t` is its capture arrival. emu could stamp the guest's present
+time in the ring slot header (64 bytes, room after `len`) for an exact value; that is a protocol
+change with a version bump and is left until the skew benchmark says arrival stamping is too
+coarse (lip-sync tolerance is tens of ms).
+
+## 3. The live encoder
+
+**Reuse `sim-encode`'s loop (`stream::run`, `Pacer`, `PtsClock`) and the host encoder:
+VideoToolbox on macOS (`VtEncoder`), OpenH264 on Linux (`openh264` feature).** No new capture or
+encode technology.
+
+### One encoder per device: the hub
+
+Today `stream_start` builds its own `Source` and `Encoder` and calls `stream::run` with a sink that
+feeds the publisher (`sim-api/src/stream.rs` ~241). A recording must not add a second encode of the
+same frames. So the loop moves behind a per-device **encoder hub** (`sim_encode::hub`):
+
+- `Hub::open(device, EncoderConfig)` starts one `stream::run` on its own thread, the first time any
+  consumer subscribes, and stops it when the last one leaves.
+- A consumer calls `hub.subscribe(Subscriber)` and gets every `AccessUnit` (an `Arc<[u8]>` payload,
+  never copied) over a bounded channel. A slow consumer drops from its own queue and asks for a
+  keyframe, never blocking the loop (as the WHIP sink already must not).
+- The hub's `Controls` are shared. Requests merge:
+  - **keyframe interval** is the minimum asked (1 s while a recorder is subscribed, else the
+    stream's); a viewer's PLI or FIR still forces an IDR, which only adds a segment boundary to the
+    recording;
+  - **frame rate and `max_size`**: the encoder's. A consumer joining a running hub takes its size;
+    `stream_start`'s answer says `shared: true` and what it got. The recorder's defaults
+    (30 fps, `max_size` 1280, 0 = full) equal the stream's, so the common case is identical;
+  - **bitrate**: the WHIP bandwidth estimate retargets the encoder. A recording shares that, so a
+    throttled viewer lowers the recording's quality. The hub clamps retargets to a **floor of
+    1 Mbit/s** while a recorder is subscribed, and the recording's `video` records the minimum
+    seen (`bitrate_min_bps`). A slow viewer then costs the viewer some stalls, not the recording
+    its picture. This is a conscious trade, stated here; a second encode is the alternative and is
+    what this design avoids.
+- **Pacing and heartbeats are the hub's**, so the idle screen costs one low-rate re-encode as now.
+- **Sources** are the existing `IosSource`, `AndroidSource` (the `EMUM` IOSurface path preferred
+  with `-gpu metal`; it avoids the ring copy, which is most of Android's 7–10 % today),
+  `LinuxSource`. The recorder works on every device the stream does.
+
+### Segments
+
+- **GOP 1 s** (`keyframe_interval` 1 s), every IDR carrying SPS/PPS (already so). Seek decodes at
+  most one second of frames from the IDR, which a hardware decoder clears in a fraction of a frame
+  time *(unmeasured: seek latency is a benchmark row)*. The research estimated +10–15 % bytes for
+  1 s over 2 s IDRs *(inferred)*; the benchmark checks it.
+- **Segment 2 s** (two GOPs), cut at an IDR. It bounds file count (30 for a 60 s ring, 1800 an hour
+  for a long take), keeps the per-segment `moof` overhead low, and bounds what a crash can lose
+  (the open segment, at most 2 s). Segment length is a constant in `sim_core::recording`, not a
+  parameter.
+- **Container: fragmented MP4 (`init.mp4` + `.m4s`)**, written by a small pure muxer in
+  `sim-core` (`fmp4.rs`: `ftyp`, `moov`/`trak`/`mvex`/`avcC`, `moof`/`traf`/`tfdt`/`trun`, `mdat`)
+  with tests that parse its own boxes. Annex B in, length-prefixed samples out (`annexb.rs` has the
+  scan). fMP4 over MPEG-TS or raw Annex B because a segment is independently decodable with the init
+  segment, the ring keeps whole segments as plain byte buffers, and a crash leaves every sealed
+  segment readable ([ffmpeg-formats](https://ffmpeg.org/ffmpeg-formats.html)). It is a *transient*
+  container: the transcode replaces it.
+- **Timestamps**: the sample's `pts` is its capture time on the recording clock at a 90 kHz
+  timescale; `tfdt` is the segment's first sample. Variable frame rate stays variable (heartbeats
+  keep the gaps honest).
+- **No B-frames** (the encoder is real-time, `ProfileLevel` baseline/main as configured), so decode
+  order is presentation order and a frame at time `t` is the last sample at or before `t`.
+
+## 4. The always-on ring
+
+`record_start {ring_s: 60}` (and the desktop's per-device setting) subscribes a **ring** to the
+hub; `record_save` turns the last `ring_s` seconds into a recording. It is a recorder with the
+disk sink swapped for memory, so it shares the code the explicit recorder runs.
+
+**In memory, not on disk.** Reasons, in order:
+
+1. **Write volume.** At the measured 2.5–4.2 Mbit/s while the screen moves, a disk ring writes
+   0.3–0.5 MB/s per device, 27–45 GB a day per device if always on *(arithmetic)*. That is real SSD
+   wear on a machine that should be running a farm, for data that is almost always discarded.
+2. **Bounded size.** 60 s at 4 Mbit/s is 30 MB per device *(arithmetic)*, and an idle screen is far
+   smaller. A byte cap makes that a hard limit.
+3. **A ring that survives a crash is not needed.** The case it serves is "something just went
+   wrong, keep it": the process is alive to be asked. An explicit recording writes to disk from the
+   first segment and does survive a crash.
+
+What the ring holds, per device, all in one `Ring` (pure logic in `sim-core`, tested on a fake
+clock): a deque of sealed video segments (`Arc<[u8]>`, 2 s each) and the open one; the init
+segment; the events, log lines, flows and perf samples of the same window (each its own deque
+trimmed by time); audio PCM segments when audio is on. It evicts whole segments from the front when
+the window exceeds `ring_s` plus one segment, or the bytes exceed the **budget** (default 48 MiB
+per device, video plus tracks; `ring_bytes` overrides). It never evicts the segment holding the
+oldest retained IDR's start, so the window always begins at a keyframe.
+
+**What save does** (`record_save {device, seconds?}` → `{id}`): under the ring's lock, clone the
+segment `Arc`s and the track slices (cheap: no byte copy), release the lock, and write them to a
+new recording directory with the clock origin at the oldest retained segment's start. Capture goes
+on while it writes. It then writes the manifest (`origin.kind: "ring_save"`, `video.state:
+"segments"`) and queues the transcode ([section 5](#5-transcode)). A save is therefore cheap in
+the hot path: no encode, no copy of video bytes beyond the write.
+
+**Triggers.** The first release saves on `record_save`, the desktop's save button and a marker
+with `save: true`. Saving on a crash seen in logs or on a `perf_check` breach (which already writes
+a `budget_breach` record; it would gain a clip) is a later issue behind the same method.
+
+**Budget.**
+
+| Resource | Target | Why |
+| --- | --- | --- |
+| CPU per recorded device | no more than the stream's measured cost: iOS 2.7–4.2 % of a core plus 0.9–1.5 % in `VTEncoderXPCService`; Android 6.9–9.8 % (3 % less with the IOSurface path) *(`docs/streaming.md` "Encode cost", M3 Max, 2026-11-27)* | the ring *is* the stream's encode; the hub adds a deque push and a segment mux |
+| Memory per device | 48 MiB hard cap; 30 MB typical while moving | measured, not assumed, in the benchmark below |
+| Disk | none while only the ring runs | memory ring |
+| Frame pacing of the device | no change in `frames` p95 interval or long frames, ring on vs off | the encoder must not steal the display path |
+| Farm density | `farm_ceiling` devices booted and settled, with the ring on for all, equals ceiling with it off | density is what the farm sells |
+| VideoToolbox sessions | a per-host ceiling measured, with a fallback to no ring beyond it | hardware sessions are finite *(unmeasured)* |
+
+The ring's memory counts in **admission** (`dd10ade`: emu's guest RAM is counted once per emu), as
+`ring_bytes` per device, so `admission_check` and `farm_status` see it.
+
+### Measure before the ring is on by default
+
+The ring stays **default off** (`ring_s` unset). Turning it on by default needs the rows below in
+[`docs/benchmarks.md`](../benchmarks.md), each from `scripts/bench/` under the quiet-host protocol
+(`quiet.sh`, a host record, `summarize.py check`), ring on and off, same host, same day, median of
+three or more:
+
+1. **Frame pacing:** `frames` p95 interval and long frames during `scripts/android-jank.sh`'s
+   launcher swipes, and the iOS equivalent.
+2. **CPU per device:** host CPU of the device's emu (or simulator) plus encoder processes, idle and
+   swiping, full size and `max_size` 1280.
+3. **Density:** devices booted and settled under `farm_ceiling` N with the ring on for all, against
+   off (`scripts/bench/` farm script; `docs/farm.md`).
+4. **Settle time** of a device recording from boot.
+5. **Bytes** per minute idle and active, per track; resident memory of the ring.
+6. **Encoder sessions:** how many concurrent VideoToolbox sessions the host takes before frame
+   pacing moves.
+7. **Seek latency** (player): click to frame shown, p50 and p95, at 1 s and 2 s GOPs, on H.264
+   segments and on WebM.
+8. **Skew:** a scripted tap on a screen that flashes where it is touched; event `t` against the
+   first changed frame.
+9. **Transcode:** wall time, CPU and output size per minute of recording, and frame pacing of live
+   devices while it runs.
+
+The decision to flip the default is the owner's, on those rows; until then `ring_s` is an explicit
+opt-in per device.
+
+## 5. Transcode
+
+On `record_stop` and on `record_save`, the recording is a directory of H.264 segments that already
+plays. A **transcode worker** (one per host process, one job at a time) turns `video/` (+ `audio/`)
+into `video.webm` and removes them.
+
+**Tool: a provisioned `ffmpeg`, as a subprocess.** The alternatives:
+
+| Option | Verdict |
+| --- | --- |
+| libvpx linked into simee (`vpx` FFI crate) | Needs a C build and a new `unsafe` crate in AGENTS.md's allowlist (an owner call), for an encoder that is only used offline. Process isolation, cancel by kill and `nice` all come free with a subprocess. Not chosen. |
+| `ffmpeg` provisioned by `emu-sdk` (pinned size and SHA-256, verified download, like `tracing.rs`' `libtracing_perfetto.so` and the renderer) | **Chosen.** One tool does the H.264 demux, the VP9 and Opus encode and the WebM mux, and progress is machine-readable (`-progress pipe:1`). |
+| `ffmpeg` already on `PATH` | Used if it reports `libvpx-vp9` and `libopus` and no `--enable-gpl` / `--enable-nonfree`; otherwise the provisioned one. Never required to be installed. |
+| Browser MediaRecorder or WebCodecs in the desktop | No VP9 two-pass; a headless host (CLI, MCP, a farm) has no window. Not chosen. |
+
+**Licence.** The pinned build must be LGPL-only: libvpx and libopus are BSD-licensed, and the
+H.264 *decode* is the only codec of ffmpeg's own that runs. The pin names an exact build and its
+`-version` / `-buildconf` shows no GPL or nonfree flag; an issue picks the source per host
+(macOS arm64, macOS x86_64, Linux x86_64, Linux arm64) and **checks the licence of each**. A host
+with no acceptable build answers `unsupported` with how to install one, and the recording stays as
+playable H.264 segments (`video.state: "segments"`), which is a correct, if larger, recording.
+
+**Settings** (`transcode.preset`, default `size`):
+
+| Preset | Command shape | Use |
+| --- | --- | --- |
+| `size` (default) | `-c:v libvpx-vp9 -b:v 0 -crf 36 -pass 1/2 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr`; audio `-c:a libopus -b:a 48k -vbr on -application audio` | what the owner asked: the smallest file that scrubs. Two-pass constant-quality, screen-content tuning (a device screen is mostly flat), a 2 s keyframe so the WebM's Cues give a seek within 2 s of decode |
+| `fast` | single pass, `-cpu-used 5 -crf 38` | a farm that cannot spare the CPU; larger file |
+
+`-crf` and the keyframe interval are the first things the size benchmark tunes; the values above
+are starting points *(unmeasured)*. The video keeps its variable frame rate; the WebM's timestamps
+are the recording clock, so a `t` from the track files is a WebM presentation time with no
+conversion.
+
+**Low priority.** The worker starts ffmpeg with `nice -n 19` and, on macOS, under `taskpolicy -b`
+(background QoS: low CPU, I/O and timer priority); on Linux `ionice -c3` when present. It runs one
+job at a time per host. Admission treats a running transcode as host load: while a boot or a
+settle is in progress the worker waits (`admission_check`'s host-load signal), so a farm booting
+devices is not slowed by a transcode. The benchmark above measures the pacing of live devices
+during a transcode.
+
+**Atomic and recoverable.** ffmpeg writes `video.webm.part`; on exit 0 the file is checked (a
+`ffprobe`-free check: EBML header and Cues parse in `sim_core::webm`, duration within a segment of
+the span), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
+`video/` and `audio/` removed. On failure the segments stay and `warnings` gets
+`transcode_failed:<reason>`. On startup the worker scans for `video.state: "transcoding"` (a crash)
+and requeues it. `record_stop` and `record_save` return as soon as the manifest is written with
+`video.state: "segments"`; **they do not wait for the transcode**. `record_status` / `recording`
+report its state and progress.
+
+**Ring saves** transcode the same way; the saved segments are not lost if the host never gets to
+it.
+
+## 6. The API
+
+Rule from AGENTS.md: each capability is a `sim-api` method (`METHODS`, `methods.rs`, `catalog.rs`),
+then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter names are typed in
+`schema.rs`; `docs/api.md` and `docs/mcp.md` get their rows in the same change as the method.
+
+| Method | Platforms | Parameters | Answer | Effect |
+| --- | --- | --- | --- | --- |
+| `record_start` | Android, iOS | `device`, `video?` {`fps`, `max_size`, `bitrate`}, `audio?`, `logs?` (true), `network?` {`bodies?`}, `perf?` (true), `ring_s?` (a ring, not a take), `ring_bytes?`, `lease_s?` | `{id, state, shared_encoder}` | `Act` (writes under the state dir; starts the encoder) |
+| `record_stop` | same | `id` or `device` | the manifest | `Set` (stopping a stopped recording changes nothing) |
+| `record_save` | same | `device` (the ring), `seconds?`, `label?` | `{id}` | `Act` |
+| `record_mark` | same | `id` or `device`, `label`, `save?` | `{t_ns}` | `Act` |
+| `record_status` | same | `id` or `device` | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; **renews the lease** | `Read` |
+| `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
+| `recording` | same | `id` | the full manifest | `Read` |
+| `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
+| `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`), with `t_ns` of the frame actually shown | `Read` |
+| `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
+| `recording_export` | same | `id`, `format` (`bundle\|webm\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
+| `recording_delete` | same | `id` | `{deleted}` | `Destroy` |
+
+- **Leases.** `record_start` takes a lease like `stream_start` (default 120 s; `record_status`
+  renews it), so a client that crashed does not record forever. A recording with `lease_s: 0`
+  (the desktop's button, the CLI's foreground `simee record`) has no lease and ends on `record_stop`
+  or the process's exit. A ring has no lease; it runs until `record_stop {device}`.
+- **Where the clock starts.** `record_start` returns after the first frame is encoded (so the
+  manifest's `video` is real) and `clock` is written. `record_mark`'s `t_ns` is on the recording
+  clock.
+- **Attachments.** `recording_attach` takes a file or an existing perf-store record
+  (`perf_records`), and its time range. Records the perf store makes **while a recording is
+  running** on the device (a `perf_record_open` of a Perfetto or xctrace capture, `ui_updates`,
+  `mem_heap`, a `budget_breach`) attach automatically with their `t0`/`t1` mapped by the clock
+  rules; the hook is in `perf/record.rs`' commit.
+- **Frame at time.** `recording_frame` finds the video's covering segment (the `index.jsonl`, or
+  the WebM's Cues), decodes from the preceding IDR and returns the last frame at or before `t_ns`.
+  For agents and the CLI it is a one-shot decode (the provisioned ffmpeg:
+  `-ss <t> -i video.webm -frames:v 1`; `sim_encode`'s `Decoder` for H.264 segments). The desktop's
+  player does not call it per frame: it holds a persistent decoder ([section 7](#7-the-desktop)).
+- **Paging.** `recordings` and `recording_events` use the existing `limit` / `cursor` paging
+  (`catalog::paged`, at most `MAX_LIMIT`). The cursor is `(t_ns, line)` so a pane can page both ways
+  from the playhead.
+- **Which are MCP tasks (`tools::LONG_RUNNING`).** Only `recording_export`: it can transcode or
+  copy a long recording for tens of seconds. `record_start` returns at once; `record_stop` and
+  `record_save` return before the transcode (above), so they are not tasks; `recording_frame` is a
+  bounded one-shot decode.
+- **MCP toolset.** A new `Group::Record` in `catalog.rs`, named `record`, serving all of these.
+  **Not in `core`** (`catalog::CORE` and `tools-list-core.json` are unchanged, which the existing
+  snapshot test pins), so the default `tools/list` does not grow. A client adds it with
+  `SIMEE_MCP_TOOLSETS=core,record`. `docs/mcp.md`'s toolset and tool tables gain the rows (a test
+  fails otherwise), and an MCP prompt ("capture a bug": start a ring or a recording, reproduce,
+  `record_save`, read `recording_events`) names the tools and the toolset. Policy: `record_start`,
+  `record_save` and `recording_export` ask for confirmation under the same rule as other `Act` and
+  `Danger` tools; `recording_events {reveal}` and `recording_export {reveal}` confirm like
+  `network_flows {reveal}` and `network_har {reveal}` (`docs/mcp-safety.md`).
+- **`schema.rs` types** (each new name, so the missing-name test passes): `id` (string, the
+  recording id; check it does not collide with an existing `id`), `ring_s` (integer seconds, 5–600),
+  `ring_bytes` (integer), `track` (enum), `source` (string), `from_ns`, `to_ns`, `t_ns` (integer),
+  `t0_ns`, `t1_ns`, `range` (object `{from_ns, to_ns}`), `label` (string), `save` (boolean),
+  `format` (enum, shared name: check against `export`), `redact`, `reveal` (existing),
+  `kind` (enum), `record_id` (string), `bodies` (existing), `audio`, `logs`, `perf`, `network`
+  (booleans or objects, as typed).
+- **CLI** (`apps/simee`): `simee record start|stop|save|mark|status`, `simee recordings`,
+  `simee recording show|events|frame|attach|export|rm`; each a thin call. `simee record start`
+  with no `--detach` records in the foreground until Ctrl-C, then stops (and prints the id).
+- **Surface for the desktop and sockets.** The desktop uses the same methods through its API
+  worker (`debug.rs`) except the per-frame decode.
+
+## 7. The desktop
+
+### The record button and the indicator
+
+The canvas holds the device alone today (`view.rs`: picker, screen and controls, sidebar), with the
+framerate HUD overlaid in its top-left corner (`hud.rs`). The record control is the same kind of
+overlay:
+
+- **Button**: bottom of the stage, centred under the screen: a circle (record), becoming a rounded
+  square with elapsed time while recording; click toggles `record_start` / `record_stop`. Shift-
+  click starts with audio. Keyboard: ⌘⌥R. It is on **every platform and form factor** that has a
+  display (the same rule the toolbar follows in `controls.rs`), and in pop-outs.
+- **Ring indicator**: when a ring is armed for the device, a small steady dot beside the button (the
+  mark's activity colours; `mark.rs`), with a tooltip "Last 60 s buffered, click to save". A **save**
+  affordance on the dot calls `record_save`; the toast says where the recording is.
+- Both read `record_status` through the existing once-a-second feed the HUD uses (`hud.rs`'s
+  `Feed`), nothing new polls while neither is on.
+- **Settings** (`settings.rs`): per-device "Keep the last 60 s" toggle, off by default, with the
+  measured cost beside it once the benchmarks exist (never a number before).
+- **Direct input** the desktop sends without the API (iOS `Hid` calls in `ios.rs`, Android's
+  `display.sock` lines in `android.rs`, keys in `keys.rs`) is reported to the recorder by the
+  desktop, in the same call that sends it (`sim_api::record::note_input`); the API methods are
+  recorded by the dispatcher hook. A tap is one `input` event whichever path made it.
+
+### The player
+
+Opening a recording (from the Recordings pane, a palette entry or a double-click) puts the device
+canvas into **playback mode**:
+
+- **Screen**: the decoded frame at the playhead, in the same surface the live device uses
+  (`surface.rs` zero-copy on macOS; a CPU upload elsewhere). The device's bezel and rotation at that
+  time come from the recorded rotation/fold events. Live controls are disabled and labelled.
+- **Decode**: a persistent decoder thread. macOS: VideoToolbox through `sim-coresim`'s existing
+  boundary. VP9 for the WebM; H.264 (`Decoder`) for segments not yet transcoded. Whether VideoToolbox
+  decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
+  software path) is the first thing the decoder issue checks; its fallback is a persistent ffmpeg
+  decode pipe (the same provisioned tool), and a libvpx FFI crate only with the owner's approval of
+  a new `unsafe` crate. Linux: the ffmpeg pipe. The decoder keeps the decoded GOP, so scrubbing
+  within it is a copy, and steps forward decode only the next frame.
+- **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
+  previous/next row of the focused track), jump to marker (M / ⇧M), loop a range. All driven by the
+  shared cursor below.
+- **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
+  `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
+  input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows
+  as ranges, coloured by status); logs (density, errors as ticks); perf (`frames.fps`, long frames,
+  `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
+  `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
+  cursor; the wheel zooms.
+
+### One shared cursor
+
+The pure model lives in `sim_core::timeline` (tested without a window): a `Cursor { t_ns,
+playing, speed, range }`, the track registry, and the queries every pane needs: `row_at(track, t)`
+(the last row at or before `t`), `t_of(track, row)`, `window(track, t, n)` (rows around the playhead).
+The desktop holds **one** `Cursor` in `main.rs`' state; nothing else stores a time.
+
+- **Playback scrolls the panes.** Each frame the player advances the cursor; the **Logs**, **Network**
+  and **Events** panes, when open, scroll to keep the row at the cursor in view and highlight it,
+  unless the user scrolled them by hand (then a "Follow" chip appears; clicking it re-attaches).
+- **Selecting a row seeks.** Click a log line, a request row or an event row: `seek(t_of(row))`.
+  The screen decodes the frame at that time, the other panes scroll to match, the timeline
+  moves. Arrow keys within a pane step rows and seek.
+- **Panes in recording mode** read `recording_events` pages instead of the live streams
+  (`debug.rs`'s log read, `requests.rs`' stream). They keep their own columns, filters and detail
+  views; only the row source and the cursor differ. Filters apply in the query (`q`, `source`), so
+  a filtered pane's rows still seek.
+- **Events pane** is new: one row per `input`, `device`, `app` and `marker` event (type, args
+  summary, duration), the track nothing in the live desktop shows today, in `PaneId` and
+  `registry.rs`. In live mode it shows the recorder's own events as they happen when a recording or
+  ring is on, and is otherwise empty with a line saying how to start one.
+- **A frame the decoder has not caught up with** shows the nearest earlier decoded frame and the
+  requested time; the cursor is the truth, the picture follows.
+
+### Desktop files touched
+
+| File | Change |
+| --- | --- |
+| `desktop/src/record.rs` (new) | record button, elapsed time, ring indicator, save; state from `record_status`; actions |
+| `desktop/src/player.rs` (new) | playback mode: transport, decoder thread, frame handoff to the surface |
+| `desktop/src/timeline.rs` (new) | the track lanes, hover, range select, zoom, markers; draws from `sim_core::timeline` |
+| `desktop/src/recordings.rs` (new) | the Recordings pane: list, open, rename, delete, export, attach |
+| `desktop/src/events.rs` (new) | the Events pane, live and recorded |
+| `desktop/src/main.rs` | the one `Cursor`, recording-mode state, actions, poll, tests (headless `--snap` scenes `record`, `playback`) |
+| `desktop/src/view.rs`, `hud.rs` | the overlay slot and the record control beside the framerate HUD |
+| `desktop/src/sidebar.rs`, `registry.rs` | `PaneId::Recordings`, `PaneId::Events`; their sections and tools as data |
+| `desktop/src/debug.rs`, `requests.rs` | Logs and Network panes read recorded rows and follow or move the cursor |
+| `desktop/src/ios.rs`, `android.rs`, `keys.rs` | report direct input to the recorder |
+| `desktop/src/palette.rs`, `icons.rs` | palette entries (record, save last 60 s, open recording); record/stop/ring icons |
+| `desktop/src/settings.rs` | the per-device ring toggle |
+| `desktop/src/surface.rs` | accepts a decoded frame (no new `unsafe`: it is given an IOSurface it already knows) |
+
+`desktop/` is its own workspace; its tests run with `cd desktop && cargo test`, and a Linux host
+renders through lavapipe, so the headless scenes are the evidence (dark and light, per the design
+audit rule).
+
+## 8. Redaction
+
+**Raw locally, redacted on anything that leaves the host.** A recording on disk is raw so engineering
+playback is faithful; `recording_export`, the MCP's `recording_events` and any later publish
+redact by default (`redact: true`), and `reveal` is the explicit, confirmed opposite. The manifest's
+`redaction.state` says what a file is: `raw` (as recorded) or `redacted`; an export is a
+*new* directory or bundle, never an in-place edit.
+
+Use the **existing rules**, in one place. They are in `sim-mcp/src/audit.rs` today (`SECRET_KEYS`,
+`SECRET_WORDS`, `redact`, `redact_text`); `sim-api` cannot depend on `sim-mcp`, so the redactor
+**moves to `sim_core::redact`** (pure, tested), and `audit.rs` re-exports it, with its tests intact.
+Then:
+
+| Track | On export |
+| --- | --- |
+| Events | `args` through `redact(tool, args)` (secret keys masked; content arguments such as `type`'s text become `[redacted (N bytes)]`, as the audit log writes them). `key` events keep their time and `type`, and their key name is masked: a key sequence is typed text |
+| Logs | each `msg` through `redact_text` (`password=`, `token:`, `Bearer ...`); lines that match nothing are untouched |
+| Network | the HAR rules (`sim-netshape/har.rs`): credential headers and secret query values `[redacted]`; bodies dropped (sizes kept) unless the export asks for `bodies`; `bodies` or `reveal` are `Danger` as `network_har` is |
+| Perf | none: numbers |
+| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out |
+| Video and audio | **not redacted**. Pixels cannot be masked after the fact without knowing where the secrets are. An export sets `warnings: ["video_unredacted"]`, and the export's answer says so. Masking rectangles (drawn by the user, or taken from secure text fields in the accessibility tree) are a follow-up; they apply in the transcode's filter graph and are out of this epic's scope |
+
+The export also writes `redaction: {state: "redacted", rules: <version>}` and the list of tracks
+touched. `rules` is a version number in `sim_core::redact`, so a later change to the rules is
+visible on old exports. A redaction test per track feeds a fixture with a known secret in every
+place the rules cover and asserts none survives in the exported bytes.
+
+## 9. Not in this design
+
+- **Re-driving a live device** (owner: not now). The events track keeps raw, replayable input as a
+  by-product, and `recording_export {format: "automobile_plan"}` turns it into an AutoMobile plan
+  without driving anything.
+- **Instruction-level determinism**, **Perfetto as the primary store**, **publishing recordings to
+  the website**: as in the research note.
+- **Guest-originated input** (`adb shell input`, accessibility gestures) on Android: it never
+  passes through simee. A later `getevent -lt` tap is possible and costs a guest process; not
+  proposed here.
+- **Multi-device recordings** (a Wear plus phone pair on one timeline): the clock allows it (every
+  device's `t` is on the host clock); the layout holds one device per directory. Two recordings
+  opened side by side is a later desktop feature.
+
+## 10. Issues
+
+Each is self-contained (files, interfaces, tests), merges alone on `main`, and is
+`Part of #1031`. `cloud-ready` ones build and test on Linux with no device. Order is the order to
+merge in; an issue lists what it needs.
+
+| # | Issue | Labels | Needs |
+| --- | --- | --- | --- |
+| 1 | [#1034](https://github.com/kaeawc/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
+| 2 | [#1035](https://github.com/kaeawc/simee/issues/1035) record: recording manifest and directory store (sim_core::recording) | cloud-ready | #1034 |
+| 3 | [#1036](https://github.com/kaeawc/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |
+| 4 | [#1037](https://github.com/kaeawc/simee/issues/1037) record: fragmented-MP4 muxer for live H.264 segments (sim_core::fmp4) | cloud-ready | - |
+| 5 | [#1038](https://github.com/kaeawc/simee/issues/1038) record: move the audit redactor to sim_core::redact and add row redaction | cloud-ready | - |
+| 6 | [#1039](https://github.com/kaeawc/simee/issues/1039) record: one encoder per device, shared by WHIP streams and recorders (sim_encode::hub) | cloud-ready | - |
+| 7 | [#1040](https://github.com/kaeawc/simee/issues/1040) record: record_start, record_stop, record_status, record_mark, recordings, recording, recording_delete (video + manifest) | cloud-ready | #1034, #1035, #1036, #1037, #1039 |
+| 8 | [#1041](https://github.com/kaeawc/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input | cloud-ready | #1040 |
+| 9 | [#1042](https://github.com/kaeawc/simee/issues/1042) record: log parsers (logcat monotonic, unified-log ndjson) and the log tap | cloud-ready | #1036, #1034 |
+| 10 | [#1043](https://github.com/kaeawc/simee/issues/1043) record: live log sources, the guest clock calibration and emu's published vtimer offset | needs-local:device | #1042, #1040 |
+| 11 | [#1044](https://github.com/kaeawc/simee/issues/1044) record: network flows track with monotonic stamps | cloud-ready | #1036, #1034, #1040 |
+| 12 | [#1045](https://github.com/kaeawc/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) | cloud-ready | #1040, #1034 |
+| 13 | [#1046](https://github.com/kaeawc/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
+| 14 | [#1047](https://github.com/kaeawc/simee/issues/1047) record: provision a pinned, LGPL-only ffmpeg through emu-sdk | cloud-ready | - |
+| 15 | [#1048](https://github.com/kaeawc/simee/issues/1048) record: background VP9 + Opus WebM transcode, low priority, atomic | cloud-ready | #1047, #1046, #1040 |
+| 16 | [#1049](https://github.com/kaeawc/simee/issues/1049) record: the always-on ring: ring_s, record_save, memory budget, admission | cloud-ready | #1040, #1041 |
+| 17 | [#1050](https://github.com/kaeawc/simee/issues/1050) record: recording_events and recording_frame | cloud-ready | #1036, #1040, #1046, #1047, #1038 |
+| 18 | [#1051](https://github.com/kaeawc/simee/issues/1051) record: recording_export (bundle, webm, perfetto, har, automobile_plan) with redaction | cloud-ready | #1038, #1050, #1045 |
+| 19 | [#1052](https://github.com/kaeawc/simee/issues/1052) record: the shared-cursor model (sim_core::timeline) | cloud-ready | - |
+| 20 | [#1053](https://github.com/kaeawc/simee/issues/1053) desktop: the record button, ring indicator and per-device ring setting | cloud-ready | #1040, #1049, #1041 |
+| 21 | [#1054](https://github.com/kaeawc/simee/issues/1054) desktop: the Recordings pane, the player and the timeline | cloud-ready | #1040, #1050, #1052, #1048 |
+| 22 | [#1055](https://github.com/kaeawc/simee/issues/1055) desktop: VideoToolbox decode for the player (H.264 and VP9) and the VP9 availability check | needs-local:device | #1054 |
+| 23 | [#1056](https://github.com/kaeawc/simee/issues/1056) desktop: Events pane and Logs/Network panes that follow and move the shared cursor | cloud-ready | #1054, #1050, #1052 |
+| 24 | [#1057](https://github.com/kaeawc/simee/issues/1057) record: iOS device audio track (host-timestamped tap, PCM segments) | needs-local:device | #1040, #1048 |
+| 25 | [#1058](https://github.com/kaeawc/simee/issues/1058) record: Android device audio (virtio-snd tee in emu) | needs-local:device | #1040, #1048 |
+| 26 | [#1059](https://github.com/kaeawc/simee/issues/1059) record: benchmarks for the recorder and the ring, and the default-on decision | needs-local:device | #1049, #1048, #1055 |
+
+The ring's default stays off until the benchmarks issue's rows exist and the owner decides. Everything else merges in the order above, each on its own.
+

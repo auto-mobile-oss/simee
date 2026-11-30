@@ -14,6 +14,9 @@ This note covers four things:
   the cost on a farm;
 - a phased plan, with the API, CLI and MCP surface each phase adds.
 
+The design this research led to, with the owner's decisions on #1031 applied, is
+[design/record-playback.md](../design/record-playback.md).
+
 Statements about simee's code come from reading it, at the path named. Statements marked
 *(inferred)* are my reasoning and not something the code or a source says. Every external claim
 carries its URL.
