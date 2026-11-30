@@ -11,6 +11,7 @@
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
 # one); rustfmt; clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
+# and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the workspace tests (nextest if installed);
 # the desktop workspace when desktop/ changed (or with --all). A change that touches only docs
 # runs the linters and nothing else.
@@ -122,6 +123,17 @@ if [[ $mode != quick ]]; then
     step "clippy ($other)" cargo clippy --target "$other" --all-targets --quiet -- -D warnings
   elif [[ -n $other ]]; then
     printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($other)" "$other"
+  fi
+  # The Windows target (CI's `windows` job): dead code behind `#[cfg(unix)]` tests only shows there (#770).
+  if [[ $(uname -s) != MINGW* && $(uname -s) != MSYS* ]]; then
+    win=x86_64-pc-windows-msvc
+    if ! installed_target "$win"; then
+      printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($win)" "$win"
+    elif ! cargo xwin --version >/dev/null 2>&1; then
+      printf 'check: %-34sskipped: cargo install cargo-xwin\n' "clippy ($win)"
+    else
+      step "clippy ($win)" cargo xwin clippy --workspace --all-targets --target "$win" --quiet -- -D warnings
+    fi
   fi
 fi
 if cargo nextest --version >/dev/null 2>&1; then
