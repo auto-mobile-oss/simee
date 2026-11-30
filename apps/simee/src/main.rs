@@ -1058,8 +1058,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             // The device is made either way; stdout stays the UDID alone.
-            if let Some(e) = d["profile"]["preset_error"].as_str() {
-                writeln!(err, "profile {}: {e}", text(&d["profile"]["name"]))?;
+            // `applied` true says nothing; false or null (not measured on this runtime) says why.
+            let p = &d["profile"];
+            if let Some(why) = p["reason"].as_str().filter(|_| p["applied"] != json!(true)) {
+                let state = if p["applied"].is_null() { "not verified" } else { "not applied" };
+                writeln!(err, "profile {} {state}: {why}", text(&p["name"]))?;
             }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
@@ -1191,6 +1194,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "profile={} {}={} failed={}", text(&r["name"]), changed.0, changed.1, items(&r["failed"]).len())?;
             for l in items(&r["failed"]) {
                 writeln!(err, "simee: {} not {}", text(l), changed.0)?;
+            }
+            for l in items(&r["kept"]) {
+                writeln!(err, "simee: {} left disabled", text(l))?;
             }
         }
         Cmd::Clone { template, name } => {

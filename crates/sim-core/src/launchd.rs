@@ -143,8 +143,17 @@ pub fn restore(entries: &[(String, bool)], restore: &[(String, Option<bool>)]) -
 pub struct Ledger {
     /// Applied profiles, in the order they were first applied.
     pub applied: Vec<String>,
-    /// Each label a profile disabled and its override before (`None`: it had none).
-    pub prior: Vec<(String, Option<bool>)>,
+    /// Each label a profile disabled and its override before.
+    pub prior: Vec<(String, Prior)>,
+}
+
+/// A label's override from before the first profile that disabled it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prior {
+    /// Read: `Some(disabled)`, or `None` when it had none.
+    Was(Option<bool>),
+    /// Not read (launchctl's listing failed): undo leaves the label as it is.
+    Unknown,
 }
 
 /// What undoing a profile changes: `restore` (label, override before) for the labels no applied
@@ -176,9 +185,13 @@ impl Ledger {
                         "true" => Some(true),
                         "false" => Some(false),
                         "-" => None,
+                        "?" => {
+                            l.prior.push((label.to_owned(), Prior::Unknown));
+                            continue;
+                        }
                         _ => continue,
                     };
-                    l.prior.push((label.to_owned(), value));
+                    l.prior.push((label.to_owned(), Prior::Was(value)));
                 }
                 _ => {}
             }
@@ -192,7 +205,13 @@ impl Ledger {
             s.push_str(&format!("applied {name}\n"));
         }
         for (label, value) in &self.prior {
-            s.push_str(&format!("prior {label} {}\n", value.map_or("-", |v| if v { "true" } else { "false" })));
+            let text = match value {
+                Prior::Unknown => "?",
+                Prior::Was(None) => "-",
+                Prior::Was(Some(true)) => "true",
+                Prior::Was(Some(false)) => "false",
+            };
+            s.push_str(&format!("prior {label} {text}\n"));
         }
         s
     }
@@ -208,7 +227,24 @@ impl Ledger {
         for label in labels {
             if !self.prior.iter().any(|(l, _)| l == label) {
                 let was = before.iter().find(|(l, _)| l == label).map(|(_, v)| *v);
-                self.prior.push(((*label).to_owned(), was));
+                self.prior.push(((*label).to_owned(), Prior::Was(was)));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// [`Ledger::apply`] when the overrides from before couldn't be read: a label not recorded
+    /// yet gets an unknown prior, which undo leaves alone rather than guess.
+    pub fn apply_unread(&mut self, profile: &str, labels: &[&str]) -> bool {
+        let mut changed = false;
+        if !self.applied.iter().any(|a| a == profile) {
+            self.applied.push(profile.to_owned());
+            changed = true;
+        }
+        for label in labels {
+            if !self.prior.iter().any(|(l, _)| l == label) {
+                self.prior.push(((*label).to_owned(), Prior::Unknown));
                 changed = true;
             }
         }
@@ -231,7 +267,15 @@ impl Ledger {
             }
         }
         for label in freed {
-            let was = self.prior.iter().position(|(l, _)| l == label).and_then(|i| self.prior.remove(i).1);
+            let was = match self.prior.iter().position(|(l, _)| l == label).map(|i| self.prior.remove(i).1) {
+                Some(Prior::Unknown) => {
+                    // Never read: neither enabled nor put back, and said so.
+                    out.kept.push(label.to_owned());
+                    continue;
+                }
+                Some(Prior::Was(v)) => v,
+                None => None,
+            };
             if was == Some(true) {
                 out.kept.push(label.to_owned());
             }
@@ -463,6 +507,16 @@ mod tests {
         // As a file: PosterBoard's override goes, chronod's comes back enabled, the rest stay.
         let file = [(POSTER.to_owned(), true), (CHRONO.to_owned(), true), (WEATHER.to_owned(), true), ("com.apple.x".to_owned(), false)];
         assert_eq!(restore(&file, &u.restore), [(CHRONO.to_owned(), false), (WEATHER.to_owned(), true), ("com.apple.x".to_owned(), false)]);
+    }
+
+    #[test]
+    fn an_unread_prior_round_trips_and_undo_leaves_the_label() {
+        let mut l = Ledger::default();
+        assert!(l.apply_unread("slim", SLIM));
+        assert_eq!(Ledger::parse(&l.render()), l);
+        let u = l.undo("slim", SLIM, &[("slim", SLIM)]);
+        assert!(u.restore.is_empty(), "{u:?}");
+        assert_eq!(u.kept.len(), SLIM.len());
     }
 
     #[test]
