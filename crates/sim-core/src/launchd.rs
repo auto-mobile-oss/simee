@@ -541,7 +541,8 @@ mod tests {
         assert_eq!(Ledger::parse(&text), l);
         assert_eq!(Ledger::parse(&format!("{text}future thing\nprior\n")), l);
         assert_eq!(Ledger::parse(""), Ledger::default());
-        assert_eq!(ledger_path("ABC").to_str(), Some("/private/var/tmp/com.apple.CoreSimulator.SimDevice.ABC/simee-profiles"));
+        // Compared as paths, not strings: Windows joins with `\\` (the path is only used on macOS).
+        assert_eq!(ledger_path("ABC"), std::path::Path::new("/private/var/tmp/com.apple.CoreSimulator.SimDevice.ABC/simee-profiles"));
     }
 
     #[test]
