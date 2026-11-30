@@ -2,12 +2,14 @@
 //!
 //! Three features insert a library into every process a booted device starts: the network shaper,
 //! the camera shim and iOS 27's CarPlayApp shim. Each adds or removes its own entry
-//! ([`sim_core::dyld`]) through [`insert`] and [`remove`], holding the device's [`lock`] across the
+//! ([`sim_core::dyld`]) through [`insert`] and [`remove`], holding the device's lock ([`hold`]) across the
 //! read, the write and the read-back, so one feature can't drop another's library: neither by
 //! replacing the whole value nor by racing it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use sim_core::dyld::{self, Owned, VAR};
@@ -16,7 +18,7 @@ use sim_core::dyld::{self, Owned, VAR};
 pub(crate) type Launchctl<'a> = dyn FnMut(&[String], &[(String, String)]) -> Result<(String, String), String> + 'a;
 
 /// How long one device `launchctl` may run. A wedged device's `launchctl` can hang, and the
-/// device's [`lock`] is held across it: past this it is killed and the call is an error, so the
+/// device's lock ([`hold`]) is held across it: past this it is killed and the call is an error, so the
 /// lock comes back and the camera, CarPlay and the shaper keep working on that device.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,19 +31,48 @@ pub(crate) struct Library<'a> {
     pub owned: Owned<'a>,
 }
 
-/// `udid`'s lock, one per device in this process: hold it across a whole edit of the device's
-/// launchd environment (the camera holds it across a whole link).
-pub(crate) fn lock(udid: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+/// `udid`'s in-process lock, one per device: the half of [`hold`] that serializes threads.
+fn lock(udid: &str) -> &'static Mutex<()> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, &'static Mutex<()>>>> = OnceLock::new();
     let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    locks.entry(udid.to_owned()).or_default().clone()
+    // One small allocation per device this process ever edits.
+    locks.entry(udid.to_owned()).or_insert_with(|| Box::leak(Box::default()))
 }
 
-/// Runs `f` holding `udid`'s [`lock`].
+/// The file whose `flock` serializes simee processes editing one device's launchd environment.
+fn lock_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("simee").join("launchd-env.lock")
+}
+
+/// The device's launchd environment lock: held across a whole edit (the camera holds it across a
+/// whole link), it keeps one feature from dropping another's library by racing it. It is two
+/// locks: a per-device mutex for this process's threads, and an `flock` on a file in the device's
+/// data directory for other simee processes (another build of the shim, say, whose prune would
+/// otherwise delete a library this process just inserted). Released on drop.
+#[derive(Debug)]
+pub(crate) struct Held {
+    _file: File,
+    _threads: MutexGuard<'static, ()>,
+}
+
+/// Takes `udid`'s lock ([`Held`]), waiting for another thread or process that holds it. `data_dir`
+/// is the device's data directory. Every holder is bounded by [`TIMEOUT`] per `launchctl` call.
+pub(crate) fn hold(udid: &str, data_dir: &Path) -> Result<Held, String> {
+    let threads = lock(udid).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = lock_path(data_dir);
+    let fail = |e: std::io::Error| format!("locking the device's launchd environment ({}): {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(fail)?;
+    file.lock().map_err(fail)?;
+    Ok(Held { _file: file, _threads: threads })
+}
+
+/// Runs `f` holding `udid`'s lock ([`hold`]).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn locked<T>(udid: &str, f: impl FnOnce() -> T) -> T {
-    let lock = lock(udid);
-    let _held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+pub(crate) fn locked<T>(udid: &str, data_dir: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _held = hold(udid, data_dir)?;
     f()
 }
 
@@ -75,7 +106,7 @@ pub(crate) fn getenv(launchctl: &mut Launchctl<'_>, key: &str) -> Result<String,
 /// Puts `path` in for `lib` (another build of it is replaced in place, every other library stays)
 /// and sets `vars` beside it, in one `setenv`. The library must load first: one dyld can't load
 /// would stop every process the device starts, `launchctl` too. True when the environment changed;
-/// false when it already was so. The caller holds the device's [`lock`].
+/// false when it already was so. The caller holds the device's lock ([`hold`]).
 pub(crate) fn insert(launchctl: &mut Launchctl<'_>, lib: Library<'_>, path: &str, vars: &[(&str, &str)]) -> Result<bool, String> {
     if path.contains([':', '\n', '\r', '\0']) {
         return Err(format!("{}'s path {path} has a character {VAR} can't hold", lib.what));
@@ -102,7 +133,7 @@ pub(crate) fn insert(launchctl: &mut Launchctl<'_>, lib: Library<'_>, path: &str
 
 /// Takes `lib`'s libraries out (every other library stays) and unsets `vars`, then reads the
 /// environment back: one that still holds them is an error. True when the environment changed.
-/// The caller holds the device's [`lock`].
+/// The caller holds the device's lock ([`hold`]).
 pub(crate) fn remove(launchctl: &mut Launchctl<'_>, lib: Library<'_>, vars: &[&str]) -> Result<bool, String> {
     let current = getenv(launchctl, VAR)?;
     let rest = dyld::with(&current, lib.owned, None);
@@ -128,6 +159,26 @@ pub(crate) fn remove(launchctl: &mut Launchctl<'_>, lib: Library<'_>, vars: &[&s
         }
     }
     Ok(changed)
+}
+
+/// Removes the staged builds under `<data_dir>/simee/` whose directory name starts with `prefix`,
+/// other than `keep`'s directory and any the device's launchd still inserts a library from. The
+/// caller holds the device's lock ([`hold`]), once `keep` is inserted. It reads
+/// `DYLD_INSERT_LIBRARIES` right before it deletes, because another simee process (another build
+/// of the shim) may have put its own build in since, and deleting a build launchd inserts stops
+/// every process the device starts until a reboot. A launchd it can't read prunes nothing.
+pub(crate) fn prune_staged(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path, prefix: &str) {
+    let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
+    let Ok(inserted) = getenv(launchctl, VAR) else { return };
+    let Ok(entries) = std::fs::read_dir(data_dir.join("simee")) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let dir = entry.path();
+        let in_use = inserted.split(':').any(|lib| Path::new(lib).starts_with(&dir));
+        if name != keep && !in_use && name.to_string_lossy().starts_with(prefix) {
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
 }
 
 /// Whether each of `vars` has its value in the device's launchd.
@@ -273,17 +324,80 @@ pub(crate) mod tests {
 
     #[test]
     fn a_launchctl_that_times_out_is_an_error_and_releases_the_lock() {
+        let dir = scratch("timeout");
         // What `Device::exec_within` gives a launchctl that hung past TIMEOUT.
         let mut launchctl = |_: &[String], _: &[(String, String)]| Err("exec failed: launchctl didn't finish in 5s".to_owned());
-        let e = locked("T", || insert(&mut launchctl, CAMERA, CAM, &[])).expect_err("timed out");
+        let e = locked("T", &dir, || insert(&mut launchctl, CAMERA, CAM, &[])).expect_err("timed out");
         assert!(e.contains("didn't finish"), "{e}");
-        assert!(lock("T").try_lock().is_ok(), "the lock came back");
+        assert!(lock("T").try_lock().is_ok(), "the thread lock came back");
+        assert!(File::open(lock_path(&dir)).expect("lock file").try_lock().is_ok(), "the file lock came back");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("simee-launchd-env-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
     }
 
     #[test]
     fn one_lock_per_device() {
-        let a = lock("A");
-        assert!(Arc::ptr_eq(&a, &lock("A")) && !Arc::ptr_eq(&a, &lock("B")));
-        assert_eq!(locked("A", || 7), 7);
+        let (a, b) = (scratch("a"), scratch("b"));
+        assert!(std::ptr::eq(lock("A"), lock("A")) && !std::ptr::eq(lock("A"), lock("B")));
+        assert_eq!(locked("A", &a, || Ok(7)), Ok(7));
+        // Another device's lock is free while this one is held.
+        let held = hold("A", &a).expect("held");
+        assert!(lock("A").try_lock().is_err());
+        drop(hold("B", &b).expect("another device"));
+        drop(held);
+        assert!(lock("A").try_lock().is_ok());
+        std::fs::remove_dir_all(&a).ok();
+        std::fs::remove_dir_all(&b).ok();
+    }
+
+    /// Two simee processes share no mutex: the file lock alone must keep them apart. Two
+    /// independent opens of the lock file stand in for them (flock belongs to the open file).
+    #[test]
+    fn a_second_process_waits_for_the_file_lock() {
+        let dir = scratch("flock");
+        let held = hold("F", &dir).expect("held");
+        let other = File::options().write(true).open(lock_path(&dir)).expect("another process's open");
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "the file is locked while held");
+        // A waiter in "another process" (a thread past the mutex it wouldn't share) gets in on release.
+        let waiter = std::thread::spawn({
+            let path = lock_path(&dir);
+            move || {
+                let f = File::options().write(true).open(path).expect("open");
+                f.lock().expect("lock");
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "still waiting");
+        drop(held);
+        waiter.join().expect("waiter");
+        assert!(hold("F", &dir).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // `DYLD_INSERT_LIBRARIES` is a `:`-separated list of unix paths: a drive letter would split.
+    #[cfg(unix)]
+    #[test]
+    fn prune_keeps_what_launchd_inserts_and_prunes_nothing_when_it_cannot_read() {
+        let dir = scratch("prune");
+        let make = |n: &str| {
+            let d = dir.join("simee").join(n);
+            std::fs::create_dir_all(&d).expect("dir");
+            d
+        };
+        let (ours, theirs, gone, other) = (make("camera-1"), make("camera-2"), make("camera-3"), make("carplay-1"));
+        let mut d = Launchd::with_dyld(&format!("/c/netshape-00ff.dylib:{}", theirs.join("lib.dylib").display()));
+        let mut run = |a: &[String], e: &[(String, String)]| d.run(a, e);
+        prune_staged(&mut |a, e| run(a, e), &dir, &ours.join("lib.dylib"), "camera-");
+        assert!(ours.is_dir() && theirs.is_dir() && other.is_dir() && !gone.exists());
+        let gone = make("camera-3");
+        prune_staged(&mut |_, _| Ok((String::new(), "boom".to_owned())), &dir, &ours.join("lib.dylib"), "camera-");
+        assert!(gone.is_dir());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

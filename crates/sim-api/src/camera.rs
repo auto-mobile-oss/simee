@@ -1004,13 +1004,6 @@ impl Feeds {
         self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `udid`'s lock: hold it across a whole link or unlink (feed, injection and saved links). It is
-    /// [`crate::launchd_env::lock`], the one the CarPlay shim and the network shaper hold to edit the
-    /// device's launchd environment.
-    pub(crate) fn device(&self, udid: &str) -> Arc<Mutex<()>> {
-        crate::launchd_env::lock(udid)
-    }
-
     /// Serves `source` to `udid`'s shim on `socket`: relinks its running feed live (every reader
     /// moves without reconnecting), or starts one. True when a feed was started.
     fn link(&self, udid: &str, socket: &Path, source: SourceSpec) -> Result<bool, String> {
@@ -1302,16 +1295,11 @@ fn stage_shim(data_dir: &Path, shim: &Path) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
-/// Removes the staged shims of other builds beside `keep`.
-fn prune_staged(data_dir: &Path, keep: &Path) {
-    let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
-    let Ok(entries) = std::fs::read_dir(data_dir.join("simee")) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name != keep && name.to_string_lossy().starts_with("camera-") {
-            std::fs::remove_dir_all(entry.path()).ok();
-        }
-    }
+/// Removes the staged shims of other builds beside `keep`, except any the device's launchd still
+/// inserts ([`crate::launchd_env::prune_staged`]). The caller holds the device's lock.
+fn prune_staged(ios: &mut dyn IosHost, udid: &str, data_dir: &Path, keep: &Path) {
+    let mut launchctl = |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e);
+    crate::launchd_env::prune_staged(&mut launchctl, data_dir, keep, "camera-");
 }
 
 /// The camera shim in launchd's `DYLD_INSERT_LIBRARIES`: any build of it, by file name.
@@ -1366,7 +1354,7 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, source: &str) -> 
             env.feeds.stop(&t.udid);
         }
     })?;
-    prune_staged(&t.data_dir, &shim);
+    prune_staged(ios, &t.udid, &t.data_dir, &shim);
     Ok(changed)
 }
 
@@ -1383,8 +1371,7 @@ fn ios_link(
     p: &Value,
 ) -> Result<Value, String> {
     let t = ios.target(query)?;
-    let lock = env.feeds.device(&t.udid);
-    let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     let resolved = resolve_source(host, source, &[&t.udid, &t.name])?;
     let on = resolved.id != "none";
     if on {
@@ -1435,8 +1422,7 @@ fn ios_link(
 /// (both cameras: they share the feed), then removes the saved links.
 fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p: &Value) -> Result<Value, String> {
     let t = ios.target(query)?;
-    let lock = env.feeds.device(&t.udid);
-    let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     if t.booted {
         if env.serving {
             if !env.feeds.stop(&t.udid) {
@@ -1527,8 +1513,7 @@ pub(crate) fn ios_booted(ios: &mut crate::ios::Session, udid: &str) {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn reapply(ios: &mut dyn IosHost, env: &Env, udid: &str) -> Result<Option<Value>, String> {
     let t = ios.target(udid)?;
-    let lock = env.feeds.device(&t.udid);
-    let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     let Some((_, source)) = saved_cameras(&t.data_dir).into_iter().next() else { return Ok(None) };
     if source == "none" || !t.booted {
         return Ok(None);
@@ -2482,9 +2467,8 @@ mod tests {
     fn a_link_and_an_unlink_of_one_device_run_one_at_a_time() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let ios = Ios::new("serial", true);
-        let held = ios.feeds.device(UDID);
-        assert!(Arc::ptr_eq(&held, &ios.feeds.device(UDID)) && !Arc::ptr_eq(&held, &ios.feeds.device("other")));
-        let guard = held.lock().expect("lock");
+        let data_dir = ios.sim.target.lock().expect("target").data_dir.clone();
+        let guard = crate::launchd_env::hold(UDID, &data_dir).expect("held");
         let done = Arc::new(AtomicBool::new(false));
         let (feeds, sim, finished) = (ios.feeds.clone(), ios.sim.clone(), done.clone());
         let unlink = std::thread::spawn(move || {
@@ -2497,6 +2481,33 @@ mod tests {
         drop(guard);
         unlink.join().expect("unlink thread");
         assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_link_prunes_old_staged_shims_but_keeps_one_launchd_still_inserts() {
+        let ios = Ios::new("prune", true);
+        let simee = ios.sim.target.lock().expect("target").data_dir.join("simee");
+        let mut s = ios.session(ios.env(true, false, true));
+        let link = |s: &mut Session| run(s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:hello"})).expect("link");
+        link(&mut s);
+        let first = ios.staged();
+        // Another simee process inserted a build of its own since (its hooks library): launchd names it.
+        let theirs = simee.join("camera-00000000000000aa");
+        std::fs::create_dir_all(&theirs).expect("theirs");
+        let gone = simee.join("camera-00000000000000bb");
+        std::fs::create_dir_all(&gone).expect("old");
+        let dyld = format!("{}:{}", first.display(), theirs.join("libsimee-camera-hooks.dylib").display());
+        ios.sim.env.lock().expect("env").insert("DYLD_INSERT_LIBRARIES".into(), dyld);
+        std::fs::write(&ios.shim, b"shim 2").expect("rebuild");
+        link(&mut s);
+        assert!(theirs.is_dir(), "a build launchd inserts stays though it isn't this one");
+        assert!(!gone.exists(), "a build nothing inserts goes");
+        // A launchd that doesn't answer prunes nothing.
+        std::fs::create_dir_all(&gone).expect("old");
+        std::fs::write(&ios.shim, b"shim 3").expect("rebuild");
+        ios.sim.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:hello"}));
+        assert!(gone.is_dir());
     }
 
     /// A listener on `ios`'s feed socket: a feed some other process (the desktop) serves.

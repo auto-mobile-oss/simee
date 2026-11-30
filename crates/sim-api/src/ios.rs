@@ -718,20 +718,22 @@ const SHAPER: crate::launchd_env::Library = crate::launchd_env::Library { what: 
 /// Sets or removes device-wide socket-shaper injection for processes started from now on: the
 /// shaper's entry in launchd's `DYLD_INSERT_LIBRARIES` and `SIMEE_NETSHAPE`, keeping every other
 /// inserted library (the camera's and CarPlay's shims), under the device's
-/// [`crate::launchd_env::lock`].
+/// [`crate::launchd_env::hold`].
 fn device_inject(device: &Device, on: bool) -> Result<(), String> {
     let mut launchctl = |args: &[String], env: &[(String, String)]| {
         device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     let udid = device.info().udid;
+    let data = device.data_path();
+    let data_dir = Path::new(&data);
     if on {
         let dylib = sim_netshape::dylib(shaper_sdk(device)?)?;
         let profile = sim_netshape::profile_path(&udid).display().to_string();
-        crate::launchd_env::locked(&udid, || {
+        crate::launchd_env::locked(&udid, data_dir, || {
             crate::launchd_env::insert(&mut launchctl, SHAPER, &dylib.display().to_string(), &[(sim_netshape::PROFILE_ENV, &profile)])
         })?;
     } else {
-        crate::launchd_env::locked(&udid, || crate::launchd_env::remove(&mut launchctl, SHAPER, &[sim_netshape::PROFILE_ENV]))?;
+        crate::launchd_env::locked(&udid, data_dir, || crate::launchd_env::remove(&mut launchctl, SHAPER, &[sim_netshape::PROFILE_ENV]))?;
     }
     Ok(())
 }
@@ -1701,7 +1703,7 @@ fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
 }
 
 /// Puts the CarPlayApp shim an iOS 27 runtime needs ([`crate::carplay_shim`]) into the device, or
-/// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::lock`]).
+/// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::hold`]).
 fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     use crate::carplay_shim as shim;
     let mut launchctl = |args: &[String], env: &[(String, String)]| {
@@ -1713,7 +1715,7 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     } else {
         None
     };
-    crate::launchd_env::locked(&device.info().udid, || match &staged {
+    crate::launchd_env::locked(&device.info().udid, Path::new(&device.data_path()), || match &staged {
         Some(staged) => {
             shim::inject(&mut launchctl, staged)?;
             shim::prune(&mut launchctl, Path::new(&device.data_path()), staged);
