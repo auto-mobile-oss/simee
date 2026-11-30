@@ -131,7 +131,7 @@ simee button <device> home|lock              # iOS: side|siri|apple-pay|action; 
                                               # select|play-pause (menu|back on the Siri Remote)
 simee rotate <device>                        # 90° clockwise (iOS: --orientation too)
 simee rotary <device> 3                      # a watch's crown (Wear OS or Apple Watch)
-simee type <device> 'Hello, World!'          # hardware keyboard, US layout, on both platforms; on Android other text is pasted (see docs/android.md)
+simee type <device> 'Hello, World!'          # hardware keyboard, US layout, on both platforms; other text is pasted (docs/api.md)
 simee key <device> 40                        # HID usage (40 = Return)
 simee location <device> 37.33 -122.03
 simee shutdown|delete <device>

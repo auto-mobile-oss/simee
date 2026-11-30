@@ -1,8 +1,12 @@
-//! Text entry on Android: which characters go as key events and which as a paste.
+//! Text entry: which characters go as key events and which as a paste, on both platforms.
 //!
-//! The keyboard (`qwerty2`) types US ASCII. Any other character is put on the guest's clipboard
-//! and pasted with Ctrl+V. The console's `clipboard set` joins its words with single spaces, so
-//! the exact text travels hex-encoded on `clipboard set-hex` / `clipboard get-hex`.
+//! The key map types US ASCII. Any other character is put on the device's clipboard and pasted.
+//! Android pastes with Ctrl+V through emu's clipboard pipe: the console's `clipboard set` joins
+//! its words with single spaces, so the exact text travels hex-encoded on `clipboard set-hex` /
+//! `clipboard get-hex`. iOS pastes with Cmd+V from the device pasteboard (`simctl pbcopy`), a
+//! whole word at a time ([`split_runs_by_word`]) because of UIKit's smart insert.
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use crate::hid::keystroke;
 
 /// A stretch of text and how it is entered.
@@ -14,30 +18,65 @@ pub enum Run {
     Pasted(String),
 }
 
-/// Splits `text` into alternating typed and pasted runs, in order. A character is typed when
-/// [`keystroke`] has a key for it. Pasting is costly (a clipboard round trip), so a run of
-/// untypeable characters is one paste, and a typeable character between two untypeable ones
-/// stays inside the paste (typing it would cost two more pastes), unless it is a control
-/// character, which only a key event enters.
+/// Splits `text` into alternating typed and pasted runs, in order. The unit is the extended
+/// grapheme cluster (UAX #29), so a boundary never falls inside one: an "e" and a combining acute
+/// after it (NFD text, as in macOS file names), a keycap ("1", U+FE0F, U+20E3), an emoji with a
+/// skin tone or a ZWJ family are each pasted whole. A cluster is typed when [`keystroke`] has a
+/// key for every character in it. Pasting is costly (a clipboard round trip), so a run of
+/// untypeable clusters is one paste, and a typeable cluster between two untypeable ones stays
+/// inside the paste (typing it would cost two more pastes), unless it is a control character,
+/// which only a key event enters.
 pub fn split_runs(text: &str) -> Vec<Run> {
-    let typeable: Vec<bool> = text.chars().map(|c| keystroke(c).is_some()).collect();
-    let chars: Vec<char> = text.chars().collect();
-    let mut pasted = vec![false; chars.len()];
-    for (i, t) in typeable.iter().enumerate() {
-        pasted[i] = !t;
+    let (clusters, pasted) = classify(text);
+    join(&clusters, &pasted)
+}
+
+/// [`split_runs`], with every word that holds a pasted cluster pasted whole (a word: a stretch of
+/// clusters that hold an alphanumeric character, so "e" plus a combining mark or a keycap counts).
+/// iOS text fields insert a space around a paste that lands inside a word (UIKit's smart insert:
+/// "se" then a pasted "ñ" shows "se ñ"), so iOS pastes from word boundary to word boundary (#1121).
+pub fn split_runs_by_word(text: &str) -> Vec<Run> {
+    let (clusters, mut pasted) = classify(text);
+    let in_word = |g: &str| g.chars().any(char::is_alphanumeric);
+    let mut i = 0;
+    while i < clusters.len() {
+        if !in_word(clusters[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < clusters.len() && in_word(clusters[i]) {
+            i += 1;
+        }
+        if pasted[start..i].contains(&true) {
+            pasted[start..i].fill(true);
+        }
     }
-    // Absorb a lone typeable character that sits between two pasted ones.
-    for i in 1..chars.len().saturating_sub(1) {
-        if !pasted[i] && pasted[i - 1] && pasted[i + 1] && !chars[i].is_control() {
+    join(&clusters, &pasted)
+}
+
+/// `text`'s grapheme clusters and whether each is pasted.
+fn classify(text: &str) -> (Vec<&str>, Vec<bool>) {
+    let clusters: Vec<&str> = text.graphemes(true).collect();
+    let mut pasted: Vec<bool> = clusters.iter().map(|g| !g.chars().all(|c| keystroke(c).is_some())).collect();
+    // Absorb a lone typeable cluster that sits between two pasted ones. Controls are clusters of
+    // their own (GB4, GB5), so a control key is never absorbed.
+    for i in 1..clusters.len().saturating_sub(1) {
+        if !pasted[i] && pasted[i - 1] && pasted[i + 1] && !clusters[i].chars().any(char::is_control) {
             pasted[i] = true;
         }
     }
+    (clusters, pasted)
+}
+
+/// Joins neighbouring clusters entered the same way into runs.
+fn join(clusters: &[&str], pasted: &[bool]) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    for (c, p) in chars.into_iter().zip(pasted) {
+    for (g, &p) in clusters.iter().zip(pasted) {
         match runs.last_mut() {
-            Some(Run::Pasted(s)) if p => s.push(c),
-            Some(Run::Typed(s)) if !p => s.push(c),
-            _ => runs.push(if p { Run::Pasted(c.to_string()) } else { Run::Typed(c.to_string()) }),
+            Some(Run::Pasted(s)) if p => s.push_str(g),
+            Some(Run::Typed(s)) if !p => s.push_str(g),
+            _ => runs.push(if p { Run::Pasted((*g).into()) } else { Run::Typed((*g).into()) }),
         }
     }
     runs
@@ -125,5 +164,78 @@ mod tests {
         assert_eq!(hex_decode("6"), None);
         assert_eq!(hex_decode("zz"), None);
         assert_eq!(hex_decode("+1"), None);
+    }
+
+    #[test]
+    fn a_word_with_a_pasted_character_is_pasted_whole() {
+        assert_eq!(
+            split_runs_by_word("Cr\u{e8}me br\u{fb}l\u{e9}e, se\u{f1}or ok"),
+            [p("Cr\u{e8}me"), t(" "), p("br\u{fb}l\u{e9}e"), t(", "), p("se\u{f1}or"), t(" ok")]
+        );
+        assert_eq!(split_runs_by_word("abc café \u{65e5}\u{672c}"), [t("abc "), p("café \u{65e5}\u{672c}")]);
+    }
+
+    #[test]
+    fn ascii_and_emoji_keep_their_runs() {
+        assert_eq!(split_runs_by_word("Hello, World!\n"), [t("Hello, World!\n")]);
+        // Emoji aren't alphanumeric: the word before stays typed.
+        assert_eq!(split_runs_by_word("hi \u{1f600}!"), [t("hi "), p("\u{1f600}"), t("!")]);
+        assert!(split_runs_by_word("").is_empty());
+    }
+
+    #[test]
+    fn a_decomposed_accent_stays_with_its_letter() {
+        // NFD (macOS file names): the e and U+0301 are one grapheme, pasted together with the word.
+        assert_eq!(split_runs_by_word("cafe\u{301} ok"), [p("cafe\u{301}"), t(" ok")]);
+        assert_eq!(split_runs("pate\u{301} ok"), [t("pat"), p("e\u{301}"), t(" ok")]);
+        // A mark after a space or at the start is still pasted, never split from what it marks.
+        assert_eq!(split_runs_by_word("a \u{301}b"), [t("a"), p(" \u{301}"), t("b")]);
+    }
+
+    #[test]
+    fn a_keycap_is_one_paste() {
+        let keycap = "1\u{fe0f}\u{20e3}";
+        assert_eq!(split_runs_by_word(&format!("go {keycap} now")), [t("go "), p(keycap), t(" now")]);
+        assert_eq!(split_runs_by_word(&format!("go{keycap}")), [p(&format!("go{keycap}"))]);
+        assert_eq!(split_runs(&format!("x{keycap}")), [t("x"), p(keycap)]);
+        // Text style (U+FE0E) too.
+        assert_eq!(split_runs_by_word("#\u{fe0e}\u{20e3}"), [p("#\u{fe0e}\u{20e3}")]);
+    }
+
+    #[test]
+    fn emoji_sequences_are_never_split() {
+        let thumbs = "\u{1f44d}\u{1f3fd}";
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let flags = "\u{1f1fa}\u{1f1f8}\u{1f1ef}\u{1f1f5}";
+        for e in [thumbs, family, flags, "\u{2764}\u{fe0f}"] {
+            assert_eq!(split_runs_by_word(&format!("hi {e}!")), [t("hi "), p(e), t("!")], "{e}");
+            assert_eq!(split_runs(&format!("hi {e}!")), [t("hi "), p(e), t("!")], "{e}");
+        }
+    }
+
+    #[test]
+    fn mixed_scripts_paste_the_whole_word() {
+        assert_eq!(split_runs_by_word("abc\u{65e5}\u{672c} x"), [p("abc\u{65e5}\u{672c}"), t(" x")]);
+        // Devanagari with a virama: the conjunct stays in one paste.
+        assert_eq!(split_runs_by_word("ok \u{915}\u{94d}\u{937}"), [t("ok "), p("\u{915}\u{94d}\u{937}")]);
+    }
+
+    #[test]
+    fn the_lane_s_device_text_splits_on_graphemes() {
+        let text = "cafe\u{301} 1\u{fe0f}\u{20e3} \u{1f44d}\u{1f3fd} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(split_runs_by_word(text), [p(text)], "every word is pasted and the spaces join them");
+        assert_eq!(split_runs(text), [t(&text[..3]), p(&text[3..])], "the e and its accent are pasted");
+    }
+
+    #[test]
+    fn crlf_is_typed() {
+        assert_eq!(split_runs("a\r\nb"), [t("a\r\nb")]);
+        assert_eq!(split_runs_by_word("\u{e9}\r\n\u{e9}"), [p("\u{e9}"), t("\r\n"), p("\u{e9}")]);
+    }
+
+    #[test]
+    fn control_keys_stay_keys() {
+        assert_eq!(split_runs_by_word("\u{65e5}\u{672c}\u{8}\u{8a9e}"), [p("\u{65e5}\u{672c}"), t("\u{8}"), p("\u{8a9e}")]);
+        assert_eq!(split_runs_by_word("na\u{ef}ve\nok"), [p("na\u{ef}ve"), t("\nok")]);
     }
 }
