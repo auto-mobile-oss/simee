@@ -65,9 +65,17 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
     out
 }
 
+/// What the window wants from the next scan. One lock covers both fields, so a scan that takes
+/// `asked` also sees the `selected` that came with it: an ask landing between two separate reads
+/// would post the asked scan, then a second one for the same ask.
+#[derive(Default)]
+struct Wanted {
+    selected: Option<String>,
+    asked: bool,
+}
+
 struct Shared {
-    selected: Mutex<Option<String>>,
-    asked: AtomicBool,
+    wanted: Mutex<Wanted>,
     stop: AtomicBool,
     latest: Mutex<Option<Scan>>,
 }
@@ -101,8 +109,7 @@ impl Scanner {
         F: FnOnce() -> S + Send + 'static,
     {
         let shared = Arc::new(Shared {
-            selected: Mutex::new(None),
-            asked: AtomicBool::new(true),
+            wanted: Mutex::new(Wanted { selected: None, asked: true }),
             stop: AtomicBool::new(false),
             latest: Mutex::new(None),
         });
@@ -113,8 +120,10 @@ impl Scanner {
                 let mut scan = make();
                 let mut last: Option<Scan> = None;
                 while !s.stop.load(Ordering::Acquire) {
-                    let asked = s.asked.swap(false, Ordering::AcqRel);
-                    let selected = s.selected.lock().ok().and_then(|g| g.clone());
+                    let (asked, selected) = match s.wanted.lock() {
+                        Ok(mut w) => (std::mem::take(&mut w.asked), w.selected.clone()),
+                        Err(_) => (false, None),
+                    };
                     let found = scan(selected.as_deref());
                     if asked || last.as_ref().is_none_or(|l| !l.same_as(&found)) {
                         last = Some(found.clone());
@@ -132,15 +141,17 @@ impl Scanner {
 
     /// Follows `selected` from the next scan on, without asking for one.
     pub fn follow(&self, selected: Option<&str>) {
-        if let Ok(mut s) = self.shared.selected.lock() {
-            *s = selected.map(str::to_owned);
+        if let Ok(mut w) = self.shared.wanted.lock() {
+            w.selected = selected.map(str::to_owned);
         }
     }
 
     /// Asks for a scan now (posted even if nothing changed), resolving `selected`.
     pub fn ask(&self, selected: Option<&str>) {
-        self.follow(selected);
-        self.shared.asked.store(true, Ordering::Release);
+        if let Ok(mut w) = self.shared.wanted.lock() {
+            w.selected = selected.map(str::to_owned);
+            w.asked = true;
+        }
         self.thread.unpark();
     }
 
@@ -301,8 +312,13 @@ mod tests {
         assert_eq!(woken.load(Ordering::Relaxed), 1, "unchanged scans don't wake the window");
         assert!(scanner.take().is_none());
         scanner.ask(Some("pixel_9"));
-        wait_for("asked scan posted", || woken.load(Ordering::Relaxed) == 2);
-        assert_eq!(scanner.take().and_then(|s| s.selected).as_deref(), Some("pixel_9"));
+        // Wait for the asked scan itself, not a wake count: a wake can carry an older scan.
+        let mut asked = None;
+        wait_for("asked scan posted", || {
+            asked = scanner.take().and_then(|s| s.selected);
+            asked.is_some()
+        });
+        assert_eq!(asked.as_deref(), Some("pixel_9"));
         drop(scanner);
         let stopped = scans.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(30));
