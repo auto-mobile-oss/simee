@@ -8,7 +8,28 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::Revision;
+
+/// What simee records inside a package it staged ([`write_marker`]): the channel the revision came
+/// from, so an update check follows the channel the package was installed from (a preview stays a
+/// preview) and never offers a downgrade. sdkmanager replaces a package's directory whole, so its
+/// marker goes with it.
+pub const MARKER: &str = ".simee-install.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    /// `stable`, `beta`, `dev` or `canary`.
+    pub channel: String,
+    /// The revision installed, as the manifest wrote it.
+    pub revision: String,
+}
+
+/// Records in `dir` that revision `revision` of a package came from `channel`.
+pub fn write_marker(dir: &Path, channel: &str, revision: &str) -> crate::Result<()> {
+    crate::stage::write_json(&dir.join(MARKER), &Marker { channel: channel.to_owned(), revision: revision.to_owned() })
+}
 
 /// Who installed a package, as far as its directory tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +57,9 @@ pub struct Local {
     /// `None` when neither says (or says something that does not parse).
     pub revision: Option<Revision>,
     pub installed_by: InstalledBy,
+    /// The channel simee installed it from, when its [`MARKER`] is there and names this revision
+    /// (a marker that doesn't is left from another install and ignored).
+    pub channel: Option<String>,
 }
 
 /// The package installed in `dir`, or `None` when `dir` holds neither `source.properties` nor
@@ -48,7 +72,12 @@ pub fn package(dir: &Path) -> Option<Local> {
     }
     let revision = props.as_deref().and_then(properties_revision).or_else(|| xml.as_deref().and_then(package_xml_revision));
     let installed_by = if xml.is_some() { InstalledBy::Sdkmanager } else { InstalledBy::Simee };
-    Some(Local { revision, installed_by })
+    let channel = std::fs::read_to_string(dir.join(MARKER))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Marker>(&t).ok())
+        .filter(|m| m.revision.parse::<Revision>().ok().is_some_and(|r| Some(r) == revision))
+        .map(|m| m.channel);
+    Some(Local { revision, installed_by, channel })
 }
 
 /// `Pkg.Revision` of a `source.properties`.
@@ -117,13 +146,19 @@ mod tests {
         std::fs::write(studio.join("source.properties"), "Pkg.Revision=37.0.1\n").expect("write");
         std::fs::write(studio.join("package.xml"), "<r><localPackage path=\"p\"><revision><major>99</major></revision></localPackage></r>")
             .expect("write");
-        assert_eq!(package(&simee), Some(Local { revision: Some(rev("37.0.3")), installed_by: InstalledBy::Simee }));
+        assert_eq!(package(&simee), Some(Local { revision: Some(rev("37.0.3")), installed_by: InstalledBy::Simee, channel: None }));
         assert_eq!(
             package(&studio),
-            Some(Local { revision: Some(rev("37.0.1")), installed_by: InstalledBy::Sdkmanager }),
+            Some(Local { revision: Some(rev("37.0.1")), installed_by: InstalledBy::Sdkmanager, channel: None }),
             "source.properties wins for the revision"
         );
         assert_eq!(package(&neither), None);
+
+        // The channel marker counts only while it names the installed revision.
+        write_marker(&simee, "beta", "37.0.3").expect("marker");
+        assert_eq!(package(&simee).and_then(|l| l.channel), Some("beta".into()));
+        write_marker(&simee, "beta", "37.0.2").expect("marker");
+        assert_eq!(package(&simee).and_then(|l| l.channel), None, "a marker for another revision is stale");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

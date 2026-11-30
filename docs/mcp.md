@@ -140,7 +140,7 @@ crate:
   `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention` (a shorter retention deletes history) (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
-  from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may
+  from anywhere) and `stream_start` (it publishes to a WHIP server you name) and `tooling_check` (it fetches Google's SDK manifests). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
 - `processes`, `logs`, `connections` and `devices_usage` (its `devices`) page: with `limit` (1 to
   1000) the result is a page, `{items, next_cursor, total}` (`devices_usage` keeps its shape, with
@@ -185,7 +185,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
-| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `tooling_inventory`, `tooling_policy`, `tooling_pin` |
+| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin` |
 | `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
 | `all` | Every tool |
 
@@ -236,6 +236,7 @@ reverse):
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
 | `ui_updates` | Android, iOS (which views or composables re-ran over a window. iOS, SwiftUI: source `trace`, the app's own graph trace when launched with `ui_trace`, or `instruments`, xctrace's SwiftUI template. Android, Compose: source `inspector`, simee's agent in a debuggable app, or `trace`, the runtime's own trace sections in a Perfetto capture of any app; see [api.md](api.md#ui-updates-ui_updates)) |
 | `tooling_inventory` | Android (the host's SDK packages, simee's renderer, AVD homes, orphan `.avd` directories and goldens, with sizes, references and in-use state; read-only; Apple's tools with [#865](https://github.com/kaeawc/simee/issues/865); design in [#834](https://github.com/kaeawc/simee/issues/834)) |
+| `tooling_check` | Android (newer revisions of the installed system images, platform-tools and renderer against Google's SDK manifests, per install channel, never a downgrade; read-only, `openWorldHint` since it fetches manifests; see [api.md](api.md))|
 | `tooling_policy`, `tooling_pin` | Android (the approval policy for tooling updates and cleanup, `ask`, `auto` or `never` per class, with the lock file that makes `auto` possible, and the pins that hold a package back; a call with no parameters only reads; anything that may loosen it (a class set to `auto` or `ask`, a window, a lock file, an unpin) asks for confirmation, and a read-only client can set nothing; [#863](https://github.com/kaeawc/simee/issues/863), design in [#834](https://github.com/kaeawc/simee/issues/834)) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |

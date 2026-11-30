@@ -15,6 +15,12 @@ pub enum ToolingCmd {
     /// home its AVDs, orphan .avd directories and goldens, each with its size, what references it
     /// and whether a running device uses it. Changes nothing.
     List(ListArgs),
+    /// Which installed Android packages (system images, platform-tools, simee's renderer) have a
+    /// newer revision in Google's SDK manifests. Compares each with the newest in the channel it
+    /// was installed from, never offers a downgrade, and says how old the manifests are. Reads
+    /// the day's manifest cache (fetching a manifest older than that, never an archive) and
+    /// changes nothing else. `simee serve` runs one a day and reports only.
+    Check(CheckArgs),
     /// The approval policy for tooling updates and cleanup: per class (download, apply, delete)
     /// `ask` (a person says yes), `auto` (no prompt, and only with a lock file naming the exact
     /// revisions: without one it still asks) or `never`. With no flags it prints the policy, what
@@ -23,6 +29,22 @@ pub enum ToolingCmd {
     /// Hold an installed package back from updates and cleanup (a system image's id,
     /// `platform-tools`, `simee-renderer`); `--unpin` releases it; with no item, lists the pins.
     Pin(PinArgs),
+}
+
+/// `simee tooling check`'s arguments.
+#[derive(clap::Args)]
+pub struct CheckArgs {
+    /// The channel to follow for a package simee didn't install: stable (default), beta, dev or canary.
+    #[arg(long)]
+    pub channel: Option<String>,
+    /// Fetch every manifest again instead of using the day's cache.
+    #[arg(long, conflicts_with = "offline")]
+    pub refresh: bool,
+    /// Read the cached manifests only: no network.
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `simee tooling policy`'s arguments.
@@ -87,6 +109,14 @@ pub struct ListArgs {
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
+        ToolingCmd::Check(CheckArgs { channel, refresh, offline, json }) => {
+            let r = call("tooling_check", json!({"channel": channel, "refresh": refresh, "offline": offline}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_check(&r, out)?;
+            }
+        }
         ToolingCmd::Pin(PinArgs { item, unpin, yes, json }) => {
             if unpin && !yes {
                 let what = item.as_deref().unwrap_or("it");
@@ -111,6 +141,9 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 return Ok(());
             }
             print_inventory(&r, missing, out)?;
+            if let Some(hint) = sim_api::update_hint() {
+                eprintln!("{hint}");
+            }
         }
     }
     Ok(())
@@ -176,6 +209,39 @@ fn print_policy(r: &Value, out: &mut dyn Write) -> Result<()> {
         if let Some(n) = r[k].as_str() {
             writeln!(out, "{k}: {n}")?;
         }
+    }
+    Ok(())
+}
+
+/// One line a package: `id  installed -> newest (channel, size)  status`, then what the manifests
+/// were and how old.
+fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let empty = Vec::new();
+    for i in r["items"].as_array().unwrap_or(&empty) {
+        let (id, have) = (text(&i["id"]), i["installed"].as_str().unwrap_or("unknown revision"));
+        let newest = i["newest"]["revision"].as_str();
+        let line = match (i["status"].as_str(), newest) {
+            (Some("update"), Some(n)) => {
+                let bytes = i["newest"]["archive_bytes"].as_u64().map_or(String::new(), |b| format!(", {}", size(b)));
+                format!("{id}  {have} -> {n} ({}{bytes})  update available", text(&i["newest"]["channel"]))
+            }
+            (Some("up_to_date"), _) => format!("{id}  {have}  up to date ({})", text(&i["channel"])),
+            (Some("ahead"), Some(n)) => format!("{id}  {have}  newer than {n} in {}: not downgraded", text(&i["channel"])),
+            _ => format!("{id}  {have}  unknown: {}", i["reason"].as_str().unwrap_or("no reason given")),
+        };
+        let pinned = if i["pinned"] == true { "  pinned" } else { "" };
+        writeln!(out, "{line}{pinned}")?;
+    }
+    let n = r["updates"].as_u64().unwrap_or(0);
+    writeln!(out, "{n} update{} available", if n == 1 { "" } else { "s" })?;
+    if r["stale"] == true {
+        writeln!(out, "stale: {}", r["stale_reason"].as_str().unwrap_or("the manifests are old"))?;
+    }
+    for e in r["errors"].as_array().unwrap_or(&empty) {
+        writeln!(out, "error: {}", text(e))?;
+    }
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
     }
     Ok(())
 }
@@ -309,6 +375,26 @@ mod tests {
         )
         .expect("run");
         (String::from_utf8(out).expect("utf8"), calls)
+    }
+
+    #[test]
+    fn check_prints_each_package_and_what_it_cant_say() {
+        let reply = json!({"updates": 1, "stale": true, "stale_reason": "the manifests are 50 h old", "errors": ["x isn't cached"],
+            "items": [
+                {"id": "platform-tools", "installed": "37.0.1", "status": "update", "channel": "stable", "pinned": false,
+                    "newest": {"revision": "37.0.3", "channel": "stable", "archive_bytes": 17_000_000}},
+                {"id": "system-images;android-34;google-xr;arm64-v8a", "installed": "8", "status": "ahead", "channel": "stable", "pinned": true,
+                    "newest": {"revision": "7", "channel": "stable", "archive_bytes": 1}},
+                {"id": "system-images;android-36;default;arm64-v8a", "installed": "2", "status": "unknown", "channel": "stable", "pinned": false,
+                    "reason": "no repository manifest lists it"}]});
+        let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, json: false };
+        let (text, calls) = printed(ToolingCmd::Check(args), reply);
+        assert_eq!(calls, [("tooling_check".to_owned(), json!({"channel": "beta", "refresh": false, "offline": true}))]);
+        assert!(text.contains("platform-tools  37.0.1 -> 37.0.3 (stable, 17.0 MB)  update available"), "{text}");
+        assert!(text.contains("8  newer than 7 in stable: not downgraded  pinned"), "{text}");
+        assert!(text.contains("2  unknown: no repository manifest lists it"), "{text}");
+        assert!(text.contains("1 update available") && text.contains("stale: the manifests are 50 h old"), "{text}");
+        assert!(text.contains("error: x isn't cached"), "{text}");
     }
 
     fn policy_args() -> PolicyArgs {

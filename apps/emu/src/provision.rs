@@ -320,6 +320,7 @@ mod tests {
                 revision: Revision { major: 2, ..Revision::default() },
                 api_level: None,
                 tags: Vec::new(),
+                channel: "stable".into(),
                 url: format!("file://{}", file.display()),
                 size: zip.len() as u64,
                 sha1: sha1_hex(&zip),

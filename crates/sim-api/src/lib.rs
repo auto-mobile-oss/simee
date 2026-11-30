@@ -126,7 +126,7 @@ pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
-pub use tooling::{pin_loosens, policy_loosens};
+pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
@@ -548,6 +548,8 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
     // Devices parked before this server started (by a CLI command, or a server before it) are
     // swept from now on.
     park::start_sweeper();
+    // Updates to the Android tools are looked for once a day, and only reported (#860).
+    tooling::check::start_daily();
     // The host sampler is not started here: it starts at the first read (`host`, `devices_usage`,
     // an admission check) and parks again a minute after the last (`sim_host::LINGER`).
     // A socket file nobody listens on is stale. A pipe has no file: it goes with its server.

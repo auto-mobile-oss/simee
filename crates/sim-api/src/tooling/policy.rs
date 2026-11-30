@@ -72,7 +72,7 @@ pub fn read_lock(path: &Path) -> Result<Option<Lock>, String> {
 }
 
 /// Replaces `path` with `body` through a temporary file in the same directory.
-fn write_atomic(path: &Path, body: &[u8]) -> Result<(), String> {
+pub(super) fn write_atomic(path: &Path, body: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{}.{}", path.file_name().map_or_else(|| "tooling".into(), |n| n.to_string_lossy()), std::process::id()));

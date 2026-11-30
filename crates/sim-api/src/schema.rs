@@ -155,6 +155,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
+        // tooling_check (#860)
+        "refresh" => Bool,
+        "channel" => Str,
         _ => return None,
     })
 }
@@ -606,6 +609,7 @@ mod tests {
             (_, "frames") => text(crate::frames::window(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
+            (_, "tooling_check") => text(crate::tooling::check::options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
