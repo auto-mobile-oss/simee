@@ -1155,7 +1155,8 @@ impl Device {
     pub fn hid(&self) -> Result<Hid> {
         // The scale turns the pointer's pixels into the points it moves in; 0 where unknown.
         let scale = self.device_type().map_or(0.0, |t| t.screen_scale);
-        Hid::connect(&self.obj, self.kit, self.info().form_factor, scale)
+        let info = self.info();
+        Hid::connect(&self.obj, self.kit, info.form_factor, info.runtime_id, scale)
     }
 
     /// Attaches (or detaches) the CarPlay display to this iPhone and creates (or removes) the

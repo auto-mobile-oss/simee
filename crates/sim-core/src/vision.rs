@@ -13,14 +13,11 @@
 //! y up and the camera looking down -z.
 
 use crate::geometry::Point;
+use crate::indigo::{EVENT_SIZE, HEADER_SIZE, UNION};
 
 /// The message's size: header and one event.
-pub const MESSAGE_SIZE: usize = 0xc0;
-const STRIDE_OFFSET: usize = 0x18;
-const COUNT_OFFSET: usize = 0x1c;
-const EVENT_TYPE_OFFSET: usize = 0x20;
-const TIMESTAMP_OFFSET: usize = 0x24;
-const KIND_OFFSET: usize = 0x30;
+pub const MESSAGE_SIZE: usize = HEADER_SIZE + EVENT_SIZE;
+const KIND_OFFSET: usize = HEADER_SIZE + UNION;
 /// Every Paloma event's type.
 const PALOMA: u32 = 1;
 /// The camera pose (`IndigoHIDMessageForPalomaPose(300, pose)`, the plugin's `.camera`).
@@ -45,6 +42,32 @@ const RIGHT_POSE: usize = 0x87;
 const CHIRALITY_LEFT: u8 = 2;
 const CHIRALITY_RIGHT: u8 = 1;
 
+/// The visionOS runtimes (major, minor) these messages were checked on: the guest parsed them as
+/// the plugin's own (a pinch opened an app, a camera yaw turned the view; Xcode 27.2's plugin, whose
+/// builders the tests pin byte for byte). Every other runtime is
+/// refused, since a changed layout would be a mis-parsed event the caller never hears about.
+pub const VERIFIED_RUNTIMES: &[(u32, u32)] = &[(26, 5), (27, 2)];
+
+/// Why visionOS input isn't sent to a device of `runtime_id`
+/// (`com.apple.CoreSimulator.SimRuntime.xrOS-27-2`), or `None` when its runtime is verified.
+pub fn refusal(runtime_id: &str) -> Option<String> {
+    let tail = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+    let version = tail.strip_prefix("xrOS-").and_then(crate::xctrace::runtime_version);
+    if version.is_some_and(|v| VERIFIED_RUNTIMES.contains(&v)) {
+        return None;
+    }
+    let verified: Vec<String> = VERIFIED_RUNTIMES.iter().map(|(a, b)| format!("{a}.{b}")).collect();
+    let runtime = match version {
+        Some((a, b)) => format!("visionOS {a}.{b}"),
+        None if runtime_id.is_empty() => "unknown".to_string(),
+        None => runtime_id.to_string(),
+    };
+    Some(format!(
+        "visionOS gaze, pinch and camera input is verified on visionOS {}; this device's runtime is {runtime}",
+        verified.join(", ")
+    ))
+}
+
 /// The plugin's projection for a 16:9 (4K) device screen (`ProjectionMatrices.matrix4K`): a 90°
 /// horizontal field of view, y scaled by 16/9.
 const ASPECT_Y: f32 = 16.0 / 9.0;
@@ -63,6 +86,15 @@ pub struct Pose {
 
 impl Pose {
     pub const IDENTITY: Pose = Pose { translation: [0.0; 3], orientation: [0.0, 0.0, 0.0, 1.0] };
+
+    /// This pose with its orientation scaled to a unit quaternion (the identity for a zero one):
+    /// what the messages carry.
+    pub fn normalized(self) -> Pose {
+        let [x, y, z, w] = self.orientation;
+        let n = (x * x + y * y + z * z + w * w).sqrt();
+        let orientation = if n.is_finite() && n > 0.0 { [x / n, y / n, z / n, w / n] } else { Pose::IDENTITY.orientation };
+        Pose { translation: self.translation, orientation }
+    }
 
     /// A head at `translation` turned by `yaw` (radians, positive turns left, about +y) then
     /// `pitch` (positive looks up, about the turned +x).
@@ -95,11 +127,13 @@ pub struct Ray {
     pub direction: [f32; 3],
 }
 
-/// The ray from `camera` through `at` on the device's screen (normalized `0..=1`, origin top-left),
-/// as the plugin unprojects the pointer for its gaze.
+/// The ray from `camera` through `at` on the device's screen (normalized `0..=1`, origin top-left;
+/// a point off the screen is clamped to its edge), as the plugin unprojects the pointer for its
+/// gaze. It assumes the 16:9 (4K) screen's projection.
 pub fn gaze(camera: Pose, at: Point) -> Ray {
-    let x = (2.0 * at.x as f32) - 1.0;
-    let y = 1.0 - (2.0 * at.y as f32);
+    let camera = camera.normalized();
+    let x = (2.0 * at.x.clamp(0.0, 1.0) as f32) - 1.0;
+    let y = 1.0 - (2.0 * at.y.clamp(0.0, 1.0) as f32);
     let local = normalize([x, y / ASPECT_Y, -1.0]);
     Ray { origin: camera.translation, direction: normalize(camera.rotate(local)) }
 }
@@ -115,23 +149,21 @@ pub struct Hand {
 impl Hand {
     /// A hand at its default place in front of the head at `camera`.
     pub fn at_rest(camera: Pose, offset: [f32; 3], pinching: bool) -> Hand {
-        Hand { pose: camera.then(Pose { translation: offset, orientation: [0.0, 0.0, 0.0, 1.0] }), pinching, touching: false }
+        Hand { pose: camera.normalized().then(Pose { translation: offset, orientation: [0.0, 0.0, 0.0, 1.0] }), pinching, touching: false }
     }
 }
 
+/// One Paloma event of `kind`, stamped in mach ticks (the nanosecond flag clear).
 fn header(kind: u32, stamp: u64) -> Vec<u8> {
-    let mut m = vec![0; MESSAGE_SIZE];
-    put_u32(&mut m, STRIDE_OFFSET, 0xa0);
-    m[COUNT_OFFSET] = 1;
-    put_u32(&mut m, EVENT_TYPE_OFFSET, PALOMA);
-    m[TIMESTAMP_OFFSET..TIMESTAMP_OFFSET + 8].copy_from_slice(&stamp.to_le_bytes());
+    let mut m = crate::indigo::stamped(&[PALOMA], stamp, false);
     put_u32(&mut m, KIND_OFFSET, kind);
     m
 }
 
 /// The head moved to `pose`: what the plugin sends for look-around, pan, orbit and dolly.
-/// `stamp` is the host's `mach_absolute_time`.
+/// `stamp` is the host's `mach_absolute_time`; the orientation is sent normalized.
 pub fn camera_message(pose: Pose, stamp: u64) -> Vec<u8> {
+    let pose = pose.normalized();
     let mut m = header(CAMERA, stamp);
     put_vec3(&mut m, POSE_TRANSLATION, pose.translation);
     put_f32s(&mut m, POSE_ORIENTATION, &pose.orientation);
@@ -139,7 +171,7 @@ pub fn camera_message(pose: Pose, stamp: u64) -> Vec<u8> {
 }
 
 /// The gaze ray and both hands, world-space: a pinch at the gaze is a hand with `pinching` set
-/// followed by one without.
+/// followed by one without. Orientations are sent normalized; the gaze direction is sent as given.
 pub fn manipulator_message(gaze: Ray, left: Hand, right: Hand, stamp: u64) -> Vec<u8> {
     let mut m = header(MANIPULATOR, stamp);
     for (at, hand, chirality) in [(LEFT_HAND, left, CHIRALITY_LEFT), (RIGHT_HAND, right, CHIRALITY_RIGHT)] {
@@ -152,8 +184,9 @@ pub fn manipulator_message(gaze: Ray, left: Hand, right: Hand, stamp: u64) -> Ve
     put_vec3(&mut m, GAZE_ORIGIN, gaze.origin);
     put_vec3(&mut m, GAZE_DIRECTION, gaze.direction);
     for (at, hand) in [(LEFT_POSE, left), (RIGHT_POSE, right)] {
-        put_vec3(&mut m, at, hand.pose.translation);
-        put_f32s(&mut m, at + 0x10, &hand.pose.orientation);
+        let pose = hand.pose.normalized();
+        put_vec3(&mut m, at, pose.translation);
+        put_f32s(&mut m, at + 0x10, &pose.orientation);
     }
     m
 }
@@ -206,45 +239,116 @@ fn mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 mod tests {
     use super::*;
 
-    fn f32_at(m: &[u8], at: usize) -> f32 {
-        f32::from_le_bytes([m[at], m[at + 1], m[at + 2], m[at + 3]])
-    }
-
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
     }
 
+    /// `IndigoHIDMessageForPalomaPose(300, (1, 2, 3), (0.5, 0.5, 0.5, 0.5))` from Xcode 27.2's
+    /// `XROS.simdeviceui` (called through dlsym, its mach timestamp zeroed): every byte, so a moved
+    /// field or a stray write fails.
+    #[rustfmt::skip]
+    const PLUGIN_CAMERA: [u8; MESSAGE_SIZE] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x2c, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x40, 0x40,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x3f,
+        0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    /// `IndigoHIDMessageForPalomaCollection(302, gaze, selection 0, left: not pinching, touching,
+    /// 0, right: pinching, not touching, 0, left pose, right pose)` from the same plugin, the gaze
+    /// from (0.1, 1.5, -0.2) along -z, the left hand at (-0.25, 0.8, -0.3) turned
+    /// (0.5, -0.5, 0.5, 0.5), the right at (0.5, 0.6, 0.7) unturned.
+    #[rustfmt::skip]
+    const PLUGIN_MANIPULATOR: [u8; MESSAGE_SIZE] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x2e, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x03, 0x00, 0x00, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xcd, 0xcc, 0xcc, 0x3d, 0x00, 0x00, 0xc0, 0x3f, 0xcd,
+        0xcc, 0x4c, 0xbe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x80, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xbe, 0xcd, 0xcc, 0x4c, 0x3f, 0x9a,
+        0x99, 0x99, 0xbe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0xbf, 0x00,
+        0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x3f, 0x9a, 0x99, 0x19, 0x3f, 0x33,
+        0x33, 0x33, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
     #[test]
-    fn a_camera_message_has_the_plugins_layout() {
-        let pose = Pose { translation: [1.0, 2.0, 3.0], orientation: [0.1, 0.2, 0.3, 0.9] };
+    fn a_camera_message_is_the_plugins_byte_for_byte() {
+        let pose = Pose { translation: [1.0, 2.0, 3.0], orientation: [0.5, 0.5, 0.5, 0.5] };
+        assert_eq!(camera_message(pose, 0), PLUGIN_CAMERA);
+        // The stamp is mach ticks at 0x24, with the nanosecond flag (0x20 + 0x91) left clear.
         let m = camera_message(pose, 0x0102_0304_0506_0708);
-        assert_eq!(m.len(), 0xc0);
-        assert_eq!(&m[0x18..0x1d], &[0xa0, 0, 0, 0, 1]);
-        assert_eq!(&m[0x20..0x24], &1u32.to_le_bytes());
         assert_eq!(&m[0x24..0x2c], &0x0102_0304_0506_0708u64.to_le_bytes());
-        assert_eq!(&m[0x30..0x34], &300u32.to_le_bytes());
-        assert_eq!([f32_at(&m, 0x54), f32_at(&m, 0x58), f32_at(&m, 0x5c)], [1.0, 2.0, 3.0]);
-        assert_eq!([f32_at(&m, 0x64), f32_at(&m, 0x68), f32_at(&m, 0x6c), f32_at(&m, 0x70)], [0.1, 0.2, 0.3, 0.9]);
-        // Nanosecond flag (0x20 + 0x91) left clear: the stamp is in mach ticks.
         assert_eq!(m[0xb1], 0);
     }
 
     #[test]
-    fn a_manipulator_message_has_the_plugins_layout() {
-        let ray = Ray { origin: [0.0, 1.0, 0.0], direction: [0.0, 0.0, -1.0] };
-        let left = Hand { pose: Pose::IDENTITY, pinching: false, touching: true };
+    fn a_manipulator_message_is_the_plugins_byte_for_byte() {
+        let ray = Ray { origin: [0.1, 1.5, -0.2], direction: [0.0, 0.0, -1.0] };
+        let left =
+            Hand { pose: Pose { translation: [-0.25, 0.8, -0.3], orientation: [0.5, -0.5, 0.5, 0.5] }, pinching: false, touching: true };
         let right =
             Hand { pose: Pose { translation: [0.5, 0.6, 0.7], orientation: [0.0, 0.0, 0.0, 1.0] }, pinching: true, touching: false };
-        let m = manipulator_message(ray, left, right, 7);
-        assert_eq!(&m[0x30..0x34], &302u32.to_le_bytes());
-        assert_eq!(&m[0x34..0x3b], &[3, 0, 0, 0, 0, 2, 1]);
-        assert_eq!(&m[0x3b..0x42], &[3, 0, 0, 0, 1, 1, 0]);
-        assert_eq!(m[0x42], 0);
-        assert_eq!([f32_at(&m, 0x47), f32_at(&m, 0x4b), f32_at(&m, 0x4f)], [0.0, 1.0, 0.0]);
-        assert_eq!([f32_at(&m, 0x57), f32_at(&m, 0x5b), f32_at(&m, 0x5f)], [0.0, 0.0, -1.0]);
-        assert_eq!([f32_at(&m, 0x87), f32_at(&m, 0x8b), f32_at(&m, 0x8f)], [0.5, 0.6, 0.7]);
-        assert_eq!(f32_at(&m, 0x97 + 12), 1.0);
-        assert_eq!(f32_at(&m, 0x77 + 12), 1.0);
+        assert_eq!(manipulator_message(ray, left, right, 0), PLUGIN_MANIPULATOR);
+    }
+
+    #[test]
+    fn regions_no_field_covers_stay_zero() {
+        let pose = Pose { translation: [1.0, 2.0, 3.0], orientation: [0.5, 0.5, 0.5, 0.5] };
+        let m = camera_message(pose, u64::MAX);
+        for r in [0x00..0x18, 0x1d..0x20, 0x2c..0x30, 0x34..0x54, 0x60..0x64, 0x74..0xc0] {
+            assert!(m[r.clone()].iter().all(|b| *b == 0), "camera {r:x?}");
+        }
+        let hand = Hand { pose, pinching: true, touching: true };
+        let m = manipulator_message(Ray { origin: [1.0; 3], direction: [1.0; 3] }, hand, hand, u64::MAX);
+        // The selection byte and the two shorts after it, the vectors' padding, and the tail.
+        for r in [0x00..0x18, 0x1d..0x20, 0x2c..0x30, 0x42..0x47, 0x53..0x57, 0x63..0x67, 0x73..0x77, 0x93..0x97, 0xa7..0xc0] {
+            assert!(m[r.clone()].iter().all(|b| *b == 0), "manipulator {r:x?}");
+        }
+    }
+
+    #[test]
+    fn orientations_are_sent_normalized() {
+        let raw = Pose { translation: [0.0; 3], orientation: [0.0, 0.0, 0.0, 2.0] };
+        assert_eq!(camera_message(raw, 0), camera_message(Pose::IDENTITY, 0));
+        let zero = Pose { translation: [0.0; 3], orientation: [0.0; 4] };
+        assert_eq!(camera_message(zero, 0), camera_message(Pose::IDENTITY, 0));
+        let q = Pose { translation: [0.0; 3], orientation: [0.1, 0.2, 0.3, 0.9] }.normalized().orientation;
+        assert!((q.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-6, "{q:?}");
+        // A scaled head doesn't scale the hand's offset.
+        let scaled = Pose { translation: [0.0; 3], orientation: [0.0, 0.0, 0.0, 3.0] };
+        assert!(close(Hand::at_rest(scaled, RIGHT_HAND_OFFSET, false).pose.translation, RIGHT_HAND_OFFSET));
+        let hand = Hand { pose: raw, pinching: false, touching: false };
+        let ray = Ray { origin: [0.0; 3], direction: [0.0, 0.0, -1.0] };
+        let unit = Hand { pose: Pose::IDENTITY, ..hand };
+        assert_eq!(manipulator_message(ray, hand, hand, 0), manipulator_message(ray, unit, unit, 0));
+    }
+
+    #[test]
+    fn an_off_screen_gaze_is_clamped_to_the_edge() {
+        assert_eq!(gaze(Pose::IDENTITY, Point { x: 3.0, y: -1.0 }), gaze(Pose::IDENTITY, Point { x: 1.0, y: 0.0 }));
+        assert_eq!(gaze(Pose::IDENTITY, Point { x: -0.5, y: 9.0 }), gaze(Pose::IDENTITY, Point { x: 0.0, y: 1.0 }));
+    }
+
+    #[test]
+    fn only_verified_runtimes_take_vision_input() {
+        assert_eq!(refusal("com.apple.CoreSimulator.SimRuntime.xrOS-27-2"), None);
+        assert_eq!(refusal("com.apple.CoreSimulator.SimRuntime.xrOS-26-5"), None);
+        let why = refusal("com.apple.CoreSimulator.SimRuntime.xrOS-2-0").expect("refused");
+        assert!(why.contains("this device's runtime is visionOS 2.0") && why.contains("27.2"), "{why}");
+        // Not a visionOS runtime at all, or none known.
+        assert!(refusal("com.apple.CoreSimulator.SimRuntime.iOS-27-2").expect("refused").contains("SimRuntime.iOS-27-2"));
+        assert!(refusal("").expect("refused").ends_with("is unknown"));
     }
 
     #[test]
