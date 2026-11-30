@@ -62,6 +62,7 @@ fn target_mib(p: &Value) -> Result<Option<u64>, String> {
 fn memory_json(r: &sim_core::memory::Report) -> Value {
     json!({
         "host_rss_bytes": r.host_rss_bytes,
+        "guest_ram_resident_bytes": r.guest_ram_resident_bytes,
         "balloon": r.balloon.name(),
         "reporting": r.reporting,
         "balloon_bytes": r.balloon_bytes,
@@ -278,6 +279,7 @@ mod tests {
         let mut f = fixture("memory");
         let read = run(&mut f, "memory", json!({})).expect("read");
         assert_eq!(read["host_rss_bytes"], json!(FAKE_HOST_RSS));
+        assert_eq!(read["guest_ram_resident_bytes"], json!(sim_android::testing::FAKE_GUEST_RESIDENT));
         assert_eq!((read["balloon"].clone(), read["reporting"].clone()), (json!("active"), json!(true)));
         assert_eq!((read["balloon_bytes"].clone(), read["target_bytes"].clone()), (json!(0), json!(0)));
         assert_eq!(read["guest"]["total_bytes"], json!(FAKE_GUEST_TOTAL));

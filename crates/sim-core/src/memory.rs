@@ -100,6 +100,11 @@ pub struct Report {
     /// The emu process's resident memory on the host: guest RAM it has touched and not given
     /// back, plus the VMM and renderer.
     pub host_rss_bytes: Option<u64>,
+    /// How much of the guest's RAM the host has resident, read over emu's own mapping of it
+    /// (`mincore`). On macOS `host_rss_bytes` and the footprint count these pages twice, once
+    /// for the host's mapping and once for the VM's ([`single_count`]). `None` when emu can't
+    /// read it (software mode has no mapping of its own; an older emu doesn't report it).
+    pub guest_ram_resident_bytes: Option<u64>,
     pub balloon: Balloon,
     /// Whether the guest's driver took free page reporting (pages it reports free go back to
     /// the host).
@@ -124,6 +129,7 @@ impl Report {
     pub fn without_balloon(host_rss_bytes: Option<u64>) -> Report {
         Report {
             host_rss_bytes,
+            guest_ram_resident_bytes: None,
             balloon: Balloon::None,
             reporting: false,
             balloon_bytes: 0,
@@ -137,14 +143,15 @@ impl Report {
         }
     }
 
-    /// One `key=value` line: `host_rss`, `balloon` (none, waiting or active), `reporting` (0 or
+    /// One `key=value` line: `host_rss`, `guest_ram_resident`, `balloon` (none, waiting or active), `reporting` (0 or
     /// 1), `balloon_bytes`, `target`, `reported`, `released`, `guest_total`, `guest_free`,
     /// `guest_available`, `guest_caches`; bytes, `-` when unknown.
     pub fn to_line(&self) -> String {
         format!(
-            "host_rss={} balloon={} reporting={} balloon_bytes={} target={} reported={} released={} guest_total={} guest_free={} \
+            "host_rss={} guest_ram_resident={} balloon={} reporting={} balloon_bytes={} target={} reported={} released={} guest_total={} guest_free={} \
              guest_available={} guest_caches={}",
             opt(self.host_rss_bytes),
+            opt(self.guest_ram_resident_bytes),
             self.balloon.name(),
             u8::from(self.reporting),
             self.balloon_bytes,
@@ -174,6 +181,8 @@ impl Report {
         let balloon = get("balloon")?;
         Ok(Report {
             host_rss_bytes: maybe("host_rss")?,
+            // Added after `host_rss`: an older emu's line has none, which reads as unknown.
+            guest_ram_resident_bytes: if get("guest_ram_resident").is_ok() { maybe("guest_ram_resident")? } else { None },
             balloon: Balloon::parse(balloon).ok_or_else(|| format!("memory: bad `balloon={balloon}`"))?,
             reporting: num("reporting")? != 0,
             balloon_bytes: num("balloon_bytes")?,
@@ -186,6 +195,26 @@ impl Report {
             guest_caches_bytes: maybe("guest_caches")?,
         })
     }
+}
+
+/// A device's host memory with its guest RAM counted once. On macOS the resident guest pages are
+/// in the process's footprint (and RSS) twice, once per mapping (docs/android.md "Where an idle
+/// emu's memory goes"); `guest_resident` is what emu measured over its own mapping, and the
+/// second count is subtracted. Without a measurement the figure stands, and the subtraction never
+/// takes more than the footprint holds.
+pub fn single_count(footprint_bytes: u64, guest_resident: Option<u64>) -> u64 {
+    footprint_bytes.saturating_sub(guest_resident.unwrap_or(0))
+}
+
+/// `memory resident`'s reply line: `guest_ram_resident=<bytes>`, `-` when unknown.
+pub fn resident_line(guest_resident: Option<u64>) -> String {
+    format!("guest_ram_resident={}", opt(guest_resident))
+}
+
+/// The bytes in `memory resident`'s reply; `None` for `-` or anything else (an older emu answers
+/// with its usage error).
+pub fn parse_resident_line(line: &str) -> Option<u64> {
+    line.trim().strip_prefix("guest_ram_resident=")?.parse().ok()
 }
 
 fn opt(v: Option<u64>) -> String {
@@ -250,6 +279,7 @@ mod tests {
     fn active() -> Report {
         Report {
             host_rss_bytes: Some(1_500_000_000),
+            guest_ram_resident_bytes: Some(1_200_000_000),
             balloon: Balloon::Active,
             reporting: true,
             balloon_bytes: 256 << 20,
@@ -269,8 +299,29 @@ mod tests {
             assert_eq!(Report::parse_line(&r.to_line()), Ok(r.clone()), "{}", r.to_line());
         }
         let none = Report::without_balloon(None).to_line();
-        assert!(none.starts_with("host_rss=- balloon=none reporting=0 "), "{none}");
+        assert!(none.starts_with("host_rss=- guest_ram_resident=- balloon=none reporting=0 "), "{none}");
         assert!(none.ends_with("guest_caches=-"), "{none}");
+    }
+
+    #[test]
+    fn an_older_emus_line_has_no_guest_ram_resident() {
+        let old = active().to_line().replace("guest_ram_resident=1200000000 ", "");
+        assert_eq!(Report::parse_line(&old).map(|r| r.guest_ram_resident_bytes), Ok(None));
+    }
+
+    #[test]
+    fn the_resident_line_round_trips() {
+        assert_eq!(parse_resident_line(&resident_line(Some(1750 << 20))), Some(1750 << 20));
+        assert_eq!(parse_resident_line(&resident_line(None)), None);
+        assert_eq!(parse_resident_line("KO: usage: memory | memory target <MiB>"), None);
+    }
+
+    #[test]
+    fn the_second_count_of_guest_ram_comes_off_once() {
+        // #997's idle 2 GB emu: 4078 MB by phys_footprint, 1750 MB of guest RAM resident.
+        assert_eq!(single_count(4078, Some(1750)), 2328);
+        assert_eq!(single_count(4078, None), 4078, "unmeasured: unchanged");
+        assert_eq!(single_count(1000, Some(1750)), 0, "never below zero");
     }
 
     #[test]

@@ -282,6 +282,15 @@ impl Android {
         }
     }
 
+    /// How much of AVD `name`'s guest RAM the host holds resident, as its emu measures it over
+    /// its own mapping (console `memory resident`); `None` when it isn't running under simee's
+    /// emu, the emu predates the command, or the host can't say (#1004). One console round trip.
+    pub fn guest_ram_resident(&self, name: &str) -> Option<u64> {
+        let r = self.running_of(name).filter(|r| r.simee)?;
+        let lines = console::send(r.console_port, &["memory resident".to_owned()]).ok()?;
+        sim_core::memory::parse_resident_line(lines.first()?)
+    }
+
     /// Each running emulator's AVD name (a device's UDID) and adb serial, for a caller that scopes
     /// a list to the serials it names.
     pub fn running_serials(&self) -> Vec<(String, String)> {

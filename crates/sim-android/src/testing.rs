@@ -185,6 +185,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
+                        ["memory", "resident"] => sim_core::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
@@ -258,6 +259,8 @@ struct Hardware {
 
 /// The fake guest's memory, as its balloon statistics report it.
 pub const FAKE_GUEST_TOTAL: u64 = 2 << 30;
+/// The fake emu's resident guest RAM, which `memory resident` reports.
+pub const FAKE_GUEST_RESIDENT: u64 = 1500 << 20;
 /// The fake emu's resident memory, before the balloon gives any back.
 pub const FAKE_HOST_RSS: u64 = 1536 << 20;
 
@@ -296,6 +299,7 @@ impl Hardware {
         let held = self.balloon_mib << 20;
         let report = Report {
             host_rss_bytes: Some(FAKE_HOST_RSS - held.min(FAKE_HOST_RSS)),
+            guest_ram_resident_bytes: Some(FAKE_GUEST_RESIDENT),
             balloon: Balloon::Active,
             reporting: true,
             balloon_bytes: held,
