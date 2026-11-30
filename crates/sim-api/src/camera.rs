@@ -960,6 +960,7 @@ impl LiveFeed for sim_camera::feed::Feed {
 
 /// What a call says when a feed it would serve (or stop) is another process's: the desktop owns a
 /// feed it serves (#690, #870).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const DESKTOP_SERVES: &str = "the simee desktop serves this device's camera: change it there, or quit it";
 
 /// Starts a feed: the key it is kept under (a simulator's UDID, or an Android camera's
@@ -1109,6 +1110,7 @@ pub(crate) struct Env {
     server: Box<Server>,
     /// Calls the simee desktop's API, whose feed this process can't stop itself (`None`: it
     /// doesn't answer).
+    #[cfg_attr(not(unix), allow(dead_code))]
     desktop: Box<Server>,
 }
 
