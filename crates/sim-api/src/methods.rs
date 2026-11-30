@@ -53,10 +53,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
         "tooling_inventory",
-        "platform?(android|ios), kind?(system_image|renderer|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
+        "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
          sim_runtime|sim_device), sizes?(true)",
         "What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator \
-         package (never managed), platform-tools, .downloads, and in every known AVD home its AVDs, orphan .avd directories and \
+         package (never managed), platform-tools, .downloads, the host's ffmpeg (found or missing, its path, version and the encoders the recording transcode needs; simee never installs it), and in every known AVD home its AVDs, orphan .avd directories and \
          goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device \
          set, and `mismatches`, SDKs paired with a runtime build that isn't installed. Each item has its revision, allocated \
          bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the \
@@ -590,11 +590,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "mem_heap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500)",
+        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20)",
         "A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average \
          size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof \
          (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered \
-         as `record`, with its id and path); record reads a kept one; raw adds what `am dumpheap` printed",
+         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators); raw adds what `am dumpheap` printed",
     ),
     (
         "mem_vmmap",

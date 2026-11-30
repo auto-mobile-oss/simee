@@ -23,8 +23,9 @@ a record in the perf store's layout, listed and deleted by #664's `perf_records`
 with its issue: `launch`'s `malloc_stack_logging` and `mem_leaks` stacks
 [#697](https://github.com/kaeawc/simee/issues/697), device fixtures and measurements
 [#698](https://github.com/kaeawc/simee/issues/698), `mem_history`
-[#699](https://github.com/kaeawc/simee/issues/699), retained sizes and leak paths
-[#700](https://github.com/kaeawc/simee/issues/700). Perfetto and heapprofd stay with #167.
+[#699](https://github.com/kaeawc/simee/issues/699), leak paths (the shortest path from a GC root)
+[#700](https://github.com/kaeawc/simee/issues/700). Retained sizes and dominators are built
+(`mem_heap {retained: true}`, `sim_core::hprof::analyze`). Perfetto and heapprofd stay with #167.
 
 ## Summary
 
@@ -382,7 +383,10 @@ the research answer is "no equivalent that is reliable", which is what #415 aske
 
 - Perfetto/heapprofd recording (profiles, flamegraphs): #167's trace method, with heapprofd as one
   of its data sources. Analysis stays in `ui.perfetto.dev` (protobuf, above).
-- Retained size and leak paths (LeakCanary): out of scope.
+- Leak paths and leak-pattern knowledge (LeakCanary): not built (#700). Retained sizes and
+  dominators are: two streaming passes over the hprof into a compact graph (`u32` node numbers, ids
+  resolved by binary search over the sorted object ids), dominators by Cooper, Harvey and Kennedy's
+  iterative algorithm, `Reference.referent` not followed (docs/api.md "Android memory tools").
 
 ## 4. Order of work
 

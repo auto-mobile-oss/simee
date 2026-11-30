@@ -1,7 +1,7 @@
 //! A class histogram of an hprof heap dump (what `am dumpheap` writes on Android, and a JVM's
 //! `jcmd GC.heap_dump`): the instances and bytes of every class, read in one streaming pass with
 //! no object graph, so a dump of any size is read in memory proportional to its classes and
-//! strings (no retained sizes, dominators or leak paths; those need the graph).
+//! strings. Retained sizes and dominators need the graph and are in [`analyze`] (`graph.rs`).
 //!
 //! The layout (ART's `art/runtime/hprof/hprof.cc`, the JVM's `HPROF` spec): a null-terminated
 //! `JAVA PROFILE 1.0.x`, a `u4` identifier size, a `u8` time; then records `u1 tag, u4 time, u4
@@ -19,6 +19,9 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
+
+mod graph;
+pub use graph::{Dominator, Options, Retained, RetainedClass, analyze};
 
 /// What the file's first bytes say.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +158,12 @@ impl<R: Read> Reader<R> {
 
     fn id(&mut self, size: u64) -> Result<u64, String> {
         if size == 4 { Ok(u64::from(self.u32()?)) } else { Ok(u64::from_be_bytes(self.bytes()?)) }
+    }
+
+    fn read_into(&mut self, buf: &mut [u8]) -> Result<(), String> {
+        self.inner.read_exact(buf).map_err(|e| self.fail(e))?;
+        self.pos += buf.len() as u64;
+        Ok(())
     }
 
     fn skip(&mut self, n: u64) -> Result<(), String> {
@@ -395,14 +404,14 @@ mod tests {
     use super::*;
 
     /// Builds a dump in the layout `hprof.cc` writes (or the JVM's, with `ids` 8).
-    struct Dump {
-        ids: usize,
-        out: Vec<u8>,
-        heap: Vec<u8>,
+    pub(super) struct Dump {
+        pub(super) ids: usize,
+        pub(super) out: Vec<u8>,
+        pub(super) heap: Vec<u8>,
     }
 
     impl Dump {
-        fn new(version: &str, ids: usize) -> Dump {
+        pub(super) fn new(version: &str, ids: usize) -> Dump {
             let mut out = version.as_bytes().to_vec();
             out.push(0);
             out.extend((ids as u32).to_be_bytes());
@@ -410,24 +419,24 @@ mod tests {
             Dump { ids, out, heap: Vec::new() }
         }
 
-        fn id(&self, v: u64) -> Vec<u8> {
+        pub(super) fn id(&self, v: u64) -> Vec<u8> {
             if self.ids == 4 { (v as u32).to_be_bytes().to_vec() } else { v.to_be_bytes().to_vec() }
         }
 
-        fn record(&mut self, tag: u8, body: &[u8]) {
+        pub(super) fn record(&mut self, tag: u8, body: &[u8]) {
             self.out.push(tag);
             self.out.extend(0u32.to_be_bytes());
             self.out.extend((body.len() as u32).to_be_bytes());
             self.out.extend(body);
         }
 
-        fn string(&mut self, id: u64, s: &str) {
+        pub(super) fn string(&mut self, id: u64, s: &str) {
             let mut b = self.id(id);
             b.extend(s.as_bytes());
             self.record(0x01, &b);
         }
 
-        fn load_class(&mut self, class: u64, name: u64) {
+        pub(super) fn load_class(&mut self, class: u64, name: u64) {
             let mut b = 1u32.to_be_bytes().to_vec();
             b.extend(self.id(class));
             b.extend(0u32.to_be_bytes());
@@ -435,19 +444,19 @@ mod tests {
             self.record(0x02, &b);
         }
 
-        fn sub(&mut self, tag: u8, body: Vec<u8>) {
+        pub(super) fn sub(&mut self, tag: u8, body: Vec<u8>) {
             self.heap.push(tag);
             self.heap.extend(body);
         }
 
-        fn heap_info(&mut self, heap: u32, name: u64) {
+        pub(super) fn heap_info(&mut self, heap: u32, name: u64) {
             let mut b = heap.to_be_bytes().to_vec();
             b.extend(self.id(name));
             self.sub(0xFE, b);
         }
 
         /// A class with an instance size, one static `int` and two instance fields.
-        fn class(&mut self, class: u64, size: u32) {
+        pub(super) fn class(&mut self, class: u64, size: u32) {
             let mut b = self.id(class);
             b.extend(0u32.to_be_bytes());
             for _ in 0..6 {
@@ -467,7 +476,7 @@ mod tests {
             self.sub(0x20, b);
         }
 
-        fn instance(&mut self, class: u64, data: usize) {
+        pub(super) fn instance(&mut self, class: u64, data: usize) {
             let mut b = self.id(0xAAAA);
             b.extend(0u32.to_be_bytes());
             b.extend(self.id(class));
@@ -476,7 +485,7 @@ mod tests {
             self.sub(0x21, b);
         }
 
-        fn object_array(&mut self, class: u64, n: usize) {
+        pub(super) fn object_array(&mut self, class: u64, n: usize) {
             let mut b = self.id(0xBBBB);
             b.extend(0u32.to_be_bytes());
             b.extend((n as u32).to_be_bytes());
@@ -485,11 +494,11 @@ mod tests {
             self.sub(0x22, b);
         }
 
-        fn primitive_array(&mut self, ty: u8, n: usize, size: usize) {
+        pub(super) fn primitive_array(&mut self, ty: u8, n: usize, size: usize) {
             self.primitive_array_id(0xCCCC, ty, n, size);
         }
 
-        fn primitive_array_id(&mut self, id: u64, ty: u8, n: usize, size: usize) {
+        pub(super) fn primitive_array_id(&mut self, id: u64, ty: u8, n: usize, size: usize) {
             let mut b = self.id(id);
             b.extend(0u32.to_be_bytes());
             b.extend((n as u32).to_be_bytes());
@@ -498,12 +507,12 @@ mod tests {
             self.sub(0x23, b);
         }
 
-        fn root(&mut self) {
+        pub(super) fn root(&mut self) {
             let b = self.id(1);
             self.sub(0x05, b);
         }
 
-        fn finish(mut self) -> Vec<u8> {
+        pub(super) fn finish(mut self) -> Vec<u8> {
             let heap = std::mem::take(&mut self.heap);
             self.record(0x1C, &heap);
             self.record(0x2C, &[]);

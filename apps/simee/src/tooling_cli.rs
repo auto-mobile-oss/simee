@@ -160,7 +160,7 @@ pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
 /// `simee tooling list`'s arguments.
 #[derive(clap::Args)]
 pub struct ListArgs {
-    /// Only this kind: system_image, renderer, sdk_emulator, platform_tools, downloads, avd,
+    /// Only this kind: system_image, renderer, ffmpeg, sdk_emulator, platform_tools, downloads, avd,
     /// orphan_avd_dir, golden, xcode, sim_runtime, sim_device.
     #[arg(long)]
     pub kind: Option<String>,
@@ -566,6 +566,22 @@ fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> 
 
 /// `kind  id  rev R  SIZE  in use (who)|idle|use unknown  N refs|unreferenced  [loaded] [not managed]`.
 fn item_line(i: &Value) -> String {
+    if i["kind"] == "ffmpeg" {
+        // The host's own install: found (where, which version) or missing, never in use or managed.
+        let state = match (i["found"].as_bool(), i["usable"].as_bool()) {
+            (Some(true), Some(true)) => "usable",
+            (Some(true), _) => "lacks an encoder",
+            _ => "missing (recordings stay H.264)",
+        };
+        let mut parts = vec!["ffmpeg".to_owned(), state.to_owned()];
+        if let Some(rev) = i["revision"].as_str() {
+            parts.push(format!("rev {rev}"));
+        }
+        if let Some(path) = i["path"].as_str().filter(|p| !p.is_empty()) {
+            parts.push(path.to_owned());
+        }
+        return parts.join("  ");
+    }
     let mut parts = vec![text(&i["kind"]), text(&i["id"])];
     if let Some(rev) = i["revision"].as_str() {
         parts.push(format!("rev {rev}"));
@@ -799,6 +815,8 @@ mod tests {
                 {"kind": "golden", "id": "g", "bytes": 3_000_000, "in_use": false, "in_use_by": [], "referenced_by": []},
                 {"kind": "sdk_emulator", "id": "emulator", "revision": "37.2.13", "in_use": false, "in_use_by": [], "referenced_by": [], "loaded": true},
                 {"kind": "platform_tools", "id": "platform-tools", "revision": "37.0.3", "bytes": 512, "in_use": null, "in_use_by": [], "referenced_by": []},
+                {"kind": "ffmpeg", "id": "ffmpeg", "path": "/usr/bin/ffmpeg", "revision": "7.1.1", "found": true, "usable": true, "in_use": null, "in_use_by": [], "referenced_by": []},
+                {"kind": "ffmpeg", "id": "ffmpeg", "path": "", "found": false, "usable": false, "in_use": null, "in_use_by": [], "referenced_by": []},
                 {"kind": "orphan_avd_dir", "id": "gone.avd", "bytes": 4096, "in_use": false, "in_use_by": [], "referenced_by": [], "empty": true}
             ],
             "bytes": 4_302_004_608u64
@@ -814,6 +832,8 @@ mod tests {
              golden  g  3.0 MB  idle  unreferenced\n\
              sdk_emulator  emulator  rev 37.2.13  idle  loaded  not managed\n\
              platform_tools  platform-tools  rev 37.0.3  512 B  use unknown\n\
+             ffmpeg  usable  rev 7.1.1  /usr/bin/ffmpeg\n\
+             ffmpeg  missing (recordings stay H.264)\n\
              orphan_avd_dir  gone.avd  4.1 kB  idle  empty\n\
              AVD home /home/.android/avd\n\
              1 AVD home recorded earlier is gone (`simee tooling list --missing` lists them)\n\
