@@ -29,6 +29,8 @@ pub const DOCS: &[Doc] = &[
     doc!("Use", "cli"),
     doc!("Use", "api"),
     doc!("Use", "mcp"),
+    doc!("Use", "mcp-clients"),
+    doc!("Use", "mcp-safety"),
     doc!("Use", "desktop"),
     doc!("Use", "debugging"),
     doc!("Use", "streaming"),
@@ -38,11 +40,13 @@ pub const DOCS: &[Doc] = &[
     doc!("Platforms", "ios-versions"),
     doc!("Platforms", "android"),
     doc!("Platforms", "form-factors"),
+    doc!("Platforms", "camera"),
     doc!("Platforms", "roadmap-android"),
     doc!("Build", "architecture"),
     doc!("Build", "development"),
     doc!("Build", "build"),
     doc!("Build", "automobile-tool-matrix"),
+    doc!("Build", "mcp-evals"),
 ];
 
 pub const GROUPS: [&str; 4] = ["Start", "Use", "Platforms", "Build"];
