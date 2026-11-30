@@ -356,6 +356,7 @@ pub const KEPT: &[Kept] = &[
     Kept { label: "com.apple.backboardd", needed_by: "input and the display: `type`, `hardware_keyboard`, `appearance`" },
     Kept { label: "com.apple.InputUI", needed_by: "the keyboard: `type`, `hardware_keyboard`, `keyboard_language`" },
     Kept { label: "com.apple.TextInput.kbd", needed_by: "the keyboard: `type`, `keyboard_language`" },
+    Kept { label: "com.apple.pasteboard.pasted", needed_by: "the pasteboard: `type` pastes text the US key map lacks" },
     Kept { label: "com.apple.AccessibilityUIServer", needed_by: "AutoMobile reads the screen through accessibility" },
     Kept { label: "com.apple.mobile.installd", needed_by: "`install`, `apps`" },
     Kept { label: "com.apple.lsd", needed_by: "`install`, `apps`, `open_url`" },

@@ -1691,12 +1691,20 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(paste::PASTE_SETTLE, Duration::from_millis);
             let set = input.set.clone();
             let board = paste::Simctl { set: set.as_deref(), udid };
-            let restored =
-                input.run(udid, false, |hid, _| paste::type_text(text, restore, settle, &board, &mut |keys| send_keys(hid, keys)))?;
-            Ok(if restored {
-                json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old pasteboard was put back after settle_ms; an app that reads it later would paste the old text"})
-            } else {
-                Value::Null
+            let restored = input.run(udid, false, |hid, _| {
+                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| send_keys(hid, keys))
+            })?;
+            Ok(match restored {
+                None => Value::Null,
+                Some(lost) if lost.is_empty() => {
+                    json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old pasteboard was put back after settle_ms; an app that reads it later would paste the old text"})
+                }
+                Some(lost) => json!({
+                    "clipboard_restored": true,
+                    "settle_ms": settle.as_millis() as u64,
+                    "not_restored": lost,
+                    "note": "only the old pasteboard's text was put back: the items in not_restored held no text (an image) and are gone",
+                }),
             })
         }
         "key" => {
@@ -4985,7 +4993,7 @@ mod tests {
         ("appearance", &["com.apple.SpringBoard", "com.apple.backboardd", "com.apple.cfprefsd.xpc.daemon"]),
         ("keyboard_language", &["com.apple.TextInput.kbd", "com.apple.InputUI", "com.apple.cfprefsd.xpc.daemon"]),
         ("hardware_keyboard", &["com.apple.InputUI", "com.apple.backboardd"]),
-        ("type", &["com.apple.InputUI", "com.apple.TextInput.kbd", "com.apple.backboardd"]),
+        ("type", &["com.apple.InputUI", "com.apple.TextInput.kbd", "com.apple.backboardd", "com.apple.pasteboard.pasted"]),
         ("open_url", &["com.apple.lsd", "com.apple.WebBookmarks.webbookmarksd", "com.apple.SpringBoard"]),
         ("biometric", &["com.apple.notifyd", "com.apple.CoreAuthentication.daemon", "com.apple.SpringBoard"]),
         ("status_bar", &["com.apple.SpringBoard", "com.apple.systemstatusd"]),
