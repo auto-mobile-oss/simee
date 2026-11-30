@@ -62,6 +62,11 @@ const INPUT_QUEUE: usize = 32;
 /// seconds on an iPhone Duo); more are refused with `device busy`.
 const TURN_QUEUE: usize = 4;
 
+/// What a rotation or fold is told when the turns thread ended (a panic) before it was sent.
+fn turns_stopped() -> String {
+    "the turns thread stopped before this rotation or fold; the next one starts it again".to_owned()
+}
+
 /// The refusal past [`TURN_QUEUE`]: the count includes the one running.
 fn turns_busy() -> String {
     format!("device busy: {TURN_QUEUE} rotations or folds are already running or waiting")
@@ -1153,14 +1158,19 @@ fn spawn_input(
                             Err(TrySendError::Full(_)) => {
                                 queue.turn_done();
                                 shared.input_done(&Err(turns_busy()));
-                                continue;
                             }
+                            // The thread ended (a panic): this turn is lost, and says so; the next
+                            // one starts a new thread.
                             Err(TrySendError::Disconnected(_)) => {
                                 queue.turn_done();
-                                continue;
+                                shared.input_done(&Err(turns_stopped()));
+                                if let Some((_, handle)) = turns.take() {
+                                    let _ = handle.join();
+                                }
                             }
-                            Ok(()) => continue,
+                            Ok(()) => {}
                         }
+                        continue;
                     }
                 }
                 let result = input.call(method, &params);
@@ -2204,6 +2214,64 @@ pub(crate) mod tests {
         for _ in 0..TURN_QUEUE {
             queue.reserve_turn().expect("places again");
         }
+    }
+
+    #[test]
+    fn a_turn_after_the_turns_thread_panicked_says_so_and_the_next_one_runs() {
+        /// The first `rotate` panics, as a bug in it would; every call after answers.
+        struct OncePanics(Arc<AtomicBool>, std::sync::mpsc::Sender<String>);
+        impl DeviceInput for OncePanics {
+            fn call(&mut self, method: &str, _: &Value) -> Result<Value, String> {
+                if method == "rotate" && self.0.swap(false, Ordering::SeqCst) {
+                    panic!("rotate panicked");
+                }
+                let _ = self.1.send(method.to_owned());
+                Ok(Value::Null)
+            }
+        }
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let armed = Arc::new(AtomicBool::new(true));
+        let seen_tx = Mutex::new(seen_tx);
+        let make: MakeInput = Arc::new(move || {
+            let tx = seen_tx.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            Box::new(OncePanics(armed.clone(), tx))
+        });
+        let shared = Arc::new(Shared {
+            progress: Mutex::default(),
+            controls: Controls::default(),
+            clock: Arc::new(SystemClock),
+            stopping: AtomicBool::new(false),
+        });
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
+        let target = device("iphone", Platform::Ios, DeviceState::Booted);
+        let (handle, done) = spawn_input(queue.clone(), make, map, shared.clone(), &target).expect("input thread");
+        let turn = |queue: &InputQueue| {
+            queue.reserve_turn().expect("a place");
+            queue.push(vec![Queued { call: ("rotate", json!({})), release: false }]).expect("queued");
+        };
+        let wait = |what: &str, cond: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !cond() {
+                assert!(began.elapsed() < Duration::from_secs(10), "timed out: {what}");
+                std::thread::sleep(ms(5));
+            }
+        };
+        turn(&queue);
+        wait("the panicking turn gave its place back", &|| queue.turns.load(Ordering::SeqCst) == 0);
+        // The turns thread is gone: this turn is answered with an error, not dropped silently.
+        turn(&queue);
+        wait("the lost turn was reported", &|| shared.lock().input_errors == 1);
+        let error = shared.lock().last_input_error.clone().expect("error");
+        assert!(error.contains("turns thread stopped"), "{error}");
+        assert_eq!(queue.turns.load(Ordering::SeqCst), 0);
+        // The next one starts a new thread and reaches the device.
+        turn(&queue);
+        assert_eq!(seen.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("rotate"));
+        queue.close();
+        done.recv_timeout(Duration::from_secs(10)).expect("input thread ended");
+        let _ = handle.join();
+        assert_eq!(shared.lock().input_errors, 1, "only the lost turn failed");
     }
 
     #[test]
