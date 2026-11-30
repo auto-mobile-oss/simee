@@ -2305,6 +2305,13 @@ mod tests {
         assert_eq!(super::find_shim(Some(built.join("libsimee-camera.dylib")), None).ok(), Some(found));
         assert!(super::find_shim(Some(root.join("nope.dylib")), None).is_err());
         assert!(super::find_shim(None, None).expect_err("no exe").contains("unknown"));
+        // simee.app (scripts/desktop-app.sh) carries it beside the desktop's executable.
+        let bundled = root.join("simee.app/Contents/MacOS");
+        std::fs::create_dir_all(bundled.join("ios-camera")).expect("bundle");
+        std::fs::write(bundled.join("ios-camera/libsimee-camera.dylib"), b"").expect("shim");
+        std::fs::write(bundled.join("ios-camera/libsimee-camera-hooks.dylib"), b"").expect("hooks");
+        let found = super::find_shim(None, Some(bundled.join("simee-desktop"))).expect("bundled");
+        assert!(found.ends_with("simee.app/Contents/MacOS/ios-camera/libsimee-camera.dylib"), "{}", found.display());
     }
 
     #[test]

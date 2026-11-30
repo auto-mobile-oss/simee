@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Tests for scripts/desktop-app.sh with stub cargo, codesign and shim build (any host): the bundle
+# carries the iOS camera shim beside its executable, where sim-api's find_shim looks, is signed
+# after the shim is in, and a shim that doesn't build fails the bundle with a clear message.
+#
+#   scripts/test-desktop-app.sh
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-desktop-app.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd) # the script prints its root as pwd does: no doubled slash from TMPDIR
+fails=0
+check() {
+  if [ "$2" = ok ]; then echo "ok   $1"; else
+    echo "FAIL $1"
+    fails=$((fails + 1))
+  fi
+}
+is() { if "$@"; then echo ok; else echo no; fi; }
+
+# A fake checkout: the script under test, the files it copies, a stub shim build and stub tools.
+fake=$work/root
+mkdir -p "$fake/scripts" "$fake/desktop" "$fake/assets/brand/macos" "$fake/assets/macos" "$fake/shims/ios-camera" "$work/bin"
+cp "$here/desktop-app.sh" "$fake/scripts/desktop-app.sh"
+printf '[package]\nname = "simee-desktop"\nversion = "1.2.3"\n' >"$fake/desktop/Cargo.toml"
+echo icns >"$fake/assets/brand/macos/simee.icns"
+echo '<string>@VERSION@</string>' >"$fake/assets/macos/Info.plist.in"
+cat >"$fake/shims/ios-camera/build.sh" <<'STUB'
+#!/usr/bin/env bash
+[ -n "${FAKE_SHIM_FAIL:-}" ] && { echo "xcrun: error: SDK \"iphonesimulator\" cannot be located" >&2; exit 1; }
+mkdir -p "$1"
+echo shim >"$1/libsimee-camera.dylib"
+echo hooks >"$1/libsimee-camera-hooks.dylib"
+echo "$1"
+STUB
+cat >"$work/bin/cargo" <<STUB
+#!/usr/bin/env bash
+mkdir -p "$fake/desktop/target/release"
+echo exe >"$fake/desktop/target/release/simee-desktop"
+STUB
+# codesign records what it signed and whether the shim was in the bundle by then.
+cat >"$work/bin/codesign" <<STUB
+#!/usr/bin/env bash
+app=\${!#}
+[ -f "\$app/Contents/MacOS/ios-camera/libsimee-camera.dylib" ] && echo "shim-in \$*" >>"$work/codesign.log"
+echo "\$*" >>"$work/codesign.log"
+STUB
+chmod +x "$fake/shims/ios-camera/build.sh" "$work/bin/cargo" "$work/bin/codesign"
+
+app=$fake/desktop/target/release/simee.app
+out=$(PATH="$work/bin:$PATH" bash "$fake/scripts/desktop-app.sh" 2>"$work/err")
+status=$?
+check "builds and prints the bundle" "$(is [ "$status:$out" = "0:$app" ])"
+check "the executable is in Contents/MacOS" "$(is [ -f "$app/Contents/MacOS/simee-desktop" ])"
+# sim-api's find_shim looks in ios-camera/ beside the executable: Contents/MacOS/ios-camera.
+check "the shim is beside the executable" "$(is [ "$(cat "$app/Contents/MacOS/ios-camera/libsimee-camera.dylib" 2>/dev/null)" = shim ])"
+check "its hooks are beside it" "$(is [ "$(cat "$app/Contents/MacOS/ios-camera/libsimee-camera-hooks.dylib" 2>/dev/null)" = hooks ])"
+check "no fixture app in the bundle" "$(is [ ! -e "$app/Contents/MacOS/ios-camera/CameraFixture.app" ])"
+check "Info.plist carries the version" "$(is grep -q '<string>1.2.3</string>' "$app/Contents/Info.plist")"
+check "the bundle is signed ad hoc with the shim inside" "$(is grep -qx "shim-in -f -s - $app" "$work/codesign.log" 2>/dev/null)"
+
+rm -rf "$fake/desktop/target" "$work/codesign.log"
+out=$(FAKE_SHIM_FAIL=1 PATH="$work/bin:$PATH" bash "$fake/scripts/desktop-app.sh" 2>"$work/err")
+status=$?
+check "a shim that doesn't build fails the bundle" "$(is [ "$status" != 0 ])"
+check "and says what it needs" "$(is grep -q 'iOS camera shim.*iOS simulator SDK' "$work/err")"
+check "and builds no bundle" "$(is [ ! -e "$app" ])"
+
+if [ "$fails" -gt 0 ]; then
+  echo "test-desktop-app: $fails failed"
+  exit 1
+fi
+echo "test-desktop-app: all passed"
