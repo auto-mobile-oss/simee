@@ -230,7 +230,9 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
   files people have (turning it on is a licence and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
   what plays: there is no pure-Rust decoder for them to build on, and a system library would make
-  the build depend on the host.
+  the build depend on the host. Decoding is software: there is no VA-API or other GPU path.
+- **Containers:** MP4, M4V and MOV. WebM, Matroska and AVI files are refused at open by name
+  (their first bytes), saying to remux an H.264 one to MP4 or re-encode it.
 - **B-frames:** a stream whose decode order differs from its display order (`ctts` offsets) is
   played in display order. OpenH264 releases pictures in display order, late; each is stamped
   with the earliest presentation time among the frames fed and not yet shown (so a frame the
@@ -247,14 +249,27 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   pictures never stalls one capture tick. Motion JPEG and raw frames are read by position.
 - **Colour:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
   below, limited range: the stream's own colour signalling isn't read.
-- **Rotation:** the track's matrix (`tkhd`), as its nearest quarter turn, is applied as the frame
-  is copied out, as on macOS; a flip isn't, and a matrix that says nothing means no turn.
+- **Rotation and mirror:** the track's matrix (`tkhd`), as its nearest quarter turn and whether it
+  mirrors (a negative determinant: a mirror of x, then the turn), is applied as the frame is
+  copied out, so a front camera's mirrored recording plays as it was shot (macOS applies the
+  turn only). A matrix that says nothing means no turn and no mirror.
+- **Edit lists:** an `elst` of one segment, or of segments that follow on from each other in the
+  media, picks what plays: time 0 is the segment's start (the frame showing then is shown first)
+  and frames after its end aren't shown, so a trimmed clip plays and loops only its trim, and an
+  encoder's B-frame delay is taken out. H.264 decodes from the keyframe before the segment and
+  stops feeding after the last frame it shows. Empty edits before the segment (a delay before
+  the video) are dropped: a looping camera has nothing to show then. A list that splices
+  segments, holds a frame (rate 0), plays at another rate or leaves a gap after the video starts
+  is refused at open, saying which; so is a segment that starts after the last frame. The pass
+  lasts as the player measures every file's (the last frame shows for the gap before it), so a
+  segment that ends inside a frame loops at that frame's end. Without an edit list the earliest
+  frame is time 0.
 - **Errors:** as on macOS, a failed frame keeps the last one on show and the reader restarts
   where playback is, five failures in a row ending the capture. A stream whose decoder releases
   no picture in 300 frames in a row (parameter sets it can't read, say) fails at once instead of
   being fed the whole file.
-- **Not read:** fragmented files (`moof`; refused, saying to remux), edit lists (the track plays
-  from its first frame; the earliest frame is time 0), a second video track, audio. A track
+- **Not read:** fragmented files (a `mvex` in the header: refused, saying to remux, even when
+  the header holds some frames), a second video track, audio. A track
   whose boxes don't parse is skipped for the next video track; a time table longer than the
   frame table is cut to it. A file is refused if a frame lies past its end (a truncated
   download), has more than 2 million frames, or a `moov` over 256 MiB. Every table count is
@@ -536,8 +551,9 @@ and the relink to `qr:hello`.
 Left of #335, each in an issue of its own:
 
 - `video:` on Linux plays only H.264 (with `--features openh264`), Motion JPEG and uncompressed
-  movies; other codecs, fragmented files and edit lists are refused or ignored
-  ([above](#capture-details), #682). A `video:` link hasn't been run on a device yet (a guest's
+  movies in MP4, M4V and MOV, decoded in software; other codecs, fragmented files, WebM,
+  Matroska and AVI, and edit lists that splice or change the rate are refused by name
+  ([above](#capture-details), #682). macOS doesn't apply a mirrored track's flip. A `video:` link hasn't been run on a device yet (a guest's
   camera app showing the file, Android and iOS). Linux decode cost isn't measured under the
   quiet-host protocol (docs/benchmarks.md "Not yet measured").
 - A live capture from a macOS camera has no automated test: it needs the camera permission, which
