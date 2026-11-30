@@ -11,7 +11,11 @@
 # whole process tree) at boot, `vcpu0_runs` (emu only, from its -verbose line at boot) how many
 # times vCPU0 entered the guest by then, and `load1_start`/`load1_boot` the host's 1-minute load
 # at launch and at boot. A host with more runnable threads than CPUs starves the guest's vCPU
-# threads: `starved=yes` when either load is above the CPU count. Keep those runs out of medians.
+# threads: `load_starved=yes` when either load is above the CPU count. Keep those runs out of medians.
+# A run can be starved at a load that looks fine, so `vcpu0_starved` (yes, no or n/a) compares
+# `vcpu0_runs` with the median of the other results in bench/ of the same kind, `boot=` (BENCH_BOOT:
+# first or warm; a first boot differs several-fold) and `group=` (BENCH_GROUP, default the AVD),
+# by scripts/android-bench-summary.sh. `starved=yes` is either rule; `load_starved` is the load rule.
 # `stop_s` is seconds from the console's `kill` to the process exiting (`stop_overran=yes` when
 # emu printed that its shutdown overran and it exited anyway).
 set -uo pipefail
@@ -88,7 +92,16 @@ while kill -0 $pid 2>/dev/null && [ "$SECONDS" -lt "$stop_by" ]; do sleep 0.1; d
 t_stop=$(since "$ts")
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 overran=no; grep -q '^emu: shutdown took over' "$out/$label.log" 2>/dev/null && overran=yes
-line="label=$label kind=$kind state=$state adb_s=${t_adb:-} boot_s=$t_boot emu_boot_s=${emu_s:-} log_line_s=${t_line:-} peak_rss_mb=$((rss / 1024))"
-line+=" cpu_s=$cpu_boot vcpu0_runs=${runs0:-} load1_start=$l0 load1_boot=$l1 starved=$starved $m stop_s=$t_stop stop_overran=$overran"
+line="label=$label kind=$kind avd=$avd boot=${BENCH_BOOT:-} group=${BENCH_GROUP:-} state=$state adb_s=${t_adb:-} boot_s=$t_boot emu_boot_s=${emu_s:-} log_line_s=${t_line:-} peak_rss_mb=$((rss / 1024))"
+line+=" cpu_s=$cpu_boot vcpu0_runs=${runs0:-} load1_start=$l0 load1_boot=$l1 load_starved=$starved $m stop_s=$t_stop stop_overran=$overran"
+# The vCPU0 rule: this run against the other results on disk, whose own file is not one of them.
+others=()
+for f in "$out"/*.result; do [ -e "$f" ] && [ "$f" != "$out/$label.result" ] && others+=("$f"); done
+echo "$line" > "$out/.$label.new"
+verdict=$("$repo/scripts/android-bench-summary.sh" ${others[@]+"${others[@]}"} "$out/.$label.new" 2>/dev/null | sed -n "s/^$label .* verdict=//p" | tail -1)
+rm -f "$out/.$label.new"
+case "${verdict:-n/a}" in starved) v0=yes ;; ok) v0=no ;; *) v0=n/a ;; esac
+[ "$v0" = yes ] && starved=yes
+line=${line/ load_starved=/ starved=$starved vcpu0_starved=$v0 load_starved=}
 echo "$line" | tee "$out/$label.result"
 exit 0

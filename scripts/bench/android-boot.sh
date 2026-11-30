@@ -79,7 +79,7 @@ bench_boot() {
     *) ;;
   esac
   [ "$phase" = warm ] && [ "$kind" = stock ] && extra=(-no-snapshot-load)
-  line=$(env ${envs[@]+"${envs[@]}"} PORT="$port" "$BENCH_REPO/scripts/android-bench.sh" \
+  line=$(env ${envs[@]+"${envs[@]}"} PORT="$port" BENCH_BOOT="$([ "$phase" = cold ] && echo first || echo warm)" BENCH_GROUP="$image:$arm:$$" "$BENCH_REPO/scripts/android-bench.sh" \
     "bench-$BENCH_ROUND-$phase-${arm%%:*}-$$" "$avd" "$kind" ${extra[@]+"${extra[@]}"} | tail -1)
   state=$(field state "$line")
   local a
@@ -96,7 +96,8 @@ bench_boot() {
     bench_sample "$a" "warm: guest 100k shell loop, s" "$(field loop100k "$line")"
     bench_sample "$a" "warm: guest 4x md5 of 64 MiB, s" "$(field md5x4 "$line")"
   fi
-  [ "$(field starved "$line")" = yes ] && bench_log "round $BENCH_ROUND $arm $phase: load above the CPU count (starved=yes)"
+  [ "$(field load_starved "$line")" = yes ] && bench_log "round $BENCH_ROUND $arm $phase: load above the CPU count (load_starved=yes)"
+  [ "$(field vcpu0_starved "$line")" = yes ] && bench_log "round $BENCH_ROUND $arm $phase: vCPU0 runs far below the other boots of this arm (vcpu0_starved=yes)"
   return 0
 }
 
