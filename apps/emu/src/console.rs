@@ -995,15 +995,21 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
 /// The directory is the one the stock emulator and the SDK tools use
 /// (`~/Library/Caches/TemporaryItems/avd/running` on macOS), so it can't move; but something can
 /// empty it while emu runs (#832: macOS's temporary-items purge, a cache cleaner), and then
-/// discovery says the device isn't running. While the advertisement lives, a thread checks
-/// every [`ADVERTISEMENT_REFRESH`] and writes it back when it is gone.
+/// discovery says the device isn't running. A stock emulator run with `-grpc` empties it too, at
+/// its start and at its exit (#984, stock 37.2.13): it keeps only entries whose process's
+/// executable path names an emulator (`emulator` anywhere in it, as in the SDK overlay's
+/// `emulator/emulator`, or stock's qemu binary name; never `emu`), whatever the file's contents or
+/// mode, so matching stock's format or its `-rw------T` doesn't help. While the advertisement lives, a thread checks every
+/// [`ADVERTISEMENT_REFRESH`] and writes it back when it is gone.
 pub struct Advertisement {
     path: PathBuf,
     keeper: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 }
 
-/// How often a running emu checks that its advertisement is still there: one `stat`.
-const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often a running emu checks that its advertisement is still there: one `stat`. It bounds how
+/// long a stock emulator's start or exit (#984) hides the device from tools that list running
+/// emulators; at 2 s (#930) that gap was 0.4 to 1.7 s on a device.
+const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Advertisement {
     pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16) -> Option<Advertisement> {
@@ -1981,6 +1987,29 @@ mod tests {
         assert!(!path.exists(), "dropped: not restored");
         assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0, "no temporary file left");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stock emulator's start or exit with `-grpc` removes the advertisement (#984): at the
+    /// production period it is back within a few hundred milliseconds, not seconds.
+    #[test]
+    fn the_production_period_restores_the_advertisement_quickly() {
+        assert!(ADVERTISEMENT_REFRESH <= Duration::from_millis(250), "{ADVERTISEMENT_REFRESH:?}");
+        let dir = running_dir("period");
+        let ad = Advertisement::write_in(&dir, "Period_AVD", std::path::Path::new("/avds/Period_AVD.avd"), 5706, ADVERTISEMENT_REFRESH)
+            .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        // Past the thread's first wait, as a stock start would be.
+        std::thread::sleep(ADVERTISEMENT_REFRESH / 2);
+        std::fs::remove_file(&path).expect("rm ad");
+        let removed = std::time::Instant::now();
+        while !path.exists() && removed.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let gap = removed.elapsed();
+        assert!(path.exists(), "not restored");
+        assert!(gap < Duration::from_secs(1), "restored after {gap:?}");
+        drop(ad);
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 
     /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
