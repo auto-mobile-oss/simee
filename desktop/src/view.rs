@@ -642,14 +642,15 @@ fn device_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
 /// The live screen. Pointer positions are local to the element, which has exactly the device's
 /// aspect ratio, so they map to device pixels by scaling alone.
 fn screen(s: &State) -> El {
-    let (w, h) = s.screen_size();
+    // The size and the turn from one snapshot, so this redraw can't box one screen and turn
+    // another (#957).
+    let ((w, h), turn) = s.screen_view();
     let ratio = w as f32 / h.max(1) as f32;
     // Under the 3D view the flat screen is only the scene's texture: square, so its corners hold
     // no stage colour for the body's rounded screen to show.
     let scene = crate::scene::active(s).is_some();
     let corners = if scene { 0.0 } else { screen_radius(s.shape, 10_000.0) };
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
-    let turn = s.screen_rotation();
     let device = match (&s.live, &s.screen) {
         // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
         // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).

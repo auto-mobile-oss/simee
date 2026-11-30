@@ -26,12 +26,6 @@ pub use unavailable::{Context, Live, boot, list, open_context};
 /// 3.8 to 7.6 ms after `set_orientation` (median 5.0 ms), so this is 60x the worst.
 pub const TURN_SETTLE: Duration = Duration::from_millis(500);
 
-#[cfg(any(target_os = "macos", test))]
-/// How long a Rotate sent through the API (an iPhone Duo's, a display-tool sweep in the device)
-/// holds the window's turn while the call runs; its answer shortens the hold to [`TURN_SETTLE`]
-/// from then (`Shared::settled`), and a failure drops it (`Shared::abandon_turn`).
-pub const SWEEP_HOLD: Duration = Duration::from_secs(10);
-
 /// A Rotate of this window the device hasn't reported yet.
 #[derive(Clone, Copy, Debug)]
 struct Pending {
@@ -40,7 +34,16 @@ struct Pending {
     press: u64,
     target: Orientation,
     turn: Rotation,
-    until: Instant,
+    /// When reads that disagree stop being stale; `None` until the press's answer (an iPhone
+    /// Duo's sweep, however long it runs: `Shared::settled`, `Shared::abandon_turn`).
+    until: Option<Instant>,
+}
+
+impl Pending {
+    /// Whether the press still holds the turn at `now`.
+    fn holds(&self, now: Instant) -> bool {
+        self.until.is_none_or(|until| now < until)
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -106,6 +109,9 @@ pub struct Shared {
     pending: Mutex<Option<Pending>>,
     /// Wakes the window the device is in, which changes as it pops out and back in.
     waker: Mutex<Option<rune::Waker>>,
+    /// Reads of [`Shared::view`] so far: a test counts a redraw's snapshots (#957).
+    #[cfg(test)]
+    pub view_reads: AtomicU32,
 }
 
 impl Shared {
@@ -149,6 +155,8 @@ impl Shared {
     /// The turn and the framebuffer's size of the screen shown, read together: a touch or a
     /// redraw maps by these two, never by one screen's turn and another's size.
     pub fn view(&self) -> (Rotation, Option<(u32, u32)>) {
+        #[cfg(test)]
+        self.view_reads.fetch_add(1, Ordering::Relaxed);
         unpack_view(self.view.load(Ordering::Acquire))
     }
 
@@ -207,7 +215,7 @@ impl Shared {
                 Some(Rotation::Deg0)
             }
             (false, Some(t)) => match *pending {
-                Some(p) if t != p.turn && now < p.until => None,
+                Some(p) if t != p.turn && p.holds(now) => None,
                 _ => {
                     *pending = None;
                     Some(t)
@@ -222,7 +230,7 @@ impl Shared {
     /// Rotate (the device may not report it yet), else the device's own (`read`), else the turn
     /// shown.
     pub fn rotate_from(&self, read: impl FnOnce() -> Option<Orientation>, now: Instant) -> Orientation {
-        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).filter(|p| now < p.until);
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).filter(|p| p.holds(now));
         pending
             .map(|p| p.target)
             .or_else(read)
@@ -239,11 +247,16 @@ impl Shared {
     /// [`Shared::turned_to`], numbering the press: the number its answer settles
     /// (`Shared::settled`, `Shared::abandon_turn`), and whether the turn changed.
     pub fn press(&self, next: Orientation, turn: Rotation, carplay: bool, now: Instant, hold: Duration) -> (u64, bool) {
+        self.hold(next, turn, carplay, now, Some(now + hold))
+    }
+
+    /// [`Shared::press`], held `until` then, or with `None` until the press's answer.
+    fn hold(&self, next: Orientation, turn: Rotation, carplay: bool, now: Instant, until: Option<Instant>) -> (u64, bool) {
         let press = self.presses.fetch_add(1, Ordering::Relaxed) + 1;
         if carplay {
             return (press, self.follow_at(Some(Rotation::Deg0), true, now));
         }
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { press, target: next, turn, until: now + hold });
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { press, target: next, turn, until });
         (press, self.set_rotation(turn))
     }
 
@@ -254,7 +267,8 @@ impl Shared {
     pub fn settled(&self, press: u64, now: Instant) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = pending.as_mut().filter(|p| p.press == press) {
-            p.until = p.until.min(now + TURN_SETTLE);
+            let settle = now + TURN_SETTLE;
+            p.until = Some(p.until.map_or(settle, |until| until.min(settle)));
         }
     }
 
@@ -263,6 +277,16 @@ impl Shared {
     pub fn abandon_turn(&self, press: u64) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if pending.is_some_and(|p| p.press == press) {
+            *pending = None;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    /// The rotate thread ended: a press still waiting for its answer (queued when the connection
+    /// dropped, never sent) gets none, so the next read is the truth again.
+    fn release_unanswered(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_some_and(|p| p.until.is_none()) {
             *pending = None;
         }
     }
@@ -283,8 +307,10 @@ fn unpack_view(v: u64) -> (Rotation, Option<(u32, u32)>) {
 #[cfg(any(target_os = "macos", test))]
 /// An iPhone Duo's Rotate (#880), pressed at `now` on a screen `raw` pixels as stored: turns on
 /// from the interface the turn shown stands for (or the press still pending), shows at once the
-/// turn the API will read there and holds it for [`SWEEP_HOLD`] while the sweep runs. The
-/// press's number (for [`RotateQueue::push`]), its target, and whether the turn changed.
+/// turn the API will read there and holds it until its sweep answers (`Shared::settled`,
+/// `Shared::abandon_turn`), however long the sweep ahead of it and its own run (#957), or until
+/// the rotate thread ends. The press's number (for [`RotateQueue::push`]), its target, and
+/// whether the turn changed.
 pub fn press_duo(
     shared: &Shared,
     device_type_id: &str,
@@ -295,7 +321,7 @@ pub fn press_duo(
     let shown = shared.rotation();
     let next = shared.rotate_from(|| Some(interface_of(device_type_id, raw, shown)), now).clockwise();
     let turn = turn_at(device_type_id, form_factor, raw, next, shown);
-    let (press, changed) = shared.press(next, turn, false, now, SWEEP_HOLD);
+    let (press, changed) = shared.hold(next, turn, false, now, None);
     (press, next, changed)
 }
 
@@ -377,8 +403,9 @@ impl Drop for Rotator {
 /// answer shortens the window's hold on that press's turn (`Shared::settled`); a failure lets
 /// the device's own turn show again (`Shared::abandon_turn`); an earlier press's answer leaves
 /// a later one's hold alone. It ends when the queue closes (the [`Rotator`] drops, with the
-/// window's device connection) or `shared.stop` is set, sending nothing more. `None` if no thread
-/// could start.
+/// window's device connection) or `shared.stop` is set, sending nothing more, and lets go of a
+/// press still waiting for its answer (`Shared::release_unanswered`). `None` if no thread could
+/// start.
 pub fn spawn_rotator<M, F>(shared: Arc<Shared>, make: M) -> Option<Rotator>
 where
     M: FnOnce() -> F + Send + 'static,
@@ -398,6 +425,8 @@ where
             }
             shared.wake();
         }
+        shared.release_unanswered();
+        shared.wake();
     });
     match spawned {
         Ok(thread) => Some(Rotator { queue, thread: Some(thread) }),
@@ -660,6 +689,77 @@ mod tests {
 
     const DUO: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
 
+    /// #957 item 2: a Duo's sweep that runs for longer than any fixed hold (here 30 s) keeps the
+    /// press queued behind it held until the sweep answers, so a later press still turns on from
+    /// the queued one's target, never from the device's stale reading a quarter short. The
+    /// answer then shortens the hold to [`super::TURN_SETTLE`], as before (#958).
+    #[test]
+    fn a_long_sweep_keeps_the_queued_press_held_until_it_answers() {
+        use sim_core::form_factor::FormFactor;
+        use sim_core::hid::Orientation::*;
+        use sim_core::rotation::Rotation;
+        use std::time::{Duration, Instant};
+
+        let inner = sim_core::duo::INNER_PX;
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let shared = Shared::default();
+        shared.set_panel_size(inner);
+        shared.follow_at(Some(Rotation::Deg90), false, ms(0));
+        let press = |at| super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, at);
+        let (_first, next, _) = press(ms(0));
+        assert_eq!(next, LandscapeRight);
+        // Queued behind the first sweep, which is still running 30 s on.
+        let (second, next, _) = press(ms(1000));
+        assert_eq!((next, shared.rotation()), (PortraitUpsideDown, Rotation::Deg270));
+        assert!(!shared.follow_at(Some(Rotation::Deg90), false, ms(30_000)), "still held: no sweep has answered");
+        let (third, next, _) = press(ms(30_000));
+        assert_eq!((next, shared.rotation()), (LandscapeLeft, Rotation::Deg0), "turns on from the queued press");
+        // The second's answer leaves the third's hold alone; the third's shortens it.
+        shared.settled(second, ms(45_000));
+        assert!(!shared.follow_at(Some(Rotation::Deg90), false, ms(45_000) + super::TURN_SETTLE * 2), "the third's hold");
+        shared.settled(third, ms(60_000));
+        assert!(!shared.follow_at(Some(Rotation::Deg90), false, ms(60_100)), "stale for the settle time");
+        assert!(shared.follow_at(Some(Rotation::Deg90), false, ms(60_000) + super::TURN_SETTLE), "then the device's own");
+    }
+
+    /// #957 item 2: a hold that waits for an answer never outlives the rotate thread. Once the
+    /// thread ends (its connection dropped with a press still queued, never sent), the device's
+    /// own turn shows at the next read.
+    #[test]
+    fn a_held_press_ends_with_its_rotate_thread() {
+        use sim_core::form_factor::FormFactor;
+        use sim_core::rotation::Rotation;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let inner = sim_core::duo::INNER_PX;
+        let shared = Arc::new(Shared::default());
+        shared.set_panel_size(inner);
+        shared.follow(Some(Rotation::Deg90), false);
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let mut rotator = super::spawn_rotator(shared.clone(), move || {
+            move |o| {
+                started_tx.send(o).ok();
+                release_rx.recv().map_err(|e| e.to_string())
+            }
+        })
+        .expect("a rotate thread");
+        let (first, target, _) = super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, Instant::now());
+        assert!(rotator.queue.push(first, target));
+        assert_eq!(started.recv_timeout(Duration::from_secs(5)), Ok(target));
+        let (queued, target, _) = super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, Instant::now());
+        assert!(rotator.queue.push(queued, target));
+        let thread = rotator.thread.take().expect("its thread");
+        drop(rotator);
+        assert!(!shared.follow(Some(Rotation::Deg90), false), "held while the sweep runs");
+        release.send(()).unwrap();
+        thread.join().expect("the thread ends");
+        assert!(shared.follow(Some(Rotation::Deg90), false), "the device's own turn once the thread ends");
+        assert_eq!(shared.rotation(), Rotation::Deg90);
+    }
+
     /// Review of #912, finding 2: five quick presses from portrait ask for landscape-right,
     /// upside down, landscape-left, portrait and landscape-right again. The first press's answer
     /// (same target as the fifth) neither shortens nor ends the fifth's hold; the fifth's does.
@@ -814,7 +914,7 @@ mod tests {
         assert!(!shared.follow_screen(None, None, false));
         // A Rotate held on the cover; the fold swaps to the inner screen: its read shows at once.
         let now = Instant::now();
-        shared.turned_to(sim_core::hid::Orientation::LandscapeLeft, Rotation::Deg270, false, now, super::SWEEP_HOLD);
+        shared.turned_to(sim_core::hid::Orientation::LandscapeLeft, Rotation::Deg270, false, now, super::TURN_SETTLE);
         assert!(!shared.follow_screen_at(Some(Rotation::Deg0), None, false, now), "held on the same screen");
         assert!(shared.follow_screen_at(Some(Rotation::Deg90), Some(inner), false, now));
         assert_eq!(shared.view(), (Rotation::Deg90, Some(inner)));
