@@ -121,9 +121,18 @@ impl MmioTransport {
             .iter()
             .map(|q| q.ready.then_some(QueueConfig { size: q.num as u16, desc: q.desc, avail: q.driver, used: q.device }))
             .collect();
+        let ready: Vec<u16> = configs.iter().enumerate().filter_map(|(i, c)| c.is_some().then_some(i as u16)).collect();
         if let Some(d) = s.dev.as_mut() {
             match d.activate(super::Activation { mem: self.mem.clone(), irq: self.irq.clone(), queues: configs, features: feats }) {
-                Ok(()) => s.activated = true,
+                Ok(()) => {
+                    s.activated = true;
+                    // Drivers queue buffers and kick before DRIVER_OK (Linux's balloon stats, a
+                    // console's control queue), and those kicks were dropped: serve what each
+                    // ready queue holds now, once (#921).
+                    for q in ready {
+                        d.notify(q);
+                    }
+                }
                 Err(e) => {
                     eprintln!("emu: virtio device {} failed to activate: {e}", d.device_id());
                     s.status |= STATUS_FAILED;
@@ -422,7 +431,7 @@ mod tests {
         s.w(0x070, 0xf);
         assert_eq!(s.seen.lock().expect("seen").activations.len(), 1, "activates once");
         s.w(0x050, 1);
-        assert_eq!(s.seen.lock().expect("seen").notified, [1]);
+        assert_eq!(s.seen.lock().expect("seen").notified, [0, 1], "queue 0 at activation, then the kick");
     }
 
     /// An ioeventfd delivers QueueNotify off the MMIO path: it must mean exactly what the store
@@ -438,14 +447,30 @@ mod tests {
         s.w(0x070, 0xf);
         s.t.queue_notify(1);
         s.w(QUEUE_NOTIFY, 0);
-        assert_eq!(s.seen.lock().expect("seen").notified, [1, 0], "both paths, in order");
+        assert_eq!(s.seen.lock().expect("seen").notified, [0, 1, 0], "activation, then both paths, in order");
         s.w(0x070, 0);
         s.t.queue_notify(0);
-        assert_eq!(s.seen.lock().expect("seen").notified, [1, 0], "nothing after a reset");
+        assert_eq!(s.seen.lock().expect("seen").notified, [0, 1, 0], "nothing after a reset");
         let mem = Arc::new(GuestRam::new(0x4000_0000, 0x4000).expect("ram"));
         let empty = MmioTransport::new(None, Arc::new(Interrupt::new(Arc::new(TestLine::default()))), mem);
         assert_eq!(empty.queue_count(), 0, "an empty slot gets no notifiers");
         empty.queue_notify(0);
+    }
+
+    /// A kick before DRIVER_OK is dropped, so activation serves each ready queue once (and not
+    /// a queue the driver never set up).
+    #[test]
+    fn buffers_queued_before_driver_ok_are_served_once_at_activation() {
+        let s = slot(false);
+        s.negotiate(F_VERSION_1);
+        s.queue(0, 16, 0x4000_4000);
+        s.w(QUEUE_NOTIFY, 0);
+        s.w(QUEUE_NOTIFY, 1);
+        assert!(s.seen.lock().expect("seen").notified.is_empty(), "dropped before DRIVER_OK");
+        s.w(0x070, 0xf);
+        assert_eq!(s.seen.lock().expect("seen").notified, [0], "the ready queue, once");
+        s.w(0x070, 0xf);
+        assert_eq!(s.seen.lock().expect("seen").notified, [0], "not again");
     }
 
     #[test]
@@ -483,7 +508,7 @@ mod tests {
         assert_eq!([s.r(0x070), s.r(0x044)], [0, 0]);
         assert_eq!(s.seen.lock().expect("seen").resets, 2, "negotiate's reset and this one");
         s.w(0x050, 0);
-        assert!(s.seen.lock().expect("seen").notified.is_empty(), "no notifications after reset");
+        assert_eq!(s.seen.lock().expect("seen").notified, [0], "nothing after reset but the activation's");
     }
 
     /// A device thread raising and the driver acknowledging (as a worker and a vCPU do) while
