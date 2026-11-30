@@ -14,6 +14,9 @@
 //! - [`dacl`]: a pipe's discretionary access list, from its handle with `GetSecurityInfo`: what
 //!   the kernel checks the next caller against.
 //!
+//! - [`ctrl_break`]: Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, the clean stop
+//!   before it advertises a console.
+//!
 //! Every function returns an `io::Error` built from the failing call's last error.
 
 use std::ffi::c_void;
@@ -34,6 +37,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -302,6 +306,15 @@ pub fn dacl(handle: BorrowedHandle<'_>) -> io::Result<Dacl> {
     // SAFETY: `descriptor` came from `GetSecurityInfo`, to be freed with `LocalFree`; nothing uses it after.
     unsafe { LocalFree(descriptor) };
     result
+}
+
+/// Sends Ctrl+Break to the console process group whose id is `group`: a child this process
+/// started with `CREATE_NEW_PROCESS_GROUP` (its group id is its PID) and that shares this
+/// process's console. Its control handler runs; nothing else is touched. Fails when there is
+/// no shared console (a detached or windowless parent) or the group is gone.
+pub fn ctrl_break(group: u32) -> io::Result<()> {
+    // SAFETY: plain integer arguments; the call sends an event and touches no memory of ours.
+    if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) } == 0 { Err(last_error()) } else { Ok(()) }
 }
 
 #[cfg(test)]
