@@ -258,7 +258,7 @@ fn cli_terms(msg: &str) -> String {
         ("`from`", "--from"),
         ("`to`", "--to"),
         ("`app`", "--app"),
-        ("`replace`", "--replace"),
+        ("`replace: true`", "--replace"),
         ("`min_samples`", "--min-samples"),
         ("`max_host_load`", "--max-host-load"),
         ("`allow_inexact`", "--allow-inexact"),
@@ -478,7 +478,7 @@ pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, 
                     writeln!(out, "{}", outcome_line(o))?;
                 }
                 for n in r["notes"].as_array().unwrap_or(&empty) {
-                    writeln!(out, "note: {}", text(n))?;
+                    writeln!(out, "note: {}", cli_terms(&text(n)))?;
                 }
             }
             let c = &r["counts"];
@@ -742,8 +742,8 @@ mod tests {
     fn api_names_become_flags_and_commands_and_the_window_clock_times() {
         assert_eq!(cli_terms("missing `budget` or `baseline`: the rules to check"), "missing --budget or --baseline: the rules to check");
         assert_eq!(
-            cli_terms("pass `allow_inexact`, `replace`, `min_samples` or `max_host_load`"),
-            "pass --allow-inexact, --replace, --min-samples or --max-host-load"
+            cli_terms("pass `allow_inexact`, `min_samples` or `max_host_load`"),
+            "pass --allow-inexact, --min-samples or --max-host-load"
         );
         assert_eq!(
             cli_terms("`pixel` has no baseline `b1` (perf_baselines lists them; perf_baseline records one)"),
@@ -763,6 +763,17 @@ mod tests {
         let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
         let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!("missing `budget` or `baseline`")), &mut Vec::new()).expect_err("fails");
         assert_eq!(err.to_string(), "missing --budget or --baseline");
+    }
+
+    #[test]
+    fn a_replace_error_names_the_flag() {
+        let msg = "`pixel` already has baseline `main` (2 runs): pass `weight` to fold this window in, or `replace: true` to start over";
+        let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
+        let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!(msg)), &mut Vec::new()).expect_err("fails");
+        assert_eq!(
+            err.to_string(),
+            "`pixel` already has baseline `main` (2 runs): pass --weight to fold this window in, or --replace to start over"
+        );
     }
 
     #[test]
