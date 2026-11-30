@@ -122,6 +122,7 @@ mod tests {
             platform,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
     }
 

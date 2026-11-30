@@ -12,6 +12,7 @@ mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
 mod stream_cli;
+mod tooling_cli;
 
 use std::io::Write;
 use std::time::Duration;
@@ -291,7 +292,7 @@ enum Cmd {
         #[arg(long)]
         quality: Option<u64>,
     },
-    /// Tap at a point, in pixels from the top-left of the screen.
+    /// Tap at a point, in pixels from the top-left of the upright screen (as a screenshot shows it).
     Tap {
         device: String,
         x: f64,
@@ -514,6 +515,12 @@ enum Cmd {
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,
+    },
+    /// The tools devices depend on (Android SDK packages, simee's renderer, AVD homes, goldens):
+    /// what they take on this host, what uses them.
+    Tooling {
+        #[command(subcommand)]
+        command: tooling_cli::ToolingCmd,
     },
     /// Publish device screens over WHIP (WebRTC): start, inspect, keep alive and stop streams.
     /// Streams live in a running `simee serve` (never in this process).
@@ -887,6 +894,7 @@ impl Transport {
         if let Some(socket) = self.socket.take() {
             match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
                 Ok(client) => self.server = Some(client),
+                Err(e) if e.starts_with(sim_api::NO_SERVER) => self.unused = Some(e),
                 Err(e) => self.unused = Some(format!("the server on {} can't be used: {e}", socket.display())),
             }
         }
@@ -1076,8 +1084,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             // The device is made either way; stdout stays the UDID alone.
-            if let Some(e) = d["profile"]["preset_error"].as_str() {
-                writeln!(err, "profile {}: {e}", text(&d["profile"]["name"]))?;
+            // `applied` true says nothing; false or null (not measured on this runtime) says why.
+            let p = &d["profile"];
+            if let Some(why) = p["reason"].as_str().filter(|_| p["applied"] != json!(true)) {
+                let state = if p["applied"].is_null() { "not verified" } else { "not applied" };
+                writeln!(err, "profile {} {state}: {why}", text(&p["name"]))?;
             }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
@@ -1209,6 +1220,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "profile={} {}={} failed={}", text(&r["name"]), changed.0, changed.1, items(&r["failed"]).len())?;
             for l in items(&r["failed"]) {
                 writeln!(err, "simee: {} not {}", text(l), changed.0)?;
+            }
+            for l in items(&r["kept"]) {
+                writeln!(err, "simee: {} left disabled", text(l))?;
             }
         }
         Cmd::Clone { template, name } => {
@@ -1427,6 +1441,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
+        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -1745,7 +1760,8 @@ fn list_text(devices: &[DeviceInfo]) -> String {
             out.push_str(&format!("-- {runtime} --\n"));
         }
         let note = if d.available { "" } else { " (unavailable)" };
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]\n", d.name, d.udid, d.state.as_str(), d.label()));
+        let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
+        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}\n", d.name, d.udid, d.state.as_str(), d.label()));
     }
     out
 }
@@ -1888,6 +1904,23 @@ mod tests {
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
+    }
+
+    #[test]
+    fn list_names_the_emulator_of_running_android_devices() {
+        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+            {"udid": "p1", "name": "p1", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "simee"},
+            {"udid": "p2", "name": "p2", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "stock"},
+            {"udid": "p3", "name": "p3", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null},
+        ]))
+        .expect("devices");
+        let out = list_text(&devices);
+        assert!(out.contains("p1 (p1) (Booted) [Android · Phone] (emulator: simee)\n"), "{out}");
+        assert!(out.contains("(emulator: stock)\n"), "{out}");
+        assert!(out.contains("p3 (p3) (Shutdown) [Android · Phone]\n"), "{out}");
     }
 
     #[test]
@@ -2157,12 +2190,14 @@ mod tests {
         let (out, _, err) = outputs(&mut transport, &["form-factors"]);
         assert_eq!(out, "", "nothing ran here");
         let err = err.expect("fails instead of running here");
-        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: the server on "), "{err}");
-        assert!(err.contains("api.sock can't be used: "), "{err}");
+        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: no simee server at "), "{err}");
+        assert!(err.contains("simee serve --socket ") && err.contains("api.sock`"), "{err}");
+        // The error that ends the command doesn't also say the command can run here.
+        assert!(!err.contains("when no server answers") && err.matches("api.sock").count() == 2, "{err}");
         // Without the requirement the same command runs here, and the reason stays known.
         let mut transport = Transport::open(&socket);
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
-        assert!(transport.unused.as_deref().is_some_and(|u| u.contains("can't be used")), "{:?}", transport.unused);
+        assert!(transport.unused.as_deref().is_some_and(|u| u.starts_with(sim_api::NO_SERVER)), "{:?}", transport.unused);
         // A matching server satisfies it.
         let live = root.join("live.sock");
         sim_api::serve_in_background(live.clone()).expect("serve");

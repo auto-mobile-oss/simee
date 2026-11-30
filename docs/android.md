@@ -145,9 +145,10 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 `fastboot.forceColdBoot = yes`, which made every stock boot of such an AVD cold: 15 s instead of
 2.8 s. Delete that line from an older AVD's `config.ini` to get quick boots back.)
 
-AVDs the stock emulator runs list as `Booted`. The stock emulator (36.x, macOS) does not write the
-`pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`; it
-holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
+AVDs the stock emulator runs list as `Booted`. The stock emulator 36.x (macOS) does not write the
+`pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`
+(the stock discovery directory, which macOS or a cache cleaner may empty: `emu` checks every 2 s
+and writes its file back, #832); stock 37.x writes its own `pid_<pid>.ini` there too (#927); it holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
 reads that PID, checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes
 the ports from `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port it
 listens on. The process facts come from the kernel for that one PID, with nothing spawned:
@@ -829,6 +830,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
+     running-instance advertisement and the display socket, then calls `_exit` with the same code
+     (#829): the renderer's C++ static destructors no longer run beside threads the guest started
+     in it. It moved no time: SIGINT to process gone took 140, 162 and 162 ms before (median
+     162) and 140, 170 and 179 ms after (median 170), on an API 36 google_apis phone 20 s after
+     `sys.boot_completed` (M3 Max, 2026-11-29, host load 17 to 27, no quiet gate, so not a
+     `docs/benchmarks.md` row). Console `kill` and the guest's power-off still exit 0, SIGINT
+     130, and none left the advertisement or `display.sock` behind.
 - **Plain `fsync` for guest flushes.** `std`'s `sync_data` is `F_FULLFSYNC` on macOS, which
   drains the drive cache. It was 75% of the userdata disk thread's time, and APEX
   decompression on first boot took more than 270 s; with plain `fsync` it takes about 70 s.
@@ -1228,6 +1237,43 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `MemTotal` matched exactly (2,022,008 kB). On a guest still settling, `MemFree` and
   `MemAvailable` were within 0.5% on two of three calls 5 s apart and within 18% and 4% on the
   third, where free memory moved between the two reads.
+
+- **CPU profiling in the guest (simpleperf, #745).** The software clock events sample as they do
+  on stock; hardware events work on neither. Both emulators ran the same commands on two fresh
+  AVDs of the API 36 `google_apis` arm64 image (M3 Max, macOS 26.6.2, stock emulator 37.2.13,
+  2026-11-29, 1-minute host load about 11), with a debuggable Compose app scrolled by
+  `adb shell input swipe`:
+
+  | Command (`adb shell simpleperf ...`) | emu | stock |
+  |---|---|---|
+  | `record --app <pkg>` (default event `cpu-cycles`) | `Event type 'cpu-cycles' is not supported` | the same |
+  | `list hw` | empty | empty |
+  | `record --app <pkg> -e cpu-clock -f 1000 -g --duration 6`, app scrolling | 1,526 samples | 1,917 samples |
+  | the same, app idle on its first screen (`--duration 8`) | 0 samples | 0 samples |
+  | `record -e cpu-clock -f 1000 -p <busy loop> --duration 3` (root) | 3,009, 3,007 | 3,007, 3,005 |
+  | `record -e task-clock`, the same loop | 3,011, 3,008 | 3,005, 2,994 |
+  | `record -a -e cpu-clock -f 1000 --duration 3` (4 vCPUs, mostly idle) | 11,818, 11,064 | 12,032, 12,033 |
+
+  - `Samples recorded: 0` means the app used no CPU while recording: an idle Compose screen draws
+    nothing, and its process's `utime` and `stime` didn't move over 3 s. Sample counts follow how
+    long the app runs, so the scrolling rows differ by run, not by emulator. Under a 1-minute host
+    load near 60 both emulators got about a third of the 1 kHz rate for a busy loop (emu 1,168,
+    stock 971 in 3 s).
+  - `cpu-cycles` needs the guest's armv8 PMU driver, which binds only when `ID_AA64DFR0_EL1.PMUVer`
+    is non-zero. Hypervisor.framework's default vCPU reports `PMUVer` 0
+    (`hv_vcpu_config_get_feature_reg` gives `ID_AA64DFR0_EL1` = `0x10305006`). Stock's device
+    tree has a `pmu` node (`arm,armv8-pmuv3`, PPI 7) and its kernel has `CONFIG_ARM_PMUV3=y`, but
+    the driver never binds: `/sys/bus/platform/devices/pmu` has no `driver`, and
+    `/sys/bus/event_source/devices` lists no `armv8_pmuv3`. emu's board has no `pmu` node; adding
+    one would change nothing while `PMUVer` is 0.
+  - The framework emulates a PMU only for a VM with EL2 enabled (`hv_vm_config_set_el2_enabled`,
+    macOS 15 and later; this M3 Max's `hv_vm_config_get_el2_supported` says yes). With EL2
+    disabled, as both emulators run, PMU registers trap to the VMM, and emu reads them as zero and
+    ignores writes. Running guests at EL2 changes the boot contract and puts the guest kernel
+    under nested virtualization. Its cost, and whether the emulated counters raise the overflow
+    interrupts sampling needs, are not yet measured.
+  - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
+    callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
 ## Development
 

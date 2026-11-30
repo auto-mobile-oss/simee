@@ -158,8 +158,9 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 10] = [
+pub const SHARED_LABELS: [&str; 11] = [
     "xcode-env test",
+    "desktop-app test",
     "fmt",
     "fmt (desktop)",
     "clippy",
@@ -188,8 +189,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     // Bash and the stubs it runs against; the linters need bash too, so none installed means none.
     if have.linters.is_empty() {
         steps.push(skip("xcode-env test", "bash not installed"));
+        steps.push(skip("desktop-app test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
+        steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -415,7 +418,10 @@ mod tests {
     #[test]
     fn a_docs_only_change_runs_the_linters_and_stops() {
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["README.md", "docs/windows.md", "assets/x.png"]));
-        assert_eq!(labels(&steps), ["shellcheck", "shfmt", "lychee", "typos", "actionlint", "yamllint", "xcode-env test", "build"]);
+        assert_eq!(
+            labels(&steps),
+            ["shellcheck", "shfmt", "lychee", "typos", "actionlint", "yamllint", "xcode-env test", "desktop-app test", "build"]
+        );
         assert!(matches!(steps.last(), Some(Planned::Skip { why, .. }) if why.contains("only docs changed")));
         // --all and --quick don't take the shortcut; an empty change list (git can't say) doesn't either.
         assert!(labels(&plan(Mode::All, &linux(), &all_tools(), &files(&["README.md"]))).contains(&"tests"));

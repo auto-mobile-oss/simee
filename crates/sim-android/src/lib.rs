@@ -47,7 +47,7 @@ pub use emu_avd::Env;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{Avd, NewAvd, Running};
-use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
 use sim_core::gesture::{Phase, Sample, pace, pace_samples};
@@ -284,6 +284,16 @@ impl Android {
         self.running().iter().map(|r| (r.avd_name.clone(), r.serial())).collect()
     }
 
+    /// The AVD an adb serial (`emulator-<port>`) names: `None` when `query` isn't a serial or is
+    /// an AVD's own name (a name wins over a serial), an error listing the running serials when no
+    /// instance has that port ([`sim_core::device::resolve_serial`]).
+    pub fn avd_of_serial(&self, query: &str) -> Option<Result<String, String>> {
+        if !sim_core::device::is_emulator_serial(query) || self.env.has_avd(query) {
+            return None;
+        }
+        sim_core::device::resolve_serial(&self.running_serials(), query)
+    }
+
     /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let avds = self.listed();
@@ -311,6 +321,13 @@ impl Android {
     /// Resolves a UDID-or-name query (`booted` is the only running device) to a device. An exact
     /// AVD name loads just that AVD.
     pub fn device(&self, query: &str) -> Result<Device, String> {
+        // An adb serial names the AVD running on that console port, unless an AVD has that very
+        // name ([`Android::avd_of_serial`]).
+        let query = match self.avd_of_serial(query) {
+            Some(avd) => avd?,
+            None => query.to_owned(),
+        };
+        let query = query.as_str();
         // An exact AVD name (what every API call passes) is one stat of its pointer, and probes
         // that AVD alone: nothing lists the home.
         if self.env.has_avd(query) {
@@ -358,6 +375,7 @@ impl Android {
             platform: Platform::Android,
             form_factor: None,
             sub_platform: None,
+            runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
         };
         let avd = dir.and_then(|dir| self.env.load_in(name, dir.to_path_buf()).ok());
         if let Some(avd) = &avd {
@@ -2044,6 +2062,46 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// A running instance's serial and its advertisement file, from a fake emulator for `avd`.
+    fn serial_of(f: &Fixture, avd: &str) -> (crate::testing::FakeEmulator, String, PathBuf) {
+        let fake = fake_emulator(&f.android, avd);
+        let ad = f.android.running_dir.clone().expect("running").join(format!("pid_{}.ini", std::process::id()));
+        let serial = f.android.running_serials().into_iter().find(|(a, _)| a == avd).expect("advertised").1;
+        (fake, serial, ad)
+    }
+
+    #[test]
+    fn an_adb_serial_resolves_to_its_running_avd_and_an_avd_named_like_one_wins() {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let f = fixture("serial");
+        f.android.create("phone", image, None).expect("phone");
+        let (_fake, serial, ad) = serial_of(&f, "phone");
+        assert_eq!(f.android.device(&serial).expect("by serial").info.udid, "phone");
+        assert!(f.android.device(&serial).expect("by serial").running.is_some());
+        let err = f.android.device("emulator-1").map(|d| d.info.udid).expect_err("no instance on that port");
+        assert!(err.contains(&format!("{serial} (phone)")), "{err}");
+
+        // An AVD named like a serial that is not running: its name wins over the other AVD's port.
+        f.android.create(&serial, image, None).expect("lookalike");
+        let d = f.android.device(&serial).expect("the AVD of that name");
+        assert_eq!((d.info.udid.as_str(), d.running.is_none()), (serial.as_str(), true));
+
+        // The same AVD running on its own port: found by name, with no recursion.
+        let text = std::fs::read_to_string(&ad).expect("ad").replace("avd.name=phone", &format!("avd.name={serial}"));
+        std::fs::write(&ad, text).expect("rewrite");
+        let d = f.android.device(&serial).expect("running lookalike");
+        assert_eq!((d.info.udid.as_str(), d.running.is_some()), (serial.as_str(), true));
+    }
+
+    #[test]
+    fn an_avd_named_like_a_serial_boots_by_name_when_nothing_runs_there() {
+        let f = fixture("serialname");
+        f.android.create("emulator-5554", "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
+        let d = f.android.device("emulator-5554").expect("by name");
+        assert_eq!((d.info.udid.as_str(), d.running.is_none()), ("emulator-5554", true));
+        assert_eq!(f.android.avd_of_serial("emulator-5554"), None);
+    }
+
     #[test]
     fn stock_emulator_devices_refuse_display_only_operations_clearly() {
         let f = fixture("stockrun");
@@ -2054,6 +2112,15 @@ mod tests {
         assert!(err.contains("stock emulator") && err.contains("emulator-5750") && err.contains("needs simee's emu"), "{err}");
         assert!(err.contains("simee boot phone"), "{err}");
         assert_eq!(d.running.as_ref().map(Running::emulator), Some("stock"));
+    }
+
+    #[test]
+    fn running_devices_say_which_emulator_runs_them() {
+        let f = fixture("runner");
+        let run = |name: &str, simee| Running { pid: 1, avd_name: name.into(), console_port: 5750, adb_port: 5751, avd_dir: None, simee };
+        let running = [run("a", true), run("b", false)];
+        let runner = |n| f.android.describe_in(n, None, &running).info.runner;
+        assert_eq!((runner("a"), runner("b"), runner("c")), (Some(Runner::Simee), Some(Runner::Stock), None));
     }
 
     #[test]

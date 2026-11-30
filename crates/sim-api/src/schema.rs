@@ -131,6 +131,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
             Bool
         }
+        // iOS points in the framebuffer's pixels as stored, not upright (#943).
+        "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.
         "root" | "pm_clear" => Bool,
         "env" => StrMap,
@@ -408,7 +410,7 @@ fn property(method: &str, param: &Param) -> Value {
     }
     let mut notes = Vec::new();
     if param.name == "device" {
-        notes.push("A device's UDID, name or `booted`".to_owned());
+        notes.push("UDID, name or `booted`".to_owned());
     }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
@@ -441,7 +443,7 @@ mod tests {
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
         assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
-        assert_eq!(tap["properties"]["device"]["description"], "A device's UDID, name or `booted`");
+        assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
     }
@@ -595,6 +597,7 @@ mod tests {
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
+            (_, "tooling_inventory") => text(crate::tooling::options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

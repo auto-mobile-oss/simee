@@ -440,11 +440,8 @@ pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: E
             // No motion, and Reduce Motion doesn't stretch it into a fade: the pane unmounts at once.
             e.transition(Transition::none())
         } else {
-            let mut slide_out = Transition::move_edge(edge);
-            // Rune's exits always fade (anomalyco/rune#2836): keep the pane opaque until it is
-            // almost off screen, so it slides out whole, as Finder's does.
-            slide_out.removal.opacity_window = (0.0, 0.01);
-            e.transition(slide_out).transition_motion(slide(true), slide(false))
+            // The pane slides out whole, as Finder's does: it fades only over its last 1%.
+            e.transition(Transition::move_edge(edge).fade_last(0.01)).transition_motion(slide(true), slide(false))
         }
     };
     if shown(s, Side::Sidebar) {
@@ -943,6 +940,13 @@ thread_local! {
 /// A window of `points` (content) at 2x on a display of `display` physical pixels, for tests.
 #[cfg(test)]
 pub fn set_test_placement(points: Option<(f32, f32)>, display: (u32, u32)) {
+    set_test_placement_in(points, display, None);
+}
+
+/// [`set_test_placement`] on a display whose usable area (below the menu bar, above the Dock) is
+/// `work_area`, in physical pixels.
+#[cfg(test)]
+pub fn set_test_placement_in(points: Option<(f32, f32)>, display: (u32, u32), work_area: Option<((i32, i32), (u32, u32))>) {
     let p = points.map(|(w, h)| rune::WindowPlacement {
         position: (0, 0),
         content_position: (0, 0),
@@ -953,6 +957,7 @@ pub fn set_test_placement(points: Option<(f32, f32)>, display: (u32, u32)) {
         full_screen: false,
         restore: None,
         display: Some(((0, 0), display)),
+        work_area,
     });
     TEST_PLACEMENT.with(|cell| *cell.borrow_mut() = p);
 }
@@ -1872,8 +1877,8 @@ mod tests {
         assert_eq!(info(&rt, "stage").rect[0], list_w);
     }
 
-    /// #858: a pane slides out whole: it stays opaque until it is almost off screen (Rune's exits
-    /// always fade, rune#2836), rather than going see-through as it moves.
+    /// #858: a pane slides out whole: it stays opaque until it is almost off screen, rather than
+    /// going see-through as it moves.
     #[test]
     fn a_pane_slides_out_opaque() {
         let mut rt = runtime(crate::demo);

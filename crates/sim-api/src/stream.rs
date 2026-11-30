@@ -315,8 +315,9 @@ fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target, String> {
     let screen = match screen && device.state == DeviceState::Booted {
         true => {
             let in_set = json!(set.clone().unwrap_or_default());
-            let size =
-                crate::methods::call(s, "screen", &json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set}))?;
+            let mut query = json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set});
+            panel_points(device.platform, &mut query);
+            let size = crate::methods::call(s, "screen", &query)?;
             let side = |k: &str| size[k].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("screen has no {k}: {size}"));
             Some((side("width")?, side("height")?))
         }
@@ -1113,8 +1114,11 @@ fn spawn_input(
     shared: Arc<Shared>,
     target: &Target,
 ) -> Option<InputThread> {
-    let device = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.clone().unwrap_or_default()});
+    let mut device = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.clone().unwrap_or_default()});
+    // The size read after a turn ([`reread_size`]) is the stream's own frames' too.
+    panel_points(target.platform, &mut device);
     let (done_tx, done_rx) = sync_channel(1);
+    let target_platform = target.platform;
     let handle = std::thread::Builder::new()
         .name("simee-stream-input".into())
         .spawn(move || {
@@ -1124,6 +1128,9 @@ fn spawn_input(
                 params["device"] = device["device"].clone();
                 params["platform"] = device["platform"].clone();
                 params["set"] = device["set"].clone();
+                if matches!(method, "touch" | "swipe") {
+                    panel_points(target_platform, &mut params);
+                }
                 if matches!(method, "rotate" | "fold") {
                     if turns.is_none() {
                         turns = spawn_turns(make.clone(), map.clone(), shared.clone(), queue.clone(), device.clone());
@@ -1194,6 +1201,16 @@ fn spawn_turns(
         })
         .ok()?;
     Some((tx, handle))
+}
+
+/// Asks an iOS device for points in its framebuffer's pixels as stored (`panel`): the stream
+/// sends that framebuffer unturned, so a viewer's touches land on its pixels, not the upright
+/// screen's that `screen` and `touch` take by default (#943). Android's points are already its
+/// stream's.
+fn panel_points(platform: Platform, params: &mut Value) {
+    if platform == Platform::Ios {
+        params["panel"] = json!(true);
+    }
 }
 
 /// Reads the device's screen size into the map, after a rotation or a fold changed its shape.
@@ -1767,6 +1784,10 @@ pub(crate) mod tests {
                 let o = params.as_object_mut().expect("object");
                 assert_eq!((o.remove("device"), o.remove("platform")), (Some(json!("iphone")), Some(json!("ios"))), "{method}");
                 assert_eq!(o.remove("set"), Some(json!("")), "{method}: the default set, said so");
+                // The stream's frames are the framebuffer unturned: its size and its touches are
+                // the panel's, never the upright screen's (#943).
+                let points = matches!(method.as_str(), "screen" | "touch" | "swipe");
+                assert_eq!(o.remove("panel"), points.then_some(json!(true)), "{method}: panel pixels");
                 if method != "screen" {
                     got.push((method, params));
                 }
