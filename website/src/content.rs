@@ -52,7 +52,20 @@ pub const DOCS: &[Doc] = &[
 pub const GROUPS: [&str; 4] = ["Start", "Use", "Platforms", "Build"];
 
 /// The images under `docs/` the site serves at `/img/{name}`.
-pub const IMAGES: [&str; 2] = ["desktop.png", "desktop-android.png"];
+pub const IMAGES: [&str; 12] = [
+    "desktop.png",
+    "desktop-android.png",
+    "desktop-3d-iphone.png",
+    "desktop-3d-pixel.png",
+    "desktop-3d-foldable.png",
+    "desktop-3d-duo.png",
+    "desktop-3d-apple-watch.png",
+    "desktop-3d-wear-os.png",
+    "desktop-3d-ipad.png",
+    "desktop-3d-android-tv.png",
+    "desktop-3d-carplay.png",
+    "desktop-3d-vision-pro.png",
+];
 
 impl Doc {
     pub fn find(slug: &str) -> Option<&'static Doc> {

@@ -26,7 +26,8 @@ column (680 pt); tables and figures use half again that width where the browser 
   scroll sideways on a phone.
 - `/devices/`: device concepts from `sim-core`'s support matrix and reference profiles, so the
   page changes when `form_factor.rs` does.
-- `/demos/`: the desktop window, as figures. The live demo (emu and the SDK's emulator side by
+- `/demos/`: the desktop window and its 3D device view, as figures (`docs/desktop*.png`, each
+  listed in `content::IMAGES`; `docs/desktop.md` says how they're rendered). The live demo (emu and the SDK's emulator side by
   side) is built but hidden (`LIVE` in `src/demos.rs`) until its relay streams:
   `public/live.js` plays it over WHEP from `media/` (its README), fed by `scripts/live-demo.sh`.
   Build with `SIMEE_WEB_MEDIA_ORIGIN` to play from another relay.
