@@ -356,7 +356,7 @@ mod tests {
         let blob: Vec<u8> = (0..64u8).map(|i| 0xa0 + i % 0x40).collect();
         assert_eq!(decode(Some("application/octet-stream; charset=latin1"), &blob), None);
         // Mostly-ASCII text with an accent is still text, and a text type is never second-guessed.
-        assert_eq!(decode(Some("application/octet-stream; charset=latin1"), b"caf\xe9 au lait").as_deref(), Some("café au lait"));
+        assert_eq!(decode(Some("application/octet-stream; charset=latin1"), b"na\xefve text").as_deref(), Some("naïve text"));
         assert!(decode(Some("text/plain; charset=latin1"), &blob).is_some());
     }
 
