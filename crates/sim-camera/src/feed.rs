@@ -698,7 +698,7 @@ fn stream_source(
                     Out::Socket => write_frame(stream, &frame, generation)?,
                     Out::Surfaces(sink) => {
                         // Nothing is written to the socket, so a reader that closed it is seen here.
-                        sink.send(&FrameHeader::of(&frame, generation), &frame.bgra).map_err(io::Error::other)?;
+                        sink.send(&FrameHeader::of(&frame, generation), &frame.bgra()).map_err(io::Error::other)?;
                         if peer_gone(stream) {
                             return Err(io::Error::new(ErrorKind::BrokenPipe, "reader went away"));
                         }
@@ -719,7 +719,7 @@ fn stream_source(
 /// Writes one frame: its header, then its pixels.
 pub fn write_frame(w: &mut impl Write, frame: &CameraFrame, generation: u32) -> io::Result<()> {
     w.write_all(&FrameHeader::of(frame, generation).to_bytes())?;
-    w.write_all(&frame.bgra)
+    w.write_all(&frame.bgra())
 }
 
 /// A reader of a feed, as the shim reads it: for tests, probes and host-side consumers.
@@ -881,7 +881,7 @@ impl Source for FeedSource {
             if std::mem::replace(&mut self.stalled, false) {
                 eprintln!("camera feed {}: frames again", self.path.display());
             }
-            return Ok(CameraFrame { width: header.width, height: header.height, bgra, tick });
+            return Ok(CameraFrame::new(header.width, header.height, bgra, tick));
         }
         drop(slot);
         if !std::mem::replace(&mut self.stalled, true) {
@@ -915,7 +915,7 @@ mod tests {
     impl Source for Fill {
         fn frame(&mut self, spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
             let bgra = vec![self.0; spec.width as usize * spec.height as usize * 4];
-            Ok(CameraFrame { width: spec.width, height: spec.height, bgra: bgra.into(), tick })
+            Ok(CameraFrame::new(spec.width, spec.height, bgra, tick))
         }
 
         fn synthetic(&self) -> bool {
@@ -1165,13 +1165,13 @@ mod tests {
     #[test]
     fn frames_are_framed_as_header_then_pixels() {
         let tick = Tick { seq: 7, pts: Duration::from_millis(250), wall: SystemTime::now() };
-        let frame = CameraFrame { width: 32, height: 32, bgra: vec![9u8; 32 * 32 * 4].into(), tick };
+        let frame = CameraFrame::new(32, 32, vec![9u8; 32 * 32 * 4], tick);
         let mut wire = Vec::new();
         write_frame(&mut wire, &frame, 2).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(wire.len(), FrameHeader::LEN + 32 * 32 * 4);
         let (h, px) = read_frame(&mut wire.as_slice()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(h, FrameHeader { width: 32, height: 32, generation: 2, seq: 7, pts_ns: 250_000_000 });
-        assert_eq!(&*px, &*frame.bgra);
+        assert_eq!(&*px, &*frame.bgra());
         // A stream cut mid-frame is an error, not a short frame.
         assert!(read_frame(&mut &wire[..wire.len() - 1]).is_err());
     }
@@ -1484,13 +1484,13 @@ mod tests {
         let want = FrameSpec::new(176, 144, 15).unwrap_or_default();
         let sub = emu.subscribe(&linked, want).unwrap_or_else(|e| panic!("{e}"));
         let frame = sub.recv_timeout(Duration::from_secs(5)).ok().flatten().expect("a frame");
-        assert_eq!((frame.width, frame.height, frame.bgra[0]), (176, 144, b'k'));
+        assert_eq!((frame.width, frame.height, frame.bgra()[0]), (176, 144, b'k'));
         assert_eq!(lock(&specs).first(), Some(&want), "the serving side captures at the camera's size and rate");
         feed.set_source(text("m"));
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let f = sub.recv_timeout(Duration::from_secs(5)).ok().flatten().expect("a frame");
-            if f.bgra[0] == b'm' {
+            if f.bgra()[0] == b'm' {
                 break;
             }
             assert!(Instant::now() < deadline, "the relink reached the camera");
