@@ -510,7 +510,8 @@ and no downloads. "needs-local" needs this Mac (Xcode, simctl, real SDK).
    reasons and protections; executes only the reviewed plan; punches holes in dense images.
    **cloud-ready** for logic, **needs-local** to run against this host's SDK.
 7. **tooling: Apple inventory and check (Xcodes, runtimes, match mismatches, device sets)**
-   parses `simctl runtime list -j`, `match list -j` and `list devices -j`, plus `xcodes` when
+   (implemented, #865: `crates/sim-core/src/apple_tooling.rs` with fixtures from this host in
+   `crates/sim-core/testdata/`, `crates/sim-api/src/tooling/apple.rs`, docs/api.md) parses `simctl runtime list -j`, `match list -j` and `list devices -j`, plus `xcodes` when
    installed. **needs-local** (fixture JSON from this host makes the parsing cloud-ready).
 8. **tooling: simee's own Xcode selection (`developer_dir` pin exported as DEVELOPER_DIR)**
    means no sudo and no `xcode-select` changes. **cloud-ready** for config, **needs-local** to

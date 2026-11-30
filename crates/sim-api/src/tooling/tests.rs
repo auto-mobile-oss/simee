@@ -263,7 +263,8 @@ fn kind_filters_and_totals_add_up() {
     assert!(v.get("bytes").is_none(), "no sizes asked for");
     assert!(v["items"].as_array().expect("items").iter().all(|i| i.get("bytes").is_none()));
 
-    assert!(kind_param(&serde_json::json!({"kind": "xcode"})).expect_err("unknown").contains("system_image"));
+    assert!(kind_param(&serde_json::json!({"kind": "simulator"})).expect_err("unknown").contains("system_image"));
+    assert_eq!(kind_param(&serde_json::json!({"kind": "xcode"})), Ok(Some("xcode")));
     assert_eq!(kind_param(&serde_json::json!({"kind": "golden"})), Ok(Some("golden")));
 }
 
@@ -541,7 +542,7 @@ mod check_tests {
     }
 
     fn offline(channel: &'static str) -> check::Options {
-        check::Options { channel, refresh: false, offline: true }
+        check::Options { channel, refresh: false, offline: true, platform: None }
     }
 
     fn status(r: &Value, id: &str) -> String {
@@ -604,14 +605,44 @@ mod check_tests {
     #[test]
     fn parameters_are_checked() {
         use check::{Options, options};
-        assert_eq!(options(&json!({})).expect("defaults"), Options { channel: "stable", refresh: false, offline: false });
+        assert_eq!(options(&json!({})).expect("defaults"), Options { channel: "stable", refresh: false, offline: false, platform: None });
         assert_eq!(
             options(&json!({"channel": "beta", "refresh": true})).expect("beta"),
-            Options { channel: "beta", refresh: true, offline: false }
+            Options { channel: "beta", refresh: true, offline: false, platform: None }
         );
         assert!(options(&json!({"channel": "nightly"})).is_err());
         assert!(options(&json!({"refresh": true, "offline": true})).is_err());
-        assert!(options(&json!({"platform": "ios"})).expect_err("ios").contains("#865"));
-        assert!(options(&json!({"platform": "android"})).is_ok());
+        assert_eq!(options(&json!({"platform": "ios"})).expect("ios").platform, Some("ios"));
+        assert_eq!(options(&json!({"platform": "android"})).expect("android").platform, Some("android"));
+        assert!(options(&json!({"platform": "windows"})).is_err());
+    }
+
+    #[test]
+    fn inventory_kinds_belong_to_their_platform() {
+        use super::options;
+        assert_eq!(options(&json!({})).expect("defaults"), (None, true, None));
+        assert_eq!(options(&json!({"kind": "sim_runtime", "sizes": false})).expect("apple kind"), (Some("sim_runtime"), false, None));
+        assert_eq!(options(&json!({"platform": "ios", "kind": "xcode"})).expect("ios"), (Some("xcode"), true, Some("ios")));
+        assert!(options(&json!({"platform": "ios", "kind": "avd"})).expect_err("android kind").contains("Android's"));
+        assert!(options(&json!({"platform": "android", "kind": "sim_device"})).expect_err("apple kind").contains("Apple's"));
+        assert!(options(&json!({"kind": "simulator"})).expect_err("unknown").contains("sim_runtime"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn apples_half_says_it_needs_macos_elsewhere() {
+        assert!(super::apple::inventory(None, false).expect_err("not macOS").contains("macOS"));
+        assert!(super::apple::check(true).expect_err("not macOS").contains("macOS"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_apple_kind_with_no_platform_says_it_is_only_on_macos_elsewhere() {
+        let mut s = crate::methods::Session::default();
+        let out = super::call(&mut s, "tooling_inventory", &json!({"kind": "sim_runtime", "sizes": false})).expect("inventory");
+        assert!(out["apple"]["error"].as_str().is_some_and(|e| e.contains("only on macOS")), "{out}");
+        // No kind: the Android half stands alone, with no Apple error beside it.
+        let all = super::call(&mut s, "tooling_inventory", &json!({"sizes": false})).expect("inventory");
+        assert!(all.get("apple").is_none(), "{all}");
     }
 }

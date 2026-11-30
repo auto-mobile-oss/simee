@@ -10,16 +10,19 @@ use serde_json::{Value, json};
 
 #[derive(Subcommand)]
 pub enum ToolingCmd {
-    /// What the Android tools take on this host: system images, simee's renderer, the SDK's own
+    /// What the host's tools take: Android's system images, simee's renderer, the SDK's own
     /// emulator package (listed, never managed), platform-tools, .downloads, and in every known AVD
-    /// home its AVDs, orphan .avd directories and goldens, each with its size, what references it
-    /// and whether a running device uses it. Changes nothing.
+    /// home its AVDs, orphan .avd directories and goldens; on macOS also the Xcodes, simulator
+    /// runtimes, devices in every known device set, and SDKs paired with a runtime that isn't
+    /// installed. Each with its size, what references it and whether a running device uses it.
+    /// Changes nothing.
     List(ListArgs),
     /// Which installed Android packages (system images, platform-tools, simee's renderer) have a
     /// newer revision in Google's SDK manifests. Compares each with the newest in the channel it
     /// was installed from, never offers a downgrade, and says how old the manifests are. Reads
     /// the day's manifest cache (fetching a manifest older than that, never an archive) and
-    /// changes nothing else. `simee serve` runs one a day and reports only.
+    /// changes nothing else. `simee serve` runs one a day and reports only. On macOS also each
+    /// Xcode and simulator runtime against what `xcodes` lists, and each SDK's runtime pairing.
     Check(CheckArgs),
     /// The approval policy for tooling updates and cleanup: per class (download, apply, delete)
     /// `ask` (a person says yes), `auto` (no prompt, and only with a lock file naming the exact
@@ -105,6 +108,9 @@ pub struct CheckArgs {
     /// Read the cached manifests only: no network.
     #[arg(long)]
     pub offline: bool,
+    /// Only android or ios (default: both; ios only on macOS).
+    #[arg(long)]
+    pub platform: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -155,9 +161,12 @@ pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
 #[derive(clap::Args)]
 pub struct ListArgs {
     /// Only this kind: system_image, renderer, sdk_emulator, platform_tools, downloads, avd,
-    /// orphan_avd_dir, golden.
+    /// orphan_avd_dir, golden, xcode, sim_runtime, sim_device.
     #[arg(long)]
     pub kind: Option<String>,
+    /// Only android or ios (default: both; ios only on macOS).
+    #[arg(long)]
+    pub platform: Option<String>,
     /// Skip the size walk (faster on a large SDK).
     #[arg(long)]
     pub no_sizes: bool,
@@ -171,12 +180,21 @@ pub struct ListArgs {
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
-        ToolingCmd::Check(CheckArgs { channel, refresh, offline, json }) => {
-            let r = call("tooling_check", json!({"channel": channel, "refresh": refresh, "offline": offline}))?;
+        ToolingCmd::Check(CheckArgs { channel, refresh, offline, platform, json }) => {
+            let mut params = json!({"channel": channel, "refresh": refresh, "offline": offline});
+            if let Some(p) = platform {
+                params["platform"] = json!(p);
+            }
+            let r = call("tooling_check", params)?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if r["platform"] == "ios" {
+                print_apple_check(&r, out)?;
             } else {
                 print_check(&r, out)?;
+                if r["apple"].is_object() {
+                    print_apple_check(&r["apple"], out)?;
+                }
             }
         }
         ToolingCmd::Pin(PinArgs { item, unpin, yes, json }) => {
@@ -207,13 +225,24 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
         ToolingCmd::Rollback(RollbackArgs { item, when, wait_secs, yes, json }) => {
             change("tooling_rollback", json!({"item": item, "when": when, "wait_secs": wait_secs}), yes, json, call, out, ask)?;
         }
-        ToolingCmd::List(ListArgs { kind, no_sizes, json, missing }) => {
-            let r = call("tooling_inventory", json!({"kind": kind, "sizes": !no_sizes}))?;
+        ToolingCmd::List(ListArgs { kind, platform, no_sizes, json, missing }) => {
+            let mut params = json!({"kind": kind, "sizes": !no_sizes});
+            if let Some(p) = platform {
+                params["platform"] = json!(p);
+            }
+            let r = call("tooling_inventory", params)?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
             }
-            print_inventory(&r, missing, out)?;
+            if r["platform"] == "ios" {
+                print_apple_inventory(&r, out)?;
+            } else {
+                print_inventory(&r, missing, out)?;
+                if r["apple"].is_object() {
+                    print_apple_inventory(&r["apple"], out)?;
+                }
+            }
             if let Some(hint) = sim_api::update_hint() {
                 eprintln!("{hint}");
             }
@@ -393,6 +422,84 @@ fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// The Apple check: one line an Xcode and an OS's runtimes, then each SDK pairing that isn't the
+/// SDK's own build.
+fn print_apple_check(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if let Some(e) = r["error"].as_str() {
+        return Ok(writeln!(out, "apple: {e}")?);
+    }
+    let empty = Vec::new();
+    for i in r["items"].as_array().unwrap_or(&empty) {
+        let (id, have) = (text(&i["id"]), i["installed"].as_str().unwrap_or("?"));
+        let newest = i["newest"]["version"].as_str().unwrap_or("?");
+        let line = match i["status"].as_str() {
+            Some("update") => format!("{id}  {have} -> {newest}  update available"),
+            Some("up_to_date") => format!("{id}  {have}  up to date"),
+            Some("ahead") => format!("{id}  {have}  newer than {newest}: not downgraded"),
+            _ => format!("{id}  {have}  unknown: {}", i["reason"].as_str().unwrap_or("no reason given")),
+        };
+        writeln!(out, "{line}")?;
+    }
+    for m in r["matches"].as_array().unwrap_or(&empty).iter().filter(|m| m["status"] != "match") {
+        print_match(m, out)?;
+    }
+    let (n, m) = (r["updates"].as_u64().unwrap_or(0), r["mismatches"].as_u64().unwrap_or(0));
+    writeln!(out, "apple: {n} update{} available, {m} SDK{} paired with a missing runtime", plural(n), plural(m))?;
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
+    }
+    Ok(())
+}
+
+fn plural(n: u64) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+fn print_match(m: &Value, out: &mut dyn Write) -> Result<()> {
+    writeln!(out, "{} {}  {}: {}", text(&m["xcode"]), text(&m["sdk"]), text(&m["status"]), m["reason"].as_str().unwrap_or(""))?;
+    if let Some(fix) = m["fix"].as_str() {
+        writeln!(out, "  fix: {fix}")?;
+    }
+    Ok(())
+}
+
+/// The Apple inventory: one line an item, the device sets, the SDK pairings that aren't the SDK's
+/// own build, and the total.
+fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if let Some(e) = r["error"].as_str() {
+        return Ok(writeln!(out, "apple: {e}")?);
+    }
+    let empty = Vec::new();
+    for i in r["items"].as_array().unwrap_or(&empty) {
+        let mut line = item_line(i);
+        if i["kind"] == "sim_runtime" {
+            line = format!("{line}  {} devices", i["devices"].as_u64().unwrap_or(0));
+        } else if i["kind"] == "sim_device" {
+            let runtime = text(&i["runtime"]);
+            line = format!("{line}  \"{}\" on {}", text(&i["name"]), runtime.rsplit('.').next().unwrap_or(&runtime));
+        }
+        writeln!(out, "{line}")?;
+    }
+    for set in r["device_sets"].as_array().unwrap_or(&empty) {
+        let state = match (set["exists"].as_bool(), set["devices"].as_u64()) {
+            (Some(false), _) => "missing".to_owned(),
+            (_, Some(n)) => format!("{n} devices"),
+            _ => set["error"].as_str().unwrap_or("not listed").to_owned(),
+        };
+        writeln!(out, "device set {} ({state})", text(&set["path"]))?;
+    }
+    for m in r["mismatches"].as_array().unwrap_or(&empty) {
+        print_match(m, out)?;
+    }
+    for e in r["errors"].as_array().unwrap_or(&empty) {
+        writeln!(out, "error: {}", text(e))?;
+    }
+    if let Some(b) = r["bytes"].as_u64() {
+        writeln!(out, "apple total on disk: {}", size(b))?;
+    }
+    Ok(())
+}
+
 fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
     let pins: Vec<String> = pins.as_array().into_iter().flatten().map(text).collect();
     if pins.is_empty() {
@@ -534,7 +641,7 @@ mod tests {
                     "newest": {"revision": "7", "channel": "stable", "archive_bytes": 1}},
                 {"id": "system-images;android-36;default;arm64-v8a", "installed": "2", "status": "unknown", "channel": "stable", "pinned": false,
                     "reason": "no repository manifest lists it"}]});
-        let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, json: false };
+        let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, platform: None, json: false };
         let (text, calls) = printed(ToolingCmd::Check(args), reply);
         assert_eq!(calls, [("tooling_check".to_owned(), json!({"channel": "beta", "refresh": false, "offline": true}))]);
         assert!(
@@ -696,7 +803,8 @@ mod tests {
             ],
             "bytes": 4_302_004_608u64
         });
-        let (out, calls) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: false, json: false, missing: false }), reply);
+        let (out, calls) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: false, json: false, missing: false }), reply);
         assert_eq!(calls, [("tooling_inventory".to_owned(), json!({"kind": null, "sizes": true}))]);
         assert_eq!(
             out,
@@ -721,11 +829,13 @@ mod tests {
             "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": null, "referenced_by": []}],
             "stock_emulators_running": true
         });
-        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply.clone());
+        let (out, _) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply.clone());
         assert!(out.starts_with("a stock emulator is running"), "{out}");
         assert!(out.contains("2 AVD homes recorded earlier are gone"), "{out}");
         assert!(!out.contains("(missing)"), "{out}");
-        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: true }), reply);
+        let (out, _) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: true }), reply);
         assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
         assert!(!out.contains("recorded earlier"), "{out}");
     }
@@ -733,16 +843,54 @@ mod tests {
     #[test]
     fn list_passes_kind_and_no_sizes_and_prints_json() {
         let reply = json!({"items": [], "avd_homes": []});
-        let (out, calls) =
-            printed(ToolingCmd::List(ListArgs { kind: Some("golden".into()), no_sizes: true, json: true, missing: false }), reply.clone());
+        let (out, calls) = printed(
+            ToolingCmd::List(ListArgs { kind: Some("golden".into()), platform: None, no_sizes: true, json: true, missing: false }),
+            reply.clone(),
+        );
         assert_eq!(calls[0].1, json!({"kind": "golden", "sizes": false}));
         assert_eq!(serde_json::from_str::<Value>(&out).expect("json"), reply);
     }
 
     #[test]
+    fn list_prints_the_apple_half_and_its_mismatches() {
+        let mismatch = json!({"xcode": "Xcode 27.2.0 (27B52)", "sdk": "appletvos27.2", "status": "missing",
+            "reason": "the tvOS 27.2 SDK (24K122) is paired with runtime 24K122, which isn't installed",
+            "fix": "xcrun simctl runtime match set appletvos27.2 24K150"});
+        let reply = json!({"platform": "ios", "items": [
+                {"kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.tvOS-27-2", "revision": "24K150", "bytes": 3_753_865_700_u64,
+                 "in_use": false, "in_use_by": [], "referenced_by": [{"kind": "sim_device", "id": "A"}], "devices": 2}],
+            "device_sets": [{"path": "/d", "exists": true, "devices": 2}, {"path": "/gone", "exists": false}],
+            "mismatches": [mismatch], "bytes": 3_753_865_700_u64});
+        let (out, calls) = printed(
+            ToolingCmd::List(ListArgs { kind: None, platform: Some("ios".into()), no_sizes: false, json: false, missing: false }),
+            reply,
+        );
+        assert_eq!(calls[0].1, json!({"kind": null, "sizes": true, "platform": "ios"}));
+        assert!(
+            out.contains("sim_runtime  com.apple.CoreSimulator.SimRuntime.tvOS-27-2  rev 24K150  3.8 GB  idle  1 refs  2 devices\n"),
+            "{out}"
+        );
+        assert!(out.contains("device set /d (2 devices)\ndevice set /gone (missing)\n"), "{out}");
+        assert!(
+            out.contains("appletvos27.2  missing: the tvOS 27.2 SDK") && out.contains("  fix: xcrun simctl runtime match set"),
+            "{out}"
+        );
+
+        let check = json!({"items": [], "updates": 0, "apple": {"platform": "ios", "updates": 1, "mismatches": 1, "matches": [
+            {"xcode": "X", "sdk": "watchos27.2", "status": "match"}, {"xcode": "X", "sdk": "appletvos27.2", "status": "missing", "reason": "r"}],
+            "items": [{"kind": "xcode", "id": "Xcode 26.4.0 (17E192)", "installed": "26.4.0", "status": "update", "newest": {"version": "27.2.0"}}]}});
+        let args = CheckArgs { channel: None, refresh: false, offline: false, platform: None, json: false };
+        let (out, _) = printed(ToolingCmd::Check(args), check);
+        assert!(out.contains("Xcode 26.4.0 (17E192)  26.4.0 -> 27.2.0  update available\n"), "{out}");
+        assert!(out.contains("X appletvos27.2  missing: r\n") && !out.contains("watchos27.2"), "{out}");
+        assert!(out.contains("apple: 1 update available, 1 SDK paired with a missing runtime"), "{out}");
+    }
+
+    #[test]
     fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
         let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
-        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply);
+        let (out, _) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
         assert!(out.contains("a stock emulator is running"), "{out}");
     }

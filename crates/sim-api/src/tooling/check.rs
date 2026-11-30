@@ -32,14 +32,12 @@ pub struct Options {
     pub refresh: bool,
     /// Read the cache only: no network at all.
     pub offline: bool,
+    /// `android` or `ios`; `None` checks both (Apple's only on macOS).
+    pub platform: Option<&'static str>,
 }
 
 pub fn options(p: &Value) -> Result<Options, String> {
-    if let Some(platform) = str_param(p, "platform")
-        && platform != "android"
-    {
-        return Err(format!("tooling_check checks Android's tools; '{platform}' has no update check yet (#865)"));
-    }
+    let platform = super::platform_param(p)?;
     let channel = match str_param(p, "channel") {
         Some(c) => update::parse_channel(c).map_err(|e| e.to_string())?,
         None => "stable",
@@ -48,7 +46,7 @@ pub fn options(p: &Value) -> Result<Options, String> {
     if refresh && offline {
         return Err("`refresh` fetches and `offline` doesn't: pass one".into());
     }
-    Ok(Options { channel, refresh, offline })
+    Ok(Options { channel, refresh, offline, platform })
 }
 
 fn now() -> u64 {

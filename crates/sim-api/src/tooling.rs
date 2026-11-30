@@ -25,6 +25,7 @@
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
 
+pub mod apple;
 pub mod change;
 pub mod check;
 pub mod policy;
@@ -43,7 +44,8 @@ use crate::params::{opt_bool, str_param};
 pub const METHODS: &[&str] =
     &["tooling_inventory", "tooling_check", "tooling_policy", "tooling_pin", "tooling_stage", "tooling_apply", "tooling_rollback"];
 
-/// The item kinds `tooling_inventory` reports, in its order; `kind` takes one.
+/// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
+/// of Apple's (`sim_core::apple_tooling::KINDS`).
 pub const KINDS: &[&str] = &["system_image", "renderer", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
 
 pub fn is_method(method: &str) -> bool {
@@ -53,19 +55,34 @@ pub fn is_method(method: &str) -> bool {
 pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "tooling_inventory" => {
-            let (kind, sizes) = options(p)?;
+            let (kind, sizes, platform) = options(p)?;
+            let apple_kind = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
+            if platform == Some("ios") {
+                return apple::inventory(kind, sizes);
+            }
             let (scan, reg_note) = scan_now(s, sizes);
             let mut out = inventory(&scan, kind)?;
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
             }
+            // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
+            if platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos")) {
+                out["apple"] = apple::inventory(kind, sizes).unwrap_or_else(|e| json!({"error": e}));
+            }
             Ok(out)
         }
         "tooling_check" => {
             let opts = check::options(p)?;
+            if opts.platform == Some("ios") {
+                return apple::check(opts.offline);
+            }
             let (scan, _) = scan_now(s, false);
             let items = inventory(&scan, None)?;
-            check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())
+            let mut out = check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())?;
+            if opts.platform.is_none() && cfg!(target_os = "macos") {
+                out["apple"] = apple::check(opts.offline).unwrap_or_else(|e| json!({"error": e}));
+            }
+            Ok(out)
         }
         "tooling_policy" => {
             let args = policy::parse_set(p)?;
@@ -249,14 +266,36 @@ fn registry_note(err: Option<String>, kept: &[PathBuf]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-/// `tooling_inventory`'s `kind` (checked against [`KINDS`]) and `sizes` (default true).
-pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool), String> {
-    Ok((kind_param(p)?, opt_bool(p, "sizes")?.unwrap_or(true)))
+/// `tooling_inventory`'s `kind` (checked against [`KINDS`] and Apple's), `sizes` (default true)
+/// and `platform`.
+pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static str>), String> {
+    let platform = platform_param(p)?;
+    let kind = kind_param(p)?;
+    let apple = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
+    match (platform, kind) {
+        (Some("ios"), Some(k)) if !apple => return Err(format!("kind '{k}' is Android's, not iOS's")),
+        (Some("android"), Some(k)) if apple => return Err(format!("kind '{k}' is Apple's, not Android's")),
+        _ => {}
+    }
+    Ok((kind, opt_bool(p, "sizes")?.unwrap_or(true), platform))
+}
+
+/// `platform`: `android` or `ios` (`None`: both, Apple's only on macOS).
+pub(crate) fn platform_param(p: &Value) -> Result<Option<&'static str>, String> {
+    match str_param(p, "platform") {
+        None => Ok(None),
+        Some("android") => Ok(Some("android")),
+        Some("ios") => Ok(Some("ios")),
+        Some(other) => Err(format!("unknown platform '{other}': android or ios")),
+    }
 }
 
 fn kind_param(p: &Value) -> Result<Option<&str>, String> {
+    let apple = sim_core::apple_tooling::KINDS;
     match str_param(p, "kind") {
-        Some(k) if !KINDS.contains(&k) => Err(format!("unknown kind '{k}': one of {}", KINDS.join(", "))),
+        Some(k) if !KINDS.contains(&k) && !apple.contains(&k) => {
+            Err(format!("unknown kind '{k}': one of {}, {}", KINDS.join(", "), apple.join(", ")))
+        }
         k => Ok(k),
     }
 }
@@ -870,7 +909,7 @@ fn lock_held(path: &Path) -> bool {
 
 /// Allocated bytes under `path` (blocks, so a sparse file counts what it takes), symlinks counted
 /// as themselves and never followed. Hard links count once per name.
-fn allocated(path: &Path) -> u64 {
+pub(crate) fn allocated(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
     let own = sim_core::hostfs::allocated_bytes(&meta);
     if !meta.is_dir() {

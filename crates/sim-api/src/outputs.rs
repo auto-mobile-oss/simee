@@ -25,6 +25,25 @@ use crate::METHODS;
 
 /// Shared types, by name.
 const DEFS: &[(&str, &str)] = &[
+    (
+        "apple_inventory",
+        r#"{platform: "ios", developer_dir?: object, xcode_select?: string|null,
+            device_sets: [{path: string, sources: [string], exists: boolean, devices?: number, booted?: number, error?: string}],
+            items: [{kind: "xcode"|"sim_runtime"|"sim_device", id: string, path: string|null, revision?: string|null, bytes?: number,
+                last_used_unix?: number, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, note?: string}],
+            mismatches: [@sdk_match], totals: {*: {count: number, bytes?: number}}, bytes?: number, errors?: [string]}"#,
+    ),
+    (
+        "apple_check",
+        r#"{platform: "ios", updates: number, mismatches: number, matches: [@sdk_match],
+            items: [{kind: "xcode"|"sim_runtime", id: string, installed: string|null, status: "up_to_date"|"update"|"ahead"|"unknown",
+                newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, errors?: [string]}"#,
+    ),
+    (
+        "sdk_match",
+        r#"{xcode: string, sdk?: string, platform?: string|null, sdk_build?: string, runtime?: string|null,
+            status: "match"|"substitute"|"missing"|"unknown", installed?: [object], reason?: string, fix?: string}"#,
+    ),
     ("device", "{...@device_fields}"),
     (
         "device_fields",
@@ -141,14 +160,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
         "tooling_inventory",
-        r#"{platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
                 in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
                 home?: string, image?: string|null, loaded?: boolean, image_installed?: boolean, empty?: boolean,
                 entries?: number, partial?: [string]}],
-            totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
+            totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
         "tooling_stage",
@@ -164,12 +183,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "tooling_check",
-        r#"{platform: "android", checked_at: number, host?: string, channel?: string, offline?: boolean, stale: boolean, stale_reason?: string,
+        r#"@apple_check | {platform: "android", checked_at: number, host?: string, channel?: string, offline?: boolean, stale: boolean, stale_reason?: string,
             updates: number, manifests?: [{url: string, age_secs: number|null}], errors?: [string],
             items: [{kind: "system_image"|"platform_tools"|"renderer", id: string, installed: string|null, installed_by?: "simee"|"sdkmanager",
                 status: "up_to_date"|"update"|"ahead"|"unknown", channel: string, channel_from: "install"|"setting", pinned: boolean,
                 newest?: {revision: string, channel: string, archive_bytes: number}, license?: string, reason?: string, note?: string}],
-            note?: string}"#,
+            note?: string, apple?: object}"#,
     ),
     (
         "tooling_policy",
