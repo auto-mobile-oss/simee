@@ -2158,31 +2158,28 @@ mod tests {
     }
 
     /// #560: popping a device out and back in leaves the main window's panes as they were (the
-    /// list hidden, the resource panel open), the panel stays on screen while the main window
+    /// list in resource mode), the panel stays on screen while the main window
     /// shows no device, and the panes' shortcuts in the pop-out change nothing in the main window.
     #[test]
     fn popping_out_and_back_leaves_each_windows_panes_alone() {
         let mut main = main_window(crate::demo);
-        main.update(|s, _| {
-            crate::panes::toggle(s, crate::panes::Side::Sidebar, crate::panes::Cause::Key);
-            crate::resources::toggle(s, crate::panes::Cause::Key);
-        });
+        main.update(|s, _| crate::resources::toggle(s, crate::panes::Cause::Key));
         settle(&mut main);
-        let shown = |rt: &Runtime<State>| (rt.find("device-list").is_some(), rt.find("resources-panel").is_some());
-        assert_eq!(shown(&main), (false, true));
+        let shown = |rt: &Runtime<State>| (rt.find("device-list").is_some(), rt.find("resources-host").is_some());
+        assert_eq!(shown(&main), (true, true));
         let logged = main.state.panes.changes.clone();
         act(&mut main, Action::PopOut("A1".into()));
         assert!(main.state.popouts.is_open("A1"));
-        assert_eq!(shown(&main), (false, true), "popping out changes no pane");
+        assert_eq!(shown(&main), (true, true), "popping out changes no pane");
         let mut win = take_window(&mut main, "A1");
         for c in ['s', 'i', 'r'] {
             win.key(KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } });
         }
         win.frame(1.0 / 60.0);
         settle(&mut main);
-        assert_eq!(shown(&main), (false, true), "the pop-out's ⌘⌥ keys aren't the main window's");
+        assert_eq!(shown(&main), (true, true), "the pop-out's ⌘⌥ keys aren't the main window's");
         assert!(win.find("popout-status").is_some(), "the pop-out says where the panes are");
-        // The platform panel too: with the resource panel off, the panel stays while A1 is out,
+        // The platform panel too: with resource mode off, the panel stays while A1 is out,
         // empty when the main window shows no screen.
         main.update(|s, _| {
             crate::resources::toggle(s, crate::panes::Cause::Key);
@@ -2197,8 +2194,9 @@ mod tests {
         win.frame(1.0 / 60.0);
         settle(&mut main);
         assert!(!main.state.popouts.is_open("A1"));
-        assert!(main.find("device-list").is_none() && main.find("pane-host").is_some(), "docked: the panes as they were");
-        assert_eq!(main.state.panes.changes.len(), logged.len() + 1, "only the resource panel's key: {:?}", main.state.panes.changes);
+        assert_eq!(shown(&main), (true, false), "docked: the panes as they were");
+        assert!(main.find("pane-host").is_some());
+        assert_eq!(main.state.panes.changes.len(), logged.len() + 1, "only resource mode's key: {:?}", main.state.panes.changes);
     }
 
     /// Closing a pop-out returns its device; it doesn't shut it down.
@@ -2498,7 +2496,7 @@ mod tests {
         });
     }
 
-    /// The resource panel's Shut down on a device that's out: once the API says it shut down, its
+    /// Resource mode's Shut down on a device that's out: once the API says it shut down, its
     /// window lets go of the connection, so popping it back in brings no frozen frame to the main
     /// window.
     #[test]

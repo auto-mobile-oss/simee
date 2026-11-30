@@ -342,6 +342,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
         .gap(8.0)
         .children(work)
         .child(row().w_full().gap(6.0).center_y().child(search).child(crate::list::sort_button(s, t)))
+        .children(crate::resources::host_summary(s, t))
         .child(crate::list::view(s, t, clock));
     let new_device = nav_item(
         NavItem { key: "new-device-button", glyph: &icons::PLUS, label: "New device", hint: None, help: "Create an iOS or Android device" },
@@ -395,12 +396,12 @@ fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
 }
 
 /// What the Resources toggle's tooltip says.
-pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the right panel (⌘⌥R)";
+pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the device list (⌘⌥R)";
 
 /// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
-/// - **Resources** (performance): the resource view's toggle. It shows and hides the resource
-///   view in the right panel (#641, [`crate::resources::toggle`]), and is pressed while it is
-///   shown. ⌘⌥R does the same.
+/// - **Resources** (performance): resource mode's toggle. It turns the list above it into
+///   resource mode and back (#701, [`crate::resources::toggle`]), and is pressed while the mode
+///   is on. ⌘⌥R does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
 ///   window's devices through), with the socket in its tooltip, or, when it couldn't serve, a red
 ///   dot and why in its tooltip (#725). It is a status, not a switch: the window starts the
@@ -466,7 +467,24 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
         Some(r) => crate::device_menu::rename_field(r, &s.device_menu.name, type_::BODY, s.dark, t).grow(1.0).min_w(0.0),
         None => text(crate::list::display_name(d)).font(type_::BODY).color(t.text).grow(1.0).truncate(),
     };
-    let mut item = row()
+    let line = row().w_full().h(30.0).center_y().child(bar).child(
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .pl(5.0)
+            .pr(8.0)
+            .gap(8.0)
+            .center_y()
+            .child(state_mark)
+            .child(name)
+            .children(popped)
+            .child(badge)
+            .children(crate::resources::row_actions(s, d, t))
+            .children(crate::list::device_eye(s, d, t)),
+    );
+    // Resource mode's sparklines go on a line of their own under the name ([`crate::list::row_extras`]).
+    let mut item = col()
         .key(row_key("device-row", &d.udid))
         .role("button")
         .label(format!("{}, {}", crate::list::display_name(d), d.label()))
@@ -476,28 +494,11 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
         .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| crate::list::row_key(s, &key_udid, k, tx))
         .focus_selected(selected)
         .w_full()
-        .h(30.0)
-        .center_y()
         .radius(radius::SM)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::list::activate(s, &udid, tx.mods().alt))
         .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| crate::device_menu::row_menu(s, &menu_udid, press, tx))
-        .child(bar)
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .pl(5.0)
-                .pr(8.0)
-                .gap(8.0)
-                .center_y()
-                .child(state_mark)
-                .child(name)
-                .children(popped)
-                .children(crate::list::row_extras(s, d, t))
-                .child(badge)
-                .children(crate::list::device_eye(s, d, t)),
-        );
+        .child(line)
+        .children(crate::list::row_extras(s, d, t).map(|e| e.pb(4.0)));
     if selected {
         item = item.fill(highlight.fill);
     } else if highlighted {

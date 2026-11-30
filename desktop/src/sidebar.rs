@@ -12,9 +12,10 @@
 //!   menu at the bar's end, and the selected tab always stays on the bar.
 //! - **Choosing a pane:** a tab, the … menu, ⌘⌥1…⌘⌥9 (in order), ⌘⌥L and ⌘⌥N (Logs and Network),
 //!   the View menu, Android's tool chips and the stage toolbar's Logs button. Choosing shows the
-//!   sidebar if it is hidden, in the resource panel's place if that was showing.
-//! - **Resources** is not a pane (#701): its toggle at the bottom of the device list and ⌘⌥R show
-//!   the resource panel in the sidebar's place, as before ([`crate::resources`]).
+//!   sidebar if it is hidden.
+//! - **Resources** is not a pane, nor in this panel at all (#701): its toggle at the bottom of the
+//!   device list and ⌘⌥R turn the list into resource mode ([`crate::resources`]), and leave this
+//!   panel as it is.
 //! - **Per window:** the main window's choice is [`crate::settings::Settings::pane`], its width
 //!   the inspector's ([`crate::panes`]); each pop-out has a sidebar of its own, closed until its
 //!   user opens it ([`Popout`], by device in [`crate::settings::Settings::popout_panes`]).
@@ -290,10 +291,9 @@ pub fn selected(s: &State) -> PaneId {
     s.prefs.current.pane.unwrap_or_default()
 }
 
-/// The pane on screen in the main window: the selected one while the sidebar shows, and the
-/// resource panel isn't in its place.
+/// The pane on screen in the main window: the selected one while the sidebar shows.
 pub fn on_screen(s: &State) -> Option<PaneId> {
-    (crate::panes::shown(s, Side::Inspector) && !s.prefs.current.resources.visible).then(|| selected(s))
+    crate::panes::shown(s, Side::Inspector).then(|| selected(s))
 }
 
 /// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed
@@ -303,8 +303,8 @@ pub fn loading(s: &State) -> Option<PaneId> {
     on_screen(s).filter(|_| s.visible)
 }
 
-/// Selects `pane` for `cause` and shows the sidebar, in the resource panel's place if that was
-/// showing (logged as the panel's mode change).
+/// Selects `pane` for `cause` and shows the sidebar. Resource mode, in the device list, stays as
+/// it is.
 pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
     let before = selected(s);
     if before != pane {
@@ -312,7 +312,6 @@ pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
         s.prefs.current.pane = Some(pane);
     }
     s.sidebar.menu = false;
-    crate::panes::set(s, crate::panes::Target::Resources, false, cause);
     crate::panes::show(s, Side::Inspector, cause);
 }
 

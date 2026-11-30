@@ -8,7 +8,8 @@
 //! "Don't ask again this session" is remembered per platform and form factor, in memory only,
 //! when the sheet's choice boots (never on Cancel, #585): the next boot of that kind skips the
 //! check until the window quits. While a check runs the status line says so. The sheet's "why" link
-//! shows the [resource panel](crate::resources), whose gauges carry the host's verdict now.
+//! turns on [resource mode](crate::resources) in the device list, whose gauges carry the host's
+//! verdict now.
 //!
 //! The check runs on a thread of its own (it samples the host and lists the running devices), so
 //! the window never waits on it; headless scenes and tests run it inline on a stand-in API.
@@ -350,12 +351,13 @@ pub fn choose(s: &mut State, choice: Choice) {
     s.actions.push(Action::BootNow(sheet.request.ids(n)));
 }
 
-/// The sheet's "why": the resource panel, with the inspector it lives in (#641: never the canvas).
-/// Only opens it: the check itself (asking, landing, the sheet closing) never changes the panel.
+/// The sheet's "why": resource mode, with the device list it lives in (#701: never the canvas or
+/// the right panel). Only turns it on: the check itself (asking, landing, the sheet closing)
+/// never changes the mode.
 fn show_resources(s: &mut State) {
     use crate::panes::{Cause, Side, Target};
     crate::panes::set(s, Target::Resources, true, Cause::Admission);
-    crate::panes::show(s, Side::Inspector, Cause::Admission);
+    crate::panes::show(s, Side::Sidebar, Cause::Admission);
 }
 
 // ----- view -------------------------------------------------------------------------------------
@@ -402,7 +404,7 @@ fn switch(on: bool, t: Theme) -> El {
 }
 
 /// The sheet, at the top of the window as a macOS sheet is, over a dimmed window that ignores
-/// input; Escape cancels. The resource panel on the right stays in sight beside it.
+/// input; Escape cancels. Resource mode, in the device list, stays in sight beside it.
 fn scrim(sheet: &Sheet, t: Theme) -> El {
     let color = verdict_color(&sheet.verdict);
     let title = if sheet.verdict == "hold" { "The host is near its limit" } else { "The host is overloaded" };
@@ -428,7 +430,7 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         })
         .child(switch(sheet.dont_ask, t))
         .child(text(format!("Don't ask again for {kind} this session")).font(type_::LABEL).color(t.text));
-    let why = text("Why? See the resource panel")
+    let why = text("Why? See Resources")
         .key("admission-why")
         .role("link")
         .font(type_::LABEL)
@@ -792,11 +794,11 @@ mod tests {
         fn why_shows_the_resource_panel_beside_the_sheet() {
             let mut rt = runtime(scene);
             rt.state.prefs.current.resources.visible = false;
-            rt.state.prefs.current.inspector.visible = false;
+            rt.state.prefs.current.sidebar.visible = false;
             rt.frame(1.0 / 60.0);
             press(&mut rt, "admission-why");
-            // In the panel, which shows with it (#641); the canvas stays the device's.
-            assert!(rt.state.prefs.current.resources.visible && rt.state.prefs.current.inspector.visible);
+            // Resource mode, in the device list, which shows with it (#701); the canvas stays the device's.
+            assert!(rt.state.prefs.current.resources.visible && rt.state.prefs.current.sidebar.visible);
             assert!(rt.find("resources-verdict").is_some(), "the host's verdict now is in sight");
             assert!(rt.state.admission.sheet.is_some(), "the sheet stays");
         }

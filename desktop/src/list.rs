@@ -8,7 +8,7 @@
 //!   changes that order ([`SortKey`]): most recently focused (the default), alphabetical, OS
 //!   version or platform, within Booted, within each group and within Hidden, and it is
 //!   remembered in the settings. The keys are a table: [`extra_keys`] is where resource mode
-//!   adds CPU, memory, network and energy.
+//!   adds CPU, memory and energy (#701).
 //! - Every group header collapses and expands (a click, Return, ← and →), and the platform and
 //!   runtime headers hide their group; a device's own button hides it. A hidden device or group
 //!   is out of the list and under the "Hidden (n)" header at its end, one click from being
@@ -223,7 +223,7 @@ pub fn name_for(platform: Platform, udid: &str, name: &str, device_type_id: &str
     }
 }
 
-/// A Resources row's device name: the window's own name for it where it lists the device, else
+/// A sampled device's name in resource mode: the window's own name for it where it lists the device, else
 /// what the API gave through the same fallback. A device in another device set isn't listed here,
 /// so its name is only what the API knows.
 pub fn resource_name(s: &State, id: &str, name: &str, platform: &str) -> String {
@@ -325,11 +325,39 @@ pub static SORTS: [SortKey; 4] = [
     SortKey { id: "platform", label: "Platform", rank: platform, runtime: runtimes_by_id },
 ];
 
-/// The sorts resource mode adds while it is on (CPU, memory, network, energy), after
-/// [`SORTS`]: none yet. Return `'static` keys whose `rank` reads the sampler's values from the
-/// state; a key saved in the settings that this doesn't return sorts as the default.
-pub fn extra_keys(_: &State) -> &'static [SortKey] {
-    &[]
+/// A resource rank: the device's mean over the last minute of `metric`, highest first; a device
+/// with no line (not running, or a series its host doesn't report) after every one with one.
+fn costliest(s: &State, d: &DeviceInfo, metric: crate::resources::Metric) -> Vec<Part> {
+    let mean = crate::resources::history(s, &d.udid).and_then(|h| h.of(metric).mean());
+    // Thousandths, so close means still order; then the name.
+    vec![Part::Num(mean.map_or(1, |m| -((f64::from(m) * 1000.0).round() as i64)))]
+}
+
+fn by_cpu(s: &State, d: &DeviceInfo) -> Vec<Part> {
+    costliest(s, d, crate::resources::Metric::Cpu)
+}
+
+fn by_memory(s: &State, d: &DeviceInfo) -> Vec<Part> {
+    costliest(s, d, crate::resources::Metric::Memory)
+}
+
+fn by_energy(s: &State, d: &DeviceInfo) -> Vec<Part> {
+    costliest(s, d, crate::resources::Metric::Energy)
+}
+
+/// The sorts resource mode adds while it is on, after [`SORTS`]: costliest first over the
+/// minute its sparklines show, so a one-second spike doesn't reorder the list. Network joins them
+/// once the sampler reports it per device (#666). A key saved in the settings that isn't on offer
+/// (the mode is off) sorts as the default, and comes back with the mode.
+pub static RESOURCE_SORTS: [SortKey; 3] = [
+    SortKey { id: "cpu", label: "CPU", rank: by_cpu, runtime: runtimes_by_id },
+    SortKey { id: "memory", label: "Memory", rank: by_memory, runtime: runtimes_by_id },
+    SortKey { id: "energy", label: "Energy", rank: by_energy, runtime: runtimes_by_id },
+];
+
+/// The sorts resource mode adds: [`RESOURCE_SORTS`] while it is on, else none.
+pub fn extra_keys(s: &State) -> &'static [SortKey] {
+    if crate::resources::mode(s) { &RESOURCE_SORTS } else { &[] }
 }
 
 /// The sorts on offer now, in the menu's order.
@@ -697,13 +725,12 @@ pub fn device_eye(s: &State, d: &DeviceInfo, t: Theme) -> Option<El> {
     }))
 }
 
-/// What a device row gains beyond its mark, name and badge, between the name and the badge:
-/// nothing in the plain list. This is where resource mode puts a row's four sparklines (CPU,
-/// memory, network, energy, each in a fixed-size slot so nothing moves): it returns them while
-/// the mode is on, from the sampler's values in `State`, and a taller [`ROW_H`] estimate
-/// follows its row's height.
-pub fn row_extras(_: &State, _: &DeviceInfo, _: Theme) -> Option<El> {
-    None
+/// What a device row gains under its name's line: nothing in the plain list; in resource mode,
+/// a running device's four sparklines ([`crate::resources::row_cells`]: CPU, memory, network and
+/// energy, each in a fixed-size slot so nothing moves). The row grows by that line, and the
+/// virtual list measures it once built.
+pub fn row_extras(s: &State, d: &DeviceInfo, t: Theme) -> Option<El> {
+    crate::resources::row_cells(s, d, t)
 }
 
 /// The sort control beside the search field: an icon button whose help and label name the sort
@@ -1784,8 +1811,8 @@ mod tests {
         let rows = vec![crate::resources::Row { id: uuid.into(), name: uuid.into(), platform: "ios".into(), ..Default::default() }];
         s.resources.reading = Some(crate::resources::Reading { host: Default::default(), rows, unavailable: None });
         let rt = window(s);
-        let text = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("resource-row-"))).count();
-        assert_eq!(text, 1, "the row is drawn");
+        let text = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("resource-cells:"))).count();
+        assert_eq!(text, 1, "the row has its sparklines");
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("iPhone 17 Pro")), "under its name, not its UDID");
         assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some(uuid)));
     }

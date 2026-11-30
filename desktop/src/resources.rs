@@ -1,19 +1,26 @@
-//! The resource panel (#276): what the host has left and what each running device costs, in the
-//! inspector. Host gauges (busy CPU, load per core, memory pressure, swap, disk, thermal state and
-//! the admission verdict) come from the API's `host`; the device list, with a sparkline of the
-//! last minute per device, from `devices_usage`; a device's running stream from `streams`. Each
-//! row has quick actions: show the device in the window, stop its stream, shut it down.
+//! Resource mode (#276, #701): what the host has left and what each running device costs, in the
+//! left pane's device list. Host gauges (busy CPU, load per core, memory pressure, swap, disk,
+//! thermal state and the admission verdict) come from the API's `host` and sit above the list
+//! ([`host_summary`]); each running device's row gains four sparklines of the last minute (CPU,
+//! memory, network and energy, [`row_cells`]) from `devices_usage`, each in a fixed slot with no
+//! number in the row, so nothing moves as values change (the value is in the slot's tooltip).
+//! The list's sort control adds CPU, memory and energy while the mode is on
+//! ([`crate::list::extra_keys`]). A row's click does what it always does: shows the device. A
+//! running device's row also has Stop the stream (while one runs) and Shut down.
 //!
 //! ⌘⌥R, View > Resources or the Resources toggle pinned at the bottom of the device list (#602)
-//! shows and hides it in place of the right sidebar's panes ([`crate::sidebar`]): never the
-//! canvas's (#641, #662), and not one of the sidebar's panes (#701). Its visibility and sort persist in
+//! turns the mode on and off (showing the list if it was hidden). It is not one of the right
+//! sidebar's panes, and the right panel never shows it (#662, #701). Its state persists in
 //! [`crate::settings`].
 //!
-//! Idle cost is near zero: the panel samples at most once every [`INTERVAL`] and only while it
-//! shows (the inspector visible, the window on screen); hidden, it asks for no sample and no
-//! wake. The API reads the host sampler the window's API server already runs (`sim_host::global`),
-//! on a worker thread of its own, so the UI never waits. A sample that changes nothing on screen
-//! (values are rounded to what the panel shows) draws no frame.
+//! Idle cost is near zero: the mode samples at most once every [`INTERVAL`] and only while it
+//! shows (the list visible, the window on screen); off, it asks for no sample and no wake. The
+//! API reads the host sampler the window's API server already runs (`sim_host::global`), on a
+//! worker thread of its own, so the UI never waits. A sample that changes nothing on screen
+//! (values are rounded to what the mode shows) draws no frame.
+//!
+//! The sampler reports no per-device network traffic yet (the always-on monitors, #666, will):
+//! until it does, the network slot is there, empty, and its tooltip says why.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -21,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, ScrollSpec, Shape, Tx, canvas, col, el, row, text};
+use rune::{Color, El, Shape, Tx, canvas, col, el, row, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim_api::Session;
@@ -39,21 +46,13 @@ pub const HISTORY: usize = 60;
 /// they never join two minutes that weren't next to each other.
 const GAP: f64 = 3.0 * INTERVAL;
 
-/// What the device list is sorted by, costliest first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Sort {
-    #[default]
-    Cpu,
-    Memory,
-}
-
-/// The panel's saved settings.
+/// The mode's saved settings. (Files from before #701 also have the old panel's `sort`; the
+/// list's own sort replaced it, and the field is ignored.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// Resource mode is on.
     pub visible: bool,
-    pub sort: Sort,
 }
 
 // ----- data -------------------------------------------------------------------------------------
@@ -93,6 +92,8 @@ pub struct Row {
     pub read_per_s: Option<f64>,
     pub write_per_s: Option<f64>,
     pub energy_w: Option<f64>,
+    /// Network traffic in and out, bytes per second: `None` until the sampler reports it (#666).
+    pub net_per_s: Option<f64>,
     /// The device's running stream (`stream_id`), if one runs in this process.
     pub stream: Option<String>,
 }
@@ -164,6 +165,7 @@ pub fn reading(host: &Value, usage: &Value, streams: &Value) -> Reading {
                         read_per_s: round(d["disk_read_bytes_per_s"]["1s"].as_f64(), 1024.0),
                         write_per_s: round(d["disk_write_bytes_per_s"]["1s"].as_f64(), 1024.0),
                         energy_w: round(d["energy_w"]["1s"].as_f64(), 0.1),
+                        net_per_s: None,
                         stream,
                         id,
                     })
@@ -173,19 +175,6 @@ pub fn reading(host: &Value, usage: &Value, streams: &Value) -> Reading {
         .unwrap_or_default();
     let unavailable = (usage["available"] == false).then(|| usage["reason"].as_str().unwrap_or("unavailable").to_owned());
     Reading { host: h, rows, unavailable }
-}
-
-/// `rows`, costliest first by `by`; a device with no rate yet goes last, ties by name.
-pub fn sorted(rows: &[Row], by: Sort) -> Vec<&Row> {
-    let mut out: Vec<&Row> = rows.iter().collect();
-    out.sort_by(|a, b| {
-        let key = match by {
-            Sort::Cpu => b.cpu_pct.unwrap_or(-1.0).total_cmp(&a.cpu_pct.unwrap_or(-1.0)).then(b.memory.cmp(&a.memory)),
-            Sort::Memory => b.memory.cmp(&a.memory).then(b.cpu_pct.unwrap_or(-1.0).total_cmp(&a.cpu_pct.unwrap_or(-1.0))),
-        };
-        key.then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id))
-    });
-    out
 }
 
 /// The last [`HISTORY`] values of one series, in a fixed ring: no allocation per sample.
@@ -223,14 +212,116 @@ impl Spark {
         let start = (self.head + HISTORY - self.len) % HISTORY;
         (0..self.len).map(move |i| self.buf[(start + i) % HISTORY])
     }
+
+    /// The newest value.
+    pub fn last(&self) -> Option<f32> {
+        (self.len > 0).then(|| self.buf[(self.head + HISTORY - 1) % HISTORY])
+    }
+
+    /// The mean over what it holds: what the resource sorts rank on, so a one-second spike
+    /// doesn't reorder the list.
+    pub fn mean(&self) -> Option<f32> {
+        (self.len > 0).then(|| self.values().sum::<f32>() / self.len as f32)
+    }
 }
 
-/// A device's two sparklines.
+/// A device's four sparklines, one per [`Metric`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
+    /// Percent of one core.
     pub cpu: Spark,
     /// MiB.
     pub memory: Spark,
+    /// KiB per second, in and out; empty while the sampler reports none.
+    pub network: Spark,
+    /// Watts; empty where the host reports none.
+    pub energy: Spark,
+}
+
+impl History {
+    pub fn of(&self, m: Metric) -> &Spark {
+        match m {
+            Metric::Cpu => &self.cpu,
+            Metric::Memory => &self.memory,
+            Metric::Network => &self.network,
+            Metric::Energy => &self.energy,
+        }
+    }
+}
+
+/// What a row's sparklines show, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+    Cpu,
+    Memory,
+    Network,
+    Energy,
+}
+
+impl Metric {
+    pub const ALL: [Metric; 4] = [Metric::Cpu, Metric::Memory, Metric::Network, Metric::Energy];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Metric::Cpu => "cpu",
+            Metric::Memory => "memory",
+            Metric::Network => "network",
+            Metric::Energy => "energy",
+        }
+    }
+
+    /// What it is, in tooltips and to assistive tech.
+    pub fn label(self) -> &'static str {
+        match self {
+            Metric::Cpu => "CPU",
+            Metric::Memory => "Memory",
+            Metric::Network => "Network",
+            Metric::Energy => "Energy",
+        }
+    }
+
+    /// The column's heading, short enough for a quarter of the narrowest list.
+    pub fn heading(self) -> &'static str {
+        match self {
+            Metric::Cpu => "CPU",
+            Metric::Memory => "Mem",
+            Metric::Network => "Net",
+            Metric::Energy => "Energy",
+        }
+    }
+
+    /// The scale: the least range a line spans, and whether it starts from 0 (memory moves
+    /// little against its size, so its line starts from its own lowest value).
+    fn scale(self) -> (f32, bool) {
+        match self {
+            Metric::Cpu => (10.0, true),
+            Metric::Memory => (64.0, false),
+            Metric::Network => (64.0, true),
+            Metric::Energy => (1.0, true),
+        }
+    }
+
+    fn color(self) -> Color {
+        tok::accent(
+            match self {
+                Metric::Cpu => 0,
+                Metric::Memory => 1,
+                Metric::Network => 5,
+                Metric::Energy => 3,
+            },
+            true,
+        )
+    }
+
+    /// A value as the tooltip says it.
+    fn say(self, v: f32) -> String {
+        match self {
+            Metric::Cpu => format!("{v:.1}% of a core"),
+            Metric::Memory => bytes((v as u64) << 20),
+            Metric::Network => rate(Some(f64::from(v) * 1024.0)),
+            Metric::Energy => format!("{v:.1} W"),
+        }
+    }
 }
 
 /// When to sample: at most once every [`INTERVAL`], one at a time, only while showing.
@@ -465,6 +556,13 @@ impl Resources {
             let h = self.history.entry(row.id.clone()).or_default();
             changed |= h.cpu.push(row.cpu_pct.unwrap_or(0.0) as f32);
             changed |= h.memory.push((row.memory >> 20) as f32);
+            // A series the host doesn't report stays empty rather than a flat zero.
+            if let Some(net) = row.net_per_s {
+                changed |= h.network.push((net / 1024.0) as f32);
+            }
+            if let Some(w) = row.energy_w {
+                changed |= h.energy.push(w as f32);
+            }
         }
         changed |= self.reading.as_ref() != Some(&r);
         self.reading = Some(r);
@@ -513,12 +611,17 @@ impl Resources {
     }
 }
 
-/// Whether the panel is on screen: chosen, in a visible inspector, in a visible window.
+/// Whether resource mode is on (whether or not the list shows).
+pub fn mode(s: &State) -> bool {
+    s.prefs.current.resources.visible
+}
+
+/// Whether resource mode is on screen: on, in a visible list, in a visible window.
 pub fn showing(s: &State) -> bool {
     s.visible && crate::panes::ViewItem::Resources.on(s)
 }
 
-/// Every poll: the panel's samples and quick actions. Returns whether the window should redraw.
+/// Every poll: the mode's samples and quick actions. Returns whether the window should redraw.
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let show = showing(s);
     let tick = s.resources.tick(t, show);
@@ -541,15 +644,15 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// ⌘⌥R, the View menu's Resources and the device list's Resources toggle: shows the panel (and the
-/// inspector, if hidden), or swaps it back for the platform panel when it's on screen. It
-/// changes nothing else, and nothing else changes it (#561): a scan, a boot or a selection
-/// leaves it as it is.
+/// ⌘⌥R, the View menu's Resources and the device list's Resources toggle: turns resource mode on
+/// (and shows the list, if hidden), or off when it's on screen. It changes nothing else, and
+/// nothing else changes it (#561): a scan, a boot or a selection leaves it as it is, and the
+/// right panel keeps whatever it shows.
 pub fn toggle(s: &mut State, cause: Cause) {
     let on_screen = crate::panes::ViewItem::Resources.on(s);
     crate::panes::set(s, Target::Resources, !on_screen, cause);
     if !on_screen {
-        crate::panes::show(s, Side::Inspector, cause);
+        crate::panes::show(s, Side::Sidebar, cause);
     }
 }
 
@@ -576,7 +679,7 @@ fn severity(word: &str) -> Color {
     }
 }
 
-/// `n` bytes as the panel shows them.
+/// `n` bytes as the mode shows them.
 pub fn bytes(n: u64) -> String {
     const GB: f64 = (1u64 << 30) as f64;
     const MB: f64 = (1u64 << 20) as f64;
@@ -609,6 +712,8 @@ fn bar(frac: f64, color: Color, t: Theme) -> El {
     row().h(6.0).radius(3.0).fill(t.control_off).child(el().h(6.0).radius(3.0).fill(color).grow(frac)).child(el().h(6.0).grow(1.0 - frac))
 }
 
+/// A gauge line: its label, its meter and its value, each in a fixed slot so a new value never
+/// moves the others.
 fn gauge(key: &str, label: &str, frac: Option<f64>, color: Color, value: String, t: Theme) -> El {
     let meter = match frac {
         Some(f) => bar(f, color, t).grow(1.0),
@@ -617,12 +722,12 @@ fn gauge(key: &str, label: &str, frac: Option<f64>, color: Color, value: String,
     row()
         .key(format!("gauge-{key}"))
         .w_full()
-        .h(22.0)
-        .gap(8.0)
+        .h(20.0)
+        .gap(6.0)
         .center_y()
-        .child(text(label.to_string()).font(type_::LABEL).color(t.text_secondary).w(58.0))
+        .child(text(label.to_string()).font(type_::LABEL).color(t.text_secondary).w(50.0))
         .child(meter)
-        .child(text(value).key(format!("gauge-{key}-value")).font(type_::MONO_CAPTION).color(t.text).w(124.0).truncate())
+        .child(text(value).key(format!("gauge-{key}-value")).font(type_::MONO_CAPTION).color(t.text).w(76.0).truncate())
 }
 
 /// A coloured dot and a word.
@@ -637,40 +742,30 @@ fn chip(key: &str, word: &str, t: Theme) -> El {
 
 fn host_gauges(h: &Host, t: Theme) -> El {
     let cores = h.cpus.max(1) as f64;
-    let mut c = col().key("host-gauges").w_full().gap(2.0);
-    c = c.child(gauge(
-        "cpu",
-        "CPU",
-        h.cpu_pct.map(|p| p / (cores * 100.0)),
-        tok::accent(0, true),
-        format!("{} of {} cores", pct(h.cpu_pct.map(|p| p / cores)), h.cpus),
-        t,
-    ));
+    let mut c = col().key("host-gauges").w_full().gap(1.0);
+    c = c.child(
+        gauge("cpu", "CPU", h.cpu_pct.map(|p| p / (cores * 100.0)), tok::accent(0, true), pct(h.cpu_pct.map(|p| p / cores)), t)
+            .help(format!("Busy CPU over the last second, across {} cores", h.cpus)),
+    );
     let per_core = h.load_one.map(|l| l / cores);
     let load_color = match per_core {
         Some(p) if p >= 1.0 => red(),
         Some(p) if p >= 0.7 => orange(),
         _ => green(),
     };
-    c = c.child(gauge(
-        "load",
-        "Load",
-        per_core,
-        load_color,
-        h.load_one.map_or_else(|| "–".into(), |l| format!("{l:.2} · {:.2}/core", l / cores)),
-        t,
-    ));
+    let load = h.load_one.map_or_else(|| "–".into(), |l| format!("{l:.2}"));
+    let load_help =
+        per_core.map_or_else(|| "Load average over a minute".into(), |p| format!("Load average over a minute: {p:.2} per core"));
+    c = c.child(gauge("load", "Load", per_core, load_color, load, t).help(load_help));
     let level = h.memory_level.as_deref().unwrap_or("normal");
-    let memory = match (&h.memory_level, h.memory_free_pct) {
-        (Some(l), Some(f)) => format!("{l} · {f:.0}% free"),
-        (Some(l), None) => l.clone(),
-        (None, Some(f)) => format!("{f:.0}% free"),
-        (None, None) => "–".into(),
-    };
-    c = c.child(gauge("memory", "Memory", h.memory_free_pct.map(|f| 1.0 - f / 100.0), severity(level), memory, t));
-    let swap = if h.swap_total == 0 { "none".into() } else { format!("{} / {}", bytes(h.swap_used), bytes(h.swap_total)) };
+    let memory = h.memory_free_pct.map_or_else(|| "–".into(), |f| format!("{f:.0}% free"));
+    let memory_help = format!("Memory pressure: {}", h.memory_level.as_deref().unwrap_or("unknown"));
+    c = c.child(gauge("memory", "Memory", h.memory_free_pct.map(|f| 1.0 - f / 100.0), severity(level), memory, t).help(memory_help));
+    let swap = if h.swap_total == 0 { "none".into() } else { bytes(h.swap_used) };
     let swap_frac = (h.swap_total > 0).then(|| h.swap_used as f64 / h.swap_total as f64);
-    c = c.child(gauge("swap", "Swap", swap_frac, tok::accent(1, true), swap, t));
+    let swap_help =
+        if h.swap_total == 0 { "No swap".into() } else { format!("{} of {} swap used", bytes(h.swap_used), bytes(h.swap_total)) };
+    c = c.child(gauge("swap", "Swap", swap_frac, tok::accent(1, true), swap, t).help(swap_help));
     let disk_frac = match (h.disk_free, h.disk_total) {
         (Some(f), Some(total)) if total > 0 => Some(1.0 - f as f64 / total as f64),
         _ => None,
@@ -682,151 +777,150 @@ fn host_gauges(h: &Host, t: Theme) -> El {
     };
     let disk = h.disk_free.map_or_else(|| "–".into(), |f| format!("{} free", bytes(f)));
     c = c.child(gauge("disk", "Disk", disk_frac, disk_color, disk, t));
-    let thermal = match &h.thermal {
-        Some(state) => chip("gauge-thermal-value", state, t),
-        None => text("–").font(type_::MONO_CAPTION).color(t.text_secondary),
-    };
-    c.child(
+    let state = |key: &str, label: &str, word: Option<&str>| {
+        let value = match word {
+            Some(w) => chip(&format!("{key}-value"), w, t),
+            None => text("–").font(type_::MONO_CAPTION).color(t.text_secondary),
+        };
         row()
-            .key("gauge-thermal")
-            .w_full()
-            .h(22.0)
-            .gap(8.0)
+            .key(key.to_string())
+            .gap(6.0)
             .center_y()
-            .child(text("Thermal").font(type_::LABEL).color(t.text_secondary).w(58.0))
-            .child(thermal),
-    )
+            .child(text(label.to_string()).font(type_::LABEL).color(t.text_secondary))
+            .child(value)
+    };
+    c.child(row().w_full().h(20.0).gap(12.0).center_y().child(state("gauge-thermal", "Thermal", h.thermal.as_deref())).child(state(
+        "gauge-admission",
+        "Admission",
+        h.verdict.as_deref(),
+    )))
 }
 
-/// A sparkline of `spark`, scaled to its own range: from 0 (CPU, `from_zero`) or from its lowest
-/// value (memory, which moves little against its size), across at least `span`.
-fn sparkline(key: String, spark: Option<&Spark>, span: f32, from_zero: bool, color: Color, t: Theme) -> El {
-    const W: f32 = 64.0;
-    const H: f32 = 20.0;
-    let base = el().key(key.clone()).size(W, H).radius(radius::SM).fill(t.hover);
+/// Space between a row's sparkline slots.
+const CELL_GAP: f32 = 6.0;
+
+/// The inset of the slots' line (and of the column headings) from the list's edges.
+const CELL_INSET: f32 = 8.0;
+
+/// A sparkline slot's height.
+const CELL_H: f32 = 14.0;
+
+/// A sparkline slot's width: a quarter of the list's width (as the left pane is now) less the
+/// gaps, so the four fill the line at any width and line up with the headings.
+fn cell_w(s: &State) -> f32 {
+    let inner = crate::panes::shown_width(s, crate::panes::Side::Sidebar) - 24.0 - 2.0 * CELL_INSET;
+    ((inner - 3.0 * CELL_GAP) / 4.0).floor().max(16.0)
+}
+
+/// A sparkline of `spark`, `w` by `h`, scaled to its own range: from 0 or from its lowest value,
+/// across at least `span`, the newest value at the right edge and a minute across.
+fn sparkline(key: String, spark: Option<&Spark>, (w, h): (f32, f32), (span, from_zero): (f32, bool), color: Color, t: Theme) -> El {
+    let base = el().key(key.clone()).size(w, h).radius(radius::SM).fill(t.hover);
     let Some(spark) = spark.filter(|s| s.len() > 0) else { return base };
     let lo = if from_zero { 0.0 } else { spark.values().fold(f32::INFINITY, f32::min) };
     let hi = spark.values().fold(lo + span, f32::max);
     let n = spark.len();
-    // Right-aligned: the newest value at the right edge, a minute across.
     let x0 = (HISTORY - n) as f32;
-    let y = |v: f32| 1.0 + (H - 2.0) * (1.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0));
-    let mut points: Vec<[f32; 2]> = spark.values().enumerate().map(|(i, v)| [(x0 + i as f32) * W / (HISTORY - 1) as f32, y(v)]).collect();
+    let y = |v: f32| 1.0 + (h - 2.0) * (1.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+    let mut points: Vec<[f32; 2]> = spark.values().enumerate().map(|(i, v)| [(x0 + i as f32) * w / (HISTORY - 1) as f32, y(v)]).collect();
     if points.len() == 1 {
         let [_, py] = points[0];
-        points.insert(0, [W - 4.0, py]);
+        points.insert(0, [w - 4.0, py]);
     }
-    canvas(Shape::new().view_box(W, H).stroke(points, 1.25, color)).key(key).size(W, H).radius(radius::SM).fill(t.hover)
+    canvas(Shape::new().view_box(w, h).stroke(points, 1.25, color)).key(key).size(w, h).radius(radius::SM).fill(t.hover)
 }
 
-fn sort_button(sort: Sort, current: Sort, t: Theme) -> El {
-    let (key, label) = match sort {
-        Sort::Cpu => ("resources-sort-cpu", "CPU"),
-        Sort::Memory => ("resources-sort-memory", "Memory"),
-    };
+/// The sample row for the device `udid` lists, if it is running and sampled.
+pub fn sample<'a>(s: &'a State, udid: &str) -> Option<&'a Row> {
+    s.resources.reading.as_ref()?.rows.iter().find(|r| r.id.eq_ignore_ascii_case(udid))
+}
+
+/// The device's sparklines, if it is sampled.
+pub fn history<'a>(s: &'a State, udid: &str) -> Option<&'a History> {
+    s.resources.history.get(&sample(s, udid)?.id)
+}
+
+/// The key of `metric`'s slot for `udid`: `resource-spark-cpu:pixel_9`.
+pub fn spark_key(metric: Metric, udid: &str) -> String {
+    crate::view::row_key(&format!("resource-spark-{}", metric.id()), udid)
+}
+
+/// What a slot's tooltip says: the metric, its latest value and the minute's mean, or why
+/// there's no line.
+fn spark_help(m: Metric, spark: Option<&Spark>) -> String {
+    match spark.and_then(|s| Some((s.last()?, s.mean()?))) {
+        Some((now, mean)) => format!("{}: {} now, {} over the last minute", m.label(), m.say(now), m.say(mean)),
+        None if m == Metric::Network => "Network: not sampled per device yet (#666)".into(),
+        None if m == Metric::Energy => "Energy: not reported for this device on this host".into(),
+        None => format!("{}: no sample yet", m.label()),
+    }
+}
+
+/// A running device's line under its name in resource mode: its four sparklines (CPU, memory,
+/// network, energy) in fixed slots under the [`host_summary`]'s headings, no numbers. `None`
+/// outside the mode and for a device that isn't running, whose row stays one line.
+pub fn row_cells(s: &State, d: &sim_core::device::DeviceInfo, t: Theme) -> Option<El> {
+    if !mode(s) || (!crate::list::up(s, d) && sample(s, &d.udid).is_none()) {
+        return None;
+    }
+    let history = history(s, &d.udid);
+    let w = cell_w(s);
+    let mut line = row()
+        .key(crate::view::row_key("resource-cells", &d.udid))
+        .w_full()
+        .h(CELL_H + 4.0)
+        .pl(CELL_INSET)
+        .pr(CELL_INSET)
+        .gap(CELL_GAP)
+        .center_y();
+    for m in Metric::ALL {
+        let spark = history.map(|h| h.of(m));
+        line = line.child(
+            sparkline(spark_key(m, &d.udid), spark, (w, CELL_H), m.scale(), m.color(), t)
+                .role("img")
+                .label(m.label())
+                .help(spark_help(m, spark)),
+        );
+    }
+    Some(line)
+}
+
+/// A small icon button for a row's line.
+fn row_button(key: String, glyph: &'static rune::Icon, label: &str, t: Theme, on: impl Fn(&mut State) + 'static) -> El {
     row()
         .key(key)
-        .role("tab")
-        .label(format!("Sort by {label}"))
-        .h(22.0)
-        .px(8.0)
-        .center_y()
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .size(20.0, 20.0)
+        .center()
         .radius(radius::SM)
-        .fill(if sort == current { tok::accent(0, true) } else { t.control_off })
-        .on_press(move |s: &mut State| s.prefs.current.resources.sort = sort)
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .hover(t.hover)
+        .on_press(on)
+        .child(rune::icon(glyph, 12.0).color(t.text_secondary))
 }
 
-fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
-    let known = s.devices.iter().find(|d| d.udid.eq_ignore_ascii_case(&r.id)).map(|d| d.udid.clone());
-    let selected = known.is_some() && known == s.selected;
-    let history = s.resources.history.get(&r.id);
-    let spark = match sort {
-        Sort::Cpu => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.cpu), 10.0, true, tok::accent(0, true), t),
-        Sort::Memory => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.memory), 64.0, false, tok::accent(1, true), t),
-    };
-    let shown_name = crate::list::resource_name(s, &r.id, &r.name, &r.platform);
-    let platform = match r.platform.as_str() {
-        "ios" => "iOS",
-        "android" => "Android",
-        _ => "",
-    };
-    let mut facts = format!("{} CPU · {}", r.cpu_pct.map_or_else(|| "–".into(), |c| format!("{c:.1}%")), bytes(r.memory));
-    for (v, what) in [(r.read_per_s, "read"), (r.write_per_s, "written")] {
-        if v.is_some_and(|v| v > 0.0) {
-            facts.push_str(&format!(" · {} {what}", rate(v)));
-        }
-    }
-    if let Some(w) = r.energy_w {
-        facts.push_str(&format!(" · {w:.1} W"));
-    }
-    let mut actions = row().gap(4.0).center_y();
-    if let Some(udid) = known.clone() {
-        let label = if selected { "Shown in the window" } else { "Show in the window" };
-        let mut b =
-            crate::debug::icon_button(format!("resource-select-{}", r.id), &icons::REVEAL, label, false, t, move |s: &mut State| {
-                s.actions.push(Action::Select(udid.clone()))
-            });
-        if selected {
-            b = b.fill(tok::accent(0, true));
-        }
-        actions = actions.child(b);
-    }
+/// A running device's quick actions in resource mode, on its name's line: Stop the stream while
+/// one runs, and Shut down.
+pub fn row_actions(s: &State, d: &sim_core::device::DeviceInfo, t: Theme) -> Vec<El> {
+    let Some(r) = sample(s, &d.udid).filter(|_| mode(s)) else { return Vec::new() };
+    let name = crate::list::display_name(d);
+    let mut out = Vec::new();
     if let Some(stream) = r.stream.clone() {
-        let name = shown_name.clone();
-        actions = actions.child(crate::debug::icon_button(
-            format!("resource-stream-{}", r.id),
+        let name = name.clone();
+        out.push(row_button(
+            crate::view::row_key("resource-stream", &d.udid),
             &icons::RECORD,
             "Stop the stream",
-            false,
             t,
             move |s: &mut State| s.resources.queued.push(Job::StopStream { stream: stream.clone(), name: name.clone() }),
         ));
     }
-    if let Some(udid) = known {
-        let (platform, name) = (r.platform.clone(), shown_name.clone());
-        actions = actions.child(crate::debug::icon_button(
-            format!("resource-shutdown-{}", r.id),
-            &icons::POWER,
-            "Shut down",
-            false,
-            t,
-            move |s: &mut State| shut_down(s, &udid, &platform, &name),
-        ));
-    }
-    col()
-        .key(format!("resource-row-{}", r.id))
-        .w_full()
-        .gap(4.0)
-        .padding(8.0)
-        .radius(radius::SM)
-        .fill(t.hover)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text(shown_name).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
-                .child(text(platform).font(type_::LABEL).color(t.text_secondary))
-                .child(spark),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(
-                    text(facts)
-                        .key(format!("resource-facts-{}", r.id))
-                        .font(type_::MONO_CAPTION)
-                        .color(t.text_secondary)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(actions),
-        )
+    let (udid, platform) = (d.udid.clone(), r.platform.clone());
+    out.push(row_button(crate::view::row_key("resource-shutdown", &d.udid), &icons::POWER, "Shut down", t, move |s: &mut State| {
+        shut_down(s, &udid, &platform, &name)
+    }));
+    out
 }
 
 /// A row's Shut down. The device the window shows shuts down as the toolbar's button does, so its
@@ -841,67 +935,67 @@ pub fn shut_down(s: &mut State, udid: &str, platform: &str, name: &str) {
     }
 }
 
-fn section(title: &str, t: Theme) -> El {
-    text(title.to_string()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
-}
-
-/// The panel, in the inspector's place: its title and verdict, the host gauges, and the device
-/// rows.
-pub fn panel(s: &State, t: Theme) -> El {
-    let sort = s.prefs.current.resources.sort;
-    let mut title = row().w_full().gap(8.0).center_y().child(text("RESOURCES").font(type_::SECTION).color(t.text_secondary));
+/// Resource mode's head of the list, under the search field: its title and the admission
+/// verdict, the host gauges, what's running that the list doesn't show, and the headings of the
+/// rows' sparkline slots. `None` while the mode is off.
+pub fn host_summary(s: &State, t: Theme) -> Option<El> {
+    if !mode(s) {
+        return None;
+    }
+    let mut title = row().w_full().gap(8.0).center_y().child(text("RESOURCES").font(type_::SECTION).color(t.text_secondary).grow(1.0));
     if let Some(v) = s.resources.reading.as_ref().and_then(|r| r.host.verdict.as_deref()) {
         title = title.child(chip("resources-verdict", v, t));
     }
-    let mut body = col().w_full().gap(10.0);
+    let mut c = col().key("resources-host").w_full().gap(4.0).child(title);
     match &s.resources.reading {
         None => {
             let line = s.resources.error.clone().unwrap_or_else(|| "Sampling…".into());
-            body = body.child(text(line).key("resources-empty").font(type_::BODY).color(t.text_secondary).wrap());
+            c = c.child(text(line).key("resources-empty").font(type_::LABEL).color(t.text_secondary).wrap());
         }
         Some(r) => {
-            body = body.child(section("HOST", t)).child(host_gauges(&r.host, t));
-            let devices = row()
-                .w_full()
-                .gap(4.0)
-                .center_y()
-                .child(section("DEVICES", t))
-                .child(el().grow(1.0))
-                .child(sort_button(Sort::Cpu, sort, t))
-                .child(sort_button(Sort::Memory, sort, t));
-            let mut list = col().key("resource-rows").w_full().gap(6.0);
-            for row in sorted(&r.rows, sort) {
-                list = list.child(device_row(s, row, sort, t));
+            c = c.child(host_gauges(&r.host, t));
+            let unlisted = r.rows.iter().filter(|row| !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(&row.id))).count();
+            if unlisted > 0 {
+                let names: Vec<String> = r
+                    .rows
+                    .iter()
+                    .filter(|row| !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(&row.id)))
+                    .map(|row| crate::list::resource_name(s, &row.id, &row.name, &row.platform))
+                    .collect();
+                let what = if unlisted == 1 { "device" } else { "devices" };
+                c = c.child(
+                    text(format!("{unlisted} running {what} not in this list"))
+                        .key("resources-unlisted")
+                        .help(names.join(", "))
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .truncate(),
+                );
             }
-            if r.rows.is_empty() {
-                let line = r.unavailable.clone().unwrap_or_else(|| "No devices running".into());
-                list = list.child(text(line).key("resources-no-devices").font(type_::BODY).color(t.text_secondary).wrap());
+            if let Some(why) = &r.unavailable {
+                c = c.child(
+                    text(format!("Per-device usage: {why}")).key("resources-no-devices").font(type_::LABEL).color(t.text_secondary).wrap(),
+                );
             }
-            body = body.child(devices).child(list);
             if let Some(e) = &s.resources.error {
-                body = body.child(text(e.clone()).font(type_::LABEL).color(t.text_secondary).wrap());
+                c = c.child(text(e.clone()).font(type_::LABEL).color(t.text_secondary).wrap());
             }
         }
     }
-    col()
-        .key("resources-panel")
-        .w(340.0)
-        .min_w(340.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .fill(crate::panes::pane_fill(t))
-        .child(title)
-        .child(col().w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
-}
-
-/// The inspector: the resource panel while chosen (with or without a device on screen),
-/// otherwise the platform panel. Either way it runs to the window's top edge, with its top area
-/// (the panel's toggle at the top-right, #601) over the panel's first [`crate::panes::TITLE_H`]
-/// points.
-pub fn inspector(s: &State, t: Theme, platform: El) -> El {
-    let panel = if s.prefs.current.resources.visible { panel(s, t) } else { platform };
-    panel.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar().pin(Some(0.0), Some(0.0), Some(0.0), None))
+    let w = cell_w(s);
+    let mut columns = row().key("resource-columns").w_full().pl(CELL_INSET).pr(CELL_INSET).gap(CELL_GAP).center_y();
+    for m in Metric::ALL {
+        columns = columns.child(
+            text(m.heading())
+                .key(format!("resource-column-{}", m.id()))
+                .help(m.label())
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .w(w)
+                .truncate(),
+        );
+    }
+    Some(c.child(columns).pb(2.0))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -943,7 +1037,8 @@ pub fn demo_reading() -> Reading {
                 memory: 1434 << 20,
                 read_per_s: Some(0.0),
                 write_per_s: Some(48.0 * 1024.0),
-                energy_w: None,
+                energy_w: Some(1.4),
+                net_per_s: None,
                 stream: Some("stream-1".into()),
             },
             Row {
@@ -955,6 +1050,7 @@ pub fn demo_reading() -> Reading {
                 read_per_s: Some(1.5 * 1024.0 * 1024.0),
                 write_per_s: Some(0.0),
                 energy_w: None,
+                net_per_s: None,
                 stream: None,
             },
             Row {
@@ -966,6 +1062,7 @@ pub fn demo_reading() -> Reading {
                 read_per_s: Some(0.0),
                 write_per_s: Some(0.0),
                 energy_w: None,
+                net_per_s: None,
                 stream: None,
             },
         ],
@@ -973,7 +1070,7 @@ pub fn demo_reading() -> Reading {
     }
 }
 
-/// The headless `resources` scene: the demo with the panel showing made-up samples.
+/// The headless `resources` scene: the demo in resource mode, showing made-up samples.
 pub fn scene(s: &mut State) {
     crate::demo(s);
     s.prefs.current.resources.visible = true;
@@ -982,15 +1079,24 @@ pub fn scene(s: &mut State) {
         let cpu = row.cpu_pct.unwrap_or(0.0) as f32;
         let mem = (row.memory >> 20) as f32;
         let phase = i as f32 * 1.7;
-        s.resources.history.insert(row.id.clone(), History { cpu: wave(cpu, cpu * 0.35, phase), memory: wave(mem, mem * 0.04, phase) });
+        let energy = row.energy_w.map_or_else(Spark::default, |w| wave(w as f32 * 10.0, w as f32 * 4.0, phase));
+        // Tenths of a watt in the wave, watts in the line.
+        let mut watts = Spark::default();
+        for v in energy.values() {
+            watts.push(v / 10.0);
+        }
+        s.resources.history.insert(
+            row.id.clone(),
+            History { cpu: wave(cpu, cpu * 0.35, phase), memory: wave(mem, mem * 0.04, phase), network: Spark::default(), energy: watts },
+        );
     }
     s.resources.reading = Some(r);
 }
 
-/// The same, sorted by memory.
+/// The same, the list sorted by memory.
 pub fn memory_scene(s: &mut State) {
     scene(s);
-    s.prefs.current.resources.sort = Sort::Memory;
+    crate::list::set_sort(s, "memory");
 }
 
 #[cfg(test)]
@@ -1003,16 +1109,39 @@ mod tests {
         Row { id: id.into(), name: id.into(), platform: "ios".into(), cpu_pct: cpu, memory: memory_mib << 20, ..Row::default() }
     }
 
-    fn ids(rows: Vec<&Row>) -> Vec<&str> {
-        rows.into_iter().map(|r| r.id.as_str()).collect()
+    #[test]
+    fn history_keeps_four_series_and_leaves_unreported_ones_empty() {
+        let mut r = Resources::with_call(counting_call);
+        let mut reading = Reading { rows: vec![row("a", Some(12.0), 900), row("b", Some(3.0), 100)], ..Reading::default() };
+        reading.rows[0].energy_w = Some(2.5);
+        reading.rows[0].net_per_s = Some(4096.0);
+        r.apply(0.0, reading.clone());
+        reading.rows[0].cpu_pct = Some(20.0);
+        r.apply(1.0, reading);
+        let a = &r.history["a"];
+        assert_eq!(a.cpu.values().collect::<Vec<_>>(), [12.0, 20.0]);
+        assert_eq!(a.memory.last(), Some(900.0));
+        assert_eq!(a.network.last(), Some(4.0), "KiB per second");
+        assert_eq!(a.energy.values().collect::<Vec<_>>(), [2.5, 2.5]);
+        assert_eq!(a.cpu.mean(), Some(16.0));
+        let b = &r.history["b"];
+        assert_eq!((b.network.len(), b.energy.len()), (0, 0), "nothing reported: no line, not a flat zero");
+        for m in Metric::ALL {
+            assert!(a.of(m).len() > 0, "{m:?}");
+        }
+        assert_eq!(Spark::default().mean(), None);
+        assert_eq!(Spark::default().last(), None);
     }
 
     #[test]
-    fn rows_sort_costliest_first() {
-        let rows = vec![row("b", Some(10.0), 900), row("a", Some(50.0), 100), row("c", None, 4000), row("d", Some(10.0), 900)];
-        assert_eq!(ids(sorted(&rows, Sort::Cpu)), ["a", "b", "d", "c"], "no rate yet goes last; ties by name");
-        assert_eq!(ids(sorted(&rows, Sort::Memory)), ["c", "b", "d", "a"]);
-        assert!(sorted(&[], Sort::Cpu).is_empty());
+    fn tooltips_say_the_value_or_why_there_is_none() {
+        let mut cpu = Spark::default();
+        cpu.push(10.0);
+        cpu.push(20.0);
+        assert_eq!(spark_help(Metric::Cpu, Some(&cpu)), "CPU: 20.0% of a core now, 15.0% of a core over the last minute");
+        assert!(spark_help(Metric::Network, Some(&Spark::default())).contains("not sampled per device yet"));
+        assert!(spark_help(Metric::Energy, None).contains("not reported"));
+        assert_eq!(spark_help(Metric::Memory, None), "Memory: no sample yet");
     }
 
     #[test]
@@ -1246,13 +1375,15 @@ mod tests {
 
     #[test]
     fn prefs_persist_in_the_settings() {
-        let s = crate::settings::parse(r#"{"version": 1, "resources": {"visible": true, "sort": "memory"}}"#).expect("parses");
-        assert_eq!(s.resources, Prefs { visible: true, sort: Sort::Memory });
-        assert_eq!(crate::settings::parse("{}").expect("parses").resources, Prefs::default(), "an older file: hidden, by CPU");
+        let s = crate::settings::parse(r#"{"version": 1, "resources": {"visible": true}}"#).expect("parses");
+        assert_eq!(s.resources, Prefs { visible: true });
+        let old = crate::settings::parse(r#"{"version": 1, "resources": {"visible": true, "sort": "memory"}}"#).expect("parses");
+        assert_eq!(old.resources, Prefs { visible: true }, "the old panel's sort is ignored");
+        assert_eq!(crate::settings::parse("{}").expect("parses").resources, Prefs::default(), "an older file: off");
         let mut settings = crate::settings::Settings::default();
-        settings.resources.sort = Sort::Memory;
+        settings.resources.visible = true;
         let text = serde_json::to_string(&settings).expect("json");
-        assert_eq!(crate::settings::parse(&text).expect("round trip").resources.sort, Sort::Memory);
+        assert!(crate::settings::parse(&text).expect("round trip").resources.visible);
     }
 
     mod window {
@@ -1275,76 +1406,159 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
 
+        /// The rows' keys, top to bottom.
+        fn order(rt: &Runtime<State>) -> Vec<String> {
+            let mut rows: Vec<(f32, String)> =
+                rt.elements().into_iter().filter_map(|e| Some((e.target[1], e.key?.strip_prefix("device-row:")?.to_owned()))).collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            rows.into_iter().map(|(_, k)| k).collect()
+        }
+
+        fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .map(|e| e.target)
+                .unwrap_or_else(|| panic!("{key} is laid out"))
+        }
+
         #[test]
-        fn the_panel_shows_gauges_and_rows_by_the_chosen_sort() {
-            let mut rt = runtime(scene);
-            assert!(rt.find("resources-panel").is_some() && rt.find("pane-host").is_none(), "in the inspector's place (#641)");
-            assert!(rt.find("split").is_none(), "never in the canvas");
-            for key in ["gauge-cpu", "gauge-load", "gauge-memory", "gauge-swap", "gauge-disk", "gauge-thermal", "resources-verdict"] {
-                assert!(rt.find(key).is_some(), "{key}");
+        fn resource_mode_is_the_left_pane_with_four_sparklines_per_running_row() {
+            let rt = runtime(scene);
+            let list = rect(&rt, "sidebar");
+            for key in [
+                "resources-host",
+                "gauge-cpu",
+                "gauge-load",
+                "gauge-memory",
+                "gauge-swap",
+                "gauge-disk",
+                "gauge-thermal",
+                "gauge-admission",
+                "resources-verdict",
+            ] {
+                let r = rect(&rt, key);
+                assert!(r[0] >= list[0] && r[0] + r[2] <= list[0] + list[2] + 0.5, "{key} is in the left pane");
             }
-            let order = |rt: &Runtime<State>| {
-                let mut rows: Vec<(f32, String)> = rt
+            assert!(rt.find("resources-panel").is_none() && rt.find("pane-host").is_some(), "the right panel keeps its panes (#701)");
+            assert!(rt.find("resources-unlisted").is_some(), "the stock emulator the list doesn't show is counted");
+            for udid in ["A1", "pixel_9"] {
+                let mut slots = Vec::new();
+                for m in Metric::ALL {
+                    let r = rect(&rt, &spark_key(m, udid));
+                    slots.push(r);
+                    let heading = rect(&rt, &format!("resource-column-{}", m.id()));
+                    assert!((heading[0] - r[0]).abs() < 0.5 && (heading[2] - r[2]).abs() < 0.5, "{m:?} lines up with its heading");
+                }
+                assert!(slots.windows(2).all(|w| w[0][1] == w[1][1] && w[0][0] < w[1][0]), "one line, in order");
+                let row = rect(&rt, &format!("device-row:{udid}"));
+                assert!(slots.iter().all(|r| r[1] >= row[1] && r[1] + r[3] <= row[1] + row[3] + 0.5), "in its row");
+            }
+            assert!(rt.find("resource-shutdown:pixel_9").is_some());
+            assert!(rt.find("resource-stream:A1").is_some() && rt.find("resource-stream:pixel_9").is_none(), "no stream, no stop");
+            // A shut-down device's row stays one line.
+            let off = rt.state.devices.iter().find(|d| !crate::list::up(&rt.state, d)).map(|d| d.udid.clone()).expect("a shut-down device");
+            assert!(rt.find(&spark_key(Metric::Cpu, &off)).is_none());
+            assert!(rt.find(&format!("resource-shutdown:{off}")).is_none());
+        }
+
+        #[test]
+        fn new_samples_change_no_text_and_move_no_slot() {
+            let mut rt = runtime(scene);
+            let texts = |rt: &Runtime<State>, udid: &str| {
+                let row = rect(rt, &format!("device-row:{udid}"));
+                let mut v: Vec<(String, [f32; 4])> = rt
                     .elements()
                     .into_iter()
-                    .filter_map(|e| Some((e.target[1], e.key?.strip_prefix("resource-row-")?.to_owned())))
+                    .filter(|e| e.target[1] >= row[1] && e.target[1] < row[1] + row[3])
+                    .filter(|e| e.key.as_deref().is_some_and(|k| k.contains(udid)))
+                    .map(|e| (e.key.clone().unwrap_or_default(), e.target))
                     .collect();
-                rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-                rows.into_iter().map(|(_, k)| k).collect::<Vec<_>>()
+                v.sort_by(|a, b| a.0.cmp(&b.0));
+                v
             };
-            assert_eq!(order(&rt), ["pixel_9", "A1", "qemu-system-aar pid 4182"]);
-            press(&mut rt, "resources-sort-memory");
-            assert_eq!(rt.state.prefs.current.resources.sort, Sort::Memory);
-            assert_eq!(order(&rt), ["qemu-system-aar pid 4182", "pixel_9", "A1"]);
-            // A device the window doesn't list has no quick actions.
-            assert!(rt.find("resource-shutdown-qemu-system-aar pid 4182").is_none());
-            assert!(rt.find("resource-select-qemu-system-aar pid 4182").is_none());
-            assert!(rt.find("resource-stream-pixel_9").is_none(), "no stream, no stop");
+            let before = texts(&rt, "pixel_9");
+            let mut r = demo_reading();
+            r.rows[1].cpu_pct = Some(5.0);
+            r.rows[1].memory = 4000 << 20;
+            rt.update(|s, _| {
+                s.resources.apply(1.0, r);
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(texts(&rt, "pixel_9"), before, "the same elements in the same places");
         }
 
         #[test]
-        fn quick_actions_queue_what_they_do() {
+        fn resource_sorts_join_the_menu_and_rank_by_the_minute() {
             let mut rt = runtime(scene);
-            press(&mut rt, "resource-select-pixel_9");
-            assert_eq!(rt.state.actions, [Action::Select("pixel_9".into())]);
+            let ids = |rt: &Runtime<State>| crate::list::keys(&rt.state).into_iter().map(|k| k.id).collect::<Vec<_>>();
+            assert_eq!(ids(&rt), ["recent", "name", "os", "platform", "cpu", "memory", "energy"]);
+            assert_eq!(crate::list::sort(&rt.state).id, "recent", "most recently focused stays the default");
+            rt.update(|s, _| crate::list::set_sort(s, "cpu"));
+            rt.frame(1.0 / 60.0);
+            let order_cpu = order(&rt);
+            let pos = |o: &[String], id: &str| o.iter().position(|k| k == id).expect("listed");
+            assert!(pos(&order_cpu, "pixel_9") < pos(&order_cpu, "A1"), "busier first: {order_cpu:?}");
+            rt.update(|s, _| crate::list::set_sort(s, "energy"));
+            rt.frame(1.0 / 60.0);
+            let order_energy = order(&rt);
+            assert!(pos(&order_energy, "A1") < pos(&order_energy, "pixel_9"), "a device with no energy line goes after: {order_energy:?}");
+            // Off: the resource keys go from the menu and the list sorts as the default, until the mode is back.
+            rt.update(|s, _| s.prefs.current.resources.visible = false);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(ids(&rt), ["recent", "name", "os", "platform"]);
+            assert_eq!(crate::list::sort(&rt.state).id, "recent");
+            assert!(rt.find("resources-host").is_none() && rt.find(&spark_key(Metric::Cpu, "A1")).is_none());
+            rt.update(|s, _| s.prefs.current.resources.visible = true);
+            assert_eq!(crate::list::sort(&rt.state).id, "energy", "the choice is kept");
+        }
+
+        #[test]
+        fn clicking_a_row_shows_its_device_and_row_buttons_act() {
+            let mut rt = runtime(scene);
+            press(&mut rt, &spark_key(Metric::Memory, "pixel_9"));
+            assert_eq!(rt.state.actions, [Action::Select("pixel_9".into())], "the row's own click: the device in the canvas");
             rt.state.actions.clear();
-            press(&mut rt, "resource-shutdown-pixel_9");
+            press(&mut rt, "resource-shutdown:pixel_9");
             assert_eq!(
                 rt.state.resources.queued,
-                [Job::Shutdown { device: "pixel_9".into(), platform: "android".into(), name: "pixel_9".into() }],
+                [Job::Shutdown {
+                    device: "pixel_9".into(),
+                    platform: "android".into(),
+                    name: crate::list::display_name(rt.state.devices.iter().find(|d| d.udid == "pixel_9").expect("listed"))
+                }],
                 "a device not on screen goes through the API"
             );
-            assert!(rt.state.actions.is_empty());
-            press(&mut rt, "resource-shutdown-A1");
-            assert_eq!(rt.state.actions, [Action::Shutdown], "the device on screen, as the toolbar's button");
-            press(&mut rt, "resource-stream-A1");
-            assert_eq!(rt.state.resources.queued.last(), Some(&Job::StopStream { stream: "stream-1".into(), name: "iPhone 17".into() }));
+            press(&mut rt, "resource-stream:A1");
+            assert!(matches!(rt.state.resources.queued.last(), Some(Job::StopStream { stream, .. }) if stream == "stream-1"));
         }
 
         #[test]
-        fn the_toggle_and_shortcut_show_and_hide_it() {
+        fn the_toggle_and_shortcut_turn_resource_mode_on_and_off() {
             let mut rt = runtime(crate::demo);
-            assert!(rt.find("pane-host").is_some() && rt.find("resources-panel").is_none());
+            assert!(rt.find("pane-host").is_some() && rt.find("resources-host").is_none());
             press(&mut rt, "resources-toggle");
             assert!(crate::panes::ViewItem::Resources.on(&rt.state));
-            assert!(rt.find("resources-panel").is_some());
-            assert!(rt.find("resources-empty").is_some(), "no sample yet");
+            assert!(rt.find("resources-host").is_some() && rt.find("resources-empty").is_some(), "no sample yet");
+            assert!(rt.find("pane-host").is_some(), "the right panel is unchanged");
             let cmd_alt_r = KeyEvent { key: Key::Command('r'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
             rt.key(cmd_alt_r.clone());
             rt.frame(1.0 / 60.0);
             assert!(!crate::panes::ViewItem::Resources.on(&rt.state));
-            assert!(rt.find("pane-host").is_some() && rt.find("resources-panel").is_none());
-            // With the inspector hidden, ⌘⌥R brings it back with the panel in it.
-            rt.state.prefs.current.inspector.visible = false;
+            assert!(rt.find("resources-host").is_none());
+            // With the list hidden, ⌘⌥R brings it back in resource mode.
+            rt.state.prefs.current.sidebar.visible = false;
             rt.key(cmd_alt_r);
             rt.frame(1.0 / 60.0);
-            assert!(rt.state.prefs.current.inspector.visible && rt.find("resources-panel").is_some());
+            assert!(rt.state.prefs.current.sidebar.visible && rt.find("resources-host").is_some());
             let mut s = crate::init();
             s.prefs.current.resources.visible = true;
             assert!(showing(&s));
+            s.prefs.current.sidebar.visible = false;
+            assert!(!showing(&s), "a hidden list samples nothing");
+            s.prefs.current.sidebar.visible = true;
             s.prefs.current.inspector.visible = false;
-            assert!(!showing(&s), "a hidden panel samples nothing");
-            s.prefs.current.inspector.visible = true;
+            assert!(showing(&s), "the right panel has nothing to do with it");
             s.visible = false;
             assert!(!showing(&s), "a hidden window samples nothing");
         }
