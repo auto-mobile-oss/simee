@@ -29,7 +29,7 @@ pub fn need_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 /// The app a call names: `bundle_id`, else `package`, its Android alias (#802). For what a call
-/// says about itself (progress, confirmations); dispatch goes through [`package_alias`].
+/// says about itself (progress, confirmations); dispatch goes through `package_alias`.
 pub fn app_param(p: &Value) -> Option<&str> {
     str_param(p, "bundle_id").or_else(|| str_param(p, "package"))
 }
