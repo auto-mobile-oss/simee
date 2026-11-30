@@ -846,30 +846,36 @@ fn a_session_is_settled_before_its_reply_reaches_the_client() {
 
 #[test]
 fn an_idle_session_expires_even_while_a_get_stream_holds_it() {
-    let rig = Rig::with(|c| c.limits.session_idle = Duration::from_millis(400));
+    // Idle time is read from the server's clock, which the test moves: no wall-clock sleeps decide
+    // what expires, so a slow or stalled host can't change the outcome (#1099).
+    const IDLE: Duration = Duration::from_secs(600);
+    let clock = Clock::default();
+    let rig = Rig::with(|c| {
+        c.limits.session_idle = IDLE;
+        c.clock = clock.clone();
+    });
     let mut client = rig.client();
     client.initialize("2025-11-25");
     let mut stream = Client::connect(rig.running.addr());
     stream.session = client.session.clone();
     stream.write_request("GET", &[], b"");
     assert_eq!(stream.read_head().0, 200);
-    // Only pings come; then, with no request for the idle time, the stream ends and the session goes.
-    let start = Instant::now();
-    while stream.chunk().is_some() {
-        assert!(start.elapsed() < Duration::from_secs(5), "the stream outlived its session");
-    }
-    assert!(start.elapsed() >= Duration::from_millis(300), "{:?}", start.elapsed());
-    assert_eq!(rig.running.sessions(), 0);
-    let (reply, _) = client.request("ping", json!({}));
-    assert_eq!(reply.status, 404, "{reply:?}");
-    // A session in use stays: requests keep it alive.
-    client.session = None;
-    client.initialize("2025-11-25");
-    for _ in 0..6 {
-        std::thread::sleep(Duration::from_millis(100));
+    // A session in use stays: requests keep it alive, though more than the idle time passes in all.
+    for _ in 0..3 {
+        clock.advance(IDLE - Duration::from_secs(1));
         assert_eq!(client.call("ping", json!({}))["result"], json!({}));
     }
     assert_eq!(rig.running.sessions(), 1);
+    // Only pings come on the stream; then, with no request for the idle time, the stream ends and
+    // the session goes. The bound is only for a hang.
+    clock.advance(IDLE);
+    let start = Instant::now();
+    while stream.chunk().is_some() {
+        assert!(start.elapsed() < WAIT, "the stream outlived its session");
+    }
+    assert_eq!(rig.running.sessions(), 0);
+    let (reply, _) = client.request("ping", json!({}));
+    assert_eq!(reply.status, 404, "{reply:?}");
 }
 
 #[test]

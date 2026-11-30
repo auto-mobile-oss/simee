@@ -133,6 +133,24 @@ pub struct Config {
     pub toolsets: Toolsets,
     pub limits: Limits,
     pub timing: Timing,
+    /// Session idle time is read from this; the server's own clock unless a test moves it.
+    pub(crate) clock: Clock,
+}
+
+/// The server's clock for session idleness: the system's monotonic clock plus a skew that stays
+/// zero outside tests, which move time forward with [`Clock::advance`] instead of sleeping.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Clock(Arc<AtomicU64>);
+
+impl Clock {
+    fn now(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.0.load(Ordering::SeqCst))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance(&self, by: Duration) {
+        self.0.fetch_add(u64::try_from(by.as_millis()).unwrap_or(u64::MAX), Ordering::SeqCst);
+    }
 }
 
 impl Config {
@@ -146,6 +164,7 @@ impl Config {
             toolsets: Toolsets::default(),
             limits: Limits::default(),
             timing: Timing::default(),
+            clock: Clock::default(),
         }
     }
 }
@@ -858,6 +877,7 @@ struct Session {
     standalone: Arc<Standalone>,
     /// When a request last named it. A `GET` stream's pings don't count.
     last_used: Mutex<Instant>,
+    clock: Clock,
     /// Requests running on it (not its `GET` stream).
     requests: AtomicUsize,
     /// The client's request ids in flight, to the internal ones, for `notifications/cancelled`.
@@ -868,12 +888,12 @@ struct Session {
 
 impl Session {
     fn touch(&self) {
-        *lock(&self.last_used) = Instant::now();
+        *lock(&self.last_used) = self.clock.now();
     }
 
     /// No request running, and none for `idle`.
     fn expired(&self, idle: Duration) -> bool {
-        self.requests.load(Ordering::SeqCst) == 0 && lock(&self.last_used).elapsed() >= idle
+        self.requests.load(Ordering::SeqCst) == 0 && self.clock.now().saturating_duration_since(*lock(&self.last_used)) >= idle
     }
 
     fn owned_by(&self, principal: Option<&str>) -> bool {
@@ -988,7 +1008,8 @@ impl Shared {
         let session = Arc::new(Session {
             server,
             standalone,
-            last_used: Mutex::new(Instant::now()),
+            last_used: Mutex::new(self.config.clock.now()),
+            clock: self.config.clock.clone(),
             requests: AtomicUsize::new(0),
             cancels: Mutex::default(),
             owner: principal.map(str::to_owned),
