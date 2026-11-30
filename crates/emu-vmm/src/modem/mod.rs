@@ -88,6 +88,12 @@
 //!   `+CTEC: DONE` (or `+CTEC: <index>` when it changes): indices, not bit masks. That is
 //!   stock's format; the values are emu's own (`+CTEC: 5,23`, `=?` lists `0,1,5`, where stock's
 //!   GSM-only modem answers `0,f` and `0,1,2,3`), and the RIL accepts them.
+//! - Data (the reference RIL of the API 31-35 images too): `AT+CGDCONT=<cid>,...`, then
+//!   `ATD*99***1#`, which must answer `OK`: a failed dial fails the call and leaves its cid busy
+//!   in the RIL, so eleven retries end in `ACTIVE_PDP_CONTEXT_MAX_NUMBER_REACHED` and no data
+//!   (#1062). The RIL then reads `AT+CGACT?`, takes the address for `eth0` from `+CGDCONT?`'s
+//!   fourth field (`"10.0.2.15/24"`: a bare address is a /32 that leaves the gateway off-link,
+//!   so no default route) and the gateway and DNS from `+CGCONTRDP`.
 pub mod calls;
 pub mod pdu;
 pub mod sim;
@@ -1169,6 +1175,9 @@ impl Modem {
 
     fn dial(&mut self, s: &str) -> Res {
         let s = s.trim();
+        if let Some(cid) = s.strip_prefix("*99***").and_then(|r| r.strip_suffix('#')) {
+            return self.dial_packet(cid);
+        }
         if !s.ends_with(';') {
             // Circuit-switched data is not supported.
             return Err(Fail::Cme(CME_NOT_SUPPORTED));
@@ -1188,6 +1197,19 @@ impl Modem {
         if self.calls.add(false, &number).is_none() {
             return Err(Fail::Cme(CME_NOT_ALLOWED));
         }
+        ok()
+    }
+
+    /// `ATD*99***<cid>#` (TS 27.007 10.2.1.1, request packet domain service): the reference RIL
+    /// starts every data call with it after `AT+CGDCONT`, and fails the call (keeping its cid
+    /// busy) unless it succeeds, as it does on the stock modem. Activates the context.
+    fn dial_packet(&mut self, cid: &str) -> Res {
+        let cid: u8 = cid.parse().map_err(|_| Fail::Cme(CME_BAD_PARAMS))?;
+        if !self.data_attached() {
+            return Err(Fail::Cme(CME_NO_NETWORK));
+        }
+        let pdp = self.pdp.get_mut(&cid).ok_or(Fail::Cme(CME_BAD_PARAMS))?;
+        pdp.active = true;
         ok()
     }
 
@@ -1260,8 +1282,16 @@ impl Modem {
             return line("+CGDCONT: (1-15),\"IP\",,,(0-2),(0-4)");
         }
         if query {
+            // An active context carries its address, as on the stock modem: the reference RIL
+            // sets it on eth0 from this field (the AIDL HAL never asks).
             return Ok(Reply::Lines(
-                self.pdp.iter().map(|(cid, p)| format!("+CGDCONT: {cid},\"{}\",\"{}\",,0,0", p.kind, p.apn)).collect(),
+                self.pdp
+                    .iter()
+                    .map(|(cid, p)| {
+                        let addr = if p.active { format!("\"{PDP_ADDRESS}/{PDP_PREFIX}\"") } else { String::new() };
+                        format!("+CGDCONT: {cid},\"{}\",\"{}\",{addr},0,0", p.kind, p.apn)
+                    })
+                    .collect(),
             ));
         }
         let a = args.unwrap_or("");
