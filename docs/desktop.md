@@ -482,6 +482,17 @@ Its rows and columns follow AutoMobile's desktop network table:
   it couldn't be sent: a body cut at the inspector's limit, a request the log no longer has). It is
   dimmed, with the reason, for a tunnel inspection didn't decrypt and for a socket. With no row
   selected it says "Select a request to inspect headers and timing".
+- **Mock rules** (#708) are the pen button beside the search: a section under the toolbar that lists
+  the device's rules (`network_mocks`: id, what matches, the status it answers, the delay) with Edit and
+  Remove, and New. Mock in a decrypted request's detail opens the form filled from it: its method,
+  host and path (the query left out), the status and headers it got and its body (open the Response
+  tab first to copy the body; a binary or cut body says so). Save sets the whole list through
+  `network_mock`; Save and Remove ask first with the confirmation sheet (the same class as the API's
+  `network_mock`: apps get these answers instead of the server's, and their open connections close).
+  An edit changes only the fields the form shows, so a rule with a query match or a rewrite made
+  with the CLI keeps them; a rules file the proxy follows is named in the section, and saving replaces
+  it with simee's own. A flow a rule decided shows "N mock" in its Status cell and "Mocked by"
+  in its Overview. The scene `network-mocks` shows the form.
 - **Inspect HTTPS** (#182) is a chip at the top of the Network pane, beside the shaping presets (its help says
   whether it is on and how many hosts are pinned; while on, or when left over, a line under the
   presets says so). It calls `network_inspect`: the device
@@ -512,6 +523,7 @@ field simee can't fill: "—", with a tooltip saying why. What fills each row:
 | App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
 | Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | a decrypted or plain HTTP request, sent again from the host through the device's proxy (`network_replay`); dimmed for a tunnel or a socket | the same |
+| Mock rules | the editor over `network_mock` and `network_mocks`; Mock in a decrypted request's detail (live check on a device: follow-up) | the same |
 
 A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
 Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
