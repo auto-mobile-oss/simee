@@ -1397,6 +1397,7 @@ fn renderer_install_survives_a_failed_previous_record() {
     let _ = std::fs::remove_dir_all(work);
 }
 
+#[cfg(unix)]
 /// A plan for a local AAR whose size and SHA-256 are its own, as `file://`.
 fn tracing_plan(work: &Path, entries: &[(&str, &[u8])]) -> tracing::Plan {
     let aar = work.join("tracing-perfetto-binary-1.0.1.aar");
