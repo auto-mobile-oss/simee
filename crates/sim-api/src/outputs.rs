@@ -450,7 +450,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("shake", "null"),
     (
         "memory",
-        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"active", reporting: boolean, balloon_bytes: number,
+        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"no_driver"|"active", reporting: boolean, balloon_bytes: number,
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),
