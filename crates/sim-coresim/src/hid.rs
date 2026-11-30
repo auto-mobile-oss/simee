@@ -19,6 +19,7 @@ use sim_core::geometry::Point;
 use sim_core::gesture::{Phase, ScreenEdge};
 use sim_core::hid::{Button, Direction, WatchGesture, crown_steps};
 use sim_core::indigo::{self, PointerButton};
+use sim_core::vision::{self, Hand, Pose, Ray};
 
 use crate::error::{Error, Result};
 use crate::rt::{self, CGPoint, Library, Obj};
@@ -77,6 +78,7 @@ unsafe extern "C" {
     #[link_name = "free"]
     fn libc_free(ptr: *mut c_void);
     fn clock_gettime_nsec_np(clock: u32) -> u64;
+    fn mach_absolute_time() -> u64;
 }
 
 /// `CLOCK_UPTIME_RAW`: the clock SimulatorKit stamps its messages with, in nanoseconds.
@@ -133,6 +135,8 @@ pub struct Hid {
     client: Obj,
     kit: Library,
     form_factor: Option<FormFactor>,
+    /// The device's runtime identifier (`com.apple.CoreSimulator.SimRuntime.xrOS-27-2`).
+    runtime_id: String,
     /// The main screen's pixels per point (2 on an iPad): pointer motion is in points.
     scale: f64,
     mouse: MouseFn,
@@ -143,7 +147,13 @@ pub struct Hid {
 }
 
 impl Hid {
-    pub(crate) fn connect(device: &AnyObject, kit: Library, form_factor: Option<FormFactor>, scale: f64) -> Result<Self> {
+    pub(crate) fn connect(
+        device: &AnyObject,
+        kit: Library,
+        form_factor: Option<FormFactor>,
+        runtime_id: String,
+        scale: f64,
+    ) -> Result<Self> {
         let cls = rt::class(c"SimulatorKit.SimDeviceLegacyHIDClient")?;
         if cls.instance_method(sel!(initWithDevice:error:)).is_none()
             || cls.instance_method(sel!(sendWithMessage:freeWhenDone:completionQueue:completion:)).is_none()
@@ -164,7 +174,7 @@ impl Hid {
         // SAFETY: see above.
         let keyboard =
             unsafe { std::mem::transmute::<*mut c_void, KeyboardFn>(kit.symbol(c"IndigoHIDMessageForKeyboardArbitrary")?.as_ptr()) };
-        Ok(Self { client, kit, form_factor, scale, mouse, button, keyboard, pointer: Cell::new(None) })
+        Ok(Self { client, kit, form_factor, runtime_id, scale, mouse, button, keyboard, pointer: Cell::new(None) })
     }
 
     /// An optional message builder, looked up when first needed: a runtime without it fails that
@@ -418,6 +428,34 @@ impl Hid {
             return Err(e);
         }
         self.send(message)
+    }
+
+    /// Moves the head of an Apple Vision Pro to `pose` (world metres): the camera message
+    /// Simulator.app's visionOS plugin sends for look-around, pan and orbit. Vision only, on a
+    /// runtime in [`vision::VERIFIED_RUNTIMES`] ([`Error::Unavailable`] otherwise).
+    pub fn vision_camera(&self, pose: Pose) -> Result<()> {
+        self.require(FormFactor::Vision, "the visionOS camera")?;
+        self.require_vision_runtime()?;
+        // SAFETY: no arguments or preconditions; the plugin stamps its messages with this clock.
+        let stamp = unsafe { mach_absolute_time() };
+        self.send_bytes(&vision::camera_message(pose, stamp))
+    }
+
+    /// Sends the gaze ray and both hands (world space) of an Apple Vision Pro: a hand that
+    /// pinches selects what the gaze rests on. Vision only, on a verified runtime (as
+    /// [`Hid::vision_camera`]).
+    pub fn vision_manipulator(&self, gaze: Ray, left: Hand, right: Hand) -> Result<()> {
+        self.require(FormFactor::Vision, "visionOS gaze and pinch")?;
+        self.require_vision_runtime()?;
+        // SAFETY: as in `vision_camera`.
+        let stamp = unsafe { mach_absolute_time() };
+        self.send_bytes(&vision::manipulator_message(gaze, left, right, stamp))
+    }
+
+    /// The Paloma messages are written by simee, with no builder to compare against: a runtime
+    /// they weren't checked on could parse them differently, so it is refused.
+    fn require_vision_runtime(&self) -> Result<()> {
+        vision::refusal(&self.runtime_id).map_or(Ok(()), |why| Err(Error::Unavailable(why)))
     }
 
     fn require(&self, form_factor: FormFactor, what: &str) -> Result<()> {

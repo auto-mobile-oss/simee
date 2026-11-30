@@ -42,13 +42,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+/// An AVD's config and image (`Device::avd`).
+pub use emu_avd::Avd;
 /// The SDK and AVD home an [`Android`] works over (`Android::env`).
 pub use emu_avd::Env;
 /// A running emulator's advertisement (`Device::running`).
 pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
-use emu_avd::{Avd, NewAvd, Running};
+use emu_avd::{NewAvd, Running};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -98,16 +100,18 @@ enum StopRequest {
     /// The console's `kill` command on this port: emu shuts down in order (Windows, where there
     /// is no SIGINT to send another process; emu advertises its console port once it is up).
     Console(u16),
-    /// Nothing to ask with (Windows, before the child advertised a console): only the backstop.
-    None,
+    /// Ctrl+Break to the child's console process group, which it was started as the root of
+    /// (`hostfs::own_console_group`): emu's control handler turns it into SIGINT (Windows,
+    /// before the child advertised a console).
+    CtrlBreak(u32),
 }
 
 /// What asks a child to stop on `os`, given the console port it advertised, if any.
-fn stop_request(os: sim_core::exe::Os, console: Option<u16>) -> StopRequest {
+fn stop_request(os: sim_core::exe::Os, console: Option<u16>, pid: u32) -> StopRequest {
     match (os, console) {
         (sim_core::exe::Os::Unix, _) => StopRequest::Interrupt,
         (sim_core::exe::Os::Windows, Some(port)) => StopRequest::Console(port),
-        (sim_core::exe::Os::Windows, None) => StopRequest::None,
+        (sim_core::exe::Os::Windows, None) => StopRequest::CtrlBreak(pid),
     }
 }
 
@@ -121,7 +125,7 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     // The grace starts before the ask: a console that accepts and then hangs spends it, rather
     // than adding its own timeouts in front of it.
     let start = Instant::now();
-    let asked = match stop_request(sim_core::exe::Os::HOST, console) {
+    let asked = match stop_request(sim_core::exe::Os::HOST, console, child.id()) {
         StopRequest::Interrupt => {
             let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
             true
@@ -131,7 +135,7 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
             let _ = console::send(port, &["kill".into()]);
             true
         }
-        StopRequest::None => false,
+        StopRequest::CtrlBreak(pid) => ctrl_break(pid),
     };
     let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
@@ -142,6 +146,17 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     }
     child.kill().map_err(|e| e.to_string())?;
     child.wait().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
+fn ctrl_break(pid: u32) -> bool {
+    #[cfg(windows)]
+    return sim_winpipe::ctrl_break(pid).is_ok();
+    #[cfg(not(windows))]
+    return {
+        let _ = pid;
+        false
+    };
 }
 
 /// A running emulator answers its console within this long of advertising itself.
@@ -963,7 +978,29 @@ pub struct Device {
     pub running: Option<Running>,
 }
 
+/// Why simee's `emu` can't boot a guest of this kind on host `os`/`arch`, or `None` when it can:
+/// Hypervisor.framework (Apple silicon) and KVM (arm64 Linux) run arm64 guests, software mode
+/// (x86_64 Linux) runs x86_64 guests, and API 28 and older images don't run on emu at all.
+fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Option<String> {
+    if let Some(api @ ..=28) = api {
+        return Some(format!("emu runs API 29 and newer images, and this one is API {api}"));
+    }
+    match (os, arch, x86_guest) {
+        ("macos" | "linux", "aarch64", false) | ("linux", "x86_64", true) => None,
+        (_, _, true) => Some(format!("x86_64 images run in simee only on an x86_64 Linux host, not {os} on {arch}")),
+        (_, _, false) => Some(format!("arm64 images run in simee only on Apple silicon or an arm64 Linux host, not {os} on {arch}")),
+    }
+}
+
 impl Device {
+    /// Why simee's `emu` can't boot this device on this host (its image's architecture or API
+    /// level against the host's); `None` when it can, or when its image can't be read (the boot
+    /// says that).
+    pub fn boot_blocker(&self) -> Option<String> {
+        let avd = self.avd.as_ref()?;
+        boot_blocker(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level())
+    }
+
     fn running(&self) -> Result<&Running, String> {
         self.running.as_ref().ok_or_else(|| format!("{} isn't running; boot it first", self.info.name))
     }
@@ -1236,6 +1273,7 @@ impl Device {
             tail = Some(LogTail::new(&log_path));
             let err = log.try_clone().map_err(|e| e.to_string())?;
             let mut cmd = cmd();
+            sim_core::hostfs::own_console_group(&mut cmd);
             let spawned = cmd.stdin(Stdio::null()).stdout(log).stderr(err).spawn();
             child = Some(spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?);
         }
@@ -1548,15 +1586,27 @@ impl Device {
         }
         self.running_simee("pasting non-ASCII text")?;
         let saved = if restore_clipboard { Some(self.clipboard_hex()?) } else { None };
-        let result = runs.iter().try_for_each(|run| match run {
-            Run::Typed(t) => self.type_keys(t),
-            Run::Pasted(t) => {
-                let hex = paste::hex_encode(t.as_bytes());
-                self.console(&[format!("clipboard set-hex {hex}")]).map_err(|e| self.clipboard_error(e))?;
-                self.await_delivery(wait)?;
-                self.console(&[PASTE_KEYS.into()]).map(drop)
+        let mut result = Ok(());
+        for (done, run) in runs.iter().enumerate() {
+            let step = match run {
+                Run::Typed(t) => self.type_keys(t),
+                Run::Pasted(t) => {
+                    let hex = paste::hex_encode(t.as_bytes());
+                    self.console(&[format!("clipboard set-hex {hex}")])
+                        .map_err(|e| self.clipboard_error(e))
+                        .and_then(|_| self.await_delivery(wait))
+                        .and_then(|()| self.console(&[PASTE_KEYS.into()]).map(drop))
+                }
+            };
+            if let Err(e) = step {
+                result = Err(if done == 0 {
+                    e
+                } else {
+                    format!("{e}; the first {done} of {} parts were already typed, so don't type them again", runs.len())
+                });
+                break;
             }
-        });
+        }
         let Some(saved) = saved else { return result.map(|()| false) };
         sleep(settle);
         let restored = self
@@ -1566,7 +1616,7 @@ impl Device {
         match (result, restored) {
             (Ok(()), Ok(())) => Ok(true),
             (Err(e), Ok(())) => Err(e),
-            (Ok(()), Err(e)) => Err(e),
+            (Ok(()), Err(e)) => Err(format!("the text was typed, but {e}")),
             (Err(paste), Err(restore)) => Err(format!("{paste}; also, {restore}")),
         }
     }
@@ -1594,7 +1644,7 @@ impl Device {
                     "the guest hasn't taken it"
                 };
                 return Err(format!(
-                    "the text to paste wasn't delivered to {} within {} ms: {why}; nothing was pasted",
+                    "the text to paste wasn't delivered to {} within {} ms: {why}; this part wasn't pasted",
                     self.info.name,
                     wait.as_millis()
                 ));
@@ -2125,6 +2175,19 @@ fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
 /// adb), which Windows can't host until it has a transport.
 #[cfg(all(test, unix))]
 mod tests {
+    /// #1141: which hosts can boot which guests, and the old-API floor.
+    #[test]
+    fn boot_blocker_follows_host_guest_and_api() {
+        assert_eq!(boot_blocker("macos", "aarch64", false, Some(36)), None);
+        assert_eq!(boot_blocker("linux", "aarch64", false, None), None);
+        assert_eq!(boot_blocker("linux", "x86_64", true, Some(34)), None);
+        assert!(boot_blocker("linux", "x86_64", false, Some(36)).expect("arm64 on x86").contains("arm64 images"));
+        assert!(boot_blocker("macos", "aarch64", true, Some(36)).expect("x86 on mac").contains("x86_64 images"));
+        assert!(boot_blocker("windows", "x86_64", false, None).is_some());
+        assert!(boot_blocker("macos", "aarch64", false, Some(28)).expect("old").contains("API 28"));
+        assert_eq!(boot_blocker("macos", "aarch64", false, Some(29)), None);
+    }
+
     use super::*;
     use crate::testing::{fake_emulator, fake_stock_emulator, wait_for};
 
@@ -2550,7 +2613,7 @@ mod tests {
         for (status, why) in [("pending", "the guest hasn't taken it"), ("no-guest", "clipboard agent isn't connected")] {
             *fake.clipboard_status.lock().expect("status") = status.into();
             let err = d.type_text_within("\u{e9}", true, Duration::ZERO, short).expect_err("not delivered");
-            assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("nothing was pasted"), "{err}");
+            assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("wasn't pasted"), "{err}");
             // The paste never happened, and the old clipboard went back.
             let log = fake.console.lock().expect("log").clone();
             assert!(!log.iter().any(|l| l.contains("EV_KEY:47")), "no Ctrl+V: {log:?}");
@@ -2578,6 +2641,30 @@ mod tests {
         fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
         let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_millis(50)).expect_err("both fail");
         assert!(err.contains("wasn't delivered") && err.contains("also, the clipboard wasn't restored"), "{err}");
+    }
+
+    #[test]
+    fn a_later_paste_that_times_out_says_what_was_already_typed() {
+        let f = fixture("paste-partial");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        *fake.clipboard_status.lock().expect("status") = "pending".into();
+        let err = d.type_text_within("a\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        assert!(err.contains("the first 1 of 2 parts were already typed"), "{err}");
+        let err = d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        assert!(!err.contains("already typed"), "nothing was typed before: {err}");
+    }
+
+    #[test]
+    fn a_failed_restore_alone_says_the_text_was_typed() {
+        let f = fixture("paste-restore-only");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
+        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_secs(5)).expect_err("restore fails");
+        assert!(err.starts_with("the text was typed, but the clipboard wasn't restored"), "{err}");
     }
 
     #[test]
@@ -3776,9 +3863,9 @@ mod stop_tests {
 
     #[test]
     fn windows_stops_a_child_through_its_console_and_unix_with_sigint() {
-        assert_eq!(stop_request(Os::Unix, None), StopRequest::Interrupt);
-        assert_eq!(stop_request(Os::Unix, Some(5554)), StopRequest::Interrupt, "SIGINT needs no console");
-        assert_eq!(stop_request(Os::Windows, Some(5554)), StopRequest::Console(5554));
-        assert_eq!(stop_request(Os::Windows, None), StopRequest::None, "nothing to ask: the backstop only");
+        assert_eq!(stop_request(Os::Unix, None, 7), StopRequest::Interrupt);
+        assert_eq!(stop_request(Os::Unix, Some(5554), 7), StopRequest::Interrupt, "SIGINT needs no console");
+        assert_eq!(stop_request(Os::Windows, Some(5554), 7), StopRequest::Console(5554));
+        assert_eq!(stop_request(Os::Windows, None, 7), StopRequest::CtrlBreak(7), "no console yet: Ctrl+Break to its group");
     }
 }

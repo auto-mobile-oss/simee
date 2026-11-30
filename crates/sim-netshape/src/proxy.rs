@@ -97,6 +97,10 @@ pub struct Flow {
     /// (#708): its `id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mocked: Option<String>,
+    /// What a breakpoint did to the request or its response (#709): how long it held it and how
+    /// it let go (edited, released as it was, or timed out and released as it was).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakpoint: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -135,6 +139,7 @@ impl Flow {
             inspect: None,
             inspect_note: None,
             mocked: None,
+            breakpoint: None,
         }
     }
 
@@ -230,6 +235,8 @@ pub(crate) struct Shared {
     live_seq: AtomicU64,
     /// Mock rules (#708), applied to connections inspection decrypts or watches.
     pub(crate) mocks: crate::mock::File,
+    /// Breakpoints (#709) and the exchanges they hold now.
+    pub(crate) breakpoints: Arc<crate::breakpoint::Registry>,
 }
 
 /// A connection in [`Shared::live`]; it leaves when this drops.
@@ -457,6 +464,7 @@ impl Proxy {
             live: Mutex::default(),
             live_seq: AtomicU64::new(0),
             mocks: crate::mock::File::default(),
+            breakpoints: Arc::default(),
         });
         // A body arriving with the budget spent makes the log give up its oldest bodies.
         let weak = Arc::downgrade(&shared);
@@ -577,6 +585,35 @@ impl Proxy {
         self.shared.mocks.now()
     }
 
+    /// Follows `rules` (#709) from now on: a request or response one matches is held until
+    /// [`Proxy::release`] or its timeout. Rules act on what inspection decrypts or watches;
+    /// connections open now close when there are rules, so the app's next requests meet them, and
+    /// what was held goes on as it was.
+    pub fn set_breakpoints(&self, rules: crate::breakpoint::Breakpoints) -> Arc<crate::breakpoint::Breakpoints> {
+        let rules = self.shared.breakpoints.set(rules);
+        // Connections read the rules afresh, so clearing or replacing them reaches the open ones;
+        // one opened while there were none has no relay for breakpoints, so it closes.
+        if !rules.is_empty() {
+            self.shared.end_live();
+        }
+        rules
+    }
+
+    /// The breakpoints now.
+    pub fn breakpoints(&self) -> Arc<crate::breakpoint::Breakpoints> {
+        self.shared.breakpoints.rules()
+    }
+
+    /// What breakpoints hold now, oldest first.
+    pub fn paused(&self) -> Vec<Arc<crate::breakpoint::Hold>> {
+        self.shared.breakpoints.paused()
+    }
+
+    /// Releases the hold `id`, with `edit` or as it was.
+    pub fn release(&self, id: &str, edit: Option<crate::breakpoint::Edit>) -> Result<Arc<crate::breakpoint::Hold>, String> {
+        self.shared.breakpoints.release(id, edit)
+    }
+
     /// Connections accepted so far.
     pub fn connections(&self) -> u64 {
         self.shared.connections.load(Ordering::Relaxed)
@@ -586,8 +623,10 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        // Nothing reads this proxy's log any more: what it decrypts or watches ends with it.
+        // Nothing reads this proxy's log any more: what it decrypts or watches ends with it, and
+        // what a breakpoint holds goes on (to a connection that is closing).
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        self.shared.breakpoints.set(crate::breakpoint::Breakpoints::default());
         self.shared.end_live();
         // Wake the accept loop so it sees `stop`.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
@@ -781,7 +820,8 @@ fn connect_and_tunnel(
     let (limit, generation) = s.capture_limit();
     // Mock rules act on a plain request only while inspection watches it: the mocker sends the
     // request on, or answers it.
-    let mocking = limit.is_some() && matches!(ask, Ask::Plain { .. }) && !s.mocks.rules().is_empty();
+    // Breakpoints (#709) do likewise.
+    let mocking = limit.is_some() && matches!(ask, Ask::Plain { .. }) && (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty());
     let ready = match &ask {
         Ask::Tunnel if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
         Ask::Tunnel => client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
@@ -820,7 +860,9 @@ fn connect_and_tunnel(
             let _ = w.client(&seen, started);
             let watch = Watch::new(Box::new(w), &host, port, "plain", generation);
             let (up, down) = if mocking {
-                let m = Mocking::new(Box::new(crate::mock_h1::MockH1::default()));
+                let m = Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(crate::breakpoint::Source::Live(
+                    s.breakpoints.clone(),
+                ))));
                 tunnel_mocked(s, client, upstream, &host, &watch, &m, &forward)
             } else {
                 tunnel(s, client, upstream, &host, Some(&watch))
@@ -875,10 +917,10 @@ impl Watch {
         n
     }
 
-    /// Mock rule `rule` decided exchange `key` (a request number or a stream).
-    pub fn mark(&self, key: u32, rule: &str) {
+    /// Mock rule or breakpoint `mark` concerns exchange `key` (a request number or a stream).
+    pub fn mark(&self, key: u32, mark: crate::capture::Mark) {
         if let Ok(mut w) = self.watcher.lock() {
-            w.mark(key, rule);
+            w.mark(key, mark);
         }
     }
 
@@ -984,7 +1026,7 @@ impl Mocking {
     fn to_device(&self, s: &Shared, watch: Option<&Watch>, out: &crate::mock::Out) {
         if let Some(w) = watch {
             for (key, rule) in &out.marks {
-                w.mark(*key, rule);
+                w.mark(*key, crate::capture::Mark::Mocked(rule.clone()));
             }
         }
         if out.device.is_empty() {
@@ -1085,7 +1127,7 @@ impl Mocking {
     }
 
     /// Bytes the device sent (the watcher has seen them). `later` is told of answers due after a
-    /// delay. Returns whether the relay goes on.
+    /// delay and of holds that resolve on their own. Returns whether the relay goes on.
     #[allow(clippy::too_many_arguments)]
     pub fn up(
         &self,
@@ -1095,11 +1137,48 @@ impl Mocking {
         data: &[u8],
         device: Sink<'_>,
         origin: Sink<'_>,
-        later: &dyn Fn(Duration, u32),
+        later: &dyn Fn(Later),
     ) -> bool {
         let rules = s.mocks.rules();
         let Ok(mut m) = self.mocker.lock() else { return false };
-        let mut out = m.client(data, &rules);
+        let out = m.client(data, &rules);
+        self.drive(s, host, watch, m, out, device, origin, later)
+    }
+
+    /// Bytes the origin sent. Returns whether the relay goes on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn down(
+        &self,
+        s: &Shared,
+        host: &str,
+        watch: Option<&Watch>,
+        data: &[u8],
+        device: Sink<'_>,
+        origin: Sink<'_>,
+        later: &dyn Fn(Later),
+    ) -> bool {
+        self.wait_for_room();
+        let Ok(mut m) = self.mocker.lock() else { return false };
+        let out = m.server(data);
+        self.drive(s, host, watch, m, out, device, origin, later)
+    }
+
+    /// Sends what `out` (made under the mocker's lock, `m`) has: to the device and the origin, and
+    /// then what it leaves to do: holds are held (a blocking one waits here, as a delay does),
+    /// and the mocker goes on when each ends.
+    #[allow(clippy::too_many_arguments)]
+    fn drive<'a>(
+        &'a self,
+        s: &Shared,
+        host: &str,
+        watch: Option<&Watch>,
+        mut m: std::sync::MutexGuard<'a, Box<dyn crate::mock::Mocker>>,
+        mut out: crate::mock::Out,
+        device: Sink<'_>,
+        origin: Sink<'_>,
+        later: &dyn Fn(Later),
+    ) -> bool {
+        let mut ended: std::collections::VecDeque<(crate::breakpoint::Pause, crate::breakpoint::Outcome)> = Default::default();
         // Held from the wait's start until the answer after it is queued, whichever way this ends.
         let mut waiting: Option<Hold<'_>> = None;
         loop {
@@ -1109,7 +1188,7 @@ impl Mocking {
             let ok = self.flush(device);
             s.pace(out.device.len(), false, host);
             for (d, stream) in out.later.drain(..) {
-                later(d, stream);
+                later(Later::Answer(d, stream));
             }
             if !out.origin.is_empty() {
                 s.pace(out.origin.len(), true, host);
@@ -1119,6 +1198,20 @@ impl Mocking {
             }
             if !ok || out.fail.is_some() {
                 return false;
+            }
+            for p in std::mem::take(&mut out.pauses) {
+                if let Some(o) = self.open_hold(s, &p, later, &mut waiting) {
+                    ended.push_back((p, o));
+                }
+            }
+            if let Some((p, o)) = ended.pop_front() {
+                mark_held(watch, p.key, &o.note);
+                m = match self.mocker.lock() {
+                    Ok(m) => m,
+                    Err(_) => return false,
+                };
+                out = m.resume_hold(p.stage, p.key, o.edit, &s.mocks.rules());
+                continue;
             }
             let Some(wait) = out.wait else { return true };
             waiting = Some(Hold::new(self));
@@ -1131,16 +1224,52 @@ impl Mocking {
         }
     }
 
-    /// Bytes the origin sent. Returns whether the relay goes on.
-    pub fn down(&self, s: &Shared, host: &str, watch: Option<&Watch>, data: &[u8], device: Sink<'_>, origin: Sink<'_>) -> bool {
-        self.wait_for_room();
+    /// Holds the exchange `p` describes. A relay that waits gets how the hold ended, once it did;
+    /// otherwise `later` hands the hold to the connection's timer thread (none: the exchange
+    /// wasn't held, so it goes on now).
+    fn open_hold<'a>(
+        &'a self,
+        s: &Shared,
+        p: &crate::breakpoint::Pause,
+        later: &dyn Fn(Later),
+        waiting: &mut Option<Hold<'a>>,
+    ) -> Option<crate::breakpoint::Outcome> {
+        let Some(h) = s.breakpoints.open(p) else { return Some(crate::breakpoint::Outcome::unheld(&p.breakpoint)) };
+        if p.blocking {
+            // The device side stays open meanwhile, as for a delay.
+            *waiting = Some(Hold::new(self));
+            let o = h.wait();
+            s.breakpoints.close(&h);
+            Some(o)
+        } else {
+            later(Later::Hold(h));
+            None
+        }
+    }
+
+    /// Goes on after hold `h` ended as `o` says, on the timer thread of a connection that didn't
+    /// wait. Returns whether the relay goes on.
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn release_hold(
+        &self,
+        s: &Shared,
+        host: &str,
+        watch: Option<&Watch>,
+        h: &crate::breakpoint::Hold,
+        o: crate::breakpoint::Outcome,
+        device: Sink<'_>,
+        origin: Sink<'_>,
+        later: &dyn Fn(Later),
+    ) -> bool {
+        s.breakpoints.close(h);
+        mark_held(watch, h.key, &o.note);
         let Ok(mut m) = self.mocker.lock() else { return false };
-        let out = m.server(data);
-        self.to_device(s, watch, &out);
-        drop(m);
-        let ok = self.flush(device);
-        s.pace(out.device.len(), false, host);
-        ok && out.fail.is_none() && (out.origin.is_empty() || origin(&out.origin))
+        let out = m.resume_hold(h.stage, h.key, o.edit, &s.mocks.rules());
+        let ok = self.drive(s, host, watch, m, out, device, origin, later);
+        // Its output is queued (or won't come): the relay may close the device side now.
+        self.unhold();
+        ok
     }
 
     /// Sends `stream`'s answer, its delay over.
@@ -1171,6 +1300,22 @@ impl Drop for Hold<'_> {
     }
 }
 
+/// Says on exchange `key`'s flow what a breakpoint did to it.
+fn mark_held(watch: Option<&Watch>, key: u32, note: &str) {
+    if let Some(w) = watch {
+        w.mark(key, crate::capture::Mark::Held(note.to_owned()));
+    }
+}
+
+/// What a relay's timer thread is to do on its own (#708, #709).
+#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+pub(crate) enum Later {
+    /// Send `stream`'s answer after the delay.
+    Answer(Duration, u32),
+    /// Resolve a hold when it is released or its timeout runs out.
+    Hold(Arc<crate::breakpoint::Hold>),
+}
+
 /// [`tunnel`] for a plain HTTP connection mock rules apply to: `first` is the request already
 /// read (in origin form), which the mocker sends on or answers.
 pub(crate) fn tunnel_mocked(
@@ -1199,7 +1344,7 @@ pub(crate) fn tunnel_mocked(
     std::thread::scope(|scope| {
         let up = scope.spawn(|| {
             let mut total = 0u64;
-            let mut go = mocking.up(s, host, Some(watch), first, &to_dev, &to_org, &|_, _| {});
+            let mut go = mocking.up(s, host, Some(watch), first, &to_dev, &to_org, &|_| {});
             let mut buf = [0u8; 16 * 1024];
             while go {
                 let n = match client_rd.read(&mut buf) {
@@ -1209,7 +1354,7 @@ pub(crate) fn tunnel_mocked(
                 watch.feed(s, true, &buf[..n], Instant::now());
                 turnaround(s, host, true, &last_up);
                 total += n as u64;
-                go = mocking.up(s, host, Some(watch), &buf[..n], &to_dev, &to_org, &|_, _| {});
+                go = mocking.up(s, host, Some(watch), &buf[..n], &to_dev, &to_org, &|_| {});
             }
             end(&org, if go { Shutdown::Write } else { Shutdown::Both });
             if !go {
@@ -1227,7 +1372,7 @@ pub(crate) fn tunnel_mocked(
             };
             turnaround(s, host, false, &last_up);
             total += n as u64;
-            go = mocking.down(s, host, Some(watch), &buf[..n], &to_dev, &to_org);
+            go = mocking.down(s, host, Some(watch), &buf[..n], &to_dev, &to_org, &|_| {});
         }
         if go {
             mocking.settle();
@@ -1302,14 +1447,14 @@ mod tests {
         };
         let origin = |_: &[u8]| true;
         std::thread::scope(|scope| {
-            let down = scope.spawn(|| mocking.down(s, "a.test", None, b"one", &device, &origin));
+            let down = scope.spawn(|| mocking.down(s, "a.test", None, b"one", &device, &origin, &|_| {}));
             entered_rx.recv_timeout(Duration::from_secs(10)).expect("the first write is blocked");
             // The mocker is free: the upload gets through it, and so does another answer.
             let (done_tx, done_rx) = mpsc::channel();
             let (mocking, device, origin) = (&mocking, &device, &origin);
             let up = scope.spawn(move || {
-                let ok = mocking.up(s, "a.test", None, b"upload", device, origin, &|_, _| {});
-                let more = mocking.down(s, "a.test", None, b"two", device, origin);
+                let ok = mocking.up(s, "a.test", None, b"upload", device, origin, &|_| {});
+                let more = mocking.down(s, "a.test", None, b"two", device, origin, &|_| {});
                 done_tx.send((ok, more)).ok();
             });
             assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)).expect("the mocker was held by a blocked write"), (true, true));
@@ -1348,13 +1493,13 @@ mod tests {
         };
         let origin = |_: &[u8]| true;
         std::thread::scope(|scope| {
-            let timer = scope.spawn(|| mocking.down(s, "a.test", None, b"delayed answer", &device, &origin));
+            let timer = scope.spawn(|| mocking.down(s, "a.test", None, b"delayed answer", &device, &origin, &|_| {}));
             entered_rx.recv_timeout(Duration::from_secs(10)).expect("the first write is blocked");
             let (done_tx, done_rx) = mpsc::channel();
             let (mocking, device, origin, wrote) = (&mocking, &device, &origin, &wrote);
             let last = scope.spawn(move || {
                 // The origin's last bytes return at once, as the writer is busy; then it closes.
-                let more = mocking.down(s, "a.test", None, b" last", device, origin);
+                let more = mocking.down(s, "a.test", None, b" last", device, origin, &|_| {});
                 let settled = mocking.settle();
                 done_tx.send((more, settled, wrote.lock().expect("wrote").clone())).ok();
             });
@@ -1408,7 +1553,7 @@ mod tests {
         });
         let device = |_: &[u8]| true;
         let origin = |_: &[u8]| true;
-        assert!(!mocking.down(s, "a.test", None, b"x", &device, &origin), "the relay ends");
+        assert!(!mocking.down(s, "a.test", None, b"x", &device, &origin, &|_| {}), "the relay ends");
         assert!(!mocking.settle());
         std::fs::remove_dir_all(proxy_dir).ok();
     }

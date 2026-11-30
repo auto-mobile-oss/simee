@@ -87,7 +87,7 @@ pub struct H2 {
     pub skipped: u64,
     stopped: Option<&'static str>,
     /// Mock rules' marks for streams not seen yet.
-    marks: HashMap<u32, String>,
+    marks: HashMap<u32, crate::capture::Marks>,
 }
 
 impl H2 {
@@ -266,7 +266,9 @@ impl H2 {
                     x.path = pseudo(&block, ":path").unwrap_or("/").to_owned();
                     x.authority = pseudo(&block, ":authority").map(|a| crate::proxy::split_host(a, 0).0).unwrap_or_default();
                     x.set_request_headers(block.fields);
-                    x.mocked = self.marks.remove(&stream);
+                    if let Some(m) = self.marks.remove(&stream) {
+                        m.apply(&mut x);
+                    }
                     self.streams.insert(stream, x);
                 }
             }
@@ -316,11 +318,11 @@ fn reset_name(code: u32) -> String {
 }
 
 impl Watcher for H2 {
-    fn mark(&mut self, key: u32, rule: &str) {
+    fn mark(&mut self, key: u32, mark: crate::capture::Mark) {
         match self.streams.get_mut(&key) {
-            Some(x) => x.mocked = Some(rule.to_owned()),
+            Some(x) => mark.apply(x),
             None if self.marks.len() < MAX_STREAMS => {
-                self.marks.insert(key, rule.to_owned());
+                self.marks.entry(key).or_default().add(mark);
             }
             None => {}
         }

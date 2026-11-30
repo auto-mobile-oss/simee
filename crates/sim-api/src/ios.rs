@@ -592,6 +592,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     let window = ui_trace::window(p)?;
     let top = ui_trace::top(p)?;
     let source = str_param(p, "source").unwrap_or("trace");
+    let keep_trace = crate::perf::keep_trace(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
@@ -608,9 +609,10 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             }
             control.sweep(|other| sim_coresim::procs::proc(other).is_some());
             let called = wall_ms();
-            let summary = ui_trace::measure(&control, window, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
+            let (summary, raw) =
+                ui_trace::measure(&control, window, keep_trace, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
             let mut result = ui_trace::trace_result(&app, &summary, top);
-            ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), &mut result);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), raw, &mut result);
             Ok(result)
         }
         "instruments" => {
@@ -621,9 +623,9 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             }
             let seconds = window.as_secs_f64().ceil() as u64;
             let called = wall_ms();
-            let summary = crate::xctrace::swiftui(&tool, &info.udid, pid, seconds)?;
+            let (summary, raw) = crate::xctrace::swiftui(&tool, &info.udid, pid, seconds, keep_trace)?;
             let mut result = ui_trace::result("instruments", &app, &summary, seconds as f64 * 1000.0, top, crate::xctrace::LIMITS);
-            ui_trace::keep(crate::perf::host_store(), &info.udid, "xctrace", (called, wall_ms()), &mut result);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "xctrace", (called, wall_ms()), raw, &mut result);
             Ok(result)
         }
         other => Err(format!(
@@ -3323,6 +3325,18 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_mocks" => {
             let udid = s.device(p)?.info().udid;
             crate::inspect::mocks(&udid, "no shaping proxy for this device; call network_inspect {on: true}")
+        }
+        "network_breakpoints" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::breakpoints(&udid, p, "no shaping proxy for this device; call network_inspect {on: true}")
+        }
+        "network_paused" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::paused(&udid, "no shaping proxy for this device; call network_inspect {on: true}")
+        }
+        "network_release" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::release(&udid, p, "no shaping proxy for this device; call network_inspect {on: true}")
         }
         "network_inspect" => {
             let d = s.device(p)?;

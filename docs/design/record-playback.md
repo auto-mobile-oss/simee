@@ -494,9 +494,10 @@ into `video.webm` and removes them.
 | Browser MediaRecorder or WebCodecs in the desktop | No VP9 two-pass; a headless host (CLI, MCP, a farm) has no window. Not chosen. |
 
 **Finding it.** An explicit path (`SIMEE_FFMPEG`) wins and is the only one tried; else the first
-`ffmpeg` on `PATH` by `sim_core::exe`'s rules (`ffmpeg.exe` on Windows). It is probed once per path
-and the answer cached: the version from `-version` and, from `-hide_banner -encoders`, whether
-`libvpx-vp9` and an Opus encoder (`libopus`, else `opus`) exist. `tooling_inventory`'s `kind:
+`ffmpeg` on `PATH` by `sim_core::exe`'s rules (`ffmpeg.exe` on Windows). It is probed (each command bounded to 10 s, so a hung ffmpeg can't hang the API)
+and the answer cached per path until the file's modification time or size changes (an in-place upgrade is seen): the version from `-version` and, from `-hide_banner -encoders`, whether
+`libvpx-vp9` and an Opus encoder (`libopus`, else `opus`) exist. ffmpeg's own `opus` encoder is
+experimental: the transcode passes `-strict experimental` with it (`Report::audio_args`) and the inventory item notes it. `tooling_inventory`'s `kind:
 "ffmpeg"` item reports found or missing, the path, the version and those encoders.
 
 **Optional.** Nothing in recording needs ffmpeg: segments are H.264 and play as they are

@@ -34,6 +34,8 @@ sim-android.workspace = true
 # packages and simee's renderer.
 emu-avd.workspace = true
 emu-sdk.workspace = true
+# `tooling_cleanup`'s compaction: zero runs of an image punched out (no hypervisor crate).
+emu-sparse.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
 sim-bundle.workspace = true
 # `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu

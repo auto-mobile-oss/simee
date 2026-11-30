@@ -646,7 +646,18 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
         .child(text(empty.message()).key("placeholder-text").font(type_::BODY).color(t.text_secondary).wrap().max_w(460.0));
-    if let (Empty::Stock { .. }, Some(udid)) = (&empty, selected) {
+    let blocker = device.and_then(|d| d.boot_blocker());
+    if let (Empty::Stock { .. }, Some(why)) = (&empty, &blocker) {
+        // Stopping the stock emulator would leave the device down: say why simee can't take over.
+        body = body.child(
+            text(format!("Restart with simee is unavailable here: {why}."))
+                .key("restart-unavailable")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap()
+                .max_w(460.0),
+        );
+    } else if let (Empty::Stock { .. }, Some(udid)) = (&empty, selected) {
         let tool = crate::tools::restart_with_simee(udid, &device.map_or_else(String::new, |d| d.info.name.clone()));
         body = body.child(
             row()
@@ -1473,6 +1484,7 @@ mod tests {
             s.android = Some(sim_android::Device { info, avd: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);
+        assert!(info(&rt, "restart-unavailable").is_none(), "an unreadable image doesn't block");
         let text = info(&rt, "placeholder-text").and_then(|e| e.text).expect("the message");
         assert!(text.contains("stock emulator") && text.contains("5610") && !text.contains("Boot a device"), "{text}");
         crate::registry::testing::press(&mut rt, "restart-with-simee");
@@ -1482,5 +1494,29 @@ mod tests {
         crate::registry::testing::press(&mut rt, "restart-with-simee");
         crate::registry::testing::press(&mut rt, "tool-confirm-yes");
         assert_eq!(rt.state.actions, [Action::RestartWithSimee("lane".into())]);
+    }
+
+    /// #1141: where simee's emu can't boot the image, Restart with simee is replaced by why, so
+    /// it never stops the stock emulator and leaves the device down.
+    #[test]
+    fn restart_is_unavailable_where_emu_cannot_boot_the_image() {
+        let dir = std::env::temp_dir().join(format!("simee-restart-blocker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("source.properties"), "AndroidVersion.ApiLevel=26\n").expect("props");
+        let mut rt = runtime(crate::empty, (1240.0, 870.0));
+        rt.poll = None;
+        rt.update(|s, _| {
+            let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-26;default", DeviceState::Booted);
+            s.devices.push(info.clone());
+            s.selected = Some("lane".into());
+            let avd =
+                sim_android::Avd { name: "lane".into(), dir: dir.clone(), config: Default::default(), sysdir: dir.clone(), sdk_root: None };
+            s.android = Some(sim_android::Device { info, avd: Some(avd), running: Some(advertised(false)) });
+        });
+        settle(&mut rt);
+        let why = info(&rt, "restart-unavailable").and_then(|e| e.text).expect("says why");
+        assert!(why.contains("API 26"), "{why}");
+        assert!(info(&rt, "restart-with-simee").is_none(), "no button to press");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

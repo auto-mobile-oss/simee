@@ -660,8 +660,10 @@ fn start_time(pid: u32) -> Option<u64> {
     crate::host::Native.start(pid as i32)
 }
 
-fn signal(name: &str, pid: u32) {
-    let _ = Process::new("kill").args([name, &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+/// Asks process `pid` to end (`force`: makes it): `kill -TERM|-KILL`, `taskkill [/F]` on Windows.
+fn signal(force: bool, pid: u32) {
+    let (program, args) = sim_core::exe::terminate_command(sim_core::exe::Os::HOST, pid, force);
+    let _ = Process::new(program).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 fn state_path(dir: &Path) -> PathBuf {
@@ -885,13 +887,13 @@ pub fn stop(dir: &Path, adb: Option<&Adb>, grace: Duration) -> Result<Stopped, S
     let p = Projection::parse(&text).ok_or_else(|| format!("{} is unreadable; delete it", state_path(dir).display()))?;
     let was_running = alive(&p);
     if was_running {
-        signal("-TERM", p.pid);
+        signal(false, p.pid);
         let deadline = Instant::now() + grace;
         while alive(&p) && Instant::now() < deadline {
             sleep(Duration::from_millis(25));
         }
         if alive(&p) {
-            signal("-KILL", p.pid);
+            signal(true, p.pid);
             let deadline = Instant::now() + Duration::from_secs(2);
             while alive(&p) && Instant::now() < deadline {
                 sleep(Duration::from_millis(25));

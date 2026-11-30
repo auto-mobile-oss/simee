@@ -30,6 +30,22 @@ impl Os {
 /// What `PATHEXT` is when it isn't set: the extensions `cmd.exe` runs without being told.
 pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
+/// The program and arguments that end process `pid` on `os`: `kill -TERM|-KILL <pid>` on unix;
+/// `taskkill /PID <pid>` on Windows (a close request: windowed programs quit, console ones may
+/// refuse), with `/F` when `force` (`TerminateProcess`). The caller runs it and waits.
+pub fn terminate_command(os: Os, pid: u32, force: bool) -> (&'static str, Vec<String>) {
+    match os {
+        Os::Unix => ("kill", vec![(if force { "-KILL" } else { "-TERM" }).to_owned(), pid.to_string()]),
+        Os::Windows => {
+            let mut args = vec!["/PID".to_owned(), pid.to_string()];
+            if force {
+                args.push("/F".to_owned());
+            }
+            ("taskkill", args)
+        }
+    }
+}
+
 /// The file name of program `name` in a directory the host's tools install it in: `adb.exe` on
 /// Windows, `adb` elsewhere. A name that already ends in `.exe` (any case) is kept.
 pub fn file_name(name: &str, os: Os) -> String {
@@ -93,6 +109,14 @@ pub fn find(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ending_a_process_is_kill_on_unix_and_taskkill_on_windows() {
+        assert_eq!(terminate_command(Os::Unix, 42, false), ("kill", vec!["-TERM".to_owned(), "42".to_owned()]));
+        assert_eq!(terminate_command(Os::Unix, 42, true), ("kill", vec!["-KILL".to_owned(), "42".to_owned()]));
+        assert_eq!(terminate_command(Os::Windows, 42, false), ("taskkill", vec!["/PID".to_owned(), "42".to_owned()]));
+        assert_eq!(terminate_command(Os::Windows, 42, true), ("taskkill", vec!["/PID".to_owned(), "42".to_owned(), "/F".to_owned()]));
+    }
 
     #[test]
     fn program_files_carry_exe_on_windows_only() {

@@ -95,6 +95,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_check" | "perf_baselines" => Read,
         // Mock rules (#708): listing reads; setting is under Danger, with `network_shape`.
         "network_mocks" => Read,
+        // Breakpoints (#709): listing what is held reads (credentials redacted); setting the rules
+        // and releasing a hold (which can edit what the app receives) are under Danger below.
+        "network_paused" => Read,
         // The host's SDK, AVD homes and goldens, listed (#859).
         "tooling_inventory" => Read,
         // Reads the manifest cache and fetches manifests older than a day: no archive, no change to the SDK (#860).
@@ -105,6 +108,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_stage" => Act,
         // They replace installed packages (the old copy is kept for a week, then deleted).
         "tooling_apply" | "tooling_rollback" => Danger,
+        // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
+        "tooling_cleanup" => Destroy,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
@@ -149,6 +154,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "notify"
         | "network_shape"
         | "network_mock"
+        | "network_breakpoints"
+        | "network_release"
         | "network_inspect"
         | "network_replay"
         | "console"
@@ -184,6 +191,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // `recording` reads a manifest; with `keep` it pins or unpins the recording.
     if method == "recording" && params.get("keep").is_some_and(|v| !v.is_null()) {
         return Some(Effect::Set);
+    }
+    // A cleanup is a dry run unless it says otherwise: it plans and reads.
+    if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
+        return Some(Effect::Read);
     }
     effect(method)
 }
@@ -281,7 +292,7 @@ pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_check"
-        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" => Host,
+        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -298,8 +309,20 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_mock" | "network_mocks"
-        | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
+        "network_shape"
+        | "network_state"
+        | "network_flows"
+        | "network_har"
+        | "network_replay"
+        | "network_mock"
+        | "network_mocks"
+        | "network_breakpoints"
+        | "network_paused"
+        | "network_release"
+        | "network_inspect"
+        | "network_clear"
+        | "network_env"
+        | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,

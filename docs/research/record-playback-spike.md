@@ -22,8 +22,11 @@ published rows.
   per seek) passes at 1280 but not at full-size VP9 (p95 116 ms at 1 s, 174 ms at 2 s): on Linux the
   player should keep the pipe's process and the decoded GOP warm, or full-size recordings will feel
   slow to scrub.
-- **ffmpeg: no LGPL-only macOS build exists to download**, so CI builds one ([#1076](https://github.com/kaeawc/simee/issues/1076)). Linux has
-  one (FFmpeg-Builds' `lgpl` variant).
+- **ffmpeg: simee uses the host's own, optional** (owner decision, 2026-11-30; `docs/design/record-playback.md`,
+  `sim_core::ffmpeg`, [#1047](https://github.com/kaeawc/simee/issues/1047)). It neither downloads nor ships one, so the
+  mirroring and pinning plan this spike first proposed (CI-built LGPL macOS build,
+  [#1076](https://github.com/kaeawc/simee/issues/1076), mirrored Linux assets) is not taken; the survey below is kept as
+  the record of what was checked.
 
 ## Seek and throughput (VideoToolbox)
 
@@ -109,7 +112,10 @@ builds `vpcC` from its `CodecPrivate` and the stream.
   the numbers.
 - Seek through a persistent ffmpeg pipe (restart on seek is what was timed) and on Linux.
 
-## ffmpeg per host
+## ffmpeg per host (survey; superseded by the host's own ffmpeg)
+
+This survey fed the plan to provision a pinned, LGPL-only ffmpeg. That plan was dropped for the user's own
+install (see "Decision"), so the table says what exists, not what simee does.
 
 Checked 2026-11-30 from each project's build scripts and release pages; nothing was downloaded, so
 `-buildconf` / `-encoders` of the chosen Linux assets must be checked once on the first fetch.

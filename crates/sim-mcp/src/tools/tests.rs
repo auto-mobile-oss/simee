@@ -227,6 +227,8 @@ fn every_destructive_method_is_annotated_destructive() {
         "notify",
         "network_shape",
         "network_mock",
+        "network_breakpoints",
+        "network_release",
         "console",
         "audio_capture_start",
         "export",

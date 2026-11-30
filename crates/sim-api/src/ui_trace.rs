@@ -32,6 +32,8 @@ use sim_core::agtrace::{self, Summary};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 
+use crate::perf::RawTrace;
+
 /// The library's source.
 pub const HELPER_SOURCE: &str = include_str!("../native/uitrace.c");
 /// Its name in the build cache and in a process's `DYLD_INSERT_LIBRARIES`.
@@ -272,17 +274,37 @@ impl Drop for Window {
     }
 }
 
-/// Traces the process for `window` and reads the trace (which is then removed). `wait` sleeps: the
-/// caller's, so a test doesn't. A second window on the same process, while this one is open, is
-/// refused.
-pub fn measure(control: &Control, window: Duration, wait: impl FnOnce(Duration)) -> Result<Summary, String> {
+/// Traces the process for `window` and reads the trace, which is then removed or, with `keep`,
+/// handed back to be kept with the window's record (renamed `kept-<pid>-….ag-trace` first, so the
+/// next window's [`Control::start`] doesn't take it for a stale trace of its own). `wait` sleeps:
+/// the caller's, so a test doesn't. A second window on the same process, while this one is open,
+/// is refused.
+pub fn measure(
+    control: &Control,
+    window: Duration,
+    keep: bool,
+    wait: impl FnOnce(Duration),
+) -> Result<(Summary, Option<RawTrace>), String> {
     let _open = control.open()?;
     control.start()?;
     wait(window);
     let trace = control.stop()?;
     let read = fs::File::open(&trace).map_err(|e| e.to_string()).and_then(|f| agtrace::summarize(f, None).map_err(|e| e.to_string()));
-    let _ = fs::remove_file(&trace);
-    read.map_err(|e| format!("{}: {e}", trace.display()))
+    let summary = match read {
+        Ok(summary) => summary,
+        Err(e) => {
+            let _ = fs::remove_file(&trace);
+            return Err(format!("{}: {e}", trace.display()));
+        }
+    };
+    if !keep {
+        let _ = fs::remove_file(&trace);
+        return Ok((summary, None));
+    }
+    let name = trace.file_name().map_or_else(|| "trace.ag-trace".into(), |n| n.to_string_lossy().into_owned());
+    let kept = trace.with_file_name(format!("kept-{name}"));
+    let path = if fs::rename(&trace, &kept).is_ok() { kept } else { trace };
+    Ok((summary, Some(RawTrace::new(path.clone(), path))))
 }
 
 /// Why an app that isn't traced can't be measured, and what to do.
@@ -353,7 +375,14 @@ pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: u
 /// its `duration_ms` within the call: for the trace, ending when the call got its answer
 /// (`returned`); for xctrace, which records from the call on and then saves and exports for up to
 /// minutes, beginning when the call did.
-pub fn keep(store: Result<Store, String>, device: &str, tool: &str, (called, returned): (i64, i64), result: &mut Value) {
+pub fn keep(
+    store: Result<Store, String>,
+    device: &str,
+    tool: &str,
+    (called, returned): (i64, i64),
+    raw: Option<RawTrace>,
+    result: &mut Value,
+) {
     let returned = returned.max(called);
     let ms = result["duration_ms"].as_i64().unwrap_or(0);
     let span = if tool == "xctrace" {
@@ -361,7 +390,7 @@ pub fn keep(store: Result<Store, String>, device: &str, tool: &str, (called, ret
     } else {
         (returned.saturating_sub(ms).max(called), returned)
     };
-    crate::perf::keep_ui_updates(store, device, Platform::Ios, tool, span, result);
+    crate::perf::keep_ui_updates(store, device, Platform::Ios, tool, span, raw, result);
 }
 
 /// The result of a trace window.
@@ -391,10 +420,10 @@ mod tests {
         let mut r = trace_result("dev.simee.research.updates", &summary, 3);
         let returned = sim_core::perf::store::wall_ms();
         let called = returned - 4000;
-        keep(Ok(store.clone()), "UDID-1", "simee", (called, returned), &mut r);
+        keep(Ok(store.clone()), "UDID-1", "simee", (called, returned), None, &mut r);
         let id = r["record"].as_str().expect("a record id").to_owned();
         let mut i = result("instruments", "dev.simee.research.updates", &summary, 2000.0, 3, &[]);
-        keep(Ok(store.clone()), "UDID-1", "xctrace", (called, returned), &mut i);
+        keep(Ok(store.clone()), "UDID-1", "xctrace", (called, returned), None, &mut i);
         let listed =
             crate::perf::call_in(&store, "perf_records", &json!({"kind": "ui_updates", "device": "UDID-1"}), returned, &mut |_| Ok(()))
                 .expect("perf_records");
@@ -416,7 +445,7 @@ mod tests {
         assert_eq!((x["t0"].as_i64(), x["t1"].as_i64()), (Some(called), Some(called + 2000)));
         // No store: the window still answers, with the reason in `limits`.
         let mut r = trace_result("a", &summary, 3);
-        keep(Err("no performance store".into()), "UDID-1", "simee", (called, returned), &mut r);
+        keep(Err("no performance store".into()), "UDID-1", "simee", (called, returned), None, &mut r);
         assert!(r["record"].is_null());
         assert!(
             r["limits"].as_array().expect("limits").last().and_then(Value::as_str).is_some_and(|l| l.ends_with("no performance store"))
@@ -505,7 +534,8 @@ mod tests {
         let control = Control::new(&dir, 41);
         assert_eq!(control.ready(), Ok(true));
         let mut waited = None;
-        let summary = measure(&control, Duration::from_secs(3), |d| waited = Some(d)).expect("measured");
+        let (summary, raw) = measure(&control, Duration::from_secs(3), false, |d| waited = Some(d)).expect("measured");
+        assert!(raw.is_none());
         assert_eq!(waited, Some(Duration::from_secs(3)));
         assert_eq!(app.finish(), ["start", "stop"]);
         assert_eq!(summary.views.iter().find(|v| v.name == "CounterLabel").map(|v| v.updates), Some(12));
@@ -515,6 +545,48 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// With `keep`, the trace comes back to be kept with the record: moved into it, counted in its
+    /// bytes and named in its summary; nothing is left in the app's directory or in the store when
+    /// the store can't keep it.
+    #[test]
+    fn a_kept_trace_moves_into_the_record() {
+        let dir = temp("keep");
+        let root = temp("keep-store");
+        let store = Store::new(&root);
+        let app = FakeApp::start(&dir, 45, true, false);
+        let control = Control::new(&dir, 45);
+        let (summary, raw) = measure(&control, Duration::ZERO, true, |_| {}).expect("measured");
+        assert_eq!(app.finish(), ["start", "stop"]);
+        // Out of the stale-trace pattern until it is kept.
+        assert_eq!(names(&dir), ["45.ready", "45.window", "kept-45-0001.ag-trace"]);
+        let mut r = trace_result("dev.simee.research.updates", &summary, 3);
+        let now = sim_core::perf::store::wall_ms();
+        keep(Ok(store.clone()), "UDID-1", "simee", (now - 4000, now), raw, &mut r);
+        assert_eq!(names(&dir), ["45.ready", "45.window"]);
+        let file = PathBuf::from(r["trace_file"].as_str().expect("trace_file"));
+        assert_eq!(fs::read(&file).expect("kept trace"), TRACE);
+        let m = store.records().get(r["record"].as_str().expect("record")).expect("index").expect("listed");
+        assert_eq!(m.summary["trace_file"], json!("ui_updates.ag-trace"));
+        assert_eq!(file, store.records().dir("UDID-1", &m.id).expect("dir").join("ui_updates.ag-trace"));
+        assert!(m.bytes > TRACE.len() as u64, "{} bytes", m.bytes);
+        // Deleting the record deletes the trace.
+        store.records().delete(&m.id).expect("delete");
+        assert!(!file.exists());
+
+        // No store: the trace is removed with the window, and `trace_file` is null.
+        let app = FakeApp::start(&dir, 45, true, false);
+        let (summary, raw) = measure(&control, Duration::ZERO, true, |_| {}).expect("measured");
+        app.finish();
+        let mut r = trace_result("a", &summary, 3);
+        keep(Err("no performance store".into()), "UDID-1", "simee", (now - 4000, now), raw, &mut r);
+        assert!(r["trace_file"].is_null() && r["record"].is_null());
+        assert_eq!(names(&dir), ["45.ready", "45.window"]);
+        // Not asked: no `trace_file` at all.
+        assert!(trace_result("a", &summary, 3).get("trace_file").is_none());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_trace_left_running_is_stopped_first() {
         let dir = temp("stale");
@@ -522,7 +594,7 @@ mod tests {
         fs::write(dir.join("42-0001.ag-trace"), b"left over").expect("stale trace");
         let app = FakeApp::start(&dir, 42, true, true);
         let control = Control::new(&dir, 42);
-        measure(&control, Duration::ZERO, |_| {}).expect("measured");
+        measure(&control, Duration::ZERO, false, |_| {}).expect("measured");
         assert_eq!(app.finish(), ["start", "stop", "start", "stop"]);
         assert_eq!(names(&dir), ["42.ready", "42.window"]);
         let _ = fs::remove_dir_all(&dir);
@@ -539,7 +611,7 @@ mod tests {
         assert!(absent.ready().expect_err("protocol").contains("protocol 2"));
 
         let app = FakeApp::start(&dir, 43, false, false);
-        let why = measure(&Control::new(&dir, 43), Duration::ZERO, |_| {}).expect_err("not SwiftUI");
+        let why = measure(&Control::new(&dir, 43), Duration::ZERO, true, |_| {}).expect_err("not SwiftUI");
         assert_eq!(why, "AttributeGraph is not loaded in this process (not a SwiftUI app)");
         assert!(refused("com.example.app", &why).contains("has no SwiftUI in its process"));
         assert_eq!(refused("a", "boom"), "`a`: boom");
@@ -588,7 +660,7 @@ mod tests {
         assert_eq!(app.finish(), ["stop"]);
         // The next window takes the trace it left for an old one, and measures normally.
         let app = FakeApp::start(&dir, 46, true, false);
-        measure(&control, Duration::ZERO, |_| {}).expect("measured");
+        measure(&control, Duration::ZERO, false, |_| {}).expect("measured");
         assert_eq!(app.finish(), ["start", "stop"]);
         assert_eq!(names(&dir), ["46.ready", "46.window"]);
         let _ = fs::remove_dir_all(&dir);
@@ -605,31 +677,31 @@ mod tests {
         let first = {
             let control = Control::new(&dir, 47);
             std::thread::spawn(move || {
-                measure(&control, Duration::from_secs(3), |_| {
+                measure(&control, Duration::from_secs(3), false, |_| {
                     opened_tx.send(()).expect("opened");
                     end_rx.recv().expect("end");
                 })
             })
         };
         opened_rx.recv().expect("the first window opened");
-        let why = measure(&Control::new(&dir, 47), Duration::ZERO, |_| panic!("no window")).expect_err("refused");
+        let why = measure(&Control::new(&dir, 47), Duration::ZERO, false, |_| panic!("no window")).expect_err("refused");
         assert_eq!(why, "a ui_updates window is already open on this app (pid 47): ask again when it ends");
         // Another app is not held up.
         let other = FakeApp::start(&dir, 48, true, false);
-        measure(&Control::new(&dir, 48), Duration::ZERO, |_| {}).expect("another app");
+        measure(&Control::new(&dir, 48), Duration::ZERO, false, |_| {}).expect("another app");
         assert_eq!(other.finish(), ["start", "stop"]);
         end_tx.send(()).expect("end");
         let summary = first.join().expect("first").expect("the first window measured");
-        assert_eq!(summary.views.iter().find(|v| v.name == "CounterLabel").map(|v| v.updates), Some(12));
+        assert_eq!(summary.0.views.iter().find(|v| v.name == "CounterLabel").map(|v| v.updates), Some(12));
         // Only the first window spoke to the app; once it ended, the next one may open.
-        measure(&Control::new(&dir, 47), Duration::ZERO, |_| {}).expect("after the first");
+        measure(&Control::new(&dir, 47), Duration::ZERO, false, |_| {}).expect("after the first");
         assert_eq!(app.finish(), ["start", "stop", "start", "stop"]);
         // A window that fails closes too: the app answers `start` with an error (no SwiftUI), at
         // once rather than after a timeout.
         let refusing = FakeApp::start(&dir, 49, false, false);
         let failing = Control::new(&dir, 49);
         let began = Instant::now();
-        let why = measure(&failing, Duration::ZERO, |_| panic!("no window")).expect_err("refused by the app");
+        let why = measure(&failing, Duration::ZERO, false, |_| panic!("no window")).expect_err("refused by the app");
         assert_eq!(why, "AttributeGraph is not loaded in this process (not a SwiftUI app)");
         assert!(began.elapsed() < START_TIMEOUT, "an answer, not a timeout: {:?}", began.elapsed());
         assert_eq!(refusing.finish(), ["start"]);
@@ -689,10 +761,10 @@ mod tests {
         let other = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("52.window")).expect("window file");
         other.try_lock().expect("the other process's lock");
         let control = Control::new(&dir, 52);
-        let why = measure(&control, Duration::ZERO, |_| panic!("no window")).expect_err("refused");
+        let why = measure(&control, Duration::ZERO, false, |_| panic!("no window")).expect_err("refused");
         assert_eq!(why, "a ui_updates window is already open on this app (pid 52) in another simee process: ask again when it ends");
         drop(other);
-        measure(&control, Duration::ZERO, |_| {}).expect("once the other process let go");
+        measure(&control, Duration::ZERO, false, |_| {}).expect("once the other process let go");
         assert_eq!(app.finish(), ["start", "stop"]);
         // While this server's window is open, another process's lock on the file fails.
         let open = control.open().expect("open");

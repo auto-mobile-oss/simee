@@ -80,6 +80,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mapping" => Str,
         "duration_s" => Num,
         "top" => Int,
+        // ui_updates on iOS (#742): keep the raw .ag-trace or Instruments .trace with the record
+        "keep_trace" => Bool,
         // link, unlink, links and link_status (docs/design/device-links.md)
         "link" => Str,
         "active" => Bool,
@@ -153,6 +155,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bodies" | "reveal" => Bool,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
+        // network_release (#709): what to change when it lets a held request or response go.
+        "edit" => Obj,
         // network_inspect on Android without root: "manual" (#873).
         "trust" => Str,
         // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.
@@ -194,6 +198,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "when" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
+        // tooling_cleanup (#864)
+        "dry_run" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
+        "older_than_days" => Int,
+        "plan_token" => Str,
+        "only" => Strings,
         _ => return None,
     })
 }
@@ -661,7 +670,9 @@ mod tests {
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
             (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
-            (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| Ok((w, crate::ui_trace::top(p)?)))),
+            (Platform::Ios, "ui_updates") => {
+                text(crate::ui_trace::window(p).and_then(|w| Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?))))
+            }
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
@@ -679,6 +690,7 @@ mod tests {
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
+            (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
             // It needs the package to read the rest.
             (_, "tooling_rollback") => text(crate::tooling::change::rollback_options(&{
                 let mut p = p.clone();

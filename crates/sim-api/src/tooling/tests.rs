@@ -380,6 +380,44 @@ fn a_stale_stock_advertisement_for_a_scanned_avd_does_not_mark_it_in_use() {
     assert_eq!(in_use(|_| None), false, "a pid that has gone");
 }
 
+/// An emulator can run a directory whose pointer is gone: an advertisement for it, a held lock, or
+/// a stock emulator that may run it without a pid file keep it from reading idle.
+#[cfg(unix)]
+#[test]
+fn an_orphan_directory_a_running_emulator_may_use_is_not_idle() {
+    let f = Fixture::new("orphan-busy");
+    let orphan = f.home.join("gone.avd");
+    let state = |v: &Value| {
+        let o = item(v, "orphan_avd_dir", "gone.avd");
+        (o["in_use"].clone(), o["in_use_by"].clone())
+    };
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(state(&v).0, false, "nothing runs it");
+
+    // An advertisement for it (this process's parent stands in for its emu: alive, and the same
+    // user's, which pid 1 isn't on a CI host).
+    let ppid = std::os::unix::process::parent_id();
+    write(
+        &f.running.join(format!("pid_{ppid}.ini")),
+        &format!("avd.name=gone\navd.dir={}\nport.serial=5556\nport.adb=5557\nemulator=simee\n", orphan.display()),
+    );
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(state(&v), (serde_json::json!(true), serde_json::json!(["emulator-5556"])));
+    fs::remove_file(f.running.join(format!("pid_{ppid}.ini"))).expect("rm");
+
+    // A stock emulator running, which writes no pid file: unknown, never idle.
+    let mut scan = f.scan(false);
+    scan.processes = Some(vec![(1, "launchd".into()), (9, "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64".into())]);
+    let v = inventory(&scan, None).expect("inventory");
+    assert_eq!(state(&v).0, Value::Null);
+    assert!(item(&v, "orphan_avd_dir", "gone.avd")["note"].as_str().expect("note").contains("stock emulator"));
+
+    // Processes that can't be listed: unknown too.
+    scan.processes = None;
+    let v = inventory(&scan, None).expect("inventory");
+    assert_eq!(state(&v).0, Value::Null);
+}
+
 #[test]
 fn an_avd_directory_another_homes_pointer_names_is_not_an_orphan() {
     let f = Fixture::new("orphan-across");
@@ -655,6 +693,11 @@ mod check_tests {
         assert_eq!(options(&json!({"kind": "sim_runtime", "sizes": false})).expect("apple kind"), (Some("sim_runtime"), false, None));
         assert_eq!(options(&json!({"platform": "ios", "kind": "xcode"})).expect("ios"), (Some("xcode"), true, Some("ios")));
         assert!(options(&json!({"platform": "ios", "kind": "avd"})).expect_err("android kind").contains("Android's"));
+        // ffmpeg is the host's, for iOS recordings too.
+        assert_eq!(options(&json!({"platform": "ios", "kind": "ffmpeg"})).expect("ffmpeg"), (Some("ffmpeg"), true, Some("ios")));
+        let v = ios_inventory(Some("ffmpeg"), false).expect("ffmpeg alone answers on any host");
+        assert_eq!((v["platform"].as_str(), v["items"].as_array().map(Vec::len)), (Some("ios"), Some(1)));
+        assert_eq!(v["items"][0]["kind"], "ffmpeg");
         assert!(options(&json!({"platform": "android", "kind": "sim_device"})).expect_err("apple kind").contains("Apple's"));
         assert!(options(&json!({"kind": "simulator"})).expect_err("unknown").contains("sim_runtime"));
     }

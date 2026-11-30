@@ -64,16 +64,17 @@ pub const CONFIRM: &[&str] = &[
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
-const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback"];
+const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
 /// with `reveal: true` (decrypted bodies and credential headers as sent), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
-/// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked).
+/// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
+/// `tooling_cleanup` with `dry_run: false` (the plan itself only reads).
 pub const CONFIRM_SOMETIMES: &[&str] =
-    &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling", "tooling_policy", "tooling_pin"];
+    &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling", "tooling_policy", "tooling_pin", "tooling_cleanup"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -98,6 +99,7 @@ pub fn confirm_sentence(tool: &str) -> String {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
+        "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         _ => "every time",
     };
@@ -219,6 +221,17 @@ impl Safety {
             && let Some(refusal) = console_refusal(args)
         {
             return Verdict::Refuse(refusal);
+        }
+        // `all_devices` deletes every AVD the plan lists, in homes and for devices the policy can't
+        // enumerate here: a client limited to some devices can only name its own.
+        if tool == "tooling_cleanup"
+            && policy.devices.is_some()
+            && sim_api::cleanup_executes(args)
+            && args.get("all_devices") == Some(&Value::Bool(true))
+        {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`tooling_cleanup` with `all_devices` deletes every device the plan lists, which this client's device policy doesn't allow: name the devices in `devices` (docs/mcp-safety.md)"
+            ));
         }
         let mut changed: Option<Value> = None;
         if ADMITTED.contains(&tool)
@@ -515,6 +528,10 @@ fn device_param(tool: &str) -> Option<bool> {
 /// The devices a call names, as the client wrote them. A tool that needs a `device` and gets none
 /// means the booted one; one that only filters by it (`streams`) means all, which names none.
 fn device_queries(tool: &str, args: &Value) -> Vec<String> {
+    // The AVDs a cleanup run deletes by name: each is judged against the client's device limit.
+    if tool == "tooling_cleanup" {
+        return sim_api::cleanup_devices(args);
+    }
     if matches!(tool, "boot_many" | "link") {
         return args.get("devices").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     }
@@ -671,6 +688,30 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "tooling_cleanup" => {
+            let devices = sim_api::cleanup_devices(args);
+            let which = if args.get("all_devices") == Some(&Value::Bool(true)) {
+                "; ALL the devices (AVDs) the plan lists are deleted with everything on them".to_owned()
+            } else if devices.is_empty() {
+                "; no device is deleted".to_owned()
+            } else {
+                format!(
+                    "; the devices {} are deleted with everything on them",
+                    devices.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(", ")
+                )
+            };
+            let only = match args.get("only").and_then(Value::as_array) {
+                Some(o) if !o.is_empty() => format!("the planned items {}", text("only")),
+                Some(_) => "none of the plan's tool items".to_owned(),
+                None => "everything in that plan except devices".to_owned(),
+            };
+            format!(
+                "run the cleanup plan with token `{}`: delete {only} from the SDK (unused system images, old renderer revisions, rollback \
+                 copies, partial downloads), or punch holes in idle images when it compacts{which}. Nothing runs if the plan changed since it \
+                 was reviewed",
+                text("plan_token")
+            )
+        }
         "tooling_stage" => {
             let items = if args.get("items").is_some_and(|v| !v.is_null()) {
                 text("items")
@@ -803,6 +844,8 @@ enum Destructive {
     Ceiling,
     /// A `tooling_policy` that may loosen the policy, or a `tooling_pin` that unpins: only a person does.
     Loosens,
+    /// A `tooling_cleanup` that runs a plan: it deletes.
+    Cleans,
 }
 
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
@@ -836,6 +879,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
         }
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
+        "tooling_cleanup" => sim_api::cleanup_executes(args).then_some(Destructive::Cleans),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)

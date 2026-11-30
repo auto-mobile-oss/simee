@@ -47,6 +47,82 @@ pub fn is_unsupported(e: &io::Error) -> bool {
     false
 }
 
+/// The block size zero runs are found and punched in (APFS's; also a page).
+pub const BLOCK: u64 = 4096;
+
+/// Zero runs shorter than this many blocks are left alone: each punch is a filesystem transaction,
+/// and a run this short frees little.
+pub const MIN_RUN_BLOCKS: u64 = 16;
+
+/// What [`compact`] found in a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// The file's length.
+    pub len: u64,
+    /// Bytes inside zero runs of at least [`MIN_RUN_BLOCKS`] blocks, which a punch takes back
+    /// (some of them may already be holes).
+    pub zero_bytes: u64,
+}
+
+/// Finds the all-zero runs of `src` (blocks of [`BLOCK`] bytes from offset 0, runs of at least
+/// [`MIN_RUN_BLOCKS`]) and passes each as `(offset, len)` to `on_run` in order. A short last block
+/// is never part of a run. Reads `src` once, in large chunks.
+pub fn zero_runs<R: io::Read>(mut src: R, mut on_run: impl FnMut(u64, u64) -> io::Result<()>) -> io::Result<Scan> {
+    const CHUNK: usize = 1 << 20;
+    let mut buf = vec![0u8; CHUNK];
+    let mut offset = 0u64;
+    let mut run_start: Option<u64> = None;
+    let mut zero_bytes = 0u64;
+    let mut end_run = |start: u64, end: u64, zero_bytes: &mut u64| -> io::Result<()> {
+        if end - start >= MIN_RUN_BLOCKS * BLOCK {
+            *zero_bytes += end - start;
+            on_run(start, end - start)?;
+        }
+        Ok(())
+    };
+    loop {
+        let mut filled = 0;
+        while filled < CHUNK {
+            match src.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for (i, block) in buf[..filled].as_chunks::<{ BLOCK as usize }>().0.iter().enumerate() {
+            let at = offset + i as u64 * BLOCK;
+            if block.iter().all(|&b| b == 0) {
+                run_start.get_or_insert(at);
+            } else if let Some(start) = run_start.take() {
+                end_run(start, at, &mut zero_bytes)?;
+            }
+        }
+        let whole = filled - filled % BLOCK as usize;
+        offset += filled as u64;
+        if filled < CHUNK {
+            // The end: a trailing short block is data, so a run ends where whole blocks do.
+            if let Some(start) = run_start.take() {
+                end_run(start, offset - (filled - whole) as u64, &mut zero_bytes)?;
+            }
+            return Ok(Scan { len: offset, zero_bytes });
+        }
+    }
+}
+
+/// Punches every zero run of `file` ([`zero_runs`]) so it takes no space; the contents and the
+/// length are unchanged. `file` must be open for reading, and for writing unless `dry`, which
+/// only counts. A filesystem without holes fails with an error [`is_unsupported`] recognizes.
+///
+/// Nothing may write to the file meanwhile: a block written after it was read as zero would be
+/// lost. Callers check that no device uses the image.
+pub fn compact(file: &File, dry: bool) -> io::Result<Scan> {
+    use std::io::Seek;
+    let mut reader = file;
+    reader.seek(io::SeekFrom::Start(0))?;
+    zero_runs(&mut reader, |offset, len| if dry { Ok(()) } else { punch_hole(file, offset, len) })
+}
+
 #[cfg(target_os = "linux")]
 fn linux_punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
     use rustix::fs::{FallocateFlags, fallocate};
@@ -88,6 +164,70 @@ mod tests {
         assert!(back[..4096].iter().all(|&b| b == 0xab));
         assert!(back[4096..8192].iter().all(|&b| b == 0), "hole reads as zeroes");
         assert!(back[8192..].iter().all(|&b| b == 0xab));
+    }
+
+    fn runs_of(data: &[u8]) -> (Vec<(u64, u64)>, Scan) {
+        let mut runs = Vec::new();
+        let scan = zero_runs(data, |o, l| {
+            runs.push((o, l));
+            Ok(())
+        })
+        .expect("scan");
+        (runs, scan)
+    }
+
+    #[test]
+    fn zero_runs_finds_long_runs_and_ignores_short_ones() {
+        let block = BLOCK as usize;
+        let run = MIN_RUN_BLOCKS as usize * block;
+        let mut data = vec![7u8; block]; // data
+        data.extend(vec![0u8; run]); // a run
+        data.extend(vec![7u8; block]);
+        data.extend(vec![0u8; run - block]); // one block short: not a run
+        data.extend(vec![7u8; block]);
+        data.extend(vec![0u8; run + 3 * block]); // a longer run at the end
+        let (runs, scan) = runs_of(&data);
+        assert_eq!(runs, vec![(BLOCK, run as u64), (2 * BLOCK + 2 * run as u64, run as u64 + 3 * BLOCK)]);
+        assert_eq!(scan.len, data.len() as u64);
+    }
+
+    #[test]
+    fn a_short_last_block_is_data_and_ends_the_run_before_it() {
+        let run = MIN_RUN_BLOCKS as usize * BLOCK as usize;
+        let mut data = vec![0u8; run];
+        data.extend([0u8; 100]); // a partial block of zeros: not punched
+        let (runs, scan) = runs_of(&data);
+        assert_eq!(runs, vec![(0, run as u64)]);
+        assert_eq!(scan, Scan { len: data.len() as u64, zero_bytes: run as u64 });
+    }
+
+    #[test]
+    fn runs_span_read_chunks() {
+        // Longer than the 1 MiB chunk: one run, not one per chunk.
+        let data = vec![0u8; 3 << 20];
+        let (runs, scan) = runs_of(&data);
+        assert_eq!(runs, vec![(0, 3 << 20)]);
+        assert_eq!(scan.zero_bytes, 3 << 20);
+    }
+
+    #[test]
+    fn compact_frees_zero_runs_and_keeps_contents() {
+        let path = std::env::temp_dir().join(format!("emu-sparse-compact-{}", std::process::id()));
+        let mut data = vec![0xcdu8; BLOCK as usize];
+        data.extend(vec![0u8; 64 * BLOCK as usize]);
+        data.extend(vec![0xefu8; BLOCK as usize]);
+        std::fs::write(&path, &data).expect("write");
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("open");
+        let dry = compact(&f, true).expect("dry");
+        assert_eq!(dry.zero_bytes, 64 * BLOCK);
+        let done = compact(&f, false);
+        let back = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_file(&path);
+        match done {
+            Ok(scan) => assert_eq!(scan, dry),
+            Err(e) => assert!(is_unsupported(&e), "{e}"),
+        }
+        assert_eq!(back, data, "contents are byte-identical");
     }
 
     #[test]

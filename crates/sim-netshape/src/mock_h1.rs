@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 
+use crate::breakpoint::{Pause, RespBp, Source, Stage};
 use crate::h1::{Framing, body_step, framing, take_head};
 use crate::mock::{Answer, Mocker, Out, Request, Rewrite, Rule, Rules};
 
@@ -17,8 +18,9 @@ const MAX_QUEUE: usize = 64;
 /// An answer the device is owed, in request order.
 #[derive(Debug)]
 enum Slot {
-    /// The origin answers; `head` for a `HEAD` request (no body follows).
-    Origin { head: bool, rewrite: Option<Rewrite> },
+    /// The origin answers; `head` for a `HEAD` request (no body follows). `n` is the request's
+    /// number and `bp` the breakpoint that holds its response (#709), until it has.
+    Origin { head: bool, rewrite: Option<Rewrite>, n: u32, bp: Option<RespBp> },
     /// simee answers with `bytes` once the request's body is all in (`ready`).
     Mock { bytes: Vec<u8>, ready: bool },
 }
@@ -33,6 +35,8 @@ struct Pending {
     headers: Vec<(String, String)>,
     framing: Framing,
     rule: Rule,
+    /// The breakpoint that holds the response (#709).
+    bp: Option<RespBp>,
 }
 
 #[derive(Debug)]
@@ -62,6 +66,14 @@ pub(crate) struct MockH1 {
     pending: Option<Pending>,
     /// Everything passes as it is from here on.
     raw: bool,
+    /// Breakpoints (#709), as they were when the connection opened.
+    bps: Source,
+    /// A request's head waits in `up_buf` for its breakpoint's hold to end.
+    held_req: bool,
+    /// What the hold said of the request that waited: its edit as a rule, if any.
+    released: Option<Option<Rule>>,
+    /// The response at the front waits, in `down_buf`, for its breakpoint's hold to end.
+    held_resp: bool,
 }
 
 impl Default for MockH1 {
@@ -75,6 +87,10 @@ impl Default for MockH1 {
             n: 0,
             pending: None,
             raw: false,
+            bps: Source::default(),
+            held_req: false,
+            released: None,
+            held_resp: false,
         }
     }
 }
@@ -101,6 +117,11 @@ fn head_bytes(first: &str, headers: &[(String, String)]) -> Vec<u8> {
 }
 
 impl MockH1 {
+    /// A mocker for a connection that meets `bps` too.
+    pub fn with_breakpoints(bps: impl Into<Source>) -> Self {
+        MockH1 { bps: bps.into(), ..MockH1::default() }
+    }
+
     /// Hands the connection over: what is buffered goes on as it is.
     fn go_raw(&mut self, out: &mut Out) {
         self.raw = true;
@@ -124,7 +145,7 @@ impl MockH1 {
 
     /// Decides a request whose head was read: answered, rewritten or sent on.
     fn decide(&mut self, p: Pending, rules: &Rules, out: &mut Out) {
-        let Pending { raw, method, mut target, version, mut headers, framing, rule } = p;
+        let Pending { raw, method, mut target, version, mut headers, framing, rule, bp } = p;
         let body = !matches!(framing, Framing::None);
         out.marks.push((self.n, rule.id.clone()));
         if rule.respond.is_some() {
@@ -147,7 +168,7 @@ impl MockH1 {
             None => raw,
         };
         out.origin.extend_from_slice(&bytes);
-        self.queue.push_back(Slot::Origin { head: method.eq_ignore_ascii_case("HEAD"), rewrite: Rewrite::of(rules, &rule) });
+        self.queue.push_back(Slot::Origin { head: method.eq_ignore_ascii_case("HEAD"), rewrite: Rewrite::of(rules, &rule), n: self.n, bp });
         self.up = if body { Up::Body(framing, false) } else { Up::Head };
     }
 
@@ -180,21 +201,57 @@ impl MockH1 {
                         self.up_buf.splice(0..0, raw);
                         return self.go_raw(out);
                     }
-                    self.n += 1;
                     let (uri_host, path) = match crate::proxy::split_uri(target) {
                         Some((h, _, p)) => (h, p),
                         None => (String::new(), target.clone()),
                     };
                     let host = crate::capture::header(&head.headers, "host").map_or(uri_host, |h| crate::proxy::split_host(h, 0).0);
                     let req = Request { method, host: &host, target: &path, headers: &head.headers };
-                    let Some(rule) = rules.find(&req).cloned() else {
+                    // A breakpoint holds the head where it is, for the caller to edit; once its
+                    // hold ended, the head comes through again with the edit as its rule.
+                    let released = self.released.take();
+                    if released.is_none()
+                        && let Some(b) = self.bps.find(Stage::Request, &req)
+                    {
+                        out.pauses.push(Pause {
+                            key: self.n + 1,
+                            stage: Stage::Request,
+                            breakpoint: b.id.clone(),
+                            timeout: b.timeout(),
+                            host: host.clone(),
+                            method: method.clone(),
+                            target: path.clone(),
+                            headers: head.headers.clone(),
+                            status: None,
+                            response_headers: Vec::new(),
+                            blocking: true,
+                        });
+                        self.up_buf.splice(0..0, raw);
+                        self.held_req = true;
+                        return;
+                    }
+                    self.n += 1;
+                    let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(&b, &host, method, &path, &head.headers));
+                    let found = match released {
+                        Some(Some(edit)) => Some(edit),
+                        _ => rules.find(&req).cloned(),
+                    };
+                    let Some(rule) = found else {
                         out.origin.extend_from_slice(&raw);
-                        self.queue.push_back(Slot::Origin { head: method.eq_ignore_ascii_case("HEAD"), rewrite: None });
+                        self.queue.push_back(Slot::Origin { head: method.eq_ignore_ascii_case("HEAD"), rewrite: None, n: self.n, bp });
                         self.up = if matches!(f, Framing::None) { Up::Head } else { Up::Body(f, false) };
                         continue;
                     };
-                    let p =
-                        Pending { raw, method: method.clone(), target: target.clone(), version, headers: head.headers, framing: f, rule };
+                    let p = Pending {
+                        raw,
+                        method: method.clone(),
+                        target: target.clone(),
+                        version,
+                        headers: head.headers,
+                        framing: f,
+                        rule,
+                        bp,
+                    };
                     if p.rule.delay_ms > 0 {
                         out.wait = Some(p.rule.delay());
                         self.pending = Some(p);
@@ -236,6 +293,9 @@ impl MockH1 {
             }
             match &mut self.down {
                 Down::Head => {
+                    if self.held_resp {
+                        return;
+                    }
                     let Some(Slot::Origin { .. }) = self.queue.front() else {
                         // An answer with no request waiting for one: not simee's to place.
                         if self.down_buf.is_empty() {
@@ -260,7 +320,14 @@ impl MockH1 {
                         out.device.extend_from_slice(&raw);
                         continue;
                     }
-                    let Some(Slot::Origin { head: head_req, rewrite }) = self.queue.front() else { return };
+                    let Some(Slot::Origin { head: head_req, rewrite, n, bp }) = self.queue.front() else { return };
+                    // A breakpoint on the response holds its head where it is.
+                    if let Some(b) = bp {
+                        out.pauses.push(b.pause(*n, status, head.headers.clone(), true));
+                        self.down_buf.splice(0..0, raw);
+                        self.held_resp = true;
+                        return;
+                    }
                     let no_body = *head_req || status == 204 || status == 304;
                     let f = if no_body { Framing::None } else { framing(&head.headers, true).unwrap_or(Framing::UntilClose) };
                     let replace = match rewrite {
@@ -323,7 +390,7 @@ impl Mocker for MockH1 {
     fn client(&mut self, data: &[u8], rules: &Rules) -> Out {
         let mut out = Out::default();
         self.up_buf.extend_from_slice(data);
-        if self.pending.is_none() {
+        if self.pending.is_none() && !self.held_req {
             self.run_up(rules, &mut out);
         }
         out
@@ -344,6 +411,30 @@ impl Mocker for MockH1 {
         self.run_down(&mut out);
         out
     }
+
+    fn resume_hold(&mut self, stage: Stage, _key: u32, edit: Option<Rule>, rules: &Rules) -> Out {
+        let mut out = Out::default();
+        match stage {
+            Stage::Request => {
+                self.held_req = false;
+                self.released = Some(edit);
+                if self.pending.is_none() {
+                    self.run_up(rules, &mut out);
+                }
+            }
+            Stage::Response => {
+                self.held_resp = false;
+                if let Some(Slot::Origin { rewrite, bp, .. }) = self.queue.front_mut() {
+                    *bp = None;
+                    if let Some(rule) = &edit {
+                        *rewrite = Rewrite::of(rules, rule);
+                    }
+                }
+                self.run_down(&mut out);
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +442,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use std::sync::Arc;
+
+    use crate::breakpoint::{Breakpoints, Stage};
 
     fn rules(v: serde_json::Value) -> Rules {
         Rules::parse(&v.to_string(), None).expect("rules")
@@ -436,5 +530,95 @@ mod tests {
         let out = bad.client(b"GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n", &r);
         assert_eq!(out.origin, b"GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n");
         assert!(bad.raw);
+    }
+
+    fn bps(v: serde_json::Value) -> Arc<Breakpoints> {
+        Arc::new(Breakpoints::new(serde_json::from_value(v).expect("json")).expect("breakpoints"))
+    }
+
+    /// The mock rule an edit makes, as a release hands it over.
+    fn edit(stage: Stage, v: serde_json::Value) -> Option<Rule> {
+        serde_json::from_value::<crate::breakpoint::Edit>(v).expect("edit").rule(stage, "b").expect("rule")
+    }
+
+    #[test]
+    fn a_request_breakpoint_holds_the_head_and_the_edit_goes_to_the_origin() {
+        let none = rules(json!([]));
+        let mut m = MockH1::with_breakpoints(bps(json!([{"id": "b", "match": {"path": "/pay"}}])));
+        let out = m.client(b"GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /pay HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi", &none);
+        assert_eq!(text(&out.origin), "GET /a HTTP/1.1\r\nHost: x\r\n\r\n", "what came before it goes on");
+        let [p] = &out.pauses[..] else { panic!("one pause: {:?}", out.pauses) };
+        assert_eq!((p.key, p.stage, p.method.as_str(), p.target.as_str(), p.blocking), (2, Stage::Request, "POST", "/pay", true));
+        assert_eq!(p.timeout, std::time::Duration::from_secs(30), "every hold has a bound");
+        // More from the device waits behind it.
+        assert!(m.client(b"GET /b HTTP/1.1\r\nHost: x\r\n\r\n", &none).origin.is_empty());
+        let out = m.resume_hold(
+            Stage::Request,
+            2,
+            edit(Stage::Request, json!({"rewrite_request": {"path": "/pay?dry=1", "set_headers": [["x-edited", "1"]]}})),
+            &none,
+        );
+        assert_eq!(
+            text(&out.origin),
+            "POST /pay?dry=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nx-edited: 1\r\n\r\nhiGET /b HTTP/1.1\r\nHost: x\r\n\r\n"
+        );
+        assert_eq!(out.marks, [(2, "bp:b".to_owned())]);
+        assert!(out.pauses.is_empty(), "it isn't held twice");
+    }
+
+    #[test]
+    fn a_request_released_as_it_was_goes_on_untouched_and_an_edit_can_answer_it() {
+        let none = rules(json!([]));
+        let b = bps(json!([{"id": "b"}]));
+        let mut m = MockH1::with_breakpoints(b.clone());
+        assert_eq!(m.client(b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n", &none).pauses.len(), 1);
+        let out = m.resume_hold(Stage::Request, 1, None, &none);
+        assert_eq!(text(&out.origin), "GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(out.marks.is_empty());
+        // A held request answered by the edit never reaches the origin.
+        let mut m = MockH1::with_breakpoints(b);
+        assert_eq!(m.client(b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n", &none).pauses.len(), 1);
+        let out = m.resume_hold(Stage::Request, 1, edit(Stage::Request, json!({"respond": {"status": 404, "body": "no"}})), &none);
+        assert!(out.origin.is_empty());
+        assert_eq!(text(&out.device), "HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\n\r\nno");
+    }
+
+    #[test]
+    fn a_response_breakpoint_holds_the_head_and_the_edit_is_what_the_app_gets() {
+        let none = rules(json!([]));
+        let mut m = MockH1::with_breakpoints(bps(json!([{"id": "b", "on": "response", "match": {"path": "/me"}}])));
+        let out = m.client(b"GET /me HTTP/1.1\r\nHost: x\r\n\r\n", &none);
+        assert!(out.pauses.is_empty(), "the request goes on");
+        assert_eq!(text(&out.origin), "GET /me HTTP/1.1\r\nHost: x\r\n\r\n");
+        let out = m.server(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        assert!(out.device.is_empty(), "held");
+        let [p] = &out.pauses[..] else { panic!("one pause") };
+        assert_eq!((p.key, p.stage, p.status), (1, Stage::Response, Some(200)));
+        assert!(p.response_headers.iter().any(|(n, _)| n == "Content-Length"));
+        assert!(m.server(b"").device.is_empty(), "nothing passes while it is held");
+        let out = m.resume_hold(
+            Stage::Response,
+            1,
+            edit(Stage::Response, json!({"rewrite_response": {"status": 500, "body": {"error": "x"}}})),
+            &none,
+        );
+        assert_eq!(
+            text(&out.device),
+            "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: 13\r\n\r\n{\"error\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn a_response_released_as_it_was_passes_whole() {
+        let none = rules(json!([]));
+        let mut m = MockH1::with_breakpoints(bps(json!([{"id": "b", "on": "response"}])));
+        m.client(b"GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /2 HTTP/1.1\r\nHost: x\r\n\r\n", &none);
+        let held = m.server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 204 No Content\r\n\r\n");
+        assert_eq!(held.pauses.len(), 1);
+        let out = m.resume_hold(Stage::Response, 1, None, &none);
+        assert_eq!(text(&out.device), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        // The next response is held at its own breakpoint, not let through with the first.
+        let [p] = &out.pauses[..] else { panic!("the second response is held: {:?}", out.pauses) };
+        assert_eq!((p.key, p.status), (2, Some(204)));
     }
 }

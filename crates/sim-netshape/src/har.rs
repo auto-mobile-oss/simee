@@ -116,6 +116,9 @@ pub struct EntryNote {
     /// The mock rule that answered or changed it (#708).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mocked: Option<String>,
+    /// What a breakpoint did to it (#709).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breakpoint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -364,6 +367,7 @@ fn entry(f: &Flow, url: &str, opts: Options) -> Entry {
             inspect_note: f.inspect_note.clone(),
             outcome: f.outcome.clone(),
             mocked: f.mocked.clone(),
+            breakpoint: f.breakpoint.clone(),
         },
     }
 }

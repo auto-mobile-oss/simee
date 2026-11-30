@@ -107,6 +107,29 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing was replaced or the copy aged out",
     ),
     (
+        "tooling_cleanup",
+        "platform?(android), dry_run?(true), compact?, older_than_days?, include_devices?, plan_token?, only?, devices?, all_devices?, confirm?, confirm_all_devices?",
+        "Clean up the Android SDK in two steps (#864, part of #834). The default is a dry run: it deletes nothing and returns the plan: \
+         `candidates` (what, `path`, `bytes`, `reason`; least destructive first), `kept` (what it leaves and why: in use, referenced \
+         by an AVD or golden in any scanned home, pinned, named by the lock file, the current renderer), `reclaimable_bytes` and \
+         a `plan_token`. Offered: `partial_download`s and unapplied `staged` packages older than `older_than_days` (default 14), \
+         rollback copies (`previous`) past their 7 days, empty orphan AVD directories, goldens whose image is gone, `renderer` \
+         revisions retention lets go of, and `system_image`s nothing references. `compact: true` adds compactions: holes punched in \
+         the zero runs of idle images, nothing lost (`compactable_bytes`; reads every image once). `include_devices: true` lists \
+         AVDs (with size and last use) and orphan directories that aren't empty, which run only by name. Running it takes \
+         `dry_run: false` with the same options and the `plan_token`: it runs the candidates of that reviewed plan (kept under \
+         `<state dir>/tooling/plans/`), never one that appeared since (`new_since_plan` lists them); one an earlier call of the \
+         same run already did is `already_done`, so the repeat after a confirmation finishes what the first call left. A token \
+         that isn't known any more, or options that differ, run nothing and return a new plan as `status: replanned`. `only` limits a run to some candidates of the plan \
+         (ids or paths). Every candidate is checked again right before it is touched (in use, unknown, referenced, pinned, a \
+         stage or apply holding its package) and goes through the policy's `delete` class (`apply` for a compaction): `ask` needs \
+         `confirm: true`, `auto` runs only for what nothing references or uses and the lock doesn't name. Devices are never \
+         deleted by default: `devices` names the ones to delete, each its own confirmation; `all_devices` deletes every one the \
+         plan lists and also needs `confirm_all_devices`. Per item `status`: `deleted`, `compacted`, `needs_confirmation`, \
+         `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `already_done`, `failed`, `cancelled`. The SDK's `emulator` package and \
+         `platform-tools` are never offered; iOS (device caches, unused runtimes) is not built yet",
+    ),
+    (
         "tooling_policy",
         "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
         "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \
@@ -406,7 +429,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `http://127.0.0.1:8889/<path>/whip`), with token as its bearer token; max_size caps the longest side (0: full size), \
          bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds \
          and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease \
-         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). \
+         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). \
          Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet",
     ),
     (
@@ -663,7 +686,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
         "ui_updates",
-        "device, app, source?, duration_s?(5), top?(50); iOS: set?; Android: mapping?",
+        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?; Android: mapping?",
         "Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and \
          the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, \
          and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's \
@@ -672,7 +695,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
          mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, \
          frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, \
-         at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits)",
+         at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits); on iOS, \
+         keep_trace keeps the raw .ag-trace or .trace in it too (trace_file)",
     ),
     (
         "containers",
@@ -788,6 +812,37 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "The mock rules the device's proxy follows (network_mock), the file they come from, and error: why the file's latest \
          edit couldn't be read (the rules before it stay)",
+    ),
+    (
+        "network_breakpoints",
+        "device, rules([{id, match?{method?, host?, path?, query?, headers?}, on?(request|response), timeout_ms?(30000)}]); iOS: set?",
+        "Breakpoints in the device's inspecting proxy (they act on what network_inspect decrypts or watches; HTTP/1.1 and \
+         HTTP/2): a request (or, with on: \"response\", the origin's response to it) a breakpoint's match fits is held until \
+         network_release lets it go, edited or as it was, or until timeout_ms (default 30000, at most 120000: a hold always \
+         ends) runs out and it goes on as it was. Matching is as network_mock's, the first breakpoint of each stage that fits. \
+         On HTTP/1.1 a held request or response holds its connection; on HTTP/2 a held response holds its stream only, while \
+         a held request holds the connection's later requests (stream ids only go up) but not the responses already coming. \
+         rules replace the old ones ([] clears them, and open connections stop holding at once); what was held goes on as it \
+         was, and connections open when non-empty rules are set close, so the app's next requests meet them. Each exchange a breakpoint held carries breakpoint in network_flows: how \
+         long, and whether it was edited, released as it was or timed out. network_inspect {on: false} and network_clear drop \
+         the rules. Returns rules (how many) and inspecting",
+    ),
+    (
+        "network_paused",
+        "device; iOS: set?",
+        "What the device's breakpoints hold now (network_breakpoints), oldest first: id, breakpoint, stage, method, host, \
+         path, request_headers (credentials [redacted]), for a response status and response_headers, and held_ms, timeout_ms \
+         and remaining_ms; and the breakpoints themselves",
+    ),
+    (
+        "network_release",
+        "device, id, edit?{respond?, rewrite_request?, rewrite_response?}; iOS: set?",
+        "Let go of a held request or response (id from network_paused), as it was or edited. A held request takes edit \
+         {respond: {status?, headers?, body?}} (the app gets this, the origin never hears of the request) or {rewrite_request: \
+         {path?, set_headers?, remove_headers?}} (the origin gets the changed request; its body can't be edited); a held \
+         response takes {rewrite_response: {status?, set_headers?, remove_headers?, body?}}. Bodies are given inline: a \
+         string as it is, any other JSON as JSON. A hold that timed out or was released already is refused. In MCP this \
+         confirms like network_mock, since the app receives what the edit says. Returns released (the id), stage and edited",
     ),
     (
         "network_har",
@@ -1204,6 +1259,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_replay",
     "network_mock",
     "network_mocks",
+    "network_breakpoints",
+    "network_paused",
+    "network_release",
     "network_inspect",
     // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
     "certs",
@@ -1278,6 +1336,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
+    // The plan, then the plan's token: cleanup of what the SDK holds (#864).
+    "tooling_cleanup",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it
@@ -4284,6 +4344,15 @@ pub(crate) mod tests {
             "its rules are read as the mock rule format, and they go to the inspection proxy network_inspect starts: android_net.rs runs it",
         ),
         ("network_mocks", "it lists the inspection proxy's rules, which needs network_inspect on: android_net.rs runs it"),
+        (
+            "network_breakpoints",
+            "its rules are read as the breakpoint format, and they go to the inspection proxy network_inspect starts: android_net.rs runs it",
+        ),
+        ("network_paused", "it lists what the inspection proxy's breakpoints hold, which needs network_inspect on: android_net.rs runs it"),
+        (
+            "network_release",
+            "it names a hold the inspection proxy's breakpoints made, which needs network_inspect on: android_net.rs runs it",
+        ),
     ];
 
     /// The parameters an iOS dispatcher arm reads with `need_*` or reports missing, found in its

@@ -136,7 +136,15 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
                 capture.report = compose_inspector::retrace(&capture.report, mapping);
             }
             let mut result = inspector_result(app, &capture, top, mapping.is_some());
-            crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", span(called, wall_ms(), &capture), &mut result);
+            crate::perf::keep_ui_updates(
+                store(),
+                &d.info.udid,
+                Platform::Android,
+                "simee",
+                span(called, wall_ms(), &capture),
+                None,
+                &mut result,
+            );
             Ok(result)
         }
         Source::Trace => {
@@ -148,7 +156,7 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
             let captured = d.adb(android)?.compose_trace(&request)?;
             let mut result = trace_result(app, &captured.summary);
             let span = trace_span(captured.started_ms, captured.summary.duration_ms, wall_ms());
-            crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", span, &mut result);
+            crate::perf::keep_ui_updates(store(), &d.info.udid, Platform::Android, "simee", span, None, &mut result);
             Ok(result)
         }
     }
@@ -473,6 +481,7 @@ mod tests {
             Platform::Android,
             "simee",
             (1, 2),
+            None,
             &mut r,
         );
         assert!(r["record"].is_null());
@@ -493,7 +502,7 @@ mod tests {
         let refusing = Store::new(&root);
         refusing.set_retention(&sim_core::perf::tier::Retention { records_gb: 0.0, ..Default::default() }).expect("retention");
         let mut r = result();
-        crate::perf::keep_ui_updates(Ok(refusing.clone()), "phone", Platform::Android, "simee", (1, 2), &mut r);
+        crate::perf::keep_ui_updates(Ok(refusing.clone()), "phone", Platform::Android, "simee", (1, 2), None, &mut r);
         assert!(r["record"].is_null());
         let why = r["limits"].as_array().expect("limits").last().and_then(Value::as_str).expect("a reason").to_owned();
         assert!(why.starts_with("record: this window wasn't kept in the performance store: ") && why.contains("records_gb"), "{why}");

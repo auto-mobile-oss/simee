@@ -28,6 +28,7 @@
 pub mod apple;
 pub mod change;
 pub mod check;
+pub mod cleanup;
 pub mod policy;
 pub mod registry;
 
@@ -41,8 +42,16 @@ use serde_json::{Value, json};
 
 use crate::params::{opt_bool, str_param};
 
-pub const METHODS: &[&str] =
-    &["tooling_inventory", "tooling_check", "tooling_policy", "tooling_pin", "tooling_stage", "tooling_apply", "tooling_rollback"];
+pub const METHODS: &[&str] = &[
+    "tooling_inventory",
+    "tooling_check",
+    "tooling_policy",
+    "tooling_pin",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
+    "tooling_cleanup",
+];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
 /// of Apple's (`sim_core::apple_tooling::KINDS`).
@@ -59,7 +68,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let (kind, sizes, platform) = options(p)?;
             let apple_kind = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
             if platform == Some("ios") {
-                return apple::inventory(kind, sizes);
+                return ios_inventory(kind, sizes);
             }
             let (scan, reg_note) = scan_now(s, sizes);
             let mut out = inventory(&scan, kind)?;
@@ -119,6 +128,22 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let (view, sdk, _) = changing(s)?;
             let Some(sdk) = sdk else { return Ok(no_sdk("tooling_rollback")) };
             change::rollback(&view.with(&sdk), &o)
+        }
+        "tooling_cleanup" => {
+            let o = cleanup::options(p)?;
+            let (view, sdk, _) = changing(s)?;
+            let Some(sdk) = sdk else { return Ok(no_sdk("tooling_cleanup")) };
+            let env = view.env.clone();
+            cleanup::cleanup(
+                &cleanup::CleanView {
+                    host: view.with(&sdk),
+                    sized: Box::new(move || inventory(&scan_for(&env, true).0, None).unwrap_or_else(|_| json!({"items": []}))),
+                    running_dir: emu_avd::running_dir(),
+                    args: &emu_avd::process_args,
+                    now: std::time::SystemTime::now(),
+                },
+                &o,
+            )
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
@@ -275,11 +300,23 @@ pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static 
     let kind = kind_param(p)?;
     let apple = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
     match (platform, kind) {
-        (Some("ios"), Some(k)) if !apple => return Err(format!("kind '{k}' is Android's, not iOS's")),
+        // ffmpeg is the host's: it transcodes iOS recordings too.
+        (Some("ios"), Some(k)) if !apple && k != "ffmpeg" => return Err(format!("kind '{k}' is Android's, not iOS's")),
         (Some("android"), Some(k)) if apple => return Err(format!("kind '{k}' is Apple's, not Android's")),
         _ => {}
     }
     Ok((kind, opt_bool(p, "sizes")?.unwrap_or(true), platform))
+}
+
+/// The iOS inventory: Apple's, plus the host's ffmpeg (which transcodes iOS recordings too).
+/// `kind: ffmpeg` is that item alone, so it answers off macOS as well.
+fn ios_inventory(kind: Option<&str>, sizes: bool) -> Result<Value, String> {
+    let ffmpeg = ffmpeg(&sim_core::ffmpeg::status());
+    let mut out = if kind == Some("ffmpeg") { json!({"platform": "ios", "items": []}) } else { apple::inventory(kind, sizes)? };
+    if let (Some(item), Some(items)) = (ffmpeg, out["items"].as_array_mut()) {
+        items.push(json!(item));
+    }
+    Ok(out)
 }
 
 /// `platform`: `android` or `ios` (`None`: both, Apple's only on macOS).
@@ -540,7 +577,8 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         }
     }
 
-    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size)).collect();
+    let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_with(name, dir, scan.running_dir.as_deref(), &scan.args);
+    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size, &busy_check, stock_emulators)).collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
     let mut items: Vec<Item> = Vec::new();
@@ -633,7 +671,13 @@ fn avd_row(
 
 /// `.avd` directories in `home` that no AVD's pointer resolves to (`dirs`, canonical): left
 /// behind by deletes, invisible to `devices`.
-fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+fn orphan_dirs(
+    home: &Path,
+    dirs: &[PathBuf],
+    size: &dyn Fn(&Path) -> Option<u64>,
+    busy: &dyn Fn(&str, &Path) -> Option<emu_avd::Busy>,
+    stock_emulators: Option<bool>,
+) -> Vec<Item> {
     let mut out: Vec<Item> = std::fs::read_dir(home)
         .into_iter()
         .flatten()
@@ -654,6 +698,29 @@ fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64
                 path,
                 ..Item::default()
             };
+            // An emulator can run a directory whose pointer is gone (it read the config at boot): an
+            // advertisement or a held lock says so, and a stock emulator 36.x leaves neither.
+            let stem = item.id.strip_suffix(".avd").unwrap_or(&item.id).to_owned();
+            match busy(&stem, &item.path) {
+                Some(emu_avd::Busy::Advertised(r)) => {
+                    item.in_use = Some(true);
+                    item.in_use_by.push(r.serial());
+                }
+                Some(emu_avd::Busy::Locked(lock)) => {
+                    item.in_use = Some(true);
+                    item.in_use_by.push(lock.display().to_string());
+                }
+                None if stock_emulators != Some(false) => {
+                    item.in_use = None;
+                    item.note = Some(if stock_emulators.is_some() {
+                        "no <name>.ini points here, and a stock emulator is running that may use it without advertising it".into()
+                    } else {
+                        "no <name>.ini points here, and the host's processes can't be listed, so a running emulator can't be ruled out"
+                            .into()
+                    });
+                }
+                None => {}
+            }
             item.extra.insert("home".into(), json!(home));
             item.extra.insert("empty".into(), json!(empty));
             item
@@ -777,6 +844,12 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
             item.extra.insert("origin".into(), json!(r.origin.as_str()));
             item.extra.insert("encoders".into(), json!({VIDEO_ENCODER: r.video, "audio": r.audio}));
             item.extra.insert("usable".into(), json!(r.usable()));
+            item.extra.insert("experimental_audio".into(), json!(r.experimental_audio()));
+            if r.usable() && r.experimental_audio() {
+                item.note = Some(
+                    "has ffmpeg's own opus encoder, which is experimental (encoded with -strict experimental); libopus is better".into(),
+                );
+            }
             if !r.usable() {
                 let need = format!("{VIDEO_ENCODER} and {}", AUDIO_ENCODERS.join(" or "));
                 item.note = Some(format!("lacks {} (the transcode needs {need}); recordings stay H.264", r.missing().join(", ")));

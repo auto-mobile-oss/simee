@@ -575,6 +575,8 @@ pub struct Exchange {
     pub error: Option<String>,
     /// The mock rule that answered or changed it (#708).
     pub mocked: Option<String>,
+    /// What a breakpoint did to it (#709).
+    pub breakpoint: Option<String>,
     /// What its header lists hold of the budget.
     headers_held: HeaderHold,
 }
@@ -605,6 +607,7 @@ impl Exchange {
             responded: None,
             error: None,
             mocked: None,
+            breakpoint: None,
             headers_held: HeaderHold { budget: budget.cloned(), held: 0, starved: false },
         }
     }
@@ -681,6 +684,7 @@ impl Exchange {
             inspect: Some(inspect.to_owned()),
             inspect_note,
             mocked: self.mocked,
+            breakpoint: self.breakpoint,
         }
     }
 }
@@ -693,10 +697,45 @@ pub trait Watcher: Send {
     fn server(&mut self, data: &[u8], now: Instant) -> Vec<Exchange>;
     /// The connection closed: every exchange still open, ended.
     fn close(&mut self, now: Instant) -> Vec<Exchange>;
-    /// Mock rule `rule` decided exchange `key` (#708): the request's number on the connection
-    /// from 1 (HTTP/1.1) or its stream (HTTP/2). It may come before the watcher has seen the
-    /// request.
-    fn mark(&mut self, _key: u32, _rule: &str) {}
+    /// Mock rule or breakpoint `mark` concerns exchange `key` (#708, #709): the request's number
+    /// on the connection from 1 (HTTP/1.1) or its stream (HTTP/2). It may come before the
+    /// watcher has seen the request.
+    fn mark(&mut self, _key: u32, _mark: Mark) {}
+}
+
+/// What the relay learned of an exchange that its watcher can't see on the wire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The mock rule (or the breakpoint edit, `bp:<id>`) that decided it.
+    Mocked(String),
+    /// What a breakpoint did: how long it held the exchange and how it let go.
+    Held(String),
+}
+
+impl Mark {
+    /// Records it on `x`.
+    pub fn apply(self, x: &mut Exchange) {
+        match self {
+            Mark::Mocked(r) => x.mocked = Some(r),
+            Mark::Held(n) => x.breakpoint = Some(n),
+        }
+    }
+}
+
+/// Marks for exchanges a watcher hasn't seen yet.
+#[derive(Debug, Default)]
+pub struct Marks(Vec<Mark>);
+
+impl Marks {
+    pub fn add(&mut self, m: Mark) {
+        self.0.push(m);
+    }
+
+    pub fn apply(self, x: &mut Exchange) {
+        for m in self.0 {
+            m.apply(x);
+        }
+    }
 }
 
 #[cfg(test)]
