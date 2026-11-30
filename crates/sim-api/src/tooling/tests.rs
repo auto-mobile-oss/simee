@@ -382,6 +382,7 @@ fn a_stale_stock_advertisement_for_a_scanned_avd_does_not_mark_it_in_use() {
 
 /// An emulator can run a directory whose pointer is gone: an advertisement for it, a held lock, or
 /// a stock emulator that may run it without a pid file keep it from reading idle.
+#[cfg(unix)]
 #[test]
 fn an_orphan_directory_a_running_emulator_may_use_is_not_idle() {
     let f = Fixture::new("orphan-busy");
