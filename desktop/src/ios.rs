@@ -15,8 +15,8 @@ use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::duo::Screen;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::Phase;
-use sim_core::hid::Direction;
 use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke};
+use sim_core::hid::{Direction, Orientation};
 use sim_core::pacing::{Pacer, Pacing};
 pub use sim_coresim::Context;
 use sim_coresim::{Appearance, Device, Display, Frame, FrameWatch, Hid, Surface};
@@ -37,6 +37,8 @@ pub struct Live {
     pub dark: bool,
     /// Where the touch in progress goes, so a switch of screen mid-drag lifts the old one.
     route: std::sync::Mutex<TouchRoute>,
+    /// An iPhone Duo's rotate thread ([`spawn_rotator`]), started at its first Rotate.
+    rotator: Option<std::sync::mpsc::Sender<Orientation>>,
 }
 
 impl Live {
@@ -59,6 +61,7 @@ impl Live {
             hidden,
             dark: false,
             route: std::sync::Mutex::default(),
+            rotator: None,
         })
     }
 
@@ -122,18 +125,42 @@ impl Live {
     }
 
     /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
-    /// turns the screen at once (the capture thread's next read agrees).
+    /// turns the screen at once to the turn the API will read there (the capture thread's next
+    /// read agrees). An iPhone Duo turns through the API's `rotate` (#880): SpringBoard takes its
+    /// inner screen's orientation only from a display-tool sweep to where the hinge already is,
+    /// which runs for a moment in the device, so it goes on this device's rotate thread, in
+    /// order. Any other device takes the orientation event directly: one message, milliseconds,
+    /// what the API's `rotate` sends it too.
     pub fn rotate(&mut self) {
         let now = Instant::now();
-        let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
-        match self.device.set_orientation(next) {
-            Ok(()) => {
-                let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
-                if self.shared.turned_to(next, carplay, now) {
-                    self.shared.wake();
-                }
+        let info = self.device.info();
+        let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
+        let raw = self.shared.panel_size().unwrap_or_default();
+        let duo = sim_core::duo::folds(&info.device_type_id) && !carplay;
+        let shown = self.shared.rotation();
+        let read = || {
+            if duo { Some(crate::device::interface_of(&info.device_type_id, raw, shown)) } else { self.device.orientation().ok().flatten() }
+        };
+        let next = self.shared.rotate_from(read, now).clockwise();
+        let turn = crate::device::turn_at(&info.device_type_id, info.form_factor, raw, next, shown);
+        if duo {
+            if self.shared.turned_to(next, turn, carplay, now, crate::device::SWEEP_HOLD) {
+                self.shared.wake();
             }
-            Err(e) => eprintln!("rotate: {e}"),
+            let rotator = self.rotator.get_or_insert_with(|| spawn_rotator(self.udid.clone(), self.shared.clone()));
+            if rotator.send(next).is_err() {
+                self.shared.abandon_turn(next);
+                eprintln!("rotate: no rotate thread");
+            }
+        } else {
+            match self.device.set_orientation(next) {
+                Ok(()) => {
+                    if self.shared.turned_to(next, turn, carplay, now, crate::device::TURN_SETTLE) {
+                        self.shared.wake();
+                    }
+                }
+                Err(e) => eprintln!("rotate: {e}"),
+            }
         }
         self.kick();
     }
@@ -187,6 +214,33 @@ impl Live {
     pub fn shutdown(&self) -> Result<(), String> {
         self.device.shutdown().map_err(|e| e.to_string())
     }
+}
+
+/// A thread that sends an iPhone Duo's Rotates through the API's `rotate`, one at a time in the
+/// order pressed (a quick second press turns on from the first): the zero-movement sweep that
+/// leaves its hinge where it is (#897). Each answer shortens the window's hold on the turn it
+/// showed ([`Shared::settled`]); a failure lets the device's own turn show again. It ends when
+/// the device's connection drops its sender.
+fn spawn_rotator(udid: String, shared: Arc<Shared>) -> std::sync::mpsc::Sender<Orientation> {
+    let (tx, rx) = std::sync::mpsc::channel::<Orientation>();
+    let spawned = std::thread::Builder::new().name("simee-rotate".into()).spawn(move || {
+        let mut session = sim_api::Session::default();
+        for next in rx {
+            let params = serde_json::json!({"device": udid, "orientation": next.as_str()});
+            match sim_api::call_method(&mut session, "rotate", &params) {
+                Ok(_) => shared.settled(next, Instant::now()),
+                Err(e) => {
+                    shared.abandon_turn(next);
+                    eprintln!("rotate: {e}");
+                }
+            }
+            shared.wake();
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("rotate: no thread: {e}");
+    }
+    tx
 }
 
 impl Drop for Live {
@@ -311,14 +365,20 @@ fn spawn_capture(
                             }
                             (None, None) => &main,
                         };
-                        // The device's orientation, whoever turned it (#800): one call to the
-                        // service per look, and the window redraws only when it changed.
+                        // The screen's turn, whoever turned the device (#800), by the API's own
+                        // rule (#912): its interface orientation, an iPhone Duo's inner screen's
+                        // stored quarter counted. Read here, off the UI thread, once per look; the
+                        // window redraws only when it changed.
                         let on_carplay = carplay.is_some();
-                        let orientation = if on_carplay || !turns { None } else { device.orientation().ok().flatten() };
-                        if shared.follow(orientation, on_carplay) {
+                        let surface = display.surface_handle();
+                        let turn = match &surface {
+                            Some(s) if !on_carplay && turns => Some(sim_api::upright_turn(&device, display, s.size())),
+                            _ => None,
+                        };
+                        if shared.follow(turn, on_carplay) {
                             shared.wake();
                         }
-                        if let Some(surface) = display.surface_handle()
+                        if let Some(surface) = surface
                             && current.as_ref().is_none_or(|(s, _)| s.as_raw() != surface.as_raw())
                         {
                             match crate::surface::wrap(&surface) {

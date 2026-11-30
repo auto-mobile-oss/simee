@@ -1243,7 +1243,8 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
 /// by (whoever turned the device; an iPhone held upside down keeps its interface where it was; an
 /// iPhone Duo's inner screen's stored quarter counted). Where the screen doesn't say, its stored
 /// turn then backboardd's device orientation, else the last one this process sent, else portrait.
-pub(crate) fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+/// The desktop's window turns by this too (#912), so it and the API can't disagree.
+pub fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
     let info = device.info();
     let screen = display.ui_orientation();
     if let Some(ui) = screen {

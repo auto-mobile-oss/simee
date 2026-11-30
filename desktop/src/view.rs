@@ -783,7 +783,7 @@ pub fn turned_as(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, 
 
 /// A live iOS device's framebuffer, presented zero-copy (`crate::surface`), in `device`'s box:
 /// turned `turn` (the window's whole turn: an iPhone Duo's stored one, then the device's
-/// orientation, [`crate::live_turn_of`]), as an iPhone rotated from anywhere shows (#800). The
+/// orientation counted once, [`crate::live_turn_of`]), as an iPhone rotated from anywhere shows (#800). The
 /// turned picture is keyed `key`. A native surface turns with `El::rotate`, as Rune documents
 /// (anomalyco/rune#2829), so the framebuffer needs no turning of its own.
 pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32, key: &str) -> El {
@@ -931,7 +931,7 @@ mod tests {
         assert!(h > w * 2.0, "portrait: {w}x{h}");
         assert!(rt.find("device-surface").is_none(), "upright, the box shows the surface itself");
         // The capture thread's read of a rotation made elsewhere.
-        assert!(rt.update_if(|t, _| t.shared.follow(Some(Orientation::LandscapeRight), false)));
+        assert!(rt.update_if(|t, _| t.shared.follow(Some(Orientation::LandscapeRight.rotation()), false)));
         // The box springs to its new shape.
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
