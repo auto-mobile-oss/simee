@@ -1705,12 +1705,12 @@ mod tests {
         assert_eq!(audio(), 1, "not before the interval");
         d.due(device, 10.0 + crate::requests::INTERVAL);
         assert_eq!(d.retry, None);
-        assert_eq!(audio(), 2, "read again");
         while !d.muted {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the mute state loads");
             status = status.or(d.drain().1);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        assert_eq!(audio(), 2, "read again, once");
         assert_eq!(status, None);
     }
 
