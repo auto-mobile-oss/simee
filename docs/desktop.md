@@ -964,7 +964,9 @@ window. It is seamless like the main window: its toolbar floats in the window's 
 the traffic lights, with no bar or line of its own, and its empty parts move the window. A
 portrait phone's pop-out drags narrower than its toolbar (it keeps the device's shape down to 320
 points tall): the buttons that don't fit move to a … menu at the toolbar's end, the dimmed 3D
-toggle first and Pop Back In last.
+toggle first and Pop Back In last. A watch's pop-out grows no larger than the size it opens at,
+its screen 760 points tall (its sidebar can still widen it), and shrinks to the same 320-point
+floor, where the screen is about a real watch's size.
 
 A popped device that stops, shut down from the resource panel, the CLI or a script, or an
 emulator that went away, lets go of its connection at once: the pop-out says the device stopped
