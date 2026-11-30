@@ -158,8 +158,6 @@ pub struct CheckArgs {
     /// ios or android (default: iOS for a simulator UDID, else Android).
     #[arg(long)]
     pub platform: Option<String>,
-    /// Print the report as JSON.
-    #[arg(long)]
     /// Fewer samples than this in a rule's window make it not evaluated (default 10).
     #[arg(long)]
     pub min_samples: Option<u64>,
@@ -169,6 +167,7 @@ pub struct CheckArgs {
     /// Runnable tasks a CPU above which the host counts as loaded (default 1.0): a dense farm that sits above it raises it.
     #[arg(long, value_name = "LOAD")]
     pub max_host_load: Option<f64>,
+    /// Print the report as JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -201,14 +200,13 @@ pub struct BaselineArgs {
     /// Fold this window into the existing baseline at this weight, in (0, 1].
     #[arg(long)]
     pub weight: Option<f64>,
-    /// Print the baseline as JSON.
-    #[arg(long)]
     /// Start the baseline over, dropping the runs it has folded in.
     #[arg(long)]
     pub replace: bool,
     /// Runnable tasks a CPU above which the host counts as loaded (default 1.0): a dense farm that sits above it raises it.
     #[arg(long, value_name = "LOAD")]
     pub max_host_load: Option<f64>,
+    /// Print the baseline as JSON.
     #[arg(long)]
     pub json: bool,
 }
