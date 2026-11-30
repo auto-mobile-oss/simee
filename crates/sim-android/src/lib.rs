@@ -642,7 +642,9 @@ impl Android {
         }
         device.stop_head_unit(self).map_err(|e| format!("{}'s head unit: {e}; not deleting it", device.info.name))?;
         // Also refuses one a stock emulator holds that hasn't advertised itself (its lock files).
-        self.env.delete_avd_in(&device.info.udid, self.running_dir.as_deref()).map_err(|e| e.to_string())
+        self.env
+            .delete_avd_with(&device.info.udid, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid))
+            .map_err(|e| e.to_string())
     }
 
     /// Shuts `device` down ([`Device::shutdown`]), stopping its head unit (`car_start`) and that
