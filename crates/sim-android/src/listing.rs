@@ -1,6 +1,9 @@
 //! Remembered stock-emulator lookups, so resolving a device costs a few file reads and one
 //! process probe per running emulator (#256).
 //!
+//! A stock 37.x run with gRPC advertises itself in a `pid_<pid>.ini` (#927): that PID is checked
+//! the same way (alive, a qemu for the AVD) and its advertised ports are taken as they are.
+//!
 //! Finding a stock emulator reads each AVD's `hardware-qemu.ini.lock` for a PID, checks that the
 //! PID is alive (`kill(pid, 0)`), then asks the host for its command line (to tell a qemu for that
 //! AVD from a program that reused the PID) and, when it has no `-port`, for its listening ports.
@@ -69,19 +72,21 @@ impl StockCache {
     }
 
     /// The stock emulators running among `avds` (name and directory, as [`Env::content_dir`]
-    /// resolves them; left out: those `skip` names), asking the host only about a PID not seen at
-    /// its current start time. Forgets emulators no lock names any more.
-    pub fn instances<'a>(&self, avds: impl IntoIterator<Item = (&'a str, &'a Path)>, skip: &[Running]) -> Vec<Running> {
-        self.scan(avds, skip, true)
+    /// resolves them), given the `advertised` instances ([`emu_avd::running_instances_in`]): an AVD
+    /// a simee `emu` advertised is left out, and a stock advertisement is checked first
+    /// ([`Env::stock_instances_among_with`]). Asks the host only about a PID not seen at its
+    /// current start time. Forgets emulators no lock or advertisement names any more.
+    pub fn instances<'a>(&self, avds: impl IntoIterator<Item = (&'a str, &'a Path)>, advertised: &[Running]) -> Vec<Running> {
+        self.scan(avds, advertised, true)
     }
 
     /// [`StockCache::instances`] for the one AVD `name`: its lock only.
-    pub fn instance(&self, env: &Env, name: &str, skip: &[Running]) -> Option<Running> {
+    pub fn instance(&self, env: &Env, name: &str, advertised: &[Running]) -> Option<Running> {
         let dir = env.content_dir(name).ok()?;
-        self.scan([(name, dir.as_path())], skip, false).pop()
+        self.scan([(name, dir.as_path())], advertised, false).pop()
     }
 
-    fn scan<'a>(&self, avds: impl IntoIterator<Item = (&'a str, &'a Path)>, skip: &[Running], forget: bool) -> Vec<Running> {
+    fn scan<'a>(&self, avds: impl IntoIterator<Item = (&'a str, &'a Path)>, advertised: &[Running], forget: bool) -> Vec<Running> {
         let mut seen = self.lock();
         let touched = std::cell::RefCell::new(HashSet::new());
         let table = std::cell::RefCell::new(std::mem::take(&mut *seen));
@@ -118,7 +123,8 @@ impl StockCache {
             }
             ports
         };
-        let found = Env::stock_instances_in_with(avds, skip, &Probe { args: &args, listening: &listening, pids: &|| self.host.pids() });
+        let found =
+            Env::stock_instances_in_with(avds, advertised, &Probe { args: &args, listening: &listening, pids: &|| self.host.pids() });
         *seen = table.into_inner();
         if forget {
             let touched = touched.into_inner();
@@ -395,6 +401,40 @@ mod tests {
         assert_eq!(names(&all(&stock, &env, &[])), ["a"]);
         assert!(stock.lock().is_empty());
         stop(q);
+    }
+
+    #[test]
+    fn a_stock_37_advertisement_is_used_beside_a_36_style_lock() {
+        let (home_dir, env) = home("ad37", &["new", "old"]);
+        let running = home_dir.0.join("running");
+        std::fs::create_dir_all(&running).expect("running dir");
+        let (qn, qo) = (process(), process());
+        // 37 with gRPC: `pid_<pid>.ini` as stock 37.2.13 writes it, no `-port` on its command line.
+        std::fs::write(
+            running.join(format!("pid_{}.ini", qn.id())),
+            format!(
+                "emulator.build=16740729\navd.id=new\nemulator.version=37.2.13.0\nport.serial=5760\nport.adb=5761\n\
+                 avd.name=new\navd.dir={}\ngrpc.port=8760\n",
+                env.avd_home.join("new.avd").display()
+            ),
+        )
+        .expect("ad");
+        // 36: the PID lock alone.
+        lock(&env, "old", qo.id());
+        let host = Arc::new(FakeHost::default());
+        host.qemu(qn.id(), 1, "new", None);
+        host.qemu(qo.id(), 2, "old", Some(5770));
+        let stock = cache(&host);
+        let advertised = emu_avd::running_instances_in(&running);
+        let found = all(&stock, &env, &advertised);
+        let got: Vec<(&str, u16, bool)> = found.iter().map(|r| (r.avd_name.as_str(), r.console_port, r.simee)).collect();
+        assert_eq!(got, [("new", 5760, false), ("old", 5770, false)]);
+        assert_eq!(host.asked().1, 0, "the advertisement gave the ports: no listening probe");
+        // The advertised process exits: its file, left behind, lists nothing.
+        let pid = qn.id();
+        stop(qn);
+        assert!(all(&stock, &env, &emu_avd::running_instances_in(&running)).iter().all(|r| r.pid != pid as i32));
+        stop(qo);
     }
 
     #[test]

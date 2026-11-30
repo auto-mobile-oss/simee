@@ -237,7 +237,8 @@ impl Android {
     }
 
     /// Every running emulator: simee's (their advertisements), then the stock emulator's
-    /// ([`StockCache::instances`](listing::StockCache::instances)) for AVDs simee doesn't run.
+    /// ([`StockCache::instances`](listing::StockCache::instances): its own advertisement, checked,
+    /// else its locks) for AVDs simee doesn't run.
     fn running(&self) -> Vec<Running> {
         self.running_among(&self.listed())
     }
@@ -258,23 +259,26 @@ impl Android {
 
     /// [`Android::running`] for the AVDs `avds` ([`Android::listed`]).
     fn running_among(&self, avds: &[(String, Option<PathBuf>)]) -> Vec<Running> {
-        let mut all = self.simee_running();
-        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &all);
+        let advertised = self.advertised();
+        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &advertised);
+        let mut all: Vec<Running> = advertised.into_iter().filter(|r| r.simee).collect();
         all.extend(stock);
         all
     }
 
-    fn simee_running(&self) -> Vec<Running> {
+    /// Every live advertisement in the discovery directory: simee's `emu`, and stock 37.x run with
+    /// gRPC, whose ones are only checked candidates for [`listing::StockCache`] (#927).
+    fn advertised(&self) -> Vec<Running> {
         self.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default()
     }
 
     /// The emulator running AVD `name` alone (simee's, else the stock one's): reads that AVD's
     /// lock only, not every AVD's, which is what a call on one device needs.
     fn running_of(&self, name: &str) -> Option<Running> {
-        let simee = self.simee_running();
-        match simee.iter().find(|r| r.avd_name == name) {
+        let advertised = self.advertised();
+        match advertised.iter().find(|r| r.simee && r.avd_name == name) {
             Some(r) => Some(r.clone()),
-            None => self.stock.instance(&self.env, name, &simee),
+            None => self.stock.instance(&self.env, name, &advertised),
         }
     }
 
