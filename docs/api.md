@@ -140,6 +140,7 @@ server's HID client outlives the command). The output is byte for byte the same.
 - **Never forwarded** (`sim_api::IN_CALLER`): `boot` and `boot_many` (on Android both start `emu` as a child of the
   calling process; on a server it would be the server's child, in its process group, killed by
   Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`,
+  `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`,
   `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns). These always run in the caller, and need no handshake.
@@ -299,6 +300,9 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `network_replay` | Android, iOS | device, flow(seq), reveal?, body_limit?(bytes, default 1048576), timeout_s?(30); iOS: set? | Send a request network_flows captured again, from the host through the device's proxy so its shaping profile applies, over HTTP/1.1 (HTTPS needs the `inspect` build feature). Returns status, status_text, outcome and error, millis and ttfb_ms, response_headers (credentials [redacted] unless reveal: true) and, only with reveal: true, response_body cut at body_limit. Refuses a tunnel inspection didn't decode, or a request whose body or headers weren't kept whole. The replay is logged as a new flow. It goes out from the host's address, not the device's (in MCP: confirmed every time) |
 | `network_mock` | Android, iOS | device, rules([{id, match?{method?, host?, path?, query?, headers?}, respond?{status?, headers?, body?, body_file?}, delay_ms?, rewrite_request?{path?, set_headers?, remove_headers?}, rewrite_response?{status?, set_headers?, remove_headers?, body?, body_file?}}]) \| file; iOS: set? | Mock rules in the device's inspecting proxy (rules act on what network_inspect decrypts or watches; HTTP/1.1 and HTTP/2). The first rule whose match fits a request decides it: match by method, host and path (`*` matches any run), query and headers ([name, pattern] pairs that must be there). respond: answer instead of the origin (status, headers, a body (a string as it is, other JSON as JSON) or a body_file read each time); delay_ms: wait first (up to 120000; on HTTP/2 a forwarded request's delay holds the connection's later requests too); rewrite_request: change the path or headers before the origin gets it; rewrite_response: change the origin's status or headers, or replace its body. rules are written to simee's file for the device ([] clears them); file instead names an absolute path to a JSON array of rules simee re-reads whenever it changes (relative body_files are found beside it). Connections open when rules are set close, so the app's next requests meet them. Each flow a rule decided carries mocked: its id. network_inspect {on: false} and network_clear drop the rules. Mocked hosts must still be reachable: the proxy connects to the origin first. Returns rules (how many), file and inspecting |
 | `network_mocks` | Android, iOS | device; iOS: set? | The mock rules the device's proxy follows (network_mock), the file they come from, and error: why the file's latest edit couldn't be read (the rules before it stay) |
+| `network_breakpoints` | Android, iOS | device, rules([{id, match?{method?, host?, path?, query?, headers?}, on?(request\|response), timeout_ms?(30000)}]); iOS: set? | Breakpoints in the device's inspecting proxy (they act on what network_inspect decrypts or watches; HTTP/1.1 and HTTP/2): a request (or, with on: "response", the origin's response to it) a breakpoint's match fits is held until network_release lets it go, edited or as it was, or until timeout_ms (default 30000, at most 120000: a hold always ends) runs out and it goes on as it was. Matching is as network_mock's, the first breakpoint of each stage that fits. On HTTP/1.1 a held request or response holds its connection; on HTTP/2 a held response holds its stream only, while a held request holds the connection's later requests (stream ids only go up) but not the responses already coming. rules replace the old ones ([] clears them); what was held goes on as it was, and connections open when rules are set close, so the app's next requests meet them. Each exchange a breakpoint held carries breakpoint in network_flows: how long, and whether it was edited, released as it was or timed out. network_inspect {on: false} and network_clear drop the rules. Returns rules (how many) and inspecting |
+| `network_paused` | Android, iOS | device; iOS: set? | What the device's breakpoints hold now (network_breakpoints), oldest first: id, breakpoint, stage, method, host, path, request_headers (credentials [redacted]), for a response status and response_headers, and held_ms, timeout_ms and remaining_ms; and the breakpoints themselves |
+| `network_release` | Android, iOS | device, id, edit?{respond?, rewrite_request?, rewrite_response?}; iOS: set? | Let go of a held request or response (id from network_paused), as it was or edited. A held request takes edit {respond: {status?, headers?, body?}} (the app gets this, the origin never hears of the request) or {rewrite_request: {path?, set_headers?, remove_headers?}} (the origin gets the changed request; its body can't be edited); a held response takes {rewrite_response: {status?, set_headers?, remove_headers?, body?}}. Bodies are given inline: a string as it is, any other JSON as JSON. A hold that timed out or was released already is refused. In MCP this confirms like network_mock, since the app receives what the edit says. Returns released (the id), stage and edited |
 | `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); Android: trust?("manual"); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store image, is refused unless trust: "manual", which leaves the CA in Download for the person to install from Settings and says how in trust_note; trust: "manual" on an image with a root shell is refused: simee installs the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and its proxy setting, from any simee process (after one that crashed too); after trust: "manual" it removes only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off |
 | `network_clear` | Android, iOS | device; iOS: set? | Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
 | `certs` | Android, iOS | device; iOS: set? | The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, trusted (iOS: null, its per-root trust settings aren't read). Android: the store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); iOS: the roots added to the device's trust store, and its runtime's system roots |
@@ -732,6 +736,62 @@ same proxy. A pinned host passes through undecrypted, so its requests can't be m
   On HTTP/2, simee re-encodes every header block on a connection opened while there are rules
   (each field a literal), and it assumes the device's connection window has room for the
   origin's data in flight plus a mock's (apps' HTTP/2 stacks open it to megabytes).
+
+## Breakpoints (`network_breakpoints`)
+
+`network_breakpoints {device, rules}` (#709) makes the device's inspecting proxy hold a request, or
+the origin's response to it, until a caller edits and releases it: a test app shows what it does
+with a payment that came back 402, or what the server does with a header the app didn't send,
+without a server or app change. Like mock rules, breakpoints act on what `network_inspect`
+decrypts or watches, over HTTP/1.1 and HTTP/2, on iOS and Android alike.
+
+```json
+[
+  {"id": "pay", "match": {"method": "POST", "path": "/v1/pay"}},
+  {"id": "me-back", "match": {"path": "/v1/me"}, "on": "response", "timeout_ms": 10000}
+]
+```
+
+- **Matching.** A breakpoint's `match` is a mock rule's (method, host, path, query, headers of the
+  *request*), and `on` says which message it holds: the `request` (the default) before the origin
+  hears of it, or the `response` before the app does. The first breakpoint of each stage that fits
+  holds the exchange; a request can be held at both stages, one after the other.
+- **Every hold ends.** `timeout_ms` (30000 unless given, 1 to 120000) bounds a hold: when it runs
+  out the exchange goes on exactly as it was, whether or not anyone is looking, so a forgotten
+  breakpoint can't hang an app past that. At most 64 exchanges are held at once; past that they
+  go on unheld, and their flows say so.
+- **Seeing what is held.** `network_paused {device}` lists the holds, oldest first: `id` (`p1`,
+  `p2`, …), `breakpoint`, `stage`, `method`, `host`, `path`, `request_headers` (and `status` and
+  `response_headers` at the response stage; credential headers read `[redacted]`), `held_ms`,
+  `timeout_ms` and `remaining_ms`, with the breakpoints themselves. Bodies are not listed:
+  `network_flows` (with `reveal`) shows a finished exchange's.
+- **Releasing.** `network_release {device, id, edit?}` lets a hold go. Without `edit` it goes on as
+  it was. A held request takes `{"respond": {status?, headers?, body?}}` (the app gets that, and
+  the origin never hears of the request) or `{"rewrite_request": {path?, set_headers?,
+  remove_headers?}}` (the origin gets the changed request); a held response takes
+  `{"rewrite_response": {status?, set_headers?, remove_headers?, body?}}`. These are the mock
+  rules' own actions, and their checks apply (statuses 200 to 599, no header the framing
+  depends on). Bodies are given inline; a request's own body can't be edited. An edit for the
+  wrong stage is refused and the hold stays held. A hold that already timed out, or was
+  released, is refused too.
+- **What it shows.** A flow an edit changed carries `mocked: "bp:<id>"` (its answer or edited
+  request), and every flow a breakpoint held carries `breakpoint`: how long it was held and how
+  it let go (edited, released as it was, timed out, or let go because the breakpoints changed).
+  The log shows what the app got.
+- **How it holds.** On HTTP/1.1 the connection's direction waits (one request at a time on it,
+  as with a mock rule's delay), and the app's own timeout still applies: a hold longer than it
+  makes the app give up and the connection close. On HTTP/2 a held *response* holds its stream
+  only; the connection's other streams go on. A held *request* holds the connection's later
+  requests (stream ids only go up, so none can be opened first) but not the responses coming
+  for earlier ones, though the device's window updates wait behind it. Interim `1xx` responses
+  are not held.
+- **Limits.** Breakpoints are kept in memory: they end with the proxy (`network_inspect
+  {on: false}`, `network_clear`), and setting them (any call of `network_breakpoints`, `[]`
+  included) lets go of what is held, as it was, and closes the proxy's open inspected
+  connections so the app's next requests meet the new rules. The device closing a connection
+  while its request is held on HTTP/1.1 ends the hold at its timeout, not sooner. In MCP,
+  `network_breakpoints` and `network_release` are destructive (they pause traffic and change what
+  the app receives), so they confirm like `network_mock`; `network_paused` is a read.
 
 ## Parking (`park`, `unpark`)
 

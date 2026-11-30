@@ -747,6 +747,37 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          edit couldn't be read (the rules before it stay)",
     ),
     (
+        "network_breakpoints",
+        "device, rules([{id, match?{method?, host?, path?, query?, headers?}, on?(request|response), timeout_ms?(30000)}]); iOS: set?",
+        "Breakpoints in the device's inspecting proxy (they act on what network_inspect decrypts or watches; HTTP/1.1 and \
+         HTTP/2): a request (or, with on: \"response\", the origin's response to it) a breakpoint's match fits is held until \
+         network_release lets it go, edited or as it was, or until timeout_ms (default 30000, at most 120000: a hold always \
+         ends) runs out and it goes on as it was. Matching is as network_mock's, the first breakpoint of each stage that fits. \
+         On HTTP/1.1 a held request or response holds its connection; on HTTP/2 a held response holds its stream only, while \
+         a held request holds the connection's later requests (stream ids only go up) but not the responses already coming. \
+         rules replace the old ones ([] clears them); what was held goes on as it was, and connections open when rules are set \
+         close, so the app's next requests meet them. Each exchange a breakpoint held carries breakpoint in network_flows: how \
+         long, and whether it was edited, released as it was or timed out. network_inspect {on: false} and network_clear drop \
+         the rules. Returns rules (how many) and inspecting",
+    ),
+    (
+        "network_paused",
+        "device; iOS: set?",
+        "What the device's breakpoints hold now (network_breakpoints), oldest first: id, breakpoint, stage, method, host, \
+         path, request_headers (credentials [redacted]), for a response status and response_headers, and held_ms, timeout_ms \
+         and remaining_ms; and the breakpoints themselves",
+    ),
+    (
+        "network_release",
+        "device, id, edit?{respond?, rewrite_request?, rewrite_response?}; iOS: set?",
+        "Let go of a held request or response (id from network_paused), as it was or edited. A held request takes edit \
+         {respond: {status?, headers?, body?}} (the app gets this, the origin never hears of the request) or {rewrite_request: \
+         {path?, set_headers?, remove_headers?}} (the origin gets the changed request; its body can't be edited); a held \
+         response takes {rewrite_response: {status?, set_headers?, remove_headers?, body?}}. Bodies are given inline: a \
+         string as it is, any other JSON as JSON. A hold that timed out or was released already is refused. In MCP this \
+         confirms like network_mock, since the app receives what the edit says. Returns released (the id), stage and edited",
+    ),
+    (
         "network_har",
         "device, path, bodies?, reveal?; iOS: set?",
         "Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
@@ -1154,6 +1185,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_replay",
     "network_mock",
     "network_mocks",
+    "network_breakpoints",
+    "network_paused",
+    "network_release",
     "network_inspect",
     // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
     "certs",
@@ -4228,6 +4262,15 @@ pub(crate) mod tests {
             "its rules are read as the mock rule format, and they go to the inspection proxy network_inspect starts: android_net.rs runs it",
         ),
         ("network_mocks", "it lists the inspection proxy's rules, which needs network_inspect on: android_net.rs runs it"),
+        (
+            "network_breakpoints",
+            "its rules are read as the breakpoint format, and they go to the inspection proxy network_inspect starts: android_net.rs runs it",
+        ),
+        ("network_paused", "it lists what the inspection proxy's breakpoints hold, which needs network_inspect on: android_net.rs runs it"),
+        (
+            "network_release",
+            "it names a hold the inspection proxy's breakpoints made, which needs network_inspect on: android_net.rs runs it",
+        ),
     ];
 
     /// The parameters an iOS dispatcher arm reads with `need_*` or reports missing, found in its

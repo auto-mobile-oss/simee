@@ -182,7 +182,7 @@ pub struct H1 {
     /// Requests seen on the connection.
     seen: u32,
     /// Mock rules' marks by request number, for requests not seen yet.
-    marks: std::collections::HashMap<u32, String>,
+    marks: std::collections::HashMap<u32, crate::capture::Marks>,
 }
 
 impl H1 {
@@ -230,7 +230,9 @@ impl H1 {
                     }
                     let mut x = Exchange::budgeted("http/1.1", self.scheme, self.limit, self.budget.as_ref(), now);
                     self.seen += 1;
-                    x.mocked = self.marks.remove(&self.seen);
+                    if let Some(m) = self.marks.remove(&self.seen) {
+                        m.apply(&mut x);
+                    }
                     x.method.clone_from(method);
                     x.bytes_up = head.len as u64;
                     // Absolute form (a plain request to the proxy) or origin form.
@@ -355,15 +357,17 @@ impl Watcher for H1 {
         done
     }
 
-    fn mark(&mut self, key: u32, rule: &str) {
+    fn mark(&mut self, key: u32, mark: crate::capture::Mark) {
         if key > self.seen {
-            self.marks.insert(key, rule.to_owned());
+            if self.marks.len() < MAX_OPEN {
+                self.marks.entry(key).or_default().add(mark);
+            }
             return;
         }
         // `open` holds the newest requests, numbers `seen - len + 1 ..= seen`, in order.
         let first = self.seen + 1 - self.open.len() as u32;
         if let Some(x) = key.checked_sub(first).and_then(|i| self.open.get_mut(i as usize)) {
-            x.mocked = Some(rule.to_owned());
+            mark.apply(x);
         }
     }
 

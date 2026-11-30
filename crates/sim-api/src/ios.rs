@@ -3324,6 +3324,18 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = s.device(p)?.info().udid;
             crate::inspect::mocks(&udid, "no shaping proxy for this device; call network_inspect {on: true}")
         }
+        "network_breakpoints" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::breakpoints(&udid, p, "no shaping proxy for this device; call network_inspect {on: true}")
+        }
+        "network_paused" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::paused(&udid, "no shaping proxy for this device; call network_inspect {on: true}")
+        }
+        "network_release" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::release(&udid, p, "no shaping proxy for this device; call network_inspect {on: true}")
+        }
         "network_inspect" => {
             let d = s.device(p)?;
             if need_bool(p, "on")? { inspect_on(&d, p) } else { inspect_off(&d) }

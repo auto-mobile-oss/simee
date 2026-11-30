@@ -61,6 +61,11 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         }
         "network_mock" => crate::inspect::mock(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_mocks" => crate::inspect::mocks(&key(d), "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_breakpoints" => {
+            crate::inspect::breakpoints(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}")
+        }
+        "network_paused" => crate::inspect::paused(&key(d), "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_release" => crate::inspect::release(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_inspect" => {
             if crate::params::need_bool(p, "on")? {
                 inspect_on(android, d, p)
@@ -421,6 +426,9 @@ mod tests {
         "network_flows",
         "network_mock",
         "network_mocks",
+        "network_breakpoints",
+        "network_paused",
+        "network_release",
         "network_inspect",
         "connections",
         "traffic",
@@ -458,6 +466,12 @@ mod tests {
         let set = run(&mut s, "network_mock", json!({"rules": [{"id": "m", "respond": {"status": 503}}]})).expect("mock");
         assert_eq!((set["rules"].clone(), set["inspecting"].clone()), (json!(1), json!(true)));
         assert_eq!(run(&mut s, "network_mocks", json!({})).expect("mocks")["rules"][0]["id"], "m");
+        // Breakpoints (#709) too, and they go with inspection.
+        let bp = run(&mut s, "network_breakpoints", json!({"rules": [{"id": "b", "on": "response"}]})).expect("breakpoints");
+        assert_eq!((bp["rules"].clone(), bp["inspecting"].clone()), (json!(1), json!(true)));
+        let held = run(&mut s, "network_paused", json!({})).expect("paused");
+        assert_eq!((held["paused"].clone(), held["breakpoints"][0]["id"].clone()), (json!([]), json!("b")));
+        assert!(run(&mut s, "network_release", json!({"id": "p9"})).expect_err("none").contains("nothing is held"));
         let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
         assert_eq!(
             (off["inspecting"].clone(), off["was_inspecting"].clone(), off["ca_removed"].clone()),
@@ -466,6 +480,7 @@ mod tests {
         assert!(!adb.ca_trusted() && adb.http_proxy().is_none() && adb.ca_names("ca.user").is_empty());
         assert!(run(&mut s, "network_flows", json!({})).is_err(), "the proxy stopped");
         assert!(run(&mut s, "network_mocks", json!({})).is_err(), "its rules went with it");
+        assert!(run(&mut s, "network_paused", json!({})).is_err(), "and so did its breakpoints");
         // network_clear ends inspection too.
         run(&mut s, "network_inspect", json!({"on": true})).expect("on again");
         assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));

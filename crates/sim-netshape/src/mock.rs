@@ -76,7 +76,7 @@ pub struct Match {
 }
 
 impl Match {
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         *self == Match::default()
     }
 }
@@ -506,6 +506,9 @@ pub(crate) struct Out {
     pub later: Vec<(Duration, u32)>,
     /// The connection can't go on (a header block that can't be decoded): why.
     pub fail: Option<&'static str>,
+    /// Exchanges a breakpoint holds (#709): the relay holds each, then calls
+    /// [`Mocker::resume_hold`].
+    pub pauses: Vec<crate::breakpoint::Pause>,
 }
 
 /// Applies mock rules to one connection, between the device and the origin.
@@ -520,6 +523,11 @@ pub(crate) trait Mocker: Send {
     #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     fn release(&mut self, _stream: u32) -> Vec<u8> {
         Vec::new()
+    }
+    /// Goes on after a hold of `stage` on exchange `key` ended (#709): `edit` is the rule that
+    /// applies the caller's edit, none when it went on as it was.
+    fn resume_hold(&mut self, _stage: crate::breakpoint::Stage, _key: u32, _edit: Option<Rule>, _rules: &Rules) -> Out {
+        Out::default()
     }
 }
 

@@ -38,6 +38,13 @@
 //! inspection off (or `network_clear`) drops them.
 //! `network_mocks` lists them; each flow a rule decided says so (`mocked`).
 //!
+//! **Breakpoints.** `network_breakpoints` (#709) gives the proxy rules that hold a matching request
+//! or response ([`sim_netshape::breakpoint`]) until `network_release` lets it go, with an edit or
+//! as it was, or its timeout (30 s unless the rule says, 120 s at most) does. `network_paused`
+//! lists what is held, credentials redacted. They act on what inspection decrypts or watches, are
+//! kept in memory only, and inspection off (or `network_clear`) drops them and lets go of what
+//! they hold.
+//!
 //! Decrypting needs sim-netshape's `inspect` feature (this crate's `inspect`); a build without it
 //! answers `network_inspect {on: true}` with [`unavailable`], and still cleans up what a record
 //! says.
@@ -276,6 +283,69 @@ pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String>
     })
 }
 
+/// `network_breakpoints` for the proxy at `key`: `rules` (a list, `[]` clears) are checked and
+/// followed from now on. What was held goes on as it was, and connections open now close, so the
+/// app's next requests meet the new rules.
+pub(crate) fn breakpoints(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
+    let v = p.get("rules").filter(|v| !v.is_null()).ok_or("give `rules` (a list of breakpoints; [] clears them)")?;
+    let list: Vec<sim_netshape::breakpoint::Breakpoint> =
+        serde_json::from_value(v.clone()).map_err(|e| format!("rules must be a list of breakpoints: {e}"))?;
+    let checked = sim_netshape::breakpoint::Breakpoints::new(list)?;
+    with_proxies(|m| {
+        let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let rules = px.set_breakpoints(checked);
+        let mut out = json!({"rules": rules.rules.len(), "inspecting": px.inspecting()});
+        if !px.inspecting() && !rules.is_empty() {
+            out["note"] = "breakpoints act on what inspection decrypts or watches: they apply once network_inspect is on".into();
+        }
+        Ok(out)
+    })
+}
+
+/// One hold as `network_paused` lists it: credentials redacted.
+fn hold_json(h: &sim_netshape::breakpoint::Hold) -> Value {
+    let held_ms = h.held_ms();
+    let mut out = json!({
+        "id": h.id, "breakpoint": h.breakpoint, "stage": h.stage.name(), "method": h.method, "host": h.host, "path": h.target,
+        "request_headers": sim_netshape::capture::redact(&h.headers),
+        "started_ms": h.started_ms, "held_ms": held_ms, "timeout_ms": h.timeout.as_millis() as u64,
+        "remaining_ms": (h.timeout.as_millis() as u64).saturating_sub(held_ms),
+    });
+    if let Some(s) = h.status {
+        out["status"] = s.into();
+        out["response_headers"] = json!(sim_netshape::capture::redact(&h.response_headers));
+    }
+    out
+}
+
+/// `network_paused` for the proxy at `key`: what its breakpoints hold now, and the breakpoints.
+pub(crate) fn paused(key: &str, missing: &str) -> Result<Value, String> {
+    with_proxies(|m| {
+        let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let held: Vec<Value> = px.paused().iter().map(|h| hold_json(h)).collect();
+        Ok(json!({"paused": held, "breakpoints": px.breakpoints().rules, "inspecting": px.inspecting()}))
+    })
+}
+
+/// `network_release` for the proxy at `key`: lets go of hold `id` (a request, to the origin; a
+/// response, to the app), changed by `edit` when there is one.
+pub(crate) fn release(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
+    let id = crate::params::need_str(p, "id")?;
+    let edit = match p.get("edit").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(serde_json::from_value::<sim_netshape::breakpoint::Edit>(v.clone()).map_err(|e| {
+            format!("edit must be {{respond?, rewrite_request?}} for a request or {{rewrite_response?}} for a response: {e}")
+        })?),
+    };
+    let edited = edit.as_ref().is_some_and(|e| *e != sim_netshape::breakpoint::Edit::default());
+    with_proxies(|m| {
+        let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let hold = px.release(id, edit)?;
+        Ok(json!({"released": hold.id, "breakpoint": hold.breakpoint, "stage": hold.stage.name(), "edited": edited,
+                  "held_ms": hold.held_ms()}))
+    })
+}
+
 /// The files a rule reads its bodies from.
 fn mock_files(r: &sim_netshape::mock::Rule) -> impl Iterator<Item = &std::path::Path> {
     r.respond
@@ -344,6 +414,7 @@ pub(crate) fn stop(key: &str) -> bool {
         let Some(px) = m.get(key) else { return false };
         let was = px.inspecting();
         let _ = px.set_mocks(None);
+        let _ = px.set_breakpoints(sim_netshape::breakpoint::Breakpoints::default());
         #[cfg(feature = "inspect")]
         px.set_inspector(None);
         was
@@ -808,6 +879,40 @@ pub(crate) mod tests {
             assert!(err.contains("not a regular file"), "{err}");
         }
         super::with_proxies(|m| m.remove("mock-dev"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `network_breakpoints` checks and sets rules, `network_paused` lists them with what is held,
+    /// and `network_release` refuses what it can't name or a malformed edit before it touches a hold.
+    #[test]
+    fn breakpoints_are_set_listed_released_and_cleared() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("sa-inspect-bp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = sim_netshape::proxy::Proxy::start(dir.join("p.conf")).expect("proxy");
+        super::with_proxies(|m| m.insert("bp-dev".into(), px));
+        let err = |p: serde_json::Value| super::breakpoints("bp-dev", &p, "no proxy").expect_err("refused");
+        assert!(err(json!({})).contains("`rules`"));
+        assert!(err(json!({"rules": "nope"})).contains("list of breakpoints"));
+        assert!(err(json!({"rules": [{"id": "a", "timeout_ms": 0}]})).contains("a hold always ends"));
+        assert!(err(json!({"rules": [{"id": "a", "timeout_ms": 999_999}]})).contains("timeout_ms"));
+        assert!(err(json!({"rules": [{"id": "a"}, {"id": "a"}]})).contains("unique"));
+        assert_eq!(super::breakpoints("none-such", &json!({"rules": []}), "no proxy"), Err("no proxy".into()));
+        let rules = json!([{"id": "pay", "match": {"path": "/pay"}, "on": "response", "timeout_ms": 5000}]);
+        let out = super::breakpoints("bp-dev", &json!({"rules": rules}), "no proxy").expect("set");
+        assert_eq!((out["rules"].as_u64(), out["inspecting"].as_bool()), (Some(1), Some(false)));
+        assert!(out["note"].as_str().is_some_and(|n| n.contains("network_inspect")));
+        let listed = super::paused("bp-dev", "no proxy").expect("list");
+        assert_eq!(listed["paused"], json!([]));
+        assert_eq!((listed["breakpoints"][0]["id"].clone(), listed["breakpoints"][0]["timeout_ms"].clone()), (json!("pay"), json!(5000)));
+        let release = |p: serde_json::Value| super::release("bp-dev", &p, "no proxy").expect_err("refused");
+        assert!(release(json!({})).contains("id"));
+        assert!(release(json!({"id": "p1"})).contains("nothing is held as `p1`"));
+        assert!(release(json!({"id": "p1", "edit": {"nope": 1}})).contains("edit must be"));
+        let out = super::breakpoints("bp-dev", &json!({"rules": []}), "no proxy").expect("clear");
+        assert_eq!(out["rules"], 0);
+        assert_eq!(super::paused("bp-dev", "no proxy").expect("list")["breakpoints"], json!([]));
+        super::with_proxies(|m| m.remove("bp-dev"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

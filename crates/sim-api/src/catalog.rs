@@ -89,6 +89,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_check" | "perf_baselines" => Read,
         // Mock rules (#708): listing reads; setting is under Danger, with `network_shape`.
         "network_mocks" => Read,
+        // Breakpoints (#709): listing what is held reads (credentials redacted); setting the rules
+        // and releasing a hold (which can edit what the app receives) are under Danger below.
+        "network_paused" => Read,
         // The host's SDK, AVD homes and goldens, listed (#859).
         "tooling_inventory" => Read,
         // Reads the manifest cache and fetches manifests older than a day: no archive, no change to the SDK (#860).
@@ -143,6 +146,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "notify"
         | "network_shape"
         | "network_mock"
+        | "network_breakpoints"
+        | "network_release"
         | "network_inspect"
         | "network_replay"
         | "console"
@@ -284,8 +289,20 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_mock" | "network_mocks"
-        | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
+        "network_shape"
+        | "network_state"
+        | "network_flows"
+        | "network_har"
+        | "network_replay"
+        | "network_mock"
+        | "network_mocks"
+        | "network_breakpoints"
+        | "network_paused"
+        | "network_release"
+        | "network_inspect"
+        | "network_clear"
+        | "network_env"
+        | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,

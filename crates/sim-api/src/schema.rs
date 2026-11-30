@@ -148,6 +148,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bodies" | "reveal" => Bool,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
+        // network_release (#709): what to change when it lets a held request or response go.
+        "edit" => Obj,
         // network_inspect on Android without root: "manual" (#873).
         "trust" => Str,
         // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.
