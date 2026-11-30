@@ -68,7 +68,7 @@ exported HTML switches only styles with `@media`.
 
 ## Hosting and deploys
 
-Fly app `simee`, served at https://simee.fly.dev: Caddy serving `dist/` (`Dockerfile`,
+Fly app `simee`, served at https://simee.dev (canonical; https://simee.fly.dev is the app's own hostname): Caddy serving `dist/` (`Dockerfile`,
 `Caddyfile`, `fly.toml`). `.github/workflows/website.yml` builds and tests on every pull request
 that touches what the site reads, and on a push to main deploys with `flyctl deploy` using the
 `FLY_API_TOKEN` secret of the `website` environment. Nothing builds on Fly; the image is Caddy
@@ -87,9 +87,10 @@ exists, a push to main builds the site and the deploy job passes with a notice t
 nothing. To deploy without waiting for a push, run the workflow by hand (Actions, Website, Run
 workflow) or `cd website && scripts/build.sh && fly deploy --remote-only`.
 
-To serve a custom domain: `fly certs add <domain> -a simee`, point the domain's DNS at the
-app as `fly certs show` says, then set the repository variable `SIMEE_WEB_ORIGIN` to
-`https://<domain>` so canonical URLs, the sitemap and social cards name it.
+The canonical origin is https://simee.dev: canonical URLs, `og:url`, `og:image` and the sitemap
+name it by default (`scripts/build.sh`, `website.yml`). To serve it: `fly certs add simee.dev -a simee`
+and point the domain's DNS at the app as `fly certs show` says. To name another origin, set the
+repository variable `SIMEE_WEB_ORIGIN` to `https://<domain>`.
 
 Check an image before deploying: `docker build -t simee website && docker run --rm -p 8080:8080
 simee`, then http://localhost:8080 (WebGPU works on localhost).

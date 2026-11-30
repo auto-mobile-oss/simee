@@ -248,14 +248,18 @@ fn parse_entries(idx: &[u8], data_len: u64) -> Vec<Entry> {
     out
 }
 
+/// The most index bytes `data_len` bytes of lines can need.
+fn index_cap(data_len: u64) -> u64 {
+    (data_len / 8 + 1) * ENTRY_LEN as u64
+}
+
 /// The index file's bytes, at most what `data_len` bytes of lines can need: a line is at least
 /// 8 bytes (`{"t":0}\n`) and an entry covers at least one line, so a longer file is damaged or
 /// hostile and its tail is never read.
 fn read_index(path: &Path, data_len: u64) -> Vec<u8> {
-    let cap = (data_len / 8 + 1) * ENTRY_LEN as u64;
     let Ok(f) = File::open(path) else { return Vec::new() };
     let mut out = Vec::new();
-    let _ = f.take(cap).read_to_end(&mut out);
+    let _ = f.take(index_cap(data_len)).read_to_end(&mut out);
     out
 }
 
@@ -315,13 +319,14 @@ impl TrackWriter {
         if data_len < raw_len {
             data.set_len(data_len)?;
         }
-        let mut idx_bytes = vec![0; idx.metadata()?.len() as usize];
-        idx.read_exact_at(&mut idx_bytes, 0)?;
+        let idx_raw_len = idx.metadata()?.len();
+        let mut idx_bytes = Vec::new();
+        (&idx).take(index_cap(data_len)).read_to_end(&mut idx_bytes)?;
         let mut entries = parse_entries(&idx_bytes, data_len);
         let kept = entries.len();
         let builder = catch_up(&data, data_len, &mut entries)?;
         let mut idx_len = (kept * ENTRY_LEN) as u64;
-        if idx_len < idx_bytes.len() as u64 {
+        if idx_len < idx_raw_len {
             idx.set_len(idx_len)?;
         }
         let tail: Vec<u8> = entries[kept..].iter().flat_map(|e| e.bytes()).collect();
@@ -364,7 +369,8 @@ impl TrackWriter {
         self.builder.force = true;
     }
 
-    /// Flush if lines have sat buffered for [`FLUSH_NS`] of recording time up to `now_ns`.
+    /// Flush if lines are buffered and [`FLUSH_NS`] of recording time has passed since the last
+    /// flush (or since the first line, before any), up to `now_ns`.
     pub fn flush_due(&mut self, now_ns: i64) -> io::Result<()> {
         if !self.buf.is_empty() && self.flush_t.is_some_and(|t| now_ns.saturating_sub(t) >= FLUSH_NS) {
             self.flush()?;
@@ -1188,6 +1194,21 @@ mod tests {
         assert!(got.starts_with(&clean));
         let mut r = TrackReader::open(&tmp.track()).unwrap();
         assert_eq!(all(&mut r, 0, i64::MAX, 100).len(), 1_000);
+    }
+
+    #[test]
+    fn the_writer_reads_a_bounded_index_and_cuts_the_surplus() {
+        let tmp = Tmp::new("idxcapw");
+        write(&tmp.track(), &model(1_000));
+        let idx = index_path(&tmp.track());
+        let clean = std::fs::read(&idx).unwrap();
+        let data_len = std::fs::metadata(tmp.track()).unwrap().len();
+        let mut padded = clean.clone();
+        padded.resize(clean.len() + 4 * 1024 * 1024, 0xAB);
+        std::fs::write(&idx, &padded).unwrap();
+        drop(TrackWriter::open(&tmp.track()).unwrap());
+        assert_eq!(std::fs::read(&idx).unwrap(), clean, "the surplus tail is cut");
+        assert!(clean.len() as u64 <= index_cap(data_len));
     }
 
     #[test]
