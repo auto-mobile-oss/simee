@@ -79,7 +79,7 @@ out=$("$sum" "$work/mixed-set.result")
 check "mixed set: no warm boot is flagged against first boots" "$(has 'starved=0' "$out")"
 check "mixed set: a warm boot is compared with warm boots" "$(has 'w1 vcpu0_runs=60000 median_others=60500 ratio=0.99 verdict=ok' "$out")"
 check "mixed set: another group is its own reference" "$(has 'o1 vcpu0_runs=8000 median_others=8200 ratio=0.98 verdict=ok' "$out")"
-echo "$(result w4 9000 emu warm)" >>"$work/mixed-set.result"
+result w4 9000 emu warm >>"$work/mixed-set.result"
 out=$("$sum" "$work/mixed-set.result")
 check "mixed set: a starved warm boot is still flagged" "$(has 'w4 vcpu0_runs=9000 median_others=60000 ratio=0.15 verdict=starved' "$out")"
 check "mixed set: one starved run counted" "$(has 'starved=1' "$out")"
