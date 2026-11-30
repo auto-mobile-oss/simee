@@ -465,7 +465,7 @@ into `video.webm` and removes them.
 H.264 *decode* is the only codec of ffmpeg's own that runs. The pin names an exact build and its
 `-version` / `-buildconf` shows no GPL or nonfree flag; an issue picks the source per host
 (macOS arm64, macOS x86_64, Linux x86_64, Linux arm64) and **checks the licence of each**. A host
-with no acceptable build answers `unsupported` with how to install one, and the recording stays as
+with no acceptable build (the spike, [#1063](https://github.com/kaeawc/simee/issues/1063), checks each host first and files an issue to build and host a pinned LGPL-only ffmpeg in CI for any with none) answers `unsupported` with how to install one, and the recording stays as
 playable H.264 segments (`video.state: "segments"`), which is a correct, if larger, recording.
 
 **Settings** (`transcode.preset`, default `size`):
