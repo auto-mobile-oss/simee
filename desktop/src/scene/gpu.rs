@@ -14,6 +14,7 @@ use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
 use sim_core::body::{self, Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
 use sim_core::hinge::{face_source, rigid_inverse};
+use sim_core::screen_hold::{Hold, Show};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
 use super::layout::{self, STRIDE};
@@ -55,6 +56,9 @@ struct Job {
     back: bool,
     /// A second body standing beside this one, at its real size (#506).
     mate: Option<Mate>,
+    /// Which frames of each display to stage and keep, and whether the live face shows its
+    /// display's kept frame (a blank frame mid-posture-change, #896): `super::Hinge::hold`.
+    hold: Hold<Display>,
 }
 
 /// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
@@ -167,6 +171,7 @@ impl Job {
             turn: view.turn_now(),
             back,
             mate: super::mate(s),
+            hold: s.hinge.hold.clone(),
         })
     }
 
@@ -258,7 +263,20 @@ pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32;
     let (back, rest) = (facing_back(&body, &placement), placement.hinge);
     let placement = Placement { hinge: HingeAxis::FLAT, ..placement };
     let device = String::new();
-    Job { back, body, mesh, placement, hinge: rest, rest, device, camera: Camera::default(), turn: Turn::default(), mate }.bleed()
+    Job {
+        back,
+        body,
+        mesh,
+        placement,
+        hinge: rest,
+        rest,
+        device,
+        camera: Camera::default(),
+        turn: Turn::default(),
+        mate,
+        hold: Hold::default(),
+    }
+    .bleed()
 }
 
 impl Job {
@@ -422,35 +440,38 @@ struct Gpu {
     blit_module: wgpu::ShaderModule,
     blits: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     blit_u: wgpu::Buffer,
-    /// Each display's last frame of the device on show, so a foldable's face whose display is
-    /// off keeps its picture while the other display is live (`Cached`).
+    /// Each display's kept frame of the device on show, so a foldable's face whose display is
+    /// off keeps its picture while the other display is live, and the live face keeps its
+    /// picture through a posture change's blank frames (`Cached`).
     cache: Vec<Cached>,
     /// The scene was drawn this frame, so the slot shows it.
     ready: bool,
 }
 
-/// One display's last frame: copied from the live screen's rect of the backdrop every frame it is
-/// live, and drawn on its face while another display is.
+/// One display's copies of its live frame, made as the job's [`Hold`] asks: a staged copy of the
+/// live screen's rect of the backdrop, kept once its verdict holds (`sim_core::screen_hold`), and
+/// the kept one drawn on its face while another display is live, or on the live face while that
+/// one's frame is blank mid-posture-change.
 struct Cached {
     device: String,
     display: Display,
-    /// The body's roll when it was live (its frame lies on the face so).
-    quarters: u32,
     format: wgpu::TextureFormat,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    /// Its own frame uniform: the scene's, sampling the whole texture.
+    /// The kept copy's own frame uniform: the scene's, sampling the whole texture.
     frame_u: wgpu::Buffer,
-    /// Since when its display has been live without a break (none while another is).
-    live_since: Option<std::time::Instant>,
-    /// It has been live for [`KEEP_AFTER`] at a stretch, so its frame is the display's own: a
-    /// display shown only for a moment (the capture's first look, at a screen the device keeps
-    /// black) leaves nothing to keep.
-    ready: bool,
+    staged: Option<FrameCopy>,
+    kept: Option<FrameCopy>,
+    /// The copy the last keep replaced, reused by the next stage of the same size.
+    spare: Option<FrameCopy>,
 }
 
-/// How long a display must have been live before its last frame is kept for its face.
-const KEEP_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+/// One copy of a display's frame and the [`Hold`] generation it holds.
+struct FrameCopy {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The body's roll when it was copied (its frame lies on the face so).
+    quarters: u32,
+    generation: u64,
+}
 
 fn uniform_entry(binding: u32, dynamic: bool, size: u64) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -706,7 +727,8 @@ impl Gpu {
         // The stage's right margin: the one `data` carries for a body alone, a pair's own.
         let right = if job.mate.is_some() { job.bleed()[1] } else { site.data[2] };
         let [x, y, w, h] = super::screen_rect_sides(r, site.scale, site.data, right);
-        // A foldable keeps each display's last frame for its face while the other is live.
+        // A foldable keeps each display's last lit frame for its face while the other is live, and
+        // for the live face through a posture change's blank frames.
         if job.body.fold.is_some() {
             self.cache_live(device, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
         } else {
@@ -753,16 +775,27 @@ impl Gpu {
             let at = i * self.draw_stride as usize;
             draws[at..at + DRAW_BYTES as usize].copy_from_slice(&bytes(&d));
         };
-        // The displays not live this frame that have a last frame: their faces show it.
-        let cached: Vec<&Cached> =
-            self.cache.iter().filter(|c| c.display != job.placement.display && c.device == job.device && c.ready).collect();
-        for c in &cached {
-            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], c.quarters));
+        // The displays with a kept frame: the faces of those not live this frame show it, and so
+        // does the live one's while its frame is blank mid-posture-change (#896).
+        let live = job.placement.display;
+        let held = job.hold.show() == Show::Kept;
+        let cached: Vec<(&Cached, &FrameCopy)> = self
+            .cache
+            .iter()
+            .filter(|c| c.device == job.device && (c.display != live || held))
+            .filter_map(|c| c.kept.as_ref().map(|k| (c, k)))
+            .collect();
+        for (c, k) in &cached {
+            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters));
         }
-        let kept: Vec<Display> = cached.iter().map(|c| c.display).collect();
-        let cached_face = |role: Role| match face_source(role, job.placement.display, &kept).filter(|_| job.body.fold.is_some()) {
-            Some(d) if d != job.placement.display => kept.iter().position(|k| *k == d),
-            _ => None,
+        let kept: Vec<Display> = cached.iter().map(|(c, _)| c.display).collect();
+        // The live picture: the live frame, or the live display's kept one while held. A face
+        // whose display has nothing kept shows it too.
+        let live_cached = kept.iter().position(|k| *k == live);
+        let cached_face = |role: Role| match face_source(role, live, &kept).filter(|_| job.body.fold.is_some()) {
+            Some(d) if d != live => kept.iter().position(|k| *k == d),
+            Some(_) => live_cached,
+            None => None,
         };
         // How lit each display is at the drawn angle: both between closed and open.
         let light = |d: Display| match &job.body.fold {
@@ -806,13 +839,13 @@ impl Gpu {
         let (frame_group, mate_group) = (frame_group(&self.frame_u), job.mate.as_ref().map(|_| frame_group(&self.mate_frame_u)));
         let cached_groups: Vec<wgpu::BindGroup> = cached
             .iter()
-            .map(|c| {
+            .map(|(c, k)| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("simee scene display cache frame"),
                     layout: &self.frame_layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: c.frame_u.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&c.view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&k.view) },
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     ],
                 })
@@ -853,8 +886,8 @@ impl Gpu {
                 pass.draw_indexed(part.first..part.first + part.count, 0, 0..1);
             }
         };
-        // The first body, each face whose display isn't live showing that display's last frame
-        // (its cache's frame group).
+        // The first body, each face whose display isn't live showing that display's kept frame
+        // (its cache's frame group), and the live face its own while held.
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         for (i, part) in job.mesh.parts.iter().enumerate() {
@@ -939,8 +972,11 @@ impl Gpu {
         }
     }
 
-    /// Copies the live screen's rect of the backdrop (`rect`, backdrop pixels) into its display's
-    /// cache for `job`'s device, as a texture copy. Drops the caches of other devices.
+    /// Makes the copies `job`'s [`Hold`] asks of the live display, for `job`'s device: keeps the
+    /// staged copy of the generation it says is kept, and copies the live screen's rect of the
+    /// backdrop (`rect`, backdrop pixels) into a new staged copy when it names a new generation,
+    /// as a texture copy. Drops the caches of other devices. A copy the hold asks to keep that
+    /// was never made keeps nothing.
     fn cache_live(
         &mut self,
         device: &wgpu::Device,
@@ -953,55 +989,60 @@ impl Gpu {
         let format = backdrop.texture().format();
         let size = ((rect[2].round() as u32).max(1), (rect[3].round() as u32).max(1));
         let display = job.placement.display;
-        let fits = |c: &Cached| c.display == display && c.format == format && (c.texture.width(), c.texture.height()) == size;
-        if !self.cache.iter().any(fits) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("simee scene display cache"),
-                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                // A render target too, only to clear what a clipped copy leaves.
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            let frame_u = uniform_buffer(device, "simee scene display cache frame", FRAME_BYTES);
-            let ready = self.cache.iter().any(|c| c.display == display && c.ready);
-            self.cache.retain(|c| c.display != display);
+        if !self.cache.iter().any(|c| c.display == display) {
             self.cache.push(Cached {
                 device: job.device.clone(),
                 display,
-                quarters: 0,
                 format,
-                texture,
-                view,
-                frame_u,
-                live_since: None,
-                ready,
+                frame_u: uniform_buffer(device, "simee scene display cache frame", FRAME_BYTES),
+                staged: None,
+                kept: None,
+                spare: None,
             });
         }
-        let now = std::time::Instant::now();
-        for c in &mut self.cache {
-            if c.display == display {
-                let since = *c.live_since.get_or_insert(now);
-                c.ready |= now.duration_since(since) >= KEEP_AFTER;
-            } else {
-                c.live_since = None;
-            }
-        }
         let Some(c) = self.cache.iter_mut().find(|c| c.display == display) else { return };
-        c.quarters = job.placement.quarters;
+        if c.format != format {
+            (c.format, c.staged, c.kept, c.spare) = (format, None, None, None);
+        }
+        let generation = |copy: &Option<FrameCopy>| copy.as_ref().map(|k| k.generation);
+        if let Some(keep) = job.hold.kept(display)
+            && generation(&c.kept) != Some(keep)
+            && generation(&c.staged) == Some(keep)
+        {
+            c.spare = std::mem::replace(&mut c.kept, c.staged.take());
+        }
+        let Some(stage) = job.hold.staged(display) else { return };
+        if generation(&c.staged) == Some(stage) {
+            return;
+        }
+        let fits = |k: &FrameCopy| (k.texture.width(), k.texture.height()) == size;
+        let (texture, view) = match c.staged.take().filter(fits).or_else(|| c.spare.take().filter(fits)) {
+            Some(k) => (k.texture, k.view),
+            None => {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("simee scene display cache"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    // A render target too, only to clear what a clipped copy leaves.
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                (texture, view)
+            }
+        };
         let bd = backdrop.texture();
         let crop = crop_of(rect, size, (bd.width(), bd.height()));
-        // A screen partly off the backdrop: what the copy doesn't reach is black, as the old blit
-        // left it, not an older frame's pixels.
+        // A screen partly off the backdrop: what the copy doesn't reach is black, not an older
+        // frame's pixels (a reused texture still holds one).
         if crop.as_ref().is_none_or(|k| !k.covers(size)) {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("simee scene display cache clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &c.view,
+                    view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
@@ -1013,22 +1054,24 @@ impl Gpu {
             });
             drop(pass);
         }
-        let Some(crop) = crop else { return };
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: bd,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: crop.src.0, y: crop.src.1, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &c.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: crop.dst.0, y: crop.dst.1, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d { width: crop.extent.0, height: crop.extent.1, depth_or_array_layers: 1 },
-        );
+        if let Some(crop) = crop {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: bd,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: crop.src.0, y: crop.src.1, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: crop.dst.0, y: crop.dst.1, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d { width: crop.extent.0, height: crop.extent.1, depth_or_array_layers: 1 },
+            );
+        }
+        c.staged = Some(FrameCopy { texture, view, quarters: job.placement.quarters, generation: stage });
     }
 }
 
@@ -1200,6 +1243,7 @@ mod tests {
             camera,
             turn,
             mate: None,
+            hold: Hold::default(),
         }
     }
 
@@ -1321,6 +1365,7 @@ mod tests {
             camera,
             turn: Turn::default(),
             mate: None,
+            hold: Hold::default(),
         };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)
