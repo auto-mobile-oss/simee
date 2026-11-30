@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::convert::{self, Pixel};
 use crate::error::{Error, Result};
-use crate::frame::{CameraFrame, FrameSpec, Tick};
+use crate::frame::{CameraFrame, FrameSpec, Pixels, Tick};
 use crate::select::{self, Interval, Mode};
 use crate::source::Source;
 use crate::tcc::Authorization;
@@ -130,11 +130,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The last frame converted, and when its raw frame arrived.
+/// The last frame converted (BGRA, or a tight copy of NV12 and I420 planes), and when its raw
+/// frame arrived.
 struct Converted {
     width: u32,
     height: u32,
-    bgra: Arc<[u8]>,
+    pixels: Pixels,
     at: Instant,
 }
 
@@ -295,9 +296,8 @@ impl Source for Stream {
                         if c.at.elapsed() > FRAME_TIMEOUT {
                             return Err(self.undecodable.clone().unwrap_or_else(|| stalled(&self.name)));
                         }
-                        return Ok(
-                            CameraFrame { width: c.width, height: c.height, bgra: c.bgra.clone(), tick }.fit(spec.width, spec.height)
-                        );
+                        let frame = CameraFrame { width: c.width, height: c.height, pixels: c.pixels.clone(), tick };
+                        return Ok(frame.fit(spec.width, spec.height));
                     }
                     let now = Instant::now();
                     if now >= deadline {
@@ -308,12 +308,11 @@ impl Source for Stream {
             };
             self.seen = raw.seq;
             let f = self.format;
-            match convert::to_bgra(self.pixel, f.width, f.height, f.stride as usize, &raw.bytes) {
-                Ok((width, height, bgra)) => {
-                    let bgra: Arc<[u8]> = bgra.into();
+            match convert::to_pixels(self.pixel, f.width, f.height, f.stride as usize, &raw.bytes) {
+                Ok((width, height, pixels)) => {
                     self.undecodable = None;
-                    self.converted = Some(Converted { width, height, bgra: bgra.clone(), at: raw.at });
-                    return Ok(CameraFrame { width, height, bgra, tick }.fit(spec.width, spec.height));
+                    self.converted = Some(Converted { width, height, pixels: pixels.clone(), at: raw.at });
+                    return Ok(CameraFrame { width, height, pixels, tick }.fit(spec.width, spec.height));
                 }
                 // A damaged frame: skipped for the next one, or the last good one.
                 Err(e) => self.undecodable = Some(e),
@@ -341,7 +340,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::convert::tests::{fixture_jpeg, without_huffman_tables};
-    use crate::convert::{MJPG, NV12, YU12, YUYV};
+    use crate::convert::{Chroma, MJPG, Matrix, NV12, Range, YU12, YUYV};
     use crate::select::tests::mode;
 
     pub(crate) enum Step {
@@ -515,7 +514,7 @@ pub(crate) mod tests {
         assert_eq!(frame.pixel(320, 240), [255, 255, 255, 255]);
         // The same frame again until a new one comes, without converting it twice.
         let again = stream.frame(spec(640, 480, 30), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
-        assert!(Arc::ptr_eq(&frame.bgra, &again.bgra));
+        assert!(Arc::ptr_eq(&frame.bgra(), &again.bgra()));
         push(&script, Step::Frame(yuyv(640, 480, 16)));
         let deadline = Instant::now() + Duration::from_secs(5);
         while stream.frame(spec(640, 480, 30), Tick::start()).map(|f| f.pixel(0, 0)) != Ok([0, 0, 0, 255]) {
@@ -570,7 +569,7 @@ pub(crate) mod tests {
         push(&script, Step::Frame(b"\xff\xd8broken".to_vec()));
         thread::sleep(Duration::from_millis(150));
         let still = stream.frame(spec(16, 16, 30), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(still.bgra, red.bgra);
+        assert_eq!(still.bgra(), red.bgra());
     }
 
     #[test]
@@ -605,6 +604,17 @@ pub(crate) mod tests {
             push(&script, Step::Frame(planar(640, 480, stride, 235)));
             let frame = stream.frame(spec(640, 480, 30), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!((frame.width, frame.height), (640, 480));
+            // The planes, tight, not BGRA: converted only when asked.
+            let chroma = if fourcc == NV12 { Chroma::Interleaved } else { Chroma::Planar };
+            let planes = frame.planar().unwrap_or_else(|| panic!("{} stays planar", convert::fourcc_text(fourcc)));
+            assert_eq!((planes.chroma(), planes.matrix(), planes.range()), (chroma, Matrix::Bt601, Range::Limited));
+            assert_eq!(planes.data().len(), 640 * 480 * 3 / 2, "the row padding is dropped");
+            assert!(!planes.converted());
+            // The same frame again shares its planes; a smaller request scales them.
+            let again = stream.frame(spec(640, 480, 30), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
+            assert!(again.pixels.ptr_eq(&frame.pixels));
+            let small = stream.frame(spec(320, 240, 30), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(small.planar().map(|p| (p.width(), p.height(), p.converted())), Some((320, 240, false)));
             for (x, y) in [(0, 0), (639, 479), (320, 240)] {
                 assert_eq!(frame.pixel(x, y), [255, 255, 255, 255], "{} stride {stride} at {x},{y}", convert::fourcc_text(fourcc));
             }

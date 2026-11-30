@@ -1277,6 +1277,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         if action == Action::ToggleView3d {
             toggle_view3d(s);
+            // The stage's screen is the scene's texture (#954): it lands where it goes in full
+            // from the first frame, not faded in from black or sliding there on a spring.
+            tx.instant();
             continue;
         }
         if action == Action::ToggleCarPlay {
@@ -2279,6 +2282,41 @@ mod tests {
         assert!(!rt.state.view3d.on);
         assert_eq!(rt.state.status.as_deref(), Some(scene::UNAVAILABLE));
         assert!(rt.find("scene-3d").is_none());
+    }
+
+    /// #954: the flat screen is the 3D view's texture, so ⌘3 lands it whole where the compositor
+    /// samples it from the first frame: not faded in from black over Rune's entrance fade (a black
+    /// face for ~0.3 s), not sliding there on a spring. Off again, the flat view is whole at once.
+    /// A Duo's hinge controls say its angle from that first frame.
+    #[test]
+    fn cmd_3_shows_the_screen_whole_on_the_first_3d_frame() {
+        for (name, scene) in [("android", android_scene as fn(&mut State)), ("demo", demo), ("duo", duo_scene)] {
+            let mut rt = polled_runtime(scene);
+            rt.on_key = Some(on_key);
+            rt.state.view3d.supported = true;
+            run_for(&mut rt, 1.0);
+            let flat = rt.presented("device-screen").expect("the flat screen");
+            rt.key(cmd('3'));
+            rt.frame(1.0 / 60.0);
+            let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{name}: the slot on the first frame"));
+            let (screen, opacity) = rt.presented("device-screen").expect("the screen under the slot");
+            assert_eq!(opacity, 1.0, "{name}: the scene's texture is whole, not fading in");
+            let (w, h) = rt.state.screen_size();
+            let bleed = scene::bleed(&rt.state);
+            let want = scene::screen_rect(slot, 1.0, [bezel::BAND, w as f32 / h as f32, bleed[0], bleed[1]]);
+            assert!(
+                screen.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01),
+                "{name}: where it is sampled at once: {screen:?} vs {want:?}"
+            );
+            if name == "duo" {
+                let said = hinge_el(&rt, "hinge-angle").text.unwrap_or_default();
+                assert_eq!(said, "177° opened", "{name}: the slider says the open Duo's angle from the first frame");
+            }
+            run_for(&mut rt, 1.0);
+            rt.key(cmd('3'));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.presented("device-screen"), Some(flat), "{name}: 3D off, the flat screen whole where it was");
+        }
     }
 
     /// Runs frames at 60 Hz for `secs`.

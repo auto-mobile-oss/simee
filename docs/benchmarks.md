@@ -1400,6 +1400,11 @@ Claims that would belong in the README once someone runs them:
   (`cargo test -p simee-core --release --lib frames::tests::record_cost -- --ignored --nocapture`),
   which is not a farm number.
 
+- CPU an NV12 webcam linked to an Android camera saves with planar frames (#680): emu's CPU while
+  the guest's camera app streams from a real NV12 webcam, planar against the BGRA round trip, under
+  the quiet-host protocol. Only the host-only `hal` arms of `scripts/bench/camera.sh` (a synthetic
+  1280x720 NV12 webcam into NV21 at 640x480, the HAL's work without a guest) have run, as a smoke
+  run on a busy shared Linux VM, which is not publishable.
 - CPU and time per frame of Linux `video:` playback (H.264 through OpenH264, Motion JPEG,
   uncompressed) at 640x480, 720p and 1080p, with and without `nasm`, on a quiet host
   (`crates/sim-camera/src/movie.rs`; docs/camera.md "Video files (Linux)").
