@@ -37,19 +37,47 @@ impl Balloon {
     }
 }
 
+/// [`REPORTING_ORDER`]'s text, for [`LOAD_DRIVER`] to build on.
+macro_rules! reporting_order {
+    () => {
+        "case $(getconf PAGESIZE) in 4096) o=2;; 16384) o=0;; *) o=;; esac; \
+[ -z \"$o\" ] || echo $o > /sys/module/page_reporting/parameters/page_reporting_order 2>/dev/null; "
+    };
+}
+
 /// The guest shell command (`adb shell`) that loads the balloon's driver when the guest has booted
 /// without it (#914). Stock images build `virtio_balloon` as a module in `system_dlkm` and never
 /// load it: their boot loads the modules `modules.load` lists (first stage's, then the vendor's
 /// `dlkm_loader`), the stock board has no balloon so none lists it, and ueventd's modalias
 /// loading is off. As root (adbd's uid 0, or `su 0`, which google_apis images have) it runs
 /// `modprobe -d <dir> virtio_balloon` from the first module directory that has it. Prints one
-/// `@balloon:` line that [`DriverLoad::parse`] reads.
-pub const LOAD_DRIVER: &str = "if [ -d /sys/bus/virtio/drivers/virtio_balloon ]; then echo @balloon:bound; \
+/// `@balloon:` line that [`DriverLoad::parse`] reads. Once loaded, [`REPORTING_ORDER`] sizes
+/// free page reporting to the host's page.
+pub const LOAD_DRIVER: &str = concat!(
+    "if [ -d /sys/bus/virtio/drivers/virtio_balloon ]; then echo @balloon:bound; \
 elif [ \"$(getprop sys.boot_completed)\" != 1 ]; then echo @balloon:booting; \
 else r=; if [ \"$(id -u)\" != 0 ]; then if su 0 true 2>/dev/null; then r='su 0'; else echo @balloon:noroot; exit 0; fi; fi; \
 $r sh -c 'for d in /system_dlkm/lib/modules /vendor/lib/modules /system/lib/modules; do \
-if [ -f $d/virtio_balloon.ko ]; then if modprobe -d $d virtio_balloon; then echo @balloon:loaded; else echo @balloon:failed; fi; exit 0; fi; \
-done; echo @balloon:nomodule'; fi";
+if [ -f $d/virtio_balloon.ko ]; then if modprobe -d $d virtio_balloon; then ",
+    reporting_order!(),
+    "echo @balloon:loaded; else echo @balloon:failed; fi; exit 0; fi; \
+done; echo @balloon:nomodule'; fi"
+);
+
+/// The kernel's free page reporting order (`mm/page_reporting.c`), writable at run time; it is
+/// read at each reporting pass.
+pub const REPORTING_ORDER_KNOB: &str = "/sys/module/page_reporting/parameters/page_reporting_order";
+
+/// Part of [`LOAD_DRIVER`], run as root right after the module loads (#997): report free memory
+/// in blocks of the host's 16 KiB page (order 2 on a 4 KiB-page guest, 0 on a 16 KiB one), the
+/// granule emu gives back. The driver leaves the kernel's default, `pageblock_order` (4 MiB on
+/// API 36), and the kernel reports nothing while a zone's free memory is under its low
+/// watermark plus 32 such blocks (128 MiB more): a settled Android guest stays under that, so
+/// nothing was ever reported. At order 2 the margin is 512 KiB. Measured on an API 36 phone
+/// (docs/android.md "Where an idle emu's memory goes"): 109 MB reported and given back within
+/// 45 s of the change, where order 10 had reported nothing in the 6 minutes since boot. Other page sizes
+/// keep the kernel's order.
+pub const REPORTING_ORDER: &str = reporting_order!();
 
 /// What [`LOAD_DRIVER`] found or did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +442,42 @@ mod tests {
         for marker in ["bound", "booting", "loaded", "noroot", "nomodule", "failed"] {
             assert!(LOAD_DRIVER.contains(&format!("echo @balloon:{marker}")), "{marker}");
         }
+    }
+
+    /// Runs [`REPORTING_ORDER`] under the host's `sh` with a fake `getconf` answering
+    /// `page_size`, against a temporary file in place of the sysfs knob; returns what it wrote.
+    #[cfg(unix)]
+    fn reporting_order_for(page_size: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("simee-order-{}-{page_size}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let fake = dir.join("getconf");
+        std::fs::write(&fake, format!("#!/bin/sh\necho {page_size}\n")).expect("getconf");
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        let knob = dir.join("order");
+        std::fs::write(&knob, "10\n").expect("knob");
+        let script = REPORTING_ORDER.replace(REPORTING_ORDER_KNOB, &knob.display().to_string());
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new("sh").args(["-c", &script]).env("PATH", path).output().expect("sh");
+        assert!(out.status.success(), "{out:?}");
+        let got = std::fs::read_to_string(&knob).expect("knob").trim().to_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        got
+    }
+
+    /// #997: a settled guest keeps its free memory under the default reporting threshold (its
+    /// low watermark plus 32 blocks of `pageblock_order`, 4 MiB on API 36), so nothing was ever
+    /// reported. Loading the driver sets the order to the host's 16 KiB page: 2 on a 4 KiB-page
+    /// guest, 0 on a 16 KiB one; any other page size keeps the kernel's choice.
+    #[cfg(unix)]
+    #[test]
+    fn loading_the_driver_reports_free_memory_in_16k_host_pages() {
+        assert_eq!(reporting_order_for("4096"), "2");
+        assert_eq!(reporting_order_for("16384"), "0");
+        assert_eq!(reporting_order_for("65536"), "10", "left as the kernel set it");
+        let inner = LOAD_DRIVER.split("sh -c '").nth(1).expect("an inner script");
+        let loaded = inner.split("then ").find(|s| s.starts_with(REPORTING_ORDER)).expect("set right after modprobe succeeds");
+        assert!(loaded[REPORTING_ORDER.len()..].starts_with("echo @balloon:loaded"), "{loaded}");
+        assert!(!REPORTING_ORDER.contains('\''), "it runs inside sh -c '...'");
     }
 
     #[test]

@@ -342,3 +342,63 @@ fn guest_ram_discard_in_a_vm() {
     );
     assert!(released >= 32 << 20, "released only {released} bytes");
 }
+
+/// System-wide anonymous pages in bytes (`vm_stat`'s "Anonymous pages"): what the host's RAM
+/// really holds for every process, against which one process's counters can be checked.
+fn host_anonymous() -> u64 {
+    let out = std::process::Command::new("vm_stat").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let page: u64 = text.split("page size of ").nth(1).and_then(|s| s.split(' ').next()).unwrap().parse().unwrap();
+    let line = text.lines().find(|l| l.starts_with("Anonymous pages:")).unwrap();
+    line.trim_start_matches("Anonymous pages:").trim().trim_end_matches('.').parse::<u64>().unwrap() * page
+}
+
+/// This process's resident size as `ps` reports it (what #997 measured).
+fn rss() -> u64 {
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().unwrap() * 1024
+}
+
+/// #997: is the double count of a page both sides touched only in the process's counters, or
+/// does the host hold the page twice? 1 GiB the host writes, then the guest writes a word in each
+/// 4 KiB page; each process counter and the host's anonymous pages are read after each step.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn probe_double_count_host_and_guest_touched() {
+    const BIG: u64 = 1 << 30;
+    let vm = Vm::new().unwrap();
+    let ram = GuestRam::new(DATA, BIG).unwrap();
+    vm.map_ram(&ram).unwrap();
+    let code = GuestRam::new(CODE, 0x4000).unwrap();
+    vm.map_ram(&code).unwrap();
+    let g = Guest::new(code);
+    let kick = g.vcpu.handle();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            kick.kick();
+        }
+    });
+    let read = |step: &str| {
+        let (f, r, h) = (footprint(), rss(), host_anonymous());
+        println!("{step}: footprint {:.0} MiB, rss {:.0} MiB, host anonymous {:.0} MiB", mib(f), mib(r), mib(h));
+        (f, r, h)
+    };
+    let a = read("empty");
+    let host = ram.host_range(DATA, BIG as usize).unwrap();
+    unsafe { std::ptr::write_bytes(host.as_ptr(), 0xab, BIG as usize) };
+    let b = read("host wrote 1 GiB");
+    g.touch(DATA, DATA + BIG, GUEST_TAG);
+    let c = read("guest wrote a word per page");
+    let d = |x: u64, y: u64| mib(y) - mib(x);
+    println!(
+        "deltas, host write: footprint {:+.0}, rss {:+.0}, host {:+.0}; guest write after it: footprint {:+.0}, rss {:+.0}, host {:+.0} MiB",
+        d(a.0, b.0),
+        d(a.1, b.1),
+        d(a.2, b.2),
+        d(b.0, c.0),
+        d(b.1, c.1),
+        d(b.2, c.2)
+    );
+    drop(vm);
+}
