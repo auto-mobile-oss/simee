@@ -1,0 +1,655 @@
+//! `tooling_inventory` (#859, design in docs/research/tooling-updates.md): what the Android tools
+//! simee depends on take on this host, what references them and whether a running device uses
+//! them. It changes nothing; later `tooling_*` methods (check, stage, apply, cleanup) build on it.
+//!
+//! Scanned: the SDK's system images, simee's renderer revisions (`<sdk>/simee/renderer/`), the
+//! SDK's own `emulator` package (listed, with whether emu loads its `lib64`, but never managed:
+//! sdkmanager owns it), `platform-tools`, `<sdk>/.downloads`, and in every known AVD home (the
+//! current one and those in the [`registry`]) its AVDs, `.avd` directories no `.ini` points at
+//! (orphans), and goldens. Sizes are allocated bytes (`st_blocks`), not file lengths: a sparse
+//! image counts what it takes. They are not de-duplicated across APFS clones: a golden and the AVDs
+//! cloned from it (`clone_file`) share extents, and each is counted in full, so `bytes` and `totals`
+//! overstate what deleting them frees (the apparent sizes of what each item holds).
+//!
+//! A golden's `in_use` is its build lock only. Nothing marks a clone from it in progress: `apply`
+//! holds the target AVD's `simee/instance.lock` (so that AVD reads as in use), not the golden's.
+
+//! A stock emulator 36.x writes no `pid_<pid>.ini`, so one running from a home no scan covers is
+//! invisible here: an image only it uses would read `idle`. When a process named `qemu-system-*` or
+//! `emulator` runs (other than one that advertised itself in a `pid_<pid>.ini`, as simee's own emu
+//! does), or the host's processes can't be listed, every image that would read `idle` reads `in_use: null` with a note instead.
+//! That is a hint, not a proof: **any cleanup built on this inventory (#859's `cleanup`) must
+//! re-check for running emulators itself, right before it deletes, and refuse on any it can't
+//! account for.** It must never act on an `in_use: false` taken earlier.
+
+pub mod registry;
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use emu_avd::{Env, Running};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::params::{opt_bool, str_param};
+
+pub const METHODS: &[&str] = &["tooling_inventory"];
+
+/// The item kinds `tooling_inventory` reports, in its order; `kind` takes one.
+pub const KINDS: &[&str] = &["system_image", "renderer", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "tooling_inventory" => {
+            let env = s.android.backend().env.clone();
+            let state = crate::state_dir();
+            let (reg, reg_err) = match &state {
+                Some(dir) => match registry::read(dir) {
+                    Ok(r) => (r, None),
+                    Err(e) => (registry::Registry::default(), Some(e)),
+                },
+                None => Default::default(),
+            };
+            let kept = state.as_deref().map(registry::quarantined).unwrap_or_default();
+            let reg_note = registry_note(reg_err, &kept);
+            let (kind, sizes) = options(p)?;
+            let scan = Scan {
+                sdk_root: env.sdk_root.clone(),
+                homes: known_homes(&env.avd_home, reg),
+                running_dir: emu_avd::running_dir(),
+                sizes,
+                processes: host_processes(),
+            };
+            let mut out = inventory(&scan, kind)?;
+            if let Some(n) = reg_note {
+                out["registry_note"] = json!(n);
+            }
+            Ok(out)
+        }
+        _ => Err(format!("unknown tooling method {method}")),
+    }
+}
+
+/// What to tell about the registry: it doesn't read now, and/or earlier ones were set aside
+/// (their homes aren't scanned until merged back into `registry.json`).
+fn registry_note(err: Option<String>, kept: &[PathBuf]) -> Option<String> {
+    let mut parts: Vec<String> = err.into_iter().collect();
+    if !kept.is_empty() {
+        let names: Vec<String> = kept.iter().map(|p| p.display().to_string()).collect();
+        parts.push(format!(
+            "kept-aside registries hold homes that aren't scanned; merge their entries back into registry.json: {}",
+            names.join(", ")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// `tooling_inventory`'s `kind` (checked against [`KINDS`]) and `sizes` (default true).
+pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool), String> {
+    Ok((kind_param(p)?, opt_bool(p, "sizes")?.unwrap_or(true)))
+}
+
+fn kind_param(p: &Value) -> Result<Option<&str>, String> {
+    match str_param(p, "kind") {
+        Some(k) if !KINDS.contains(&k) => Err(format!("unknown kind '{k}': one of {}", KINDS.join(", "))),
+        k => Ok(k),
+    }
+}
+
+/// An AVD home to scan and why it is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Home {
+    pub path: PathBuf,
+    /// `env` (this process's `ANDROID_AVD_HOME` or default), `registry`, or both.
+    pub sources: Vec<&'static str>,
+}
+
+/// The current home first, then the registry's others, each once.
+pub fn known_homes(current: &Path, reg: registry::Registry) -> Vec<Home> {
+    let current = std::path::absolute(current).unwrap_or_else(|_| current.to_path_buf());
+    let mut homes = vec![Home { path: current.clone(), sources: vec!["env"] }];
+    for e in reg.avd_homes {
+        if e.path == current {
+            homes[0].sources.push("registry");
+        } else {
+            homes.push(Home { path: e.path, sources: vec!["registry"] });
+        }
+    }
+    homes
+}
+
+/// What [`inventory`] reads.
+#[derive(Clone, Debug)]
+pub struct Scan {
+    pub sdk_root: Option<PathBuf>,
+    pub homes: Vec<Home>,
+    /// Where running emulators advertise themselves (`emu_avd::running_dir`).
+    pub running_dir: Option<PathBuf>,
+    /// Whether to total each item's allocated bytes (a walk of every file).
+    pub sizes: bool,
+    /// The host's processes (see [`host_processes`]), `None` when they can't be listed. A stock
+    /// emulator among them, or not knowing, makes an image nothing else claims read `in_use: null`,
+    /// not `false`.
+    pub processes: Option<Vec<(i32, String)>>,
+}
+
+/// Whether `comm` (a process name or path) is a stock emulator: `qemu-system-*` or `emulator*`.
+fn is_stock_emulator(comm: &str) -> bool {
+    let name = comm.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    name.starts_with("qemu-system-") || name == "emulator" || name == "emulator.exe"
+}
+
+/// The `(pid, comm)` lines of a `ps -axo pid=,comm=` listing. `None` when no line parses, so output
+/// this can't read (a BusyBox `ps`, an error message) is "can't tell", not "nothing runs": the
+/// listing always holds `ps` itself.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_processes(listing: &str) -> Option<Vec<(i32, String)>> {
+    let rows: Vec<(i32, String)> = listing
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let (pid, comm) = l.split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, comm.trim().to_owned()))
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
+/// Whether a stock emulator runs among `processes`: a `qemu-system-*` or `emulator` process whose
+/// pid has no advertisement in `known` (simee's own emu, run through `scripts/sdk-shim.sh`, is
+/// named `emulator` too, and writes a `pid_<pid>.ini`). `None` when the processes are unknown.
+fn stock_emulator_among(processes: Option<&[(i32, String)]>, known: &[Running]) -> Option<bool> {
+    let processes = processes?;
+    Some(processes.iter().any(|(pid, comm)| is_stock_emulator(comm) && !known.iter().any(|r| r.pid == *pid)))
+}
+
+/// The host's processes by `ps`. `None` where there is no `ps` (Windows), it is missing or fails,
+/// or its output can't be read: a probe that can't tell says so.
+pub fn host_processes() -> Option<Vec<(i32, String)>> {
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_processes(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// One thing on disk.
+#[derive(Clone, Debug, Default, Serialize)]
+struct Item {
+    kind: &'static str,
+    /// The SDK package path (`system-images;android-36;google_apis;arm64-v8a`), the AVD's name, the
+    /// golden's directory name; unique within its kind and home.
+    id: String,
+    path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_used_unix: Option<u64>,
+    /// `{kind, id, home?}` of each AVD or golden that names it.
+    referenced_by: Vec<Value>,
+    /// `null` when simee can't tell.
+    in_use: Option<bool>,
+    /// What uses it: adb serials of running emulators, or the lock file held.
+    in_use_by: Vec<String>,
+    /// `simee` or `sdkmanager` (a package), as far as its directory tells (`emu_sdk::local`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_by: Option<&'static str>,
+    /// Whether later `tooling_*` methods may update or remove it (the SDK's `emulator` is listed
+    /// only).
+    managed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    /// Kind-specific fields: an AVD's `home` and `image`, a renderer's `loaded`, a golden's
+    /// `image_installed`, an orphan's `empty`.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+
+/// An AVD as the inventory sees it.
+struct AvdRow {
+    item: Item,
+    /// The image directory its config resolves to.
+    sysdir: Option<PathBuf>,
+}
+
+/// A running emulator whose AVD is in no scanned home (a stock emulator under a custom
+/// `ANDROID_AVD_HOME`, say): its image is still in use.
+struct RunningAvd {
+    name: String,
+    serial: String,
+    /// The directory holding the AVD's directory.
+    home: Option<PathBuf>,
+    sysdir: PathBuf,
+}
+
+/// The running emulators whose advertised directory is none of `known` (canonical), with the image
+/// their `config.ini` names. One whose config can't be read is skipped: nothing says what it uses.
+fn running_only_images(sdk: Option<&Path>, running: &[Running], known: &[PathBuf]) -> Vec<RunningAvd> {
+    running
+        .iter()
+        .filter_map(|r| {
+            let dir = r.avd_dir.as_deref()?;
+            if known.contains(&canonical(dir)) {
+                return None;
+            }
+            let home = dir.parent().map(Path::to_path_buf);
+            let env = Env { sdk_root: sdk.map(Path::to_path_buf), avd_home: home.clone()? };
+            let avd = env.load_in(&r.avd_name, dir.to_path_buf()).ok()?;
+            Some(RunningAvd { name: r.avd_name.clone(), serial: r.serial(), home, sysdir: avd.sysdir })
+        })
+        .collect()
+}
+
+/// The inventory of `scan`, only items of `kind` when given.
+pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
+    let running: Vec<Running> = scan.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default();
+    let size = |p: &Path| scan.sizes.then(|| allocated(p));
+    let stock_emulators = stock_emulator_among(scan.processes.as_deref(), &running);
+    let mut avds: Vec<AvdRow> = Vec::new();
+    // Every AVD directory any known home's pointer resolves to, so a `.avd` that another home's
+    // `.ini` points at isn't called an orphan.
+    let mut all_dirs: Vec<PathBuf> = Vec::new();
+    let mut goldens: Vec<(Item, PathBuf)> = Vec::new();
+    let mut homes_out = Vec::new();
+    for home in &scan.homes {
+        homes_out.push(json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir()}));
+        let env = Env { sdk_root: scan.sdk_root.clone(), avd_home: home.path.clone() };
+        for name in env.list_avds() {
+            let Ok(dir) = env.content_dir(&name) else { continue };
+            all_dirs.push(canonical(&dir));
+            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), size(&dir)));
+        }
+        for g in env.goldens() {
+            let mut item = Item {
+                kind: "golden",
+                id: g.key.name.clone(),
+                path: g.dir.clone(),
+                bytes: size(&g.dir),
+                last_used_unix: Some(g.built_unix),
+                managed: true,
+                in_use: Some(false),
+                ..Item::default()
+            };
+            let lock = env.golden_root().join(format!("{}.lock", g.key.name));
+            if lock_held(&lock) {
+                item.in_use = Some(true);
+                item.in_use_by.push(lock.display().to_string());
+            }
+            let image = scan.sdk_root.as_deref().map(|r| r.join(&g.key.package)).unwrap_or_else(|| PathBuf::from(&g.key.package));
+            item.extra.insert("home".into(), json!(home.path));
+            item.extra.insert("image".into(), json!(package_id(Path::new(&g.key.package))));
+            item.extra.insert("image_installed".into(), json!(is_image(&image)));
+            goldens.push((item, image));
+        }
+    }
+
+    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size)).collect();
+    let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
+
+    let mut items: Vec<Item> = Vec::new();
+    let renderer_lib64 = scan.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64);
+    if let Some(sdk) = scan.sdk_root.as_deref() {
+        items.extend(system_images(sdk, &avds, &running_avds, &goldens, stock_emulators, &size));
+        items.extend(renderers(sdk, renderer_lib64.as_deref(), &running, &size));
+        items.extend(sdk_emulator(sdk, &running, &size));
+        items.extend(platform_tools(sdk, &size));
+        items.extend(downloads(sdk, &size));
+    }
+    items.extend(avds.into_iter().map(|a| a.item));
+    items.extend(orphans);
+    items.extend(goldens.into_iter().map(|(g, _)| g));
+    items.retain(|i| kind.is_none_or(|k| i.kind == k));
+
+    let mut totals: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for i in &items {
+        let t = totals.entry(i.kind).or_default();
+        t.0 += 1;
+        t.1 += i.bytes.unwrap_or(0);
+    }
+    let by_kind: serde_json::Map<String, Value> = totals
+        .iter()
+        .map(|(k, (count, bytes))| {
+            (k.to_string(), if scan.sizes { json!({"count": count, "bytes": bytes}) } else { json!({"count": count}) })
+        })
+        .collect();
+    let running_out: Vec<Value> =
+        running.iter().map(|r| json!({"serial": r.serial(), "avd": r.avd_name, "pid": r.pid, "emulator": r.emulator()})).collect();
+    let mut out = json!({
+        "platform": "android",
+        "sdk_root": scan.sdk_root,
+        "renderer_lib64": renderer_lib64,
+        "avd_homes": homes_out,
+        "running": running_out,
+        "items": items,
+        "totals": by_kind,
+        "stock_emulators_running": stock_emulators,
+    });
+    if scan.sizes {
+        out["bytes"] = json!(items.iter().filter_map(|i| i.bytes).sum::<u64>());
+    }
+    if scan.sdk_root.is_none() {
+        out["note"] = json!("no Android SDK found (ANDROID_HOME / ANDROID_SDK_ROOT, or the default location): only AVD homes were scanned");
+    }
+    Ok(out)
+}
+
+fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, bytes: Option<u64>) -> AvdRow {
+    let mut item = Item {
+        kind: "avd",
+        id: name.to_owned(),
+        path: dir.to_path_buf(),
+        bytes,
+        last_used_unix: last_used(dir),
+        managed: false,
+        ..Item::default()
+    };
+    item.note = Some("the user's own device: `delete` removes it; tooling never does without a per-device confirmation".into());
+    item.extra.insert("home".into(), json!(env.avd_home));
+    let busy = emu_avd::running_blocker(name, dir, running_dir);
+    item.in_use = Some(busy.is_some());
+    match busy {
+        Some(emu_avd::Busy::Advertised(r)) => item.in_use_by.push(r.serial()),
+        Some(emu_avd::Busy::Locked(lock)) => item.in_use_by.push(lock.display().to_string()),
+        None => {}
+    }
+    let sysdir = match env.load_in(name, dir.to_path_buf()) {
+        Ok(avd) => {
+            item.extra.insert("image".into(), json!(image_id(env.sdk_root.as_deref(), &avd.sysdir)));
+            Some(avd.sysdir)
+        }
+        Err(e) => {
+            item.extra.insert("image".into(), Value::Null);
+            item.note = Some(format!("its system image isn't installed: {e}"));
+            None
+        }
+    };
+    AvdRow { item, sysdir }
+}
+
+/// `.avd` directories in `home` that no AVD's pointer resolves to (`dirs`, canonical): left
+/// behind by deletes, invisible to `devices`.
+fn orphan_dirs(home: &Path, dirs: &[PathBuf], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+    let mut out: Vec<Item> = std::fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".avd") && e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !dirs.contains(&canonical(&e.path())))
+        .map(|e| {
+            let path = e.path();
+            let empty = std::fs::read_dir(&path).map(|mut d| d.next().is_none()).unwrap_or(false);
+            let mut item = Item {
+                kind: "orphan_avd_dir",
+                id: e.file_name().to_string_lossy().into_owned(),
+                bytes: size(&path),
+                last_used_unix: mtime(&path),
+                in_use: Some(false),
+                managed: true,
+                note: Some("no <name>.ini points here, so no tool lists it".into()),
+                path,
+                ..Item::default()
+            };
+            item.extra.insert("home".into(), json!(home));
+            item.extra.insert("empty".into(), json!(empty));
+            item
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// `<sdk>/system-images/<api>/<tag>/<abi>` holding a kernel or a system image, as `runtimes`
+/// lists them, each with the AVDs and goldens that name it.
+fn system_images(
+    sdk: &Path,
+    avds: &[AvdRow],
+    running_avds: &[RunningAvd],
+    goldens: &[(Item, PathBuf)],
+    stock_emulators: Option<bool>,
+    size: &dyn Fn(&Path) -> Option<u64>,
+) -> Vec<Item> {
+    let mut dirs = Vec::new();
+    for api in subdirs(&sdk.join("system-images")) {
+        for tag in subdirs(&api) {
+            dirs.extend(subdirs(&tag).into_iter().filter(|d| is_image(d)));
+        }
+    }
+    dirs.sort();
+    dirs.into_iter()
+        .map(|dir| {
+            let local = emu_sdk::local::package(&dir);
+            let real = canonical(&dir);
+            let mut item = Item {
+                kind: "system_image",
+                id: image_id(Some(sdk), &dir),
+                revision: local.as_ref().and_then(|l| l.revision).map(|r| r.to_string()),
+                installed_by: local.map(|l| l.installed_by.as_str()),
+                bytes: size(&dir),
+                in_use: Some(false),
+                managed: true,
+                path: dir,
+                ..Item::default()
+            };
+            for a in avds.iter().filter(|a| a.sysdir.as_deref().is_some_and(|s| canonical(s) == real)) {
+                item.referenced_by.push(json!({"kind": "avd", "id": a.item.id, "home": a.item.extra.get("home")}));
+                item.last_used_unix = item.last_used_unix.max(a.item.last_used_unix);
+                if a.item.in_use == Some(true) {
+                    item.in_use = Some(true);
+                    item.in_use_by.extend(a.item.in_use_by.iter().cloned());
+                }
+            }
+            for r in running_avds.iter().filter(|r| canonical(&r.sysdir) == real) {
+                item.referenced_by.push(json!({"kind": "running_avd", "id": r.name, "home": r.home}));
+                item.in_use = Some(true);
+                item.in_use_by.push(r.serial.clone());
+            }
+            for (g, _) in goldens.iter().filter(|(_, image)| canonical(image) == real) {
+                item.referenced_by.push(json!({"kind": "golden", "id": g.id, "home": g.extra.get("home")}));
+            }
+            if item.referenced_by.is_empty() {
+                item.note = Some("no AVD or golden in the scanned homes uses it".into());
+            }
+            if let (None | Some(true), Some(false)) = (stock_emulators, item.in_use) {
+                // A stock emulator 36.x leaves no pid file: one in an unscanned home can't be seen.
+                item.in_use = None;
+                let why = if stock_emulators.is_some() {
+                    "a stock emulator (qemu-system-* or emulator) is running and may use it from a home simee doesn't scan"
+                } else {
+                    "can't list processes on this host, so a stock emulator that may use it from a home simee doesn't scan can't be ruled out"
+                };
+                item.note = Some(item.note.take().map_or_else(|| why.to_owned(), |n| format!("{n}; {why}")));
+            }
+            item
+        })
+        .collect()
+}
+
+/// Every complete renderer under `<sdk>/simee/renderer/`. A running emu may have any of them
+/// mapped (it doesn't yet record which `lib64` it loaded), so all count as in use while one runs.
+fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+    let simee: Vec<String> = running.iter().filter(|r| r.simee).map(Running::serial).collect();
+    emu_sdk::renderer::installed(sdk)
+        .into_iter()
+        .map(|r| {
+            let is_loaded = loaded == Some(r.lib64().as_path());
+            let mut item = Item {
+                kind: "renderer",
+                id: format!("{};{}", emu_sdk::renderer::PACKAGE, r.marker.revision),
+                revision: Some(r.marker.revision.to_string()),
+                bytes: size(&r.dir),
+                installed_by: Some("simee"),
+                in_use: Some(!simee.is_empty()),
+                in_use_by: simee.clone(),
+                managed: true,
+                path: r.dir.clone(),
+                ..Item::default()
+            };
+            item.extra.insert("loaded".into(), json!(is_loaded));
+            if !is_loaded {
+                item.note = Some(if emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some() {
+                    "not loaded: emu loads the SDK's own emulator/lib64 while that package is installed".into()
+                } else {
+                    "not loaded: a newer revision is installed".into()
+                });
+            }
+            item
+        })
+        .collect()
+}
+
+/// The SDK's own `emulator` package: listed, never managed (sdkmanager owns it). In use while a
+/// stock emulator runs (it runs from there), or a simee emu does and it's the `lib64` emu loads.
+fn sdk_emulator(sdk: &Path, running: &[Running], size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+    let dir = sdk.join("emulator");
+    let local = emu_sdk::local::package(&dir)?;
+    let loaded = emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some();
+    let users: Vec<String> = running.iter().filter(|r| !r.simee || loaded).map(Running::serial).collect();
+    let mut item = Item {
+        kind: "sdk_emulator",
+        id: emu_sdk::renderer::PACKAGE.into(),
+        revision: local.revision.map(|r| r.to_string()),
+        installed_by: Some(local.installed_by.as_str()),
+        bytes: size(&dir),
+        in_use: Some(!users.is_empty()),
+        in_use_by: users,
+        managed: false,
+        note: Some("sdkmanager's package: simee lists it but never updates or removes it".into()),
+        path: dir,
+        ..Item::default()
+    };
+    item.extra.insert("loaded".into(), json!(loaded));
+    Some(item)
+}
+
+/// `<sdk>/platform-tools` (adb). Whether an adb server runs from it isn't read yet: `in_use` is
+/// null.
+fn platform_tools(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+    let dir = sdk.join("platform-tools");
+    let local = emu_sdk::local::package(&dir)?;
+    Some(Item {
+        kind: "platform_tools",
+        id: "platform-tools".into(),
+        revision: local.revision.map(|r| r.to_string()),
+        installed_by: Some(local.installed_by.as_str()),
+        bytes: size(&dir),
+        in_use: None,
+        managed: true,
+        note: Some("whether an adb server runs from it isn't detected yet".into()),
+        path: dir,
+        ..Item::default()
+    })
+}
+
+/// `<sdk>/.downloads`: cached manifests and partial archives (`*.part`).
+fn downloads(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+    let dir = sdk.join(".downloads");
+    let names: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut partial: Vec<&String> = names.iter().filter(|n| n.ends_with(".part")).collect();
+    partial.sort();
+    let mut item = Item {
+        kind: "downloads",
+        id: ".downloads".into(),
+        bytes: size(&dir),
+        last_used_unix: mtime(&dir),
+        in_use: Some(false),
+        managed: true,
+        path: dir,
+        ..Item::default()
+    };
+    item.extra.insert("entries".into(), json!(names.len()));
+    item.extra.insert("partial".into(), json!(partial));
+    Some(item)
+}
+
+/// Whether `dir` holds a system image: a kernel or a system partition.
+fn is_image(dir: &Path) -> bool {
+    dir.join("kernel-ranchu").is_file() || dir.join("system.img").is_file()
+}
+
+/// The SDK package path of an image directory: its path under `sdk` with `;` between components
+/// (`system-images;android-36;google_apis;arm64-v8a`); the full path when it isn't under `sdk`.
+fn image_id(sdk: Option<&Path>, dir: &Path) -> String {
+    if let Some(sdk) = sdk {
+        if let Ok(rel) = dir.strip_prefix(sdk) {
+            return package_id(rel);
+        }
+        if let Ok(rel) = canonical(dir).strip_prefix(canonical(sdk)) {
+            return package_id(rel);
+        }
+    }
+    dir.display().to_string()
+}
+
+/// `a/b/c` as `a;b;c`.
+fn package_id(rel: &Path) -> String {
+    rel.components()
+        .filter_map(|c| if let Component::Normal(s) = c { Some(s.to_string_lossy()) } else { None })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v
+}
+
+fn canonical(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn mtime(p: &Path) -> Option<u64> {
+    std::fs::metadata(p).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+/// When an AVD last ran: its emu log's modification time, else its directory's.
+fn last_used(dir: &Path) -> Option<u64> {
+    mtime(&emu_avd::state_dir(dir).join("emu.log")).or_else(|| mtime(dir))
+}
+
+/// Whether another process holds `path` locked (`flock`); a missing file isn't held.
+fn lock_held(path: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    match f.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Ok(()) => {
+            let _ = f.unlock();
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// Allocated bytes under `path` (blocks, so a sparse file counts what it takes), symlinks counted
+/// as themselves and never followed. Hard links count once per name.
+fn allocated(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    let own = sim_core::hostfs::allocated_bytes(&meta);
+    if !meta.is_dir() {
+        return own;
+    }
+    own + std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| allocated(&e.path())).sum::<u64>()
+}
+
+#[cfg(test)]
+mod tests;

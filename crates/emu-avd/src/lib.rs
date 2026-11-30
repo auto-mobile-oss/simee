@@ -340,14 +340,16 @@ impl std::fmt::Display for Busy {
 }
 
 /// Whether any emulator, simee's or stock's, runs the AVD `name` whose directory is `dir`: one
-/// advertised in `running` (when given) under that name or for that directory (by path, or once
-/// both are canonical) whatever name it carries, or a lock file in `dir` that is held
+/// advertised in `running` (when given) for that directory (by path, or once both are canonical)
+/// whatever name it carries, or under that name when it advertises no directory (a same-named
+/// AVD in another home isn't the one running), or a lock file in `dir` that is held
 /// (`held_lock`). The check every operation that rewrites an AVD's files makes (delete, erase):
 /// a `-read-only` emu skips `simee/instance.lock`, so that lock alone misses it.
 pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option<Busy> {
     let real = dir.canonicalize().ok();
-    let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| {
-        r.avd_name == name || r.avd_dir.as_deref().is_some_and(|d| d == dir || (real.is_some() && d.canonicalize().ok() == real))
+    let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| match r.avd_dir.as_deref() {
+        Some(d) => d == dir || (real.is_some() && d.canonicalize().ok() == real),
+        None => r.avd_name == name,
     });
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));
@@ -1786,6 +1788,24 @@ mod tests {
         std::fs::write(env.avd_home.join("odd.ini"), format!("path={}\n", tmp.join("notavd").display())).expect("pointer");
         assert!(env.delete_avd_in("odd", Some(&running)).is_err());
         assert!(tmp.join("notavd").is_dir());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn running_blocker_matches_the_directory_when_one_is_advertised() {
+        let tmp = std::env::temp_dir().join(format!("simee-blocker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (running, here, there) = (tmp.join("running"), tmp.join("a/pixel.avd"), tmp.join("b/pixel.avd"));
+        for d in [&running, &here, &there] {
+            std::fs::create_dir_all(d).expect("mkdir");
+        }
+        let ad = running.join(format!("pid_{}.ini", std::process::id()));
+        std::fs::write(&ad, format!("port.serial=5600\navd.name=pixel\navd.dir={}\n", here.display())).expect("ad");
+        assert!(matches!(running_blocker("pixel", &here, Some(&running)), Some(Busy::Advertised(_))));
+        assert!(running_blocker("pixel", &there, Some(&running)).is_none(), "same name, another directory: not running");
+        // Without a directory (stock's file) the name is all there is to go by.
+        std::fs::write(&ad, "port.serial=5600\navd.name=pixel\n").expect("ad");
+        assert!(matches!(running_blocker("pixel", &there, Some(&running)), Some(Busy::Advertised(_))));
         let _ = std::fs::remove_dir_all(tmp);
     }
 

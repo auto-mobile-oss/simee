@@ -61,6 +61,7 @@ pub mod settle;
 mod shrink;
 pub mod shutdown;
 mod stream;
+mod tooling;
 mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

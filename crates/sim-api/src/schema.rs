@@ -595,6 +595,7 @@ mod tests {
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
+            (_, "tooling_inventory") => text(crate::tooling::options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

@@ -139,6 +139,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("devices", "[{...@device_fields, parked?: boolean, parked_since?: string|null}]"),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
+        "tooling_inventory",
+        r#"{platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+            running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
+            items: [{kind: "system_image"|"renderer"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
+                id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
+                in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
+                home?: string, image?: string|null, loaded?: boolean, image_installed?: boolean, empty?: boolean,
+                entries?: number, partial?: [string]}],
+            totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
+    ),
+    (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",

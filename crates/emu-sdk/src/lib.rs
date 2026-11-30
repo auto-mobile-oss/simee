@@ -10,6 +10,7 @@
 //! `unzip` on their `PATH`.
 
 pub mod dhu;
+pub mod local;
 mod manifest;
 pub mod renderer;
 pub mod stage;

@@ -12,6 +12,7 @@ mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
 mod stream_cli;
+mod tooling_cli;
 
 use std::io::Write;
 use std::time::Duration;
@@ -514,6 +515,12 @@ enum Cmd {
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,
+    },
+    /// The tools devices depend on (Android SDK packages, simee's renderer, AVD homes, goldens):
+    /// what they take on this host, what uses them.
+    Tooling {
+        #[command(subcommand)]
+        command: tooling_cli::ToolingCmd,
     },
     /// Publish device screens over WHIP (WebRTC): start, inspect, keep alive and stop streams.
     /// Streams live in a running `simee serve` (never in this process).
@@ -1428,6 +1435,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
+        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();

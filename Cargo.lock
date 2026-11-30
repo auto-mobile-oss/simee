@@ -2118,6 +2118,7 @@ dependencies = [
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-sdk",
  "simee-encode",
  "simee-host",
  "simee-netshape",
