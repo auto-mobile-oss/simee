@@ -23,8 +23,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -58,6 +58,9 @@ const BUTTON_HOLD_MS: (u64, u64) = (10, 10_000);
 
 /// Device calls one stream may have waiting; more are refused with `device busy`.
 const INPUT_QUEUE: usize = 32;
+/// Rotations and folds one stream may have waiting on its turns thread (each takes seconds on an
+/// iPhone Duo); more are refused with `device busy`.
+const TURN_QUEUE: usize = 4;
 /// The most characters of `text` one device `type` call takes, so a message never holds the device
 /// for long (iOS paces a key report every 3 ms).
 const INPUT_CHUNK_CHARS: usize = 256;
@@ -1012,11 +1015,29 @@ struct InputQueue {
     state: Mutex<QueueState>,
     ready: Condvar,
     cap: usize,
+    /// Rotations and folds queued or running, up to [`TURN_QUEUE`]: counted here so the viewer's
+    /// own call is refused, not a later one on the input thread.
+    turns: AtomicUsize,
 }
 
 impl InputQueue {
     fn new(cap: usize) -> InputQueue {
-        InputQueue { state: Mutex::default(), ready: Condvar::new(), cap }
+        InputQueue { state: Mutex::default(), ready: Condvar::new(), cap, turns: AtomicUsize::new(0) }
+    }
+
+    /// Takes a place for one rotation or fold, or `device busy` when [`TURN_QUEUE`] are waiting.
+    /// Only the sink's thread takes places, so the check and the increment don't race.
+    fn reserve_turn(&self) -> Result<(), String> {
+        if self.turns.load(Ordering::SeqCst) >= TURN_QUEUE {
+            return Err(format!("device busy: {TURN_QUEUE} rotations or folds are already waiting"));
+        }
+        self.turns.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// A rotation or fold finished, or was dropped: its place is free.
+    fn turn_done(&self) {
+        let _ = self.turns.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
     }
 
     fn lock(&self) -> MutexGuard<'_, QueueState> {
@@ -1082,8 +1103,9 @@ fn text_chunks(text: &str) -> Vec<String> {
 /// The thread of [`spawn_input`] and what tells that it ended.
 type InputThread = (JoinHandle<()>, Receiver<()>);
 
-/// Calls the device for each event the sink queued; after a rotation or a fold, reads the screen
-/// size again so later points map onto the new shape.
+/// Calls the device for each event the sink queued. Rotations and folds go to a thread of their
+/// own ([`spawn_turns`]): an iPhone Duo's take seconds, and a viewer's touches don't wait behind
+/// them.
 fn spawn_input(
     queue: Arc<InputQueue>,
     make: MakeInput,
@@ -1097,24 +1119,90 @@ fn spawn_input(
         .name("simee-stream-input".into())
         .spawn(move || {
             let mut input = make();
+            let mut turns: Option<(SyncSender<Call>, JoinHandle<()>)> = None;
             while let Some((method, mut params)) = queue.pop(&shared.stopping) {
                 params["device"] = device["device"].clone();
                 params["platform"] = device["platform"].clone();
                 params["set"] = device["set"].clone();
-                let result = input.call(method, &params);
-                shared.input_done(&result);
-                if result.is_ok() && matches!(method, "rotate" | "fold") {
-                    let size = input.call("screen", &device).ok();
-                    let side = |k: &str| size.as_ref().and_then(|s| s[k].as_u64()).and_then(|n| u32::try_from(n).ok());
-                    if let (Some(w), Some(h)) = (side("width"), side("height")) {
-                        *map.lock().unwrap_or_else(|p| p.into_inner()) = DisplayMap::new(w, h);
+                if matches!(method, "rotate" | "fold") {
+                    if turns.is_none() {
+                        turns = spawn_turns(make.clone(), map.clone(), shared.clone(), queue.clone(), device.clone());
+                    }
+                    if let Some((tx, _)) = &turns {
+                        // In order, one at a time, on the turns thread; a few wait, like the input queue's bound.
+                        match tx.try_send((method, params)) {
+                            // The sink refuses before this; the channel's bound is the backstop.
+                            Err(TrySendError::Full(_)) => {
+                                queue.turn_done();
+                                shared.input_done(&Err(format!("device busy: {TURN_QUEUE} rotations or folds are already waiting")));
+                                continue;
+                            }
+                            Err(TrySendError::Disconnected(_)) => {
+                                queue.turn_done();
+                                continue;
+                            }
+                            Ok(()) => continue,
+                        }
                     }
                 }
+                let result = input.call(method, &params);
+                shared.input_done(&result);
+                if matches!(method, "rotate" | "fold") {
+                    queue.turn_done();
+                    if result.is_ok() {
+                        reread_size(input.as_mut(), &device, &map);
+                    }
+                }
+            }
+            if let Some((tx, handle)) = turns {
+                drop(tx);
+                let _ = handle.join();
             }
             let _ = done_tx.send(());
         })
         .ok()?;
     Some((handle, done_rx))
+}
+
+/// The thread that runs a stream's rotations and folds, in order, on a [`DeviceInput`] of its own;
+/// after each, it reads the screen size again so later points map onto the new shape. Turns
+/// queued when the stream stops are dropped.
+fn spawn_turns(
+    make: MakeInput,
+    map: Arc<Mutex<DisplayMap>>,
+    shared: Arc<Shared>,
+    queue: Arc<InputQueue>,
+    device: Value,
+) -> Option<(SyncSender<Call>, JoinHandle<()>)> {
+    let (tx, rx) = sync_channel::<Call>(TURN_QUEUE);
+    let handle = std::thread::Builder::new()
+        .name("simee-stream-turns".into())
+        .spawn(move || {
+            let mut input = make();
+            for (method, params) in rx {
+                if shared.stopping.load(Ordering::SeqCst) {
+                    queue.turn_done();
+                    continue;
+                }
+                let result = input.call(method, &params);
+                shared.input_done(&result);
+                queue.turn_done();
+                if result.is_ok() {
+                    reread_size(input.as_mut(), &device, &map);
+                }
+            }
+        })
+        .ok()?;
+    Some((tx, handle))
+}
+
+/// Reads the device's screen size into the map, after a rotation or a fold changed its shape.
+fn reread_size(input: &mut dyn DeviceInput, device: &Value, map: &Mutex<DisplayMap>) {
+    let size = input.call("screen", device).ok();
+    let side = |k: &str| size.as_ref().and_then(|s| s[k].as_u64()).and_then(|n| u32::try_from(n).ok());
+    if let (Some(w), Some(h)) = (side("width"), side("height")) {
+        *map.lock().unwrap_or_else(|p| p.into_inner()) = DisplayMap::new(w, h);
+    }
 }
 
 /// The stream's [`InputSink`]: maps each event onto the device (pixels through the [`DisplayMap`])
@@ -1214,8 +1302,16 @@ impl InputSink for DeviceSink {
             ("type", p) => text_chunks(p["text"].as_str().unwrap_or_default()).into_iter().map(|t| ("type", json!({"text": t}))).collect(),
             other => vec![other],
         };
+        let turn = calls.iter().any(|c| matches!(c.0, "rotate" | "fold"));
         let queued = calls.into_iter().map(|call| Queued { release: is_release(&call), call }).collect();
-        self.queue.push(queued).inspect_err(|_| {
+        let pushed = if turn { self.queue.reserve_turn() } else { Ok(()) }.and_then(|()| {
+            self.queue.push(queued).inspect_err(|_| {
+                if turn {
+                    self.queue.turn_done();
+                }
+            })
+        });
+        pushed.inspect_err(|_| {
             // Refused: the device never saw it, so the touch and buttons are where they were.
             (self.pointer, self.held) = (pointer, held);
         })
@@ -1470,6 +1566,8 @@ pub(crate) mod tests {
         screen: Arc<Mutex<(u32, u32)>>,
         /// Milliseconds each device call (but `screen`) takes.
         slow: Arc<AtomicU64>,
+        /// Milliseconds more each `rotate` and `fold` takes (an iPhone Duo's take seconds).
+        slow_turns: Arc<AtomicU64>,
     }
 
     impl DeviceInput for FakeInput {
@@ -1480,6 +1578,9 @@ pub(crate) mod tests {
                 return Ok(json!({"width": w, "height": h}));
             }
             std::thread::sleep(ms(self.slow.load(Ordering::Relaxed)));
+            if matches!(method, "rotate" | "fold") {
+                std::thread::sleep(ms(self.slow_turns.load(Ordering::Relaxed)));
+            }
             Ok(Value::Null)
         }
     }
@@ -1492,6 +1593,7 @@ pub(crate) mod tests {
         calls: Receiver<(String, Value)>,
         screen: Arc<Mutex<(u32, u32)>>,
         slow: Arc<AtomicU64>,
+        slow_turns: Arc<AtomicU64>,
     }
 
     fn fixture_with(whip: FakeWhip, media: FakeMedia) -> Fixture {
@@ -1503,9 +1605,13 @@ pub(crate) mod tests {
         let size = screen.clone();
         let slow = Arc::new(AtomicU64::new(0));
         let pace = slow.clone();
-        let make: MakeInput = Arc::new(move || Box::new(FakeInput { calls: tx.clone(), screen: size.clone(), slow: pace.clone() }));
+        let slow_turns = Arc::new(AtomicU64::new(0));
+        let turns = slow_turns.clone();
+        let make: MakeInput = Arc::new(move || {
+            Box::new(FakeInput { calls: tx.clone(), screen: size.clone(), slow: pace.clone(), slow_turns: turns.clone() })
+        });
         let streams = Streams::new(clock.clone(), media.clone(), whip.clone(), make);
-        Fixture { streams, clock, whip, media, calls, screen, slow }
+        Fixture { streams, clock, whip, media, calls, screen, slow, slow_turns }
     }
 
     fn fixture() -> Fixture {
@@ -1937,6 +2043,62 @@ pub(crate) mod tests {
         // Stopping lifts the finger still down.
         f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
         assert_eq!(f.device_calls(1), [("touch".to_owned(), json!({"x": 1278.0, "y": 589.5, "phase": "up"}))]);
+    }
+
+    #[test]
+    fn a_viewer_s_touch_doesn_t_wait_behind_a_slow_rotate() {
+        let f = fixture();
+        f.slow_turns.store(3_000, Ordering::Relaxed);
+        f.start(json!({"whip_url": URL, "input": true})).expect("start");
+        let session = f.whip.session(0);
+        let t = Instant::now();
+        let at = |n: u64| t + ms(n);
+        assert_eq!(session.viewer(at(0), r#"{"v":1,"kind":"rotate","orientation":"landscape_left"}"#), []);
+        assert_eq!(f.device_calls(1), [("rotate".to_owned(), json!({"orientation": "landscape-left"}))]);
+        let started = Instant::now();
+        assert_eq!(session.viewer(at(20), r#"{"v":1,"kind":"key","phase":"down","usage":4}"#), []);
+        assert_eq!(session.viewer(at(30), r#"{"v":1,"kind":"key","phase":"up","usage":4}"#), []);
+        assert_eq!(f.device_calls(1), [("key".to_owned(), json!({"usage": 4}))]);
+        assert!(started.elapsed() < Duration::from_secs(2), "the key went while the rotate still ran: {:?}", started.elapsed());
+        f.slow_turns.store(0, Ordering::Relaxed);
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+    }
+
+    #[test]
+    fn a_viewer_cannot_queue_more_turns_than_the_turns_thread_takes() {
+        let f = fixture();
+        f.slow_turns.store(1_500, Ordering::Relaxed);
+        f.start(json!({"whip_url": URL, "input": true})).expect("start");
+        let session = f.whip.session(0);
+        let t = Instant::now();
+        for i in 0..20u64 {
+            session.viewer(t + ms(i), r#"{"v":1,"kind":"rotate","orientation":"landscape_left"}"#);
+        }
+        let refused: Vec<u64> = (0..20u64)
+            .filter(|i| busy(&session.viewer(t + ms(100 + i), r#"{"v":1,"kind":"rotate","orientation":"landscape_left"}"#)))
+            .collect();
+        assert!(refused.len() >= 10, "the viewer is told `device busy` for the turns past the bound: {refused:?}");
+        f.slow_turns.store(0, Ordering::Relaxed);
+        let began = Instant::now();
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+        assert!(began.elapsed() < Duration::from_secs(10), "stop dropped the queued turns");
+    }
+
+    #[test]
+    fn the_sink_refuses_a_turn_past_the_bound_at_once_and_a_finished_turn_frees_its_place() {
+        let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let mut sink = DeviceSink::new(Platform::Ios, map, queue.clone(), Arc::new(SystemClock));
+        let rotate = InputEvent::Rotate(Orientation::LandscapeLeft);
+        for _ in 0..TURN_QUEUE {
+            sink.input(&rotate).expect("queued");
+        }
+        let err = sink.input(&InputEvent::Fold(Posture::HalfOpen)).expect_err("a fifth turn");
+        assert!(err.contains("device busy"), "{err}");
+        // Other calls are not turns.
+        sink.input(&InputEvent::Key { phase: KeyPhase::Down, usage: 4 }).expect("a key still fits");
+        queue.turn_done();
+        sink.input(&rotate).expect("a finished turn frees its place");
     }
 
     #[test]

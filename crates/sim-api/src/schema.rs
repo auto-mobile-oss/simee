@@ -124,6 +124,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.
         "pem" | "fingerprint" => Str,
         "screenshot" => Bool,
+        // fold on an iPhone Duo (#883): how the hinge moves.
+        "motion" | "band" => Str,
+        "duration" => Num,
         "booted" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes" | "offline"
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
             Bool
