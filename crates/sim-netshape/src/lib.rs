@@ -378,6 +378,8 @@ pub fn launch_env(udid: &str, dylib: &Path) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    // DYLD_INSERT_LIBRARIES holds the device's unix paths; a Windows cache dir's `\\` isn't one.
+    #[cfg(unix)]
     #[test]
     fn the_shapers_builds_are_known_in_dyld_insert_libraries() {
         // `build` names them `<name>-<source hash><ext>`.
