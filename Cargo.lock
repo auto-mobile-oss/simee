@@ -2181,7 +2181,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "simee-emu-hvf",
  "toml_edit",
 ]
 
@@ -2351,6 +2350,14 @@ dependencies = [
  "serde",
  "simee-core",
  "simee-coresim",
+]
+
+[[package]]
+name = "simee-hostclock"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

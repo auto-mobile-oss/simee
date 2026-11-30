@@ -3216,16 +3216,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "simee-emu-hvf",
  "toml_edit",
-]
-
-[[package]]
-name = "simee-emu-hvf"
-version = "0.2.0"
-dependencies = [
- "libc",
- "thiserror 2.0.21",
 ]
 
 [[package]]

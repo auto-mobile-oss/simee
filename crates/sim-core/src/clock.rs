@@ -18,25 +18,11 @@ pub const CLOCK_SKEW_GUEST: &str = "clock_skew:guest";
 /// Reads of the guest clock a calibration takes by default; the smallest bracket wins.
 pub const DEFAULT_GUEST_READS: u32 = 8;
 
-/// The host's raw monotonic clock in nanoseconds. Comparable across processes (emu is one) on
-/// this boot. macOS: `CLOCK_UPTIME_RAW` (`mach_absolute_time`, stopped while the host sleeps);
-/// other unix hosts: `CLOCK_MONOTONIC`. Read by `emu_hvf::host`, the one crate allowed the
-/// `unsafe` (rustix doesn't expose `CLOCK_UPTIME_RAW` on Darwin). Windows has no such reader yet:
-/// it counts from the first call in this process, so it is not comparable across processes.
-pub fn mono_ns() -> u64 {
-    #[cfg(unix)]
-    {
-        emu_hvf::host::mono_ns()
-    }
-    #[cfg(not(unix))]
-    {
-        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        let start = *START.get_or_init(Instant::now);
-        u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
-    }
-}
+/// A reading of the host's raw monotonic clock in nanoseconds (`sim_hostclock::mono_ns`). The
+/// caller supplies it, so this crate stays free of FFI.
+pub type MonoFn = fn() -> u64;
 
-/// An `Instant` and `mono_ns()` read together, so an `Instant`-stamped event (a frame's capture
+/// An `Instant` and the host's monotonic clock read together, so an `Instant`-stamped event (a frame's capture
 /// time) converts onto the recording clock: `mono = base + (instant - base_instant)`.
 #[derive(Clone, Copy, Debug)]
 pub struct InstantBase {
@@ -45,9 +31,9 @@ pub struct InstantBase {
 }
 
 impl InstantBase {
-    /// Reads both clocks now.
-    pub fn now() -> Self {
-        Self::at(Instant::now(), mono_ns())
+    /// Reads both clocks now, the monotonic one through `mono`.
+    pub fn now(mono: MonoFn) -> Self {
+        Self::at(Instant::now(), mono())
     }
 
     /// A pair already read together.
@@ -297,16 +283,6 @@ mod tests {
     }
 
     #[test]
-    fn mono_ns_never_goes_back() {
-        let mut last = mono_ns();
-        for _ in 0..1000 {
-            let now = mono_ns();
-            assert!(now >= last);
-            last = now;
-        }
-    }
-
-    #[test]
     fn instant_round_trips_through_the_base() {
         let i0 = Instant::now();
         let base = InstantBase::at(i0, 5 * S);
@@ -327,7 +303,8 @@ mod tests {
 
     #[test]
     fn a_live_base_tracks_a_later_instant() {
-        let base = InstantBase::now();
+        let base = InstantBase::now(|| 42 * S);
+        assert_eq!(base.mono_ns, 42 * S);
         let t = base.instant + Duration::from_secs(1);
         assert_eq!(base.to_mono(t), base.mono_ns + S);
     }
