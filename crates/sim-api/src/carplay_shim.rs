@@ -5,7 +5,7 @@
 //! adds the method (returning 0) where the class lacks it. `carplay on` builds it with the
 //! simulator SDK (cached by source hash, as the network shaper is), copies it to a stable path in
 //! the device's data directory, puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (keeping any
-//! other inserted library) and restarts CarPlayApp; `carplay off` takes it out again. Every process
+//! other inserted library) before the car display attaches, so CarPlayApp starts with it; `carplay off` takes it out again. Every process
 //! started while it is in launchd's environment loads it, and it returns at once outside CarPlayApp.
 
 use std::path::{Path, PathBuf};
@@ -63,12 +63,16 @@ fn inserted(launchctl: &mut Launchctl<'_>) -> Result<String, String> {
     }
 }
 
-/// Inserts `shim` into processes the device starts from now on and restarts CarPlayApp with it.
-/// The shim must load first: one dyld can't load would stop every process the device starts.
+/// Inserts `shim` into processes the device starts from now on. `carplay on` calls this before it
+/// attaches the car display, so the CarPlayApp the attach launches loads the shim: attaching first
+/// let that launch crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already
+/// running without the shim is restarted. The shim must load first: one dyld can't load would stop
+/// every process the device starts.
 pub(crate) fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), String> {
     let current = inserted(launchctl)?;
     let want = sim_core::carplay::dyld_insert_with(&current, SHIM_NAME, Some(&shim.display().to_string()));
-    if want != current {
+    let changed = want != current;
+    if changed {
         let (_, stderr) = launchctl(&strings(&["getenv", DYLD_INSERT]), &[(DYLD_INSERT.to_owned(), want.clone())])?;
         if let Some(line) = crate::camera::dyld_failure(&stderr) {
             return Err(format!("the CarPlay shim doesn't load on this device's runtime (nothing was injected): {}", line.trim()));
@@ -78,10 +82,19 @@ pub(crate) fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), S
             return Err(format!("launchctl setenv in the device didn't take: {}", stderr.trim()));
         }
     }
-    // `-k` restarts a running CarPlayApp (one started before the shim, or throttled after its
-    // crashes) so it loads the shim.
-    launchctl(&strings(&["kickstart", "-k", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    // A CarPlayApp started before the shim went in runs without it: `-k` restarts it. One not
+    // running is left alone (the display's attach launches it, with the shim).
+    if changed && carplay_app_running(launchctl)? {
+        launchctl(&strings(&["kickstart", "-k", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    }
     Ok(())
+}
+
+/// Whether the device's CarPlayApp job has a running process (`launchctl print` says
+/// `state = running`); a job launchd doesn't know isn't running.
+fn carplay_app_running(launchctl: &mut Launchctl<'_>) -> Result<bool, String> {
+    let (out, _) = launchctl(&strings(&["print", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    Ok(out.lines().any(|l| l.trim() == "state = running"))
 }
 
 /// Takes the shim out of the device launchd's environment (another inserted library stays).
@@ -109,6 +122,7 @@ mod tests {
         dyld: String,
         calls: Vec<Vec<String>>,
         shim_fails: bool,
+        app_running: bool,
     }
 
     impl Launchd {
@@ -129,6 +143,7 @@ mod tests {
                     Ok(Default::default())
                 }
                 ["kickstart", "-k", _] => Ok(Default::default()),
+                ["print", _] => Ok((format!("\tstate = {}\n", if self.app_running { "running" } else { "not running" }), String::new())),
                 other => panic!("launchctl {other:?}"),
             }
         }
@@ -137,18 +152,24 @@ mod tests {
     const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
 
     #[test]
-    fn inject_keeps_other_libraries_and_restarts_carplayapp() {
+    fn inject_keeps_other_libraries_and_restarts_only_a_running_carplayapp() {
+        let kicked = |d: &Launchd| d.calls.iter().any(|c| c[0] == "kickstart");
+        // Not running (the attach that follows launches it): set, no restart, so no crash.
         let mut d = Launchd { dyld: "/data/simee/camera-1/libsimee-camera.dylib".into(), ..Default::default() };
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("inject");
         assert_eq!(d.dyld, format!("/data/simee/camera-1/libsimee-camera.dylib:{SHIM}"));
-        assert_eq!(d.calls.last().expect("kickstart"), &strings(&["kickstart", "-k", "system/com.apple.CarPlayApp"]));
-        // Again: nothing to set, CarPlayApp still restarted.
+        assert!(!kicked(&d), "{:?}", d.calls);
+        // Already in: nothing set, nothing restarted, even with CarPlayApp running (it has the shim).
         d.calls.clear();
+        d.app_running = true;
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("again");
-        assert!(!d.calls.iter().any(|c| c[0] == "setenv"));
-        assert_eq!(d.calls.last().expect("kickstart")[0], "kickstart");
+        assert!(!d.calls.iter().any(|c| c[0] == "setenv") && !kicked(&d), "{:?}", d.calls);
+        // A CarPlayApp running from before the shim went in is restarted with it.
+        let mut d = Launchd { app_running: true, ..Default::default() };
+        inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("running");
+        assert_eq!(d.calls.last().expect("kickstart"), &strings(&["kickstart", "-k", "system/com.apple.CarPlayApp"]));
         uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
-        assert_eq!(d.dyld, "/data/simee/camera-1/libsimee-camera.dylib");
+        assert_eq!(d.dyld, "");
     }
 
     #[test]
