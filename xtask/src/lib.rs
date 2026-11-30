@@ -176,7 +176,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 13] = [
+pub const SHARED_LABELS: [&str; 14] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -557,8 +557,12 @@ mod tests {
                 .collect()
         };
         // Bash with no linter installed still runs every stub test; no bash skips them all with the reason.
-        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true, true, true]);
-        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false, false, false]);
+        // Every stub test, however many there are: adding one must not break this test (#994, #1025).
+        let with_bash = stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() });
+        let without = stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() });
+        assert!(!with_bash.is_empty() && with_bash.len() == without.len(), "{with_bash:?} {without:?}");
+        assert!(with_bash.iter().all(|run| *run), "bash runs every stub test: {with_bash:?}");
+        assert!(without.iter().all(|run| !run), "no bash skips every stub test: {without:?}");
         let steps = plan(Mode::Quick, &linux(), &Tools { linters: vec![], bash: true, ..all_tools() }, &[]);
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "shellcheck not installed"));
     }
