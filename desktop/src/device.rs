@@ -29,7 +29,7 @@ pub const TURN_SETTLE: Duration = Duration::from_millis(500);
 #[cfg(any(target_os = "macos", test))]
 /// How long a Rotate sent through the API (an iPhone Duo's, a display-tool sweep in the device)
 /// holds the window's turn while the call runs; its answer shortens the hold to [`TURN_SETTLE`]
-/// from then ([`Shared::settled`]), and a failure drops it ([`Shared::abandon_turn`]).
+/// from then (`Shared::settled`), and a failure drops it (`Shared::abandon_turn`).
 pub const SWEEP_HOLD: Duration = Duration::from_secs(10);
 
 /// A Rotate of this window the device hasn't reported yet.
@@ -229,7 +229,7 @@ impl Shared {
             .unwrap_or_else(|| Orientation::ALL[self.rotation().quarters() as usize % Orientation::ALL.len()])
     }
 
-    /// This window asked the device for `next`, where the screen shown turns `turn` ([`turn_at`]):
+    /// This window asked the device for `next`, where the screen shown turns `turn` (`turn_at`):
     /// turns the screen at once and holds the turn against stale reads until [`Shared::follow_at`]
     /// sees the device report it, or `hold` passes. Whether the turn changed.
     pub fn turned_to(&self, next: Orientation, turn: Rotation, carplay: bool, now: Instant, hold: Duration) -> bool {
@@ -237,7 +237,7 @@ impl Shared {
     }
 
     /// [`Shared::turned_to`], numbering the press: the number its answer settles
-    /// ([`Shared::settled`], [`Shared::abandon_turn`]), and whether the turn changed.
+    /// (`Shared::settled`, `Shared::abandon_turn`), and whether the turn changed.
     pub fn press(&self, next: Orientation, turn: Rotation, carplay: bool, now: Instant, hold: Duration) -> (u64, bool) {
         let press = self.presses.fetch_add(1, Ordering::Relaxed) + 1;
         if carplay {
@@ -374,8 +374,8 @@ impl Drop for Rotator {
 /// A thread that sends an iPhone Duo's Rotates through `call` (the API's `rotate`, made on the
 /// thread by `make`, so its service connection stays there): the zero-movement sweep that leaves
 /// its hinge where it is (#897), one at a time, the latest press only ([`RotateQueue`]). Each
-/// answer shortens the window's hold on that press's turn ([`Shared::settled`]); a failure lets
-/// the device's own turn show again ([`Shared::abandon_turn`]); an earlier press's answer leaves
+/// answer shortens the window's hold on that press's turn (`Shared::settled`); a failure lets
+/// the device's own turn show again (`Shared::abandon_turn`); an earlier press's answer leaves
 /// a later one's hold alone. It ends when the queue closes (the [`Rotator`] drops, with the
 /// window's device connection) or `shared.stop` is set, sending nothing more. `None` if no thread
 /// could start.
