@@ -485,9 +485,13 @@ mod tests {
         let hand = request(&json!({"folded": false, "motion": "hand", "band": "slow", "orientation": "portrait"})).expect("hand");
         assert_eq!((hand.motion, hand.band, hand.target.orientation), (Motion::Hand, Band::Slow, Some(Orientation::Portrait)));
         let upright = request(&json!({"posture": "laptop", "orientation": "portrait"})).expect("laptop upright");
-        assert_eq!(upright.target.posture_at(duo::BOOK), "half-opened", "an orientation override reports what the device ends up in");
+        assert_eq!(
+            upright.target.posture_at(sim_core::duo::BOOK),
+            "half-opened",
+            "an orientation override reports what the device ends up in"
+        );
         let level = request(&json!({"posture": "laptop", "orientation": "landscape-right"})).expect("laptop level");
-        assert_eq!(level.target.posture_at(duo::BOOK), "laptop");
+        assert_eq!(level.target.posture_at(sim_core::duo::BOOK), "laptop");
         assert!(request(&json!({"folded": false, "duration": "fast"})).expect_err("type").contains("number of seconds"));
         assert!(request(&json!({"folded": false, "orientation": "sideways"})).expect_err("orientation").contains("unknown orientation"));
         assert!(request(&json!({"folded": false, "band": "fast"})).expect_err("band without hand").contains("motion `hand`"));
