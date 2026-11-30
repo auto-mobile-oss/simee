@@ -57,6 +57,7 @@ impl World {
             processes: Some(vec![(1, "launchd".into())]),
             args: |_| None,
             exe: |_| None,
+            ffmpeg: sim_core::ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() },
         }
     }
 
