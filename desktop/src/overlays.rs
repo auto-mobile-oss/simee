@@ -444,13 +444,13 @@ pub fn layer(device: El, s: &State) -> El {
     if o.safe_area
         && let Some(k) = keepout(s)
     {
-        let px_to = |v: f32| v * s.screen_size.0 / size.0.max(1.0);
+        let px_to = |v: f32| v * s.screen_points.0 / size.0.max(1.0);
         out.push(place(k.safe(), size, el().key("overlay-safe-area").border(1.5, safe_color()).inert()));
         if let Some((_, r)) = k.cutout {
             out.push(place(r, size, el().key("overlay-cutout").fill(cutout_color()).radius(px_to(r[3].min(r[2])) / 2.0).inert()));
         }
     }
-    let (vw, vh) = s.screen_size;
+    let (vw, vh) = s.screen_points;
     let to_pt = |(x, y): (f32, f32)| (x * vw / size.0.max(1.0), y * vh / size.1.max(1.0));
     if let Some([a, b]) = o.ruler.filter(|_| vw > 0.0) {
         let (pa, pb) = (to_pt(a), to_pt(b));
