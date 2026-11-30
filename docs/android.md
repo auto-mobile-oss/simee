@@ -150,7 +150,7 @@ AVDs the stock emulator runs list as `Booted`. simee's `emu` advertises itself i
 which macOS or a cache cleaner may empty: `emu` checks every 2 s and writes its file back, #832).
 The stock emulator 36.x (macOS) writes none. Stock 37.x (checked on 37.2.13, macOS, #927) writes
 its own `pid_<pid>.ini` to the same directory, but only while its gRPC service runs (`-grpc
-<port>`, as Android Studio starts it): a plain `-no-window` run, with or without `-grpc-use-jwt`,
+<port>`): a plain `-no-window` run, with or without `-grpc-use-jwt`,
 writes none. Its keys are `port.serial`, `port.adb`, `avd.name`, `avd.id`, `avd.dir`, `cmdline`,
 `emulator.version`, `emulator.build`, `launcher.dir`, `grpc.port` and `grpc.allowlist`, with no
 `emulator=simee`. Setting `ANDROID_EMULATOR_DISCOVERY_DIR` didn't move it (the console's `avd

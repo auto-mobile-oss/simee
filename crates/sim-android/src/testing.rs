@@ -222,7 +222,9 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let running = android.running_dir.clone().expect("running dir");
     std::fs::create_dir_all(&running).expect("running");
     let emulator = if stock { "" } else { "emulator=simee\n" };
-    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{emulator}", port + 1);
+    // Stock writes `avd.dir`; simee trusts a stock advertisement only for that AVD directory.
+    let dir = if stock { format!("avd.dir={}\n", android.env.content_dir(avd).expect("avd dir").display()) } else { String::new() };
+    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{dir}{emulator}", port + 1);
     // simee trusts a stock advertisement only once its PID is a qemu started with `-avd <avd>`
     // (#927), so the stock fake advertises a stand-in whose command line is one.
     let pid = if stock { stock_stand_in(avd) } else { std::process::id() };
