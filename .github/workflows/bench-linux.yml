@@ -1,14 +1,20 @@
 name: Bench Linux KVM
 
 # Linux with KVM numbers from GitHub's x86_64 Ubuntu runner: boot (cold and warm), memory, idle
-# CPU, screenshot latency and frame pacing, scripts/bench/linux-kvm.sh. Weekly and on demand, never
-# on a push or a pull request: a run takes about 45 minutes. A hosted runner is a shared VM, so the
+# CPU, screenshot latency and frame pacing, scripts/bench/linux-kvm.sh. Nightly and on demand, never
+# on a push or a pull request: a run takes about 25 minutes. A hosted runner is a shared VM, so the
 # run records its profile and load, passes --no-quiet-gate, and its numbers are labelled "GitHub
 # runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
 # in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
-# On main, the history job appends the run to history/linux-kvm.jsonl on the bench-data branch and
-# opens or updates an issue labelled bench-regression when a measure is worse than the median of
-# the last runs on the same CPU model (scripts/bench/linux-history.py).
+# Runner results are never published (summarize.py check calls a run without the quiet gate not
+# publishable); they are the artifact, the history and research notes. On main, the history job
+# appends a run with at least 3 rounds that started on an unsaturated runner to
+# history/linux-kvm.jsonl on the bench-data branch, and opens, updates or closes one issue labelled
+# bench-regression: a measure worse than the median of the last non-regressed runs on the same CPU
+# model is a regression, and the baseline stays frozen while it lasts (scripts/bench/linux-history.py;
+# docs/research/linux-kvm-bench.md "History and regressions"). A run's load is held to 1 per CPU,
+# not quiet.sh's 0.5: after the settle step this runner reads about 0.5 per CPU, so 0.5 would
+# reject many nights, and one per CPU is a saturated runner.
 on:
   schedule:
     - cron: "17 4 * * *"
@@ -235,13 +241,14 @@ jobs:
           echo "entered=true" >> "$GITHUB_OUTPUT"
           mkdir -p data/history
           touch data/history/linux-kvm.jsonl
+          # 0: clean (or nothing to compare), 3: a regression to report, 5: the same regression as
+          # the previous run. The run is appended either way, with its regressions recorded.
           status=0
-          python3 -I "$py" compare data/history/linux-kvm.jsonl record.json > report.md || status=$?
+          python3 -I "$py" compare data/history/linux-kvm.jsonl record.json --append > report.md || status=$?
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-          cat record.json >> data/history/linux-kvm.jsonl
-          cp "$result" "data/history/linux-kvm-$(date -u +%Y%m%d).json"
-          echo "regressed=$([ "$status" = 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          [ "$status" = 0 ] || [ "$status" = 3 ]
+          cp "$result" "data/history/linux-kvm-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" = 0 ] || [ "$status" = 3 ] || [ "$status" = 5 ]
       - name: Commit the history
         if: steps.compare.outputs.entered == 'true'
         working-directory: data
@@ -251,21 +258,23 @@ jobs:
           git add history
           git commit -qm "bench: Linux KVM run $GITHUB_RUN_ID"
           git push origin HEAD:bench-data
-      # One issue tracks a regression. It gets a comment when the state changes or the numbers do
-      # (still regressed, new table), and is closed with a comment when a run recovers; a clean
-      # night with no open issue, or a run that didn't enter the history, writes nothing.
+      # One issue tracks a regression. A new regression opens it (or, with none open, a persisting
+      # one reopens the question); a persisting one comments only when its numbers moved by 10% or
+      # more or its measures changed; a run that compares clean closes it with a comment. A clean
+      # night with no open issue, a run with no baseline and a run that didn't enter the history
+      # write nothing.
       - name: Open, update or close the regression issue
         if: steps.compare.outputs.entered == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          REGRESSED: ${{ steps.compare.outputs.regressed }}
+          STATUS: ${{ steps.compare.outputs.status }}
         run: |
           title="bench: Linux KVM benchmark regression"
           gh label create bench-regression --repo "$GITHUB_REPOSITORY" --color d73a4a \
             --description "A benchmark on the GitHub runner got worse than its history" 2>/dev/null || true
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --label bench-regression --state open \
             --search "in:title $title" --json number --jq '.[0].number // empty')
-          if [ "$REGRESSED" = true ]; then
+          if [ "$STATUS" = 3 ] || { [ "$STATUS" = 5 ] && [ -z "$number" ]; }; then
             {
               echo "The nightly Linux KVM benchmark (.github/workflows/bench-linux.yml) is worse than its history."
               echo "History: the \`bench-data\` branch, \`history/linux-kvm.jsonl\`. A hosted runner is a shared VM: confirm with the next run before acting."
@@ -277,7 +286,7 @@ jobs:
             else
               gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label bench-regression --body-file issue.md
             fi
-          elif [ -n "$number" ] && grep -q "^No measure is worse" report.md; then
+          elif [ "$STATUS" = 0 ] && [ -n "$number" ] && grep -q "^No measure is worse" report.md; then
             { echo "Recovered: no measure is worse than its baseline in this run."; echo; cat report.md; } > issue.md
             gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "$(cat issue.md)"
           fi

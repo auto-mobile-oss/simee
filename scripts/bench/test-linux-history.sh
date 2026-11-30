@@ -57,17 +57,47 @@ check "a CPU model with no history has no baseline and passes" "$([ "$rc" = 0 ] 
 ROUNDS=1 rec few "Xeon A" 99 0 14 >"$work/few.out" 2>"$work/few.err"
 rc=$?
 check "a 1-round run is not entered (exit 4, nothing on stdout)" "$([ "$rc" = 4 ] && [ ! -s "$work/few.out" ] && grep -q 'at least 3' "$work/few.err" && echo ok || echo no)"
-LOAD=3.5 rec busy "Xeon A" 99 0 15 >"$work/busy.out" 2>"$work/busy.err"
+LOAD=5 rec busy "Xeon A" 99 0 15 >"$work/busy.out" 2>"$work/busy.err"
 rc=$?
-check "a run that started on a loaded runner is not entered" "$([ "$rc" = 4 ] && grep -q 'not below 2' "$work/busy.err" && echo ok || echo no)"
+check "a run that started on a loaded runner is not entered" "$([ "$rc" = 4 ] && grep -q 'not below 4' "$work/busy.err" && echo ok || echo no)"
+# Ineligible lines in the history (1 round; started on a loaded runner) must not be baselines. Put
+# three of them in, written by hand since `record` refuses to: without the filter the median of the
+# last five lines is 300 s and a 45 s boot looks fine.
+line() { # cpu, cold boot, rounds, load, run
+  printf '{"cpu_model": "%s", "run": "%s", "rounds": %s, "load1_start": %s, "cpus": 4, "noisy": [], "medians": {"emu": {"cold boot: launch until sys.boot_completed, s": %s}}}\n' "$1" "$5" "$3" "$4" "$2"
+}
 {
   cat "$hist"
-  ROUNDS=1 rec bad_h "Xeon A" 300 0 16 2>/dev/null
-  LOAD=3.9 rec bad_l "Xeon A" 300 0 17 2>/dev/null
+  line "Xeon A" 300 1 1.0 h1
+  line "Xeon A" 300 5 9.0 h2
+  line "Xeon A" 300 2 1.0 h3
 } >"$work/hist2.jsonl"
-python3 -I "$py" compare "$work/hist2.jsonl" "$work/new_ok.json" >"$work/out_h2.txt"
+python3 -I "$py" compare "$work/hist2.jsonl" "$work/new_slow.json" >"$work/out_h2.txt"
 rc=$?
-check "history lines from ineligible runs are not baselines" "$([ "$rc" = 0 ] && echo ok || echo no)"
+check "history lines from ineligible runs are not baselines" "$([ "$rc" = 3 ] && grep -q '| 30.00 | 45.00 |' "$work/out_h2.txt" && echo ok || echo no)"
+
+# A regression that lasts must not become its own baseline: after four regressed nights the issue
+# is still open, and only a run back near 30 s closes it.
+cp "$hist" "$work/hist3.jsonl"
+codes=""
+for i in 1 2 3 4; do
+  rec "night$i" "Xeon A" 45 0 "2$i" >"$work/night$i.json"
+  python3 -I "$py" compare "$work/hist3.jsonl" "$work/night$i.json" --append >/dev/null
+  codes="$codes $?"
+done
+check "a regression: reported once (3), then unchanged (5, 5, 5)" "$([ "$codes" = " 3 5 5 5" ] && echo ok || echo no)"
+rec worse "Xeon A" 60 0 30 >"$work/worse.json"
+python3 -I "$py" compare "$work/hist3.jsonl" "$work/worse.json" --append >/dev/null
+rc=$?
+check "a regression whose numbers moved over 10% is reported again (3)" "$([ "$rc" = 3 ] && echo ok || echo no)"
+rec still "Xeon A" 45 0 31 >"$work/still.json"
+python3 -I "$py" compare "$work/hist3.jsonl" "$work/still.json" >"$work/out_still.txt"
+rc=$?
+check "after five regressed nights the baseline is still 30 s: still regressed" "$([ "$rc" != 0 ] && grep -q '| 30.00 | 45.00 |' "$work/out_still.txt" && echo ok || echo no)"
+rec back "Xeon A" 31 0 32 >"$work/back.json"
+python3 -I "$py" compare "$work/hist3.jsonl" "$work/back.json" >"$work/out_back.txt"
+rc=$?
+check "a run back near the baseline recovers (0, 'No measure is worse')" "$([ "$rc" = 0 ] && grep -q '^No measure is worse' "$work/out_back.txt" && echo ok || echo no)"
 
 check "a missing history file is an empty one" "$(ok python3 -I "$py" compare "$work/none.jsonl" "$work/new_slow.json")"
 cat >"$work/count.py" <<'PY'

@@ -95,19 +95,25 @@ On `main`, after the benchmark succeeds, the `history` job:
    runner CPU model, rounds, the median of every measure per arm, and the measures over their noise
    budget), and copies the full result to `history/linux-kvm-<date>.json`;
    A run enters only with at least 3 rounds and a runner whose 1-minute load before measuring (after
-   the settle step) was below half its CPUs, quiet.sh's limit: the hosted runner can't pass the real
-   gate, so its load is held to the gate's number instead. Otherwise the job says why in its summary
+   the settle step) was below one per CPU: the hosted runner can't pass the real gate, so its load
+   is held to a limit of its own. quiet.sh's 0.5 per CPU would reject many nights, since the
+   reference run read 1.9 to 2.2 on 4 CPUs after settling; one per CPU is a saturated runner. Otherwise the job says why in its summary
    and leaves the history, the baseline and the issue alone (the result stays in the artifact);
-2. compares the run with the median of the last 5 earlier runs **on the same CPU model** (GitHub's
+2. compares the run with the median of the last 5 earlier runs **on the same CPU model that did not
+   themselves regress** (the baseline is frozen while a regression lasts: otherwise three bad
+   nights would make the median agree with them and the issue would close with the regression still
+   there) (GitHub's
    pool mixes CPU generations, so another model is no baseline; with fewer than 3 such runs there
    is nothing to compare and the report says so). A measure regresses when it is worse than that
    median by more than max(20%, twice its noise budget from `noise-budgets.tsv`) and by at least
    0.5 of its unit. A measure that was over its noise budget in the new run, or in a baseline run,
    is skipped; `frames rendered` is a count, not a cost;
 3. opens an issue titled "bench: Linux KVM benchmark regression", labelled `bench-regression`, with
-   the table, or comments on the open one with the new table while the run is still regressed. A run
-   that compared clean closes it with a comment saying so; a night with no open issue writes
-   nothing, and a run with no baseline leaves an open issue as it is.
+   the table. While the regression lasts it comments only when the regressed measures change or a
+   value moves by 10% or more since the previous run (`compare` exits 5 for "same as last night",
+   3 for "report it"). A run that compares clean closes the issue with a comment saying so; a night
+   with no open issue writes nothing, and a run with no baseline leaves an open issue as it is.
+   Each run's result is kept as `history/linux-kvm-<date>-<run id>.json`.
 
 A manual run from another branch never writes to the history. The tolerance is a default: raise it
 with `--tolerance` in the workflow if the first weeks of nightly data show more spread.

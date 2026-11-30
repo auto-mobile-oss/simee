@@ -7,16 +7,24 @@
       that were over their noise budget. A run that may not enter the history (fewer than
       MIN_ROUNDS rounds, or a runner that was not quiet when measuring began) prints why on stderr
       and exits 4, with nothing on stdout.
-  linux-history.py compare HISTORY.jsonl RECORD.json [--window N] [--min-prior N] [--tolerance F]
+  linux-history.py compare HISTORY.jsonl RECORD.json [--append] [--window N] [--min-prior N]
+                           [--tolerance F]
       compares the record with the median of the last N earlier records on the same CPU model
       (GitHub's pool mixes CPU generations, so another model is not a baseline). A measure
       regresses when it is worse than that median by more than max(tolerance, 2 x its noise budget)
-      and by at least its minimum absolute step. Prints a Markdown report; exit status 0 for none,
-      3 for a regression, 0 with a note when there is too little history to compare.
+      and by at least its minimum absolute step. The baseline is frozen while a regression lasts:
+      records that regressed are never part of it, so a regression that persists can't pull the
+      median up to itself and read as recovered. Prints a Markdown report. Exit status: 0 for no
+      regression (or too little history to compare, which the report says), 3 for a regression that
+      is new or whose numbers moved by REPORT_CHANGE or more since the previous record, 5 for a
+      regression that is the same as the previous record's (nothing new to say). With --append the
+      record is added to HISTORY with its `regressions` (empty when clean), which the baseline and
+      the next comparison read.
 
 Every measure of this benchmark is lower-is-better except the count it lists in COUNTS. A measure
-that was over its noise budget in the new run, or has a failed sample, is not compared: its
-median isn't one to act on. docs/research/linux-kvm-bench.md "History and regressions".
+that was over its noise budget in the new run is not compared: its median isn't one to act on (a
+failed sample is already left out of a median by summarize.py). docs/research/linux-kvm-bench.md
+"History and regressions".
 """
 import argparse
 import datetime
@@ -30,7 +38,12 @@ import summarize  # noqa: E402
 
 COUNTS = ('frames rendered',)
 MIN_ROUNDS = 3  # the protocol's floor for a median (docs/research/bench-protocol.md)
-QUIET_LOAD = 0.5  # of the CPUs: quiet.sh's default 1-minute load limit, read at the start of the run
+# The 1-minute load per CPU the run may start with. quiet.sh's 0.5 is for a host with nothing else
+# on it; a hosted runner after the settle step reads about 0.5 per CPU (the reference run: 1.9 to
+# 2.2 on 4 CPUs), so 0.5 would reject many nights. One runnable task per CPU is a saturated
+# runner: that's what this excludes, with margin over the normal reading.
+MAX_LOAD_PER_CPU = 1.0
+REPORT_CHANGE = 0.10  # a persisting regression is re-reported when a value moves this much
 MIN_STEP = 0.5  # units: a change smaller than this is never a regression (0.1 s, 0.3 ms, 0 % janky)
 
 
@@ -63,8 +76,8 @@ def ineligible(rec):
     load, cpus = rec.get('load1_start'), rec.get('cpus')
     if not isinstance(load, (int, float)) or not cpus:
         return 'no load or CPU count recorded before measuring'
-    if load >= QUIET_LOAD * cpus:
-        return f'1-minute load {load} at the start, not below {QUIET_LOAD * cpus:g} ({QUIET_LOAD} x {cpus} CPUs)'
+    if load >= MAX_LOAD_PER_CPU * cpus:
+        return f'1-minute load {load} at the start, not below {MAX_LOAD_PER_CPU * cpus:g} ({MAX_LOAD_PER_CPU:g} x {cpus} CPUs)'
     return None
 
 
@@ -89,7 +102,7 @@ def tolerance_for(metric, floor):
 def compare(history, new, window=5, min_prior=3, tolerance=0.20):
     """(regressions, notes): regressions are dicts of arm, metric, baseline, value, change."""
     prior = [h for h in history if h.get('cpu_model') == new['cpu_model'] and h.get('run') != new['run']
-             and not ineligible(h)]
+             and not ineligible(h) and not h.get('regressions')]
     prior = prior[-window:]
     if len(prior) < min_prior:
         return [], [f"{len(prior)} earlier run(s) on {new['cpu_model']}; {min_prior} are needed for a baseline"]
@@ -109,6 +122,17 @@ def compare(history, new, window=5, min_prior=3, tolerance=0.20):
                 regressions.append({'arm': arm, 'metric': metric, 'baseline': base, 'value': value,
                                     'change': step / base if base else None, 'prior': len(before)})
     return regressions, [f"baseline: median of the last {len(prior)} run(s) on {new['cpu_model']}"]
+
+
+def changed(before, now):
+    """Whether `now` (key to value) differs from `before` by a key, or by REPORT_CHANGE in a value."""
+    if set(before) != set(now):
+        return True
+    return any(abs(now[k] - before[k]) > REPORT_CHANGE * abs(before[k]) for k in now if before[k])
+
+
+def regressions_of(regs):
+    return {f"{r['arm']}: {r['metric']}": r['value'] for r in regs}
 
 
 def report(regressions, notes, new):
@@ -137,6 +161,7 @@ def main(argv):
     cmp_ = sub.add_parser('compare')
     cmp_.add_argument('history')
     cmp_.add_argument('record')
+    cmp_.add_argument('--append', action='store_true')
     cmp_.add_argument('--window', type=int, default=5)
     cmp_.add_argument('--min-prior', type=int, default=3)
     cmp_.add_argument('--tolerance', type=float, default=0.20)
@@ -151,9 +176,18 @@ def main(argv):
         return 0
     with open(a.record) as f:
         new = json.loads(f.readline())
-    regs, notes = compare(load_history(a.history), new, a.window, a.min_prior, a.tolerance)
+    history = load_history(a.history)
+    regs, notes = compare(history, new, a.window, a.min_prior, a.tolerance)
+    now = regressions_of(regs)
+    before = history[-1].get('regressions', {}) if history else {}
     print(report(regs, notes, new))
-    return 3 if regs else 0
+    if a.append:
+        new['regressions'] = now
+        with open(a.history, 'a') as f:
+            f.write(json.dumps(new, sort_keys=True) + '\n')
+    if not regs:
+        return 0
+    return 3 if changed(before, now) else 5
 
 
 if __name__ == '__main__':
