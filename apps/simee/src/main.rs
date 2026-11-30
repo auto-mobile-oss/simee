@@ -678,6 +678,8 @@ enum Cmd {
         safety: Box<mcp_safety::McpSafety>,
         #[command(flatten)]
         tls: Box<McpTls>,
+        #[command(flatten)]
+        oauth: Box<McpOauth>,
     },
     /// Read the audit log `simee mcp` keeps of every tool call: client, tool, arguments (secrets
     /// removed), how it ended and how long it took (docs/mcp-safety.md).
@@ -793,6 +795,42 @@ struct McpTls {
     tls_name: Vec<String>,
 }
 
+/// `simee mcp --http`'s OAuth flags (docs/mcp.md "OAuth"): this server as a resource server that
+/// accepts access tokens (JWTs) from an authorization server of your own, checked against its
+/// public keys in a file. They need a build with the `tls` feature.
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+struct McpOauth {
+    /// Accept OAuth access tokens, and publish protected resource metadata (RFC 9728). The URL
+    /// clients reach the endpoint at, such as `https://box.lan:8377/mcp`: a token's `aud` must be
+    /// exactly this. Without `--token-file`, these tokens are the only credentials.
+    #[arg(long, value_name = "URL", requires_all = ["oauth_issuer", "oauth_jwks", "http"])]
+    oauth_resource: Option<String>,
+    /// The `iss` of the access tokens accepted.
+    #[arg(long, value_name = "URL", requires = "oauth_resource")]
+    oauth_issuer: Option<String>,
+    /// The issuer's public keys: a JWK Set file (RSA and P-256 keys), re-read when it changes.
+    #[arg(long, value_name = "PATH", requires = "oauth_resource")]
+    oauth_jwks: Option<std::path::PathBuf>,
+    /// An authorization server the metadata names for clients (repeatable; default: the issuer).
+    #[arg(long, value_name = "URL", requires = "oauth_resource")]
+    oauth_authorization_server: Vec<String>,
+    /// A scope every token must carry (repeatable); also advertised in the metadata.
+    #[arg(long, value_name = "SCOPE", requires = "oauth_resource")]
+    oauth_scope: Vec<String>,
+}
+
+impl McpOauth {
+    fn config(&self) -> Option<sim_mcp::http::OAuth> {
+        Some(sim_mcp::http::OAuth {
+            resource: self.oauth_resource.clone()?,
+            issuer: self.oauth_issuer.clone()?,
+            jwks: self.oauth_jwks.clone()?,
+            authorization_servers: self.oauth_authorization_server.clone(),
+            scopes: self.oauth_scope.clone(),
+        })
+    }
+}
+
 /// `simee mcp --http`'s settings: the address (`host:port`, a name resolved to its first address),
 /// the token file (or none, `--no-auth`), TLS, the toolsets `SIMEE_MCP_TOOLSETS` names and the screen
 /// subscription pace `SIMEE_MCP_SCREEN_FPS` sets.
@@ -857,9 +895,10 @@ fn main() -> Result<()> {
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, safety, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, .. } => {
             safety.install()?;
-            let config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
+            let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
+            config.oauth = oauth.config();
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
             let served = sim_mcp::http::serve(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config);
@@ -2648,6 +2687,7 @@ mod tests {
             no_auth: false,
             insecure_remote: false,
             tls: Box::default(),
+            oauth: Box::default(),
             safety: Default::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
@@ -2713,6 +2753,43 @@ mod tests {
         assert!(parse(&["mcp", "--http", "--tls-name", "box.lan"]).is_err(), "a name is for the self-signed certificate");
         assert!(parse(&["mcp", "--tls-self-signed"]).is_err(), "TLS needs --http");
         assert!(parse(&["mcp", "--tls-cert", "c.pem", "--tls-key", "k.pem"]).is_err(), "so does a certificate");
+    }
+
+    #[test]
+    fn mcp_http_takes_oauth_settings_together_or_not_at_all() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Mcp { oauth, .. }) = parse(&[
+            "mcp",
+            "--http",
+            "--oauth-resource",
+            "https://box.lan:8377/mcp",
+            "--oauth-issuer",
+            "https://auth.lan",
+            "--oauth-jwks",
+            "keys.json",
+            "--oauth-scope",
+            "mcp",
+            "--oauth-authorization-server",
+            "https://as.lan",
+        ]) else {
+            panic!("oauth")
+        };
+        let config = oauth.config().expect("configured");
+        assert_eq!((config.resource.as_str(), config.issuer.as_str()), ("https://box.lan:8377/mcp", "https://auth.lan"));
+        assert_eq!((config.scopes, config.authorization_servers), (vec!["mcp".to_owned()], vec!["https://as.lan".to_owned()]));
+        let Ok(Cmd::Mcp { oauth, .. }) = parse(&["mcp", "--http"]) else { panic!("plain") };
+        assert!(oauth.config().is_none());
+        assert!(parse(&["mcp", "--http", "--oauth-resource", "https://h/mcp"]).is_err(), "an issuer and keys are needed");
+        assert!(parse(&["mcp", "--http", "--oauth-issuer", "https://a"]).is_err(), "an issuer alone is nothing");
+        assert!(
+            parse(&["mcp", "--oauth-resource", "https://h/mcp", "--oauth-issuer", "https://a", "--oauth-jwks", "k"]).is_err(),
+            "needs --http"
+        );
+        assert!(
+            parse(&["mcp", "--http", "--no-auth", "--oauth-resource", "https://h/mcp", "--oauth-issuer", "https://a", "--oauth-jwks", "k"])
+                .is_ok(),
+            "the server refuses this pair itself"
+        );
     }
 
     #[test]
