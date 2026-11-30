@@ -152,6 +152,9 @@ struct Held {
     advert: std::sync::Mutex<Option<console::Advertisement>>,
     /// The instance's logcat spool, once it has one (a forced exit drains it).
     logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
+    /// Software mode's QEMU pid while it runs, 0 otherwise: a forced exit kills it.
+    #[cfg(soft)]
+    qemu_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 #[cfg(boots)]
@@ -237,6 +240,8 @@ impl Exiting for Forced<'_> {
         // console.log is written unbuffered; logcat's queue and stderr are what's held (stdout's
         // lock may be held by a stuck logcat writer, and its lines already flushed).
         instance::flush_output(self.0.logcat.get(), true);
+        #[cfg(soft)]
+        emu_vmm::soft::kill_qemu(&self.0.qemu_pid);
     }
     fn remove_advertisement(&mut self) {
         drop(self.0.take_advert());
@@ -291,6 +296,19 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
 
 fn real_main() -> Result<ExitCode> {
     let launched = std::time::Instant::now();
+    // Internal: `emu __die-with-parent <pid> -- <command…>` runs QEMU in software mode, dying
+    // with its parent (`emu_vmm::soft::die_with_parent`).
+    #[cfg(soft)]
+    {
+        let raw: Vec<String> = std::env::args().collect();
+        if let [_, cmd, parent, sep, command @ ..] = raw.as_slice()
+            && cmd == "__die-with-parent"
+            && sep == "--"
+        {
+            eprintln!("emu: {}", emu_vmm::soft::die_with_parent(parent.parse().unwrap_or(0), command));
+            return Ok(ExitCode::FAILURE);
+        }
+    }
     // First, before any thread exists.
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.

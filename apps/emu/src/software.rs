@@ -179,7 +179,7 @@ pub fn boot(
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
-    let cfg = inst.soft_config(opts, qemu, accel)?;
+    let cfg = inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?;
     let code = match emu_vmm::soft::run(cfg, stop)? {
         // 130 or 143 when a signal stopped it.
         emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
