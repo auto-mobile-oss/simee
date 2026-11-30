@@ -1249,6 +1249,75 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `MemAvailable` were within 0.5% on two of three calls 5 s apart and within 18% and 4% on the
   third, where free memory moved between the two reads.
 
+- **Where an idle emu's memory goes (#997).** `ps` and `phys_footprint` said about 4 GB for a
+  2 GB guest. About half of that is guest RAM counted twice. Measured on a throwaway API 36
+  `google_apis` AVD (720x1280, 2048 MB), each emulator about 160 s after `sys.boot_completed`,
+  one run each, Apple M3 Max, macOS 26.6.2, stock emulator 37.2.13, 2026-11-30. The host was
+  busy (1-minute load about 6, other lanes' emulators running; `scripts/bench/quiet.sh check`
+  failed), so these numbers can't be published and aren't in `docs/benchmarks.md`. Commands:
+  `emu -avd <avd> -port <p> -memory 2048 -no-audio [-balloon] [-gpu lavapipe]` and
+  `emulator -avd <avd> -port <p> -no-window -memory 2048 -no-audio -no-snapshot [-gpu host]`,
+  then `footprint <pid>`, `vmmap --summary <pid>` and `vmmap <pid>`. Guest RAM is the
+  `shared memory` regions of the guest RAM mapping (from `0x300000000`, 128 MiB each in `vmmap`;
+  `footprint` files the same pages under `untagged (VM_ALLOCATE)`). Graphics is
+  `IOAccelerator (graphics)` plus `Owned physical footprint (unmapped) (graphics)`, and heap is
+  the `MALLOC_*` rows. In MB, from `footprint`'s dirty column, which counts each page once:
+
+  | | emu (default: host GPU) | emu `-gpu lavapipe` | stock `-no-window` (picks lavapipe + SwANGLE) | stock `-no-window -gpu host` |
+  |---|---|---|---|---|
+  | Guest RAM resident | 1750 | 1708 | 2273 (of 2560) | 1940 (of 2560) |
+  | Graphics (Metal, IOAccelerator) | 214 | 0 | 0 | 73 |
+  | Heap (`MALLOC_*`) | 55 | 362 | 552 | 329 |
+  | The rest (page tables, stacks, `__DATA`, other) | 23 | 40 | 35 | 26 |
+  | `footprint` total | **2042** | 2110 | 2860 | 2368 |
+  | `ps` RSS | 3907 | 4266 | 5493 | 4894 |
+  | `phys_footprint` | 4078 | 4146 | 5421 | 4916 |
+
+  - `ps` RSS and `phys_footprint` count twice any guest page that both the host and the guest
+    have touched, once for each mapping. The discard table above found this in a test.
+    `phys_footprint` is also Activity Monitor's Memory and `devices_usage`'s `footprint_bytes`;
+    `memory`'s `host_rss_bytes` is the RSS. On a running guest that is most of guest RAM, since
+    every disk read reaches guest page cache through the host's mapping. Checked on a live
+    device: inflating the balloon by 1 GiB released 520 MB (`released_bytes`). `footprint`'s
+    total fell 403 MB, while `phys_footprint` fell 800 MB and RSS 838 MB. Stock's QEMU is
+    counted the same way. So the RSS comparisons in `docs/benchmarks.md` are like for like, but
+    both emulators' figures include their resident guest RAM twice. Not checked: whether the
+    host's free memory moved by the single amount (other lanes' noise on this host was larger
+    than the change).
+  - The stock emulator gives an API 36 guest 2560 MB whatever `-memory` says ("Increasing RAM
+    size to 2560MB"; `MemTotal` 2,531,868 kB against emu's 2,022,008 kB), so its guest RAM row
+    is larger by design. Without a window, stock picks software rendering (lavapipe and
+    SwANGLE). That mode's 552 MB of heap is most of what stock uses beyond emu's default mode.
+  - With no window, emu's host-GPU renderer holds 214 MB of Metal memory (stock with
+    `-gpu host`: 73 MB). Software rendering costs more in heap (362 MB with lavapipe), so the
+    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` draws
+    nothing, so neither works for a device someone has to see. Not yet measured: what fills the
+    140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
+    MoltenVK's heaps).
+  - Not in the process: the frame ring (`<avd>/simee/frames-*.ring`) is mapped only while a
+    client asks for it (none did in these runs). Disks are read and written with `preadv` and
+    `pwritev`, so their cache is the host's file cache, not emu's footprint.
+  - `-balloon` at idle: 2183 MB in total before the driver loaded (guest RAM 1875 MB, on a
+    different boot). Inflating to 1 GiB released only 520 MB. The guest gives back 4 KiB pages,
+    and a 16 KiB host page goes back only once all four of its frames are in the balloon.
+    After deflating, `footprint` read 1718 MB (guest RAM 1413 MB), 465 MB under the first
+    reading: the guest dropped page cache to fill the balloon and hasn't read it back yet.
+  - `reported_bytes` stays 0 on a settled guest because Linux has nothing to report. The queue
+    is served: the reporting queue is served on every notify (`virtio/balloon.rs`,
+    `Role::Report`), and the console and API pass the count through unchanged. This kernel
+    (6.6, 4 KiB pages) reports only free blocks of `pageblock_order` (`/proc/pagetypeinfo`:
+    "Page block order: 10", 4 MiB). `page_reporting_process_zone` reports nothing while a
+    zone's free memory is under its low watermark plus 32 such blocks (128 MiB). A settled
+    Android guest keeps its RAM in page cache: `MemFree` was 134 MB at idle, under that line,
+    and lower still while the balloon held memory. Deflating 1 GiB brought free memory to
+    971 MB, and `reported_bytes` rose to 172 MB within 30 s.
+  - For farm density, an idle emu device here takes about 2.0 GB, and stock takes 2.4 to
+    2.9 GB. Admission seeds Android at 2.8 GB and then moves toward the `footprint_bytes` of
+    the idle devices it sees, about 4 GB here, so it would admit fewer devices than the host
+    can hold. A figure that counts each page once needs the guest RAM's resident size. emu
+    could take it with `mincore` over its own mapping and report it in `memory`. A process
+    outside emu would need the region walk that `vmmap` does.
+
 - **CPU profiling in the guest (simpleperf, #745).** The software clock events sample as they do
   on stock; hardware events work on neither. Both emulators ran the same commands on two fresh
   AVDs of the API 36 `google_apis` arm64 image (M3 Max, macOS 26.6.2, stock emulator 37.2.13,
