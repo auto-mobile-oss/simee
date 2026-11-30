@@ -842,6 +842,10 @@ pub fn emulator_path(bin: &Path) -> Option<PathBuf> {
 #[cfg(unix)]
 pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
     use sim_core::hostfs::MetadataExt;
+    // A symlinked `emu` is resolved first: a hard link to the symlink itself would be another
+    // symlink, dangling when it is relative.
+    let real = std::fs::canonicalize(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let bin = real.as_path();
     let Some(link) = emulator_path(bin) else { return Ok(bin.to_path_buf()) };
     let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     if std::fs::metadata(&link).is_ok_and(|m| (m.dev(), m.ino()) == (src.dev(), src.ino())) {
@@ -851,7 +855,10 @@ pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Linked beside, then renamed over: a running emu keeps its file, a concurrent launch sees
     // the old link or the new one, never none.
-    let tmp = dir.join(format!(".emu.{}", std::process::id()));
+    // Unique per call: `boot_many` stages from several threads of one process at once.
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".emu.{}.{call}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     std::fs::hard_link(bin, &tmp).map_err(|e| format!("linking {} to {}: {e}", bin.display(), tmp.display()))?;
     std::fs::rename(&tmp, &link).map_err(|e| {
@@ -2137,6 +2144,8 @@ mod tests {
         use sim_core::hostfs::MetadataExt;
         let root = std::env::temp_dir().join(format!("sa-stage-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("root");
+        // Staging works on the real path (macOS's temp dir is behind the /var symlink).
+        let root = std::fs::canonicalize(&root).expect("canonical");
         let bin = root.join("emu");
         std::fs::write(&bin, b"one").expect("emu");
         let ino = |p: &Path| std::fs::metadata(p).expect("stat").ino();
@@ -2155,6 +2164,13 @@ mod tests {
         assert_eq!(stage_emulator_path(&staged).expect("as is"), staged);
         // Missing: an error, so the caller falls back.
         assert!(stage_emulator_path(&root.join("none/emu")).is_err());
+        // A relative symlink to emu stages its target, never a dangling link to the symlink.
+        let linked = root.join("bin");
+        std::fs::create_dir_all(&linked).expect("bin dir");
+        std::os::unix::fs::symlink("../emu", linked.join("emu")).expect("symlink");
+        let via = stage_emulator_path(&linked.join("emu")).expect("via symlink");
+        assert_eq!(via, staged);
+        assert_eq!(std::fs::read(&via).expect("runs"), b"two");
         std::fs::remove_dir_all(&root).ok();
     }
 
