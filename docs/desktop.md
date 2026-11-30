@@ -7,17 +7,10 @@ One window for iOS and Android devices.
 ```bash
 cd desktop
 cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
-cargo run -- --snap shot.png --scene demo   # headless render; scenes: demo, android, foldable,
-                                            # folded, duo, duo-half, duo-17, foldable-half,
-                                            # tablet, ipad, watch, tv, apple-watch, apple-tv,
-                                            # iphone-pro, pixel-pro, watch-ultra, empty, resources,
-                                            # network, network-android, pane-<pane> (and its
-                                            # -light, -android, -android-light), sidebar-narrow,
-                                            # sidebar-narrow-menu, sidebar-wide, tools-customize,
-                                            # tools-pinned, palette, palette-light, palette-android,
-                                            # tool-confirm
-                                            # (add --settle so the tab bar is laid out)
+cargo run -- --snap shot.png --scene demo   # headless render (add --settle so the tab bar is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
+cargo run -- --list-scenes                  # every scene: one per form factor, each pane, menus, sheets
+SIMEE_VIEW=3d cargo run -- --snap shot.png --scene foldable-half   # a scene in the 3D view
 ```
 
 `scripts/desktop-app.sh` builds the window as `simee.app`, a macOS bundle with simee's icon, so
@@ -45,6 +38,9 @@ Headless renders of every scene with a body in the 3/4, front, side, back and fa
 flat, are byte-identical on the two backends. Under live Rust editing (the `hot` feature) there is no
 compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
 screenshots are byte-identical to the build without it on both backends.
+
+The [demos page](https://simee.fly.dev/demos/) shows every body in the 3D view, open, half-open
+and folded for the foldables; `scripts/media/demos.sh` renders those figures from headless scenes.
 
 ### What a body looks like
 
