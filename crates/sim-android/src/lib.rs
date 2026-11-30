@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 
 /// The SDK and AVD home an [`Android`] works over (`Android::env`).
 pub use emu_avd::Env;
+/// A running emulator's advertisement (`Device::running`).
+pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{Avd, NewAvd, Running};

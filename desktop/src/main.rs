@@ -111,6 +111,8 @@ pub enum Action {
     /// Boot these devices now: admitted, or the user chose to on the admission sheet.
     BootNow(Vec<String>),
     Shutdown,
+    /// Stop the stock emulator running this AVD and boot it with simee (asked first).
+    RestartWithSimee(String),
     Button(Button),
     ToggleAppearance,
     Screenshot,
@@ -1372,6 +1374,15 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     });
                 }
                 s.sized_for = None;
+            }
+            Action::RestartWithSimee(udid) => {
+                if let Some(backend) = s.android_backend.clone() {
+                    s.run_job(&udid.clone(), jobs::BOOTING, move || {
+                        let device = backend.device(&udid)?;
+                        backend.shutdown(&device)?;
+                        backend.device(&udid)?.boot(&backend, Duration::from_secs(300), true)
+                    });
+                }
             }
             Action::Button(b) => press_button(s, b, t, tx),
             Action::ToggleAppearance => s.live.iter_mut().for_each(Live::toggle_appearance),
