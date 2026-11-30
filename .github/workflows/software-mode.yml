@@ -255,12 +255,12 @@ jobs:
             kill -INT "$pid"
           fi
           for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-          ! kill -0 "$pid" 2>/dev/null
+          if kill -0 "$pid" 2>/dev/null; then echo "::error::emu is still running"; exit 1; fi
           # A bounded wait for QEMU to die; the job fails if it orphans.
           for _ in $(seq 1 10); do pgrep -f qemu-system >/dev/null || break; sleep 1; done
           if pgrep -f qemu-system; then
             echo "::error::QEMU outlived emu"
-            ps -eo pid,ppid,etime,args | grep '[q]emu-system'
+            pgrep -af qemu-system
             exit 1
           fi
           if [ "$ACCEL" = tcg ]; then
