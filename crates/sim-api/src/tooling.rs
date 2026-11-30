@@ -401,7 +401,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         items.extend(system_images(sdk, &avds, &running_avds, &goldens, stock_emulators, &size));
         items.extend(renderers(sdk, renderer_lib64.as_deref(), &running, &size));
         items.extend(sdk_emulator(sdk, &running, &size));
-        items.extend(platform_tools(sdk, &size));
+        items.extend(platform_tools(sdk, scan, &size));
         items.extend(downloads(sdk, &size));
     }
     items.extend(avds.into_iter().map(|a| a.item));
@@ -638,11 +638,25 @@ fn sdk_emulator(sdk: &Path, running: &[Running], size: &dyn Fn(&Path) -> Option<
     Some(item)
 }
 
-/// `<sdk>/platform-tools` (adb). Whether an adb server runs from it isn't read yet: `in_use` is
-/// null.
-fn platform_tools(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+/// `<sdk>/platform-tools` (adb). In use while an adb runs from it (a server or a client, found by
+/// the process table: [`sim_core::adb_server`]); `null` with a note when the host's processes can't
+/// be listed or an adb among them has no path to compare.
+fn platform_tools(sdk: &Path, scan: &Scan, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
     let dir = sdk.join("platform-tools");
     let local = emu_sdk::local::package(&dir)?;
+    let dir_text = dir.to_string_lossy();
+    let in_use = sim_core::adb_server::running_from(scan.processes.as_deref(), scan.args, &dir_text);
+    let pids: Vec<String> = match in_use {
+        Some(true) => scan
+            .processes
+            .iter()
+            .flatten()
+            .filter(|(_, c)| sim_core::adb_server::is_adb(c))
+            .filter(|(pid, c)| sim_core::adb_server::source(c, || (scan.args)(*pid), &dir_text) == sim_core::adb_server::Source::Here)
+            .map(|(pid, _)| format!("adb pid {pid}"))
+            .collect(),
+        _ => Vec::new(),
+    };
     Some(Item {
         kind: "platform_tools",
         id: "platform-tools".into(),
@@ -650,9 +664,12 @@ fn platform_tools(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Ite
         installed_by: Some(local.installed_by.as_str()),
         channel: local.channel,
         bytes: size(&dir),
-        in_use: None,
+        in_use,
+        in_use_by: pids,
         managed: true,
-        note: Some("whether an adb server runs from it isn't detected yet".into()),
+        note: in_use
+            .is_none()
+            .then(|| "can't tell whether an adb runs from it: the host's processes can't be listed, or an adb's path can't be read".into()),
         path: dir,
         ..Item::default()
     })
