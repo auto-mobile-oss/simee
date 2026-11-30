@@ -247,11 +247,25 @@ pub struct Popped {
     pub scene_frames: Option<sim_core::frames::Rollup>,
 }
 
+/// A live iOS screen's size upright, as a pop-out's box takes it: the main window's
+/// ([`crate::device::Shared::size`]); `None` before a device connects or its first frame.
+fn live_size_on(shared: Option<&crate::device::Shared>) -> Option<(u32, u32)> {
+    shared.and_then(crate::device::Shared::size)
+}
+
+/// Where a touch at `p` on a live iOS screen shown upright lands on its stored panel, by the turn
+/// and size of the screen shown read together ([`crate::device::Shared::view`]), as the main
+/// window's touches do ([`crate::live_point_of`]); as it is before a device connects.
+fn live_touch_on(shared: Option<&crate::device::Shared>, p: (f32, f32)) -> (f32, f32) {
+    let (turn, raw) = shared.map_or((Rotation::Deg0, None), crate::device::Shared::view);
+    crate::live_point_of(turn, raw, p, None).0
+}
+
 impl Popped {
     /// The device screen in pixels, upright (an iPhone Duo's inner screen turned, as the main
     /// window shows it).
     pub fn screen_size(&self) -> (u32, u32) {
-        let live = self.raw().map(|raw| self.live_turn().turned(raw));
+        let live = live_size_on(self.shared());
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size)
     }
 
@@ -265,20 +279,20 @@ impl Popped {
         self.screen.as_ref().map_or(self.turn, android::Screen::rotation)
     }
 
-    /// The live iOS framebuffer's size as stored.
-    fn raw(&self) -> Option<(u32, u32)> {
-        self.live.as_ref().and_then(|l| l.shared.panel_size())
+    /// The live iOS device's shared state, while connected.
+    fn shared(&self) -> Option<&crate::device::Shared> {
+        self.live.as_ref().map(|l| &*l.shared)
     }
 
     /// The live iOS device's whole turn: the main window's rule ([`crate::live_turn_of`]); a
     /// pop-out never shows CarPlay.
     fn live_turn(&self) -> Rotation {
-        crate::live_turn_of(self.live.as_ref().map(|l| &*l.shared))
+        crate::live_turn_of(self.shared())
     }
 
-    /// Where a touch at `p` on the upright screen lands on a live frame stored at `raw`.
-    fn live_touch(&self, raw: Option<(u32, u32)>, p: (f32, f32)) -> (f32, f32) {
-        crate::live_point_of(self.live_turn(), raw, p, None).0
+    /// Where a touch at `p` on the upright screen lands on the live frame ([`live_touch_on`]).
+    fn live_touch(&self, p: (f32, f32)) -> (f32, f32) {
+        live_touch_on(self.shared(), p)
     }
 
     /// No live connection: a headless scene's device.
@@ -1589,7 +1603,7 @@ fn perform_input(w: &mut Window, input: Input, t: f64, tx: &mut Tx) {
                 _ => sim_core::gesture::Phase::Up,
             };
             // Upright on screen, as the stored panel takes it (the Duo's inner screen).
-            let (lx, ly) = d.live_touch(d.raw(), (x, y));
+            let (lx, ly) = d.live_touch((x, y));
             d.live.iter().for_each(|l| l.touch(lx, ly, phase));
             d.screen.iter().for_each(|sc| sc.touch(x, y, phase));
         }
@@ -2630,7 +2644,28 @@ mod tests {
         let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
         let (w, h) = inner;
         // Before a device connects, a live touch goes as it is.
-        assert_eq!(popped("A1").live_touch(Some(outer), (10.0, 20.0)), (10.0, 20.0));
+        assert_eq!(popped("A1").live_touch((10.0, 20.0)), (10.0, 20.0));
+        assert_eq!((live_size_on(None), crate::live_turn_of(None)), (None, Rotation::Deg0));
+        // A live Duo's inner screen, as the capture thread records it (the API's turn, #912): the
+        // stored frame turns a quarter, the box is landscape, and an upright touch lands on the
+        // stored panel; the upright screen's bottom-left corner is the stored frame's bottom-right.
+        let live = crate::device::Shared::default();
+        live.follow_screen(Some(crate::DUO_INNER_TURN), Some(inner), false);
+        assert_eq!(crate::live_turn_of(Some(&live)), crate::DUO_INNER_TURN);
+        assert_eq!(live_size_on(Some(&live)), Some((h, w)), "an upright landscape box");
+        assert_eq!(live_touch_on(Some(&live), (0.0, (w - 1) as f32)), ((w - 1) as f32, (h - 1) as f32));
+        // Its cover, and any other iPhone, stay as they are.
+        let cover = crate::device::Shared::default();
+        cover.follow_screen(Some(Rotation::Deg0), Some(outer), false);
+        assert_eq!((crate::live_turn_of(Some(&cover)), live_size_on(Some(&cover))), (Rotation::Deg0, Some(outer)), "the cover");
+        assert_eq!(live_touch_on(Some(&cover), (10.0, 20.0)), (10.0, 20.0));
+        let iphone = crate::device::Shared::default();
+        iphone.follow_screen(Some(Rotation::Deg0), Some((1206, 2622)), false);
+        assert_eq!(live_touch_on(Some(&iphone), (10.0, 20.0)), (10.0, 20.0), "another iPhone");
+        // Connected before its first frame: as it is.
+        let unframed = crate::device::Shared::default();
+        unframed.follow(Some(crate::DUO_INNER_TURN), false);
+        assert_eq!((live_touch_on(Some(&unframed), (10.0, 20.0)), live_size_on(Some(&unframed))), ((10.0, 20.0), None));
         // Popped out of the main window, the Duo keeps the turn and the upright size, and its
         // window draws the turned picture in a landscape box.
         let mut main = main_window(crate::duo_scene);

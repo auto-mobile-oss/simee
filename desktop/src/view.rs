@@ -915,7 +915,7 @@ mod tests {
         use sim_core::hid::Orientation;
 
         let shared = std::sync::Arc::new(crate::device::Shared::default());
-        shared.size.store((1206 << 16) | 2622, std::sync::atomic::Ordering::Relaxed);
+        shared.set_panel_size((1206, 2622));
         let native = rune::NativeSurface::new();
         let frame = rune::native_surface::ByteFrame {
             width: 2,

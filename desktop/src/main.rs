@@ -317,7 +317,7 @@ impl State {
     /// The device screen in pixels, upright; the device's configured size (or a phone) until the
     /// first frame.
     pub fn screen_size(&self) -> (u32, u32) {
-        let live = self.live_raw().map(|raw| self.live_turn().turned(raw));
+        let live = self.live.as_ref().and_then(|l| l.shared.size());
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
     }
 
@@ -337,15 +337,12 @@ impl State {
         live_turn_of(self.live.as_ref().map(|l| &*l.shared))
     }
 
-    /// The live iOS framebuffer's size as stored (the panel's, before any turn).
-    fn live_raw(&self) -> Option<(u32, u32)> {
-        self.live.as_ref().and_then(|l| l.shared.panel_size())
-    }
-
     /// A point on the upright live screen as the device's panel takes it (its pixels as stored),
-    /// with the screen edge a drag from the bezel starts on.
+    /// with the screen edge a drag from the bezel starts on: by the turn and size of the screen
+    /// shown, read together ([`device::Shared::view`]).
     fn live_point(&self, p: (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
-        live_point_of(self.live_turn(), self.live_raw(), p, edge)
+        let (turn, raw) = self.live.as_ref().map_or((Rotation::Deg0, None), |l| l.shared.view());
+        live_point_of(turn, raw, p, edge)
     }
 
     /// Whether a device screen is shown (live, or a headless scene's).
@@ -2367,6 +2364,11 @@ mod tests {
     /// and on its cover, in every orientation, the window's turn, size, touches, bezel edges and
     /// saved frames are the API's screenshot's and inputs'. A Rotate shows at once the turn the
     /// API will read there; CarPlay's display never turns.
+    ///
+    /// The expected turns are written out (`expected`), not computed from the code under test:
+    /// what `sim_api::upright_turn` answers for each screen with the device at each orientation,
+    /// assuming the screen's `uiOrientation` is the device's orientation after its stored quarter
+    /// (the Duo's inner screen; the device shots of #912, `duo-2-r1`/`duo-4-r3`, show it so).
     #[test]
     fn the_window_turns_a_live_screen_as_the_api_does() {
         use sim_core::form_factor::FormFactor;
@@ -2374,29 +2376,30 @@ mod tests {
         use sim_core::rotation::{Rotation, ios_upright};
         let iphone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
         let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        use Rotation::{Deg0, Deg90, Deg180, Deg270};
+        // Per screen, the API's turn with the device at portrait, landscape-right, upside down
+        // and landscape-left (`Orientation::ALL`'s order), and the size shown at each.
+        let (iw, ih) = sim_core::duo::INNER_PX;
+        let (ow, oh) = sim_core::duo::OUTER_PX;
         let screens = [
-            (iphone, Some(FormFactor::Phone), (1206, 2622)),
-            (duo, Some(FormFactor::Foldable), sim_core::duo::INNER_PX),
-            (duo, Some(FormFactor::Foldable), sim_core::duo::OUTER_PX),
+            (iphone, Some(FormFactor::Phone), (1206, 2622), [Deg0, Deg90, Deg180, Deg270], [(1206, 2622), (2622, 1206)]),
+            // The inner screen counts its stored quarter once, as `uiOrientation` already does.
+            (duo, Some(FormFactor::Foldable), (iw, ih), [Deg90, Deg180, Deg270, Deg0], [(ih, iw), (iw, ih)]),
+            (duo, Some(FormFactor::Foldable), (ow, oh), [Deg0, Deg90, Deg180, Deg270], [(ow, oh), (oh, ow)]),
         ];
-        // The Duo's inner screen in each orientation: its stored quarter, then the orientation.
-        let inner_turns = [Rotation::Deg90, Rotation::Deg180, Rotation::Deg270, Rotation::Deg0];
-        for (id, ff, raw) in screens {
+        for (id, ff, raw, expected, shown_sizes) in screens {
             let stored = sim_core::duo::stored_turn(id, raw);
             for (i, o) in Orientation::ALL.into_iter().enumerate() {
                 // What the screen reports (`uiOrientation`) with the device at `o`.
                 let ui = Orientation::ALL[stored.then(o.rotation()).quarters() as usize];
                 let api = ios_upright(id, ff, raw, Some(ui), || unreachable!("the screen says"));
-                if raw == sim_core::duo::INNER_PX {
-                    assert_eq!(api, inner_turns[i], "{o:?}: the stored quarter counted once");
-                }
-                // The capture thread records it; the window shows it.
+                assert_eq!(api, expected[i], "{id} {raw:?} {o:?}: the API's turn");
+                // The capture thread records it; the window shows the written-out turn and size.
                 let shared = device::Shared::default();
-                shared.size.store((raw.0 << 16) | raw.1, Ordering::Relaxed);
-                shared.follow(Some(api), false);
+                shared.follow_screen(Some(api), Some(raw), false);
                 let turn = live_turn_of(Some(&shared));
-                assert_eq!(turn, api, "{id} {raw:?} {o:?}");
-                assert_eq!(shared.size(), Some(api.turned(raw)), "{id} {raw:?} {o:?}");
+                assert_eq!(turn, expected[i], "{id} {raw:?} {o:?}");
+                assert_eq!(shared.size(), Some(shown_sizes[i % 2]), "{id} {raw:?} {o:?}");
                 // A touch lands in the panel pixel the API's touch at the same upright point does
                 // (the window's in whole pixels when turned; the API's keeps the fraction).
                 let (sw, sh) = api.turned(raw);
