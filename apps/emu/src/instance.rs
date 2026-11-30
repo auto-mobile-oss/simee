@@ -445,7 +445,13 @@ impl Instance {
     /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
     /// (`emu_vmm::soft`). The renderer runs on SwiftShader: the SDK's lavapipe crashed in a render
     /// thread on every booted guest (docs/android.md); `-gpu lavapipe` picks it anyway.
-    pub fn soft_config(&self, opts: &Opts, qemu: PathBuf, accel: emu_vmm::soft::Accel) -> Result<emu_vmm::soft::Config> {
+    pub fn soft_config(
+        &self,
+        opts: &Opts,
+        qemu: PathBuf,
+        accel: emu_vmm::soft::Accel,
+        child_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Result<emu_vmm::soft::Config> {
         let plan = self.plan(opts);
         if !plan.x86 {
             bail!(
@@ -512,6 +518,11 @@ impl Instance {
             verbose: opts.verbose,
             accel,
             accel_fallback: opts.accel.is_none(),
+            // QEMU dies with this process, whatever ends it (`emu_vmm::soft::die_with_parent`).
+            launcher: std::env::current_exe()
+                .map(|exe| vec![exe.into_os_string(), "__die-with-parent".into(), std::process::id().to_string().into(), "--".into()])
+                .unwrap_or_default(),
+            child_pid,
         })
     }
 }
@@ -592,9 +603,16 @@ pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_mi
 #[cfg_attr(not(boots), allow(dead_code))]
 pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool) {
     use std::io::Write as _;
+    flush_output_with(logcat, forced, || {
+        let _ = std::io::stdout().flush();
+    });
+}
+
+/// [`flush_output`] with the stdout flush injected, so a test can see whether it was asked for.
+fn flush_output_with(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool, flush_stdout: impl FnOnce()) {
     if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
         if !forced {
-            let _ = std::io::stdout().flush();
+            flush_stdout();
         }
     } else {
         eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", LOGCAT_DRAIN_LIMIT.as_millis());
@@ -1960,27 +1978,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A forced exit never waits on stdout's lock (#933): logcat's writer may hold it, stuck in a
-    /// write to a pipe nobody reads, on a chunk the drain didn't count.
+    /// A forced exit never touches stdout (#933): logcat's writer may hold its lock, stuck in a
+    /// write to a pipe nobody reads, on a chunk the drain didn't count. An orderly one flushes it.
     #[test]
-    fn a_forced_flush_never_waits_on_stdouts_lock() {
-        let (locked, is_locked) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            let _held = std::io::stdout().lock();
-            locked.send(()).expect("locked");
-            let _ = released.recv();
-        });
-        is_locked.recv().expect("stdout locked");
-        let (done, is_done) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            flush_output(None, true);
-            let _ = done.send(());
-        });
-        let returned = is_done.recv_timeout(std::time::Duration::from_secs(5));
-        drop(release);
-        holder.join().expect("holder");
-        assert!(returned.is_ok(), "the forced flush waited on stdout's lock");
+    fn a_forced_flush_never_asks_for_stdout() {
+        let mut asked = Vec::new();
+        for forced in [true, false] {
+            let mut flushed = false;
+            flush_output_with(None, forced, || flushed = true);
+            asked.push(flushed);
+        }
+        assert_eq!(asked, [false, true], "forced, then orderly");
     }
 
     /// The rotation watch reads the guest's log as it's sent, not behind the spool's queue (whose

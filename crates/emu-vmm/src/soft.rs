@@ -12,7 +12,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -221,6 +221,52 @@ pub struct Config {
     /// `accel` was chosen automatically: a QEMU that fails early on KVM is started again on TCG
     /// ([`retry_on_tcg`]).
     pub accel_fallback: bool,
+    /// A program and leading arguments that run QEMU for us: on Linux, `emu` itself as
+    /// `__die-with-parent <pid> --` ([`die_with_parent`]), so QEMU dies with this process even
+    /// when it is killed or `_exit`s without reaching [`supervise`]. Empty runs QEMU directly.
+    pub launcher: Vec<std::ffi::OsString>,
+    /// QEMU's pid while it runs, 0 otherwise: what a forced exit passes to [`kill_qemu`].
+    pub child_pid: Arc<AtomicU32>,
+}
+
+/// The command that starts QEMU: `qemu` with `args`, behind `launcher` when there is one.
+fn qemu_command(launcher: &[std::ffi::OsString], qemu: &Path, args: &[String]) -> Command {
+    let mut cmd = match launcher.split_first() {
+        Some((program, rest)) => {
+            let mut cmd = Command::new(program);
+            cmd.args(rest).arg(qemu);
+            cmd
+        }
+        None => Command::new(qemu),
+    };
+    cmd.args(args);
+    cmd
+}
+
+/// SIGKILLs the QEMU whose pid `pid` holds (0: none), for a forced exit: nothing else would
+/// stop it. SIGKILL, not SIGTERM: the devices QEMU serves die with this process, so a graceful
+/// quit has nothing to flush to and could hang on them.
+pub fn kill_qemu(pid: &AtomicU32) {
+    if let Some(pid) = rustix::process::Pid::from_raw(pid.load(Ordering::SeqCst) as i32) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+}
+
+/// `__die-with-parent <parent> -- <command…>`: asks the kernel to SIGKILL this process when its
+/// parent dies (`PR_SET_PDEATHSIG`: a `pre_exec` hook would need `unsafe`, so the child sets it
+/// itself, then execs the command, which keeps it). Fails if `parent` is already gone, as then
+/// nothing would send the signal. The kernel's "parent" is the thread that spawned the child.
+/// Returns only on failure.
+pub fn die_with_parent(parent: u32, command: &[String]) -> String {
+    use std::os::unix::process::CommandExt;
+    let Some((program, args)) = command.split_first() else { return "no command after `--`".into() };
+    if let Err(e) = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL)) {
+        return format!("PR_SET_PDEATHSIG: {e}");
+    }
+    if rustix::process::getppid().map(|p| p.as_raw_nonzero().get() as u32) != Some(parent) {
+        return format!("the parent (pid {parent}) is already gone");
+    }
+    format!("running {program}: {}", Command::new(program).args(args).exec())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,17 +364,18 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
             eprintln!("emu: {} {}", cfg.qemu.display(), args.join(" "));
         }
         let started = Instant::now();
-        let mut child = Command::new(&cfg.qemu)
-            .args(&args)
+        let mut child = qemu_command(&cfg.launcher, &cfg.qemu, &args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("starting {}", cfg.qemu.display()))?;
+        cfg.child_pid.store(child.id(), Ordering::SeqCst);
         pipe::adb::AdbService::announce_port(cfg.adb.port);
         let console_out = copy_console(child.stdout.take(), console.clone());
         let last_err = forward_stderr(child.stderr.take(), cfg.verbose);
         let exit = supervise(&mut child, &stop);
+        cfg.child_pid.store(0, Ordering::SeqCst);
         let guest_output = console_out.and_then(|t| t.join().ok()).unwrap_or(0) > 0;
         let err = last_err.and_then(|t| t.join().ok()).unwrap_or_default();
         let last = err.last.clone();
@@ -600,6 +647,33 @@ mod tests {
                 serial: (*s).to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn qemu_runs_behind_the_launcher_when_there_is_one() {
+        let args = vec!["-m".to_string(), "2048".to_string()];
+        let words = |c: &Command| {
+            std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let launcher = ["/bin/emu", "__die-with-parent", "42", "--"].map(std::ffi::OsString::from);
+        assert_eq!(
+            words(&qemu_command(&launcher, Path::new("/q/qemu"), &args)),
+            ["/bin/emu", "__die-with-parent", "42", "--", "/q/qemu", "-m", "2048"]
+        );
+        assert_eq!(words(&qemu_command(&[], Path::new("/q/qemu"), &args)), ["/q/qemu", "-m", "2048"]);
+    }
+
+    /// A forced exit kills the pid it is given, and an unset pid (QEMU not running) is no one.
+    #[test]
+    fn a_forced_exit_kills_qemu_by_its_pid() {
+        let mut child = Command::new("sleep").arg("300").spawn().expect("sleep");
+        let pid = AtomicU32::new(0);
+        kill_qemu(&pid);
+        assert!(child.try_wait().expect("wait").is_none(), "pid 0 must kill nothing");
+        pid.store(child.id(), Ordering::SeqCst);
+        kill_qemu(&pid);
+        let status = child.wait().expect("wait");
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(9));
     }
 
     fn joined(args: &[String]) -> String {
