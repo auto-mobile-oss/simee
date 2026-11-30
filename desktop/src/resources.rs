@@ -488,7 +488,17 @@ pub struct Resources {
     worker: Option<Worker>,
     /// The window lists a scope's devices only ([`crate::scope`]); set by `connect`.
     pub scoped: bool,
+    /// The pointer is over the device list: its order holds still ([`Resources::reorder`]).
+    pub hover: bool,
+    /// What the resource sorts rank on: each device's means as of the last [`Resources::reorder`].
+    means: HashMap<String, [Option<f32>; 4]>,
+    ordered_at: Option<f64>,
+    /// `rank_now` ranked: the next `reorder` only takes its clock as the ranking's time.
+    ranked_now: bool,
 }
+
+/// Seconds the resource sorts keep their order before ranking again.
+pub const REORDER_EVERY: f64 = 5.0;
 
 impl Default for Resources {
     fn default() -> Self {
@@ -509,7 +519,49 @@ impl Resources {
             waker: None,
             worker: None,
             scoped: false,
+            hover: false,
+            means: HashMap::new(),
+            ordered_at: None,
+            ranked_now: false,
         }
+    }
+
+    /// Ranks the devices again from the minute's means when the order is due: every
+    /// [`REORDER_EVERY`] seconds, and never while the pointer is over the list (a row moving
+    /// under it would send the click to another device); the first ranking still goes through.
+    /// Between rankings the sorts read the frozen means, so two devices with close means don't
+    /// swap on every sample. Returns whether the order's input changed.
+    pub fn reorder(&mut self, now: f64) -> bool {
+        if std::mem::take(&mut self.ranked_now) {
+            self.ordered_at = Some(now);
+            return false;
+        }
+        if self.hover && !self.means.is_empty() {
+            return false;
+        }
+        if self.ordered_at.is_some_and(|at| now - at < REORDER_EVERY) {
+            return false;
+        }
+        self.ordered_at = Some(now);
+        self.rank()
+    }
+
+    /// Ranks now, whatever the pointer or the clock say: choosing a sort shows its order at once.
+    pub fn rank_now(&mut self) -> bool {
+        self.ordered_at = None;
+        self.ranked_now = true;
+        self.rank()
+    }
+
+    fn rank(&mut self) -> bool {
+        let fresh: HashMap<String, [Option<f32>; 4]> =
+            self.history.iter().map(|(id, h)| (id.clone(), Metric::ALL.map(|m| h.of(m).mean()))).collect();
+        std::mem::replace(&mut self.means, fresh) != self.means
+    }
+
+    /// The mean `reorder` last saw for `metric` of the device `id`.
+    pub fn mean(&self, id: &str, metric: Metric) -> Option<f32> {
+        self.means.get(id)?[metric as usize]
     }
 
     /// Lets the panel reach the API; its thread starts at the first sample, so a panel never
@@ -627,7 +679,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let tick = s.resources.tick(t, show);
     let listed: Vec<&str> = s.devices.iter().map(|d| d.udid.as_str()).collect();
     let trimmed = s.resources.retain_listed(&listed);
-    let changed = trimmed || tick.changed || !tick.status.is_empty();
+    if !show {
+        s.resources.hover = false;
+    }
+    let reordered = mode(s) && s.resources.reorder(t);
+    let changed = trimmed || reordered || tick.changed || !tick.status.is_empty();
     if let Some(line) = tick.status.into_iter().last() {
         s.status = Some(line);
     }
@@ -863,10 +919,15 @@ pub fn row_cells(s: &State, d: &sim_core::device::DeviceInfo, t: Theme) -> Optio
     if !mode(s) || (!crate::list::up(s, d) && sample(s, &d.udid).is_none()) {
         return None;
     }
-    let history = history(s, &d.udid);
+    Some(cells(s, &d.udid, t))
+}
+
+/// The four sparklines of the device `udid`, in their slots.
+fn cells(s: &State, udid: &str, t: Theme) -> El {
+    let history = history(s, udid);
     let w = cell_w(s);
     let mut line = row()
-        .key(crate::view::row_key("resource-cells", &d.udid))
+        .key(crate::view::row_key("resource-cells", udid))
         .w_full()
         .h(CELL_H + 4.0)
         .pl(CELL_INSET)
@@ -876,13 +937,13 @@ pub fn row_cells(s: &State, d: &sim_core::device::DeviceInfo, t: Theme) -> Optio
     for m in Metric::ALL {
         let spark = history.map(|h| h.of(m));
         line = line.child(
-            sparkline(spark_key(m, &d.udid), spark, (w, CELL_H), m.scale(), m.color(), t)
+            sparkline(spark_key(m, udid), spark, (w, CELL_H), m.scale(), m.color(), t)
                 .role("img")
                 .label(m.label())
                 .help(spark_help(m, spark)),
         );
     }
-    Some(line)
+    line
 }
 
 /// A small icon button for a row's line.
@@ -918,7 +979,7 @@ pub fn row_actions(s: &State, d: &sim_core::device::DeviceInfo, t: Theme) -> Vec
     }
     let (udid, platform) = (d.udid.clone(), r.platform.clone());
     out.push(row_button(crate::view::row_key("resource-shutdown", &d.udid), &icons::POWER, "Shut down", t, move |s: &mut State| {
-        shut_down(s, &udid, &platform, &name)
+        crate::palette::confirm(s, &crate::tools::shut_down_row(&udid, &platform, &name))
     }));
     out
 }
@@ -933,6 +994,44 @@ pub fn shut_down(s: &mut State, udid: &str, platform: &str, name: &str) {
     } else {
         s.resources.queued.push(Job::Shutdown { device: udid.to_owned(), platform: platform.to_owned(), name: name.to_owned() });
     }
+}
+
+/// The running devices the list doesn't show (stock emulators, other device sets): a heading, then
+/// each one's name, latest CPU and memory and its four sparklines, as a listed row has.
+fn other_running(s: &State, rows: &[Row], t: Theme) -> Vec<El> {
+    let others: Vec<&Row> = rows.iter().filter(|row| !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(&row.id))).collect();
+    if others.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![text("OTHER RUNNING").key("resources-unlisted").font(type_::SECTION).color(t.text_secondary).pt(4.0)];
+    for row_ in others {
+        let name = crate::list::resource_name(s, &row_.id, &row_.name, &row_.platform);
+        let h = history(s, &row_.id);
+        let now = |m: Metric| h.and_then(|h| h.of(m).last()).map(|v| m.say(v));
+        let values = [now(Metric::Cpu), now(Metric::Memory)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        out.push(
+            col()
+                .key(crate::view::row_key("resource-other", &row_.id))
+                .w_full()
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .pl(CELL_INSET)
+                        .pr(CELL_INSET)
+                        .child(text(name).font(type_::BODY).color(t.text).grow(1.0).min_w(0.0).truncate())
+                        .child(
+                            text(values)
+                                .key(crate::view::row_key("resource-other-values", &row_.id))
+                                .font(type_::LABEL)
+                                .color(t.text_secondary),
+                        ),
+                )
+                .child(cells(s, &row_.id, t)),
+        );
+    }
+    out
 }
 
 /// Resource mode's head of the list, under the search field: its title and the admission
@@ -954,24 +1053,7 @@ pub fn host_summary(s: &State, t: Theme) -> Option<El> {
         }
         Some(r) => {
             c = c.child(host_gauges(&r.host, t));
-            let unlisted = r.rows.iter().filter(|row| !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(&row.id))).count();
-            if unlisted > 0 {
-                let names: Vec<String> = r
-                    .rows
-                    .iter()
-                    .filter(|row| !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(&row.id)))
-                    .map(|row| crate::list::resource_name(s, &row.id, &row.name, &row.platform))
-                    .collect();
-                let what = if unlisted == 1 { "device" } else { "devices" };
-                c = c.child(
-                    text(format!("{unlisted} running {what} not in this list"))
-                        .key("resources-unlisted")
-                        .help(names.join(", "))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary)
-                        .truncate(),
-                );
-            }
+            c = c.children(other_running(s, &r.rows, t));
             if let Some(why) = &r.unavailable {
                 c = c.child(
                     text(format!("Per-device usage: {why}")).key("resources-no-devices").font(type_::LABEL).color(t.text_secondary).wrap(),
@@ -1520,6 +1602,16 @@ mod tests {
             assert_eq!(rt.state.actions, [Action::Select("pixel_9".into())], "the row's own click: the device in the canvas");
             rt.state.actions.clear();
             press(&mut rt, "resource-shutdown:pixel_9");
+            assert!(rt.find("tool-confirm-sheet").is_some(), "asked first");
+            assert!(rt.state.resources.queued.is_empty() && rt.state.actions.is_empty(), "nothing runs before the answer");
+            press(&mut rt, "tool-confirm-cancel");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel runs nothing");
+            press(&mut rt, "resource-shutdown:pixel_9");
+            press(&mut rt, "tool-confirm-yes");
+            let name = crate::list::display_name(rt.state.devices.iter().find(|d| d.udid == "pixel_9").expect("listed"));
+            assert_eq!(rt.state.actions, [Action::ShutdownRow("pixel_9".into(), "android".into(), name)]);
+            let Some(Action::ShutdownRow(udid, platform, name)) = rt.state.actions.pop() else { unreachable!() };
+            shut_down(&mut rt.state, &udid, &platform, &name);
             assert_eq!(
                 rt.state.resources.queued,
                 [Job::Shutdown {
@@ -1531,6 +1623,86 @@ mod tests {
             );
             press(&mut rt, "resource-stream:A1");
             assert!(matches!(rt.state.resources.queued.last(), Some(Job::StopStream { stream, .. }) if stream == "stream-1"));
+        }
+
+        /// A sample whose CPU for `a` and `b` is as given, the rest of the demo's rows as they are.
+        fn swapped(a: f64, b: f64) -> Reading {
+            let mut r = demo_reading();
+            r.rows[0].cpu_pct = Some(a);
+            r.rows[1].cpu_pct = Some(b);
+            r
+        }
+
+        /// Feeds `r` as many samples (one per second from `from`) as a minute's history holds.
+        fn feed(rt: &mut Runtime<State>, from: f64, r: &Reading) {
+            for i in 0..HISTORY {
+                rt.state.resources.apply(from + i as f64, r.clone());
+            }
+        }
+
+        #[test]
+        fn the_resource_order_holds_between_rankings_and_under_the_pointer() {
+            let mut rt = runtime(scene);
+            rt.update(|s, _| crate::list::set_sort(s, "cpu"));
+            rt.update(|s, _| {
+                s.resources.reorder(0.0);
+            });
+            rt.frame(1.0 / 60.0);
+            let before = order(&rt);
+            let pos = |o: &[String], id: &str| o.iter().position(|k| k == id).expect("listed");
+            assert!(pos(&before, "pixel_9") < pos(&before, "A1"), "pixel_9 is the busier: {before:?}");
+            // A minute of A1 busier than pixel_9, sampled a second apart: not yet time to rank again.
+            feed(&mut rt, 1.0, &swapped(90.0, 10.0));
+            rt.update(|s, _| {
+                s.resources.reorder(2.0);
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(order(&rt), before, "rows stay where they are between rankings");
+            // The pointer on the list holds it past the interval.
+            rt.update(|s, _| s.resources.hover = true);
+            rt.update(|s, _| {
+                s.resources.reorder(60.0);
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(order(&rt), before, "rows don't move under the pointer");
+            // Off the list and past the interval: it ranks again.
+            rt.update(|s, _| s.resources.hover = false);
+            rt.update(|s, _| {
+                s.resources.reorder(61.0);
+            });
+            rt.frame(1.0 / 60.0);
+            let after = order(&rt);
+            assert!(pos(&after, "A1") < pos(&after, "pixel_9"), "now A1 is the busier: {after:?}");
+        }
+
+        #[test]
+        fn the_pointer_over_the_list_holds_the_order() {
+            let mut rt = runtime(scene);
+            assert!(!rt.state.resources.hover);
+            let (x, y) = rt.find("device-list").expect("the list");
+            rt.pointer_move(x + 4.0, y + 4.0);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.resources.hover, "the pointer is over the list");
+            rt.pointer_move(1200.0, 860.0);
+            rt.frame(1.0 / 60.0);
+            assert!(!rt.state.resources.hover, "and off it");
+        }
+
+        #[test]
+        fn running_devices_the_list_does_not_show_keep_their_lines_and_values() {
+            let mut rt = runtime(scene);
+            feed(&mut rt, 1.0, &demo_reading());
+            rt.frame(1.0 / 60.0);
+            let id = "qemu-system-aar pid 4182";
+            assert!(rt.find("resources-unlisted").is_some(), "the group has a heading");
+            let key = crate::view::row_key("resource-other", id);
+            assert!(rt.find(&key).is_some(), "its block");
+            for m in Metric::ALL {
+                assert!(rt.find(&spark_key(m, id)).is_some(), "{m:?}'s line");
+            }
+            let values = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&crate::view::row_key("resource-other-values", id)));
+            let text = values.and_then(|e| e.text).expect("its values");
+            assert!(text.contains("12.4%") && text.contains("GB"), "latest CPU and memory: {text}");
         }
 
         #[test]

@@ -858,9 +858,10 @@ left and what each running device costs, in the same list:
 
 - **Host summary**, under the search field: busy CPU, load, memory pressure and free memory,
   swap, free disk, the thermal state and the admit / hold / backoff verdict, from the API's
-  `host`, each in a fixed slot (details in the tooltips), and a count of running devices the
-  list doesn't show (a stock emulator started without an AVD, named in its tooltip). Under it,
-  the headings of the rows' four columns.
+  `host`, each in a fixed slot (details in the tooltips), and an "Other running"
+  group for running devices the list doesn't show (a stock emulator started without an AVD,
+  another device set): each with its name, latest CPU and memory and the same four sparklines.
+  Under it, the headings of the rows' four columns.
 - **Four sparklines per running device**, on a line under its name: CPU, memory, network and
   energy over the last minute, from `devices_usage`, one per column and no number in the row, so
   nothing moves as values change; a slot's tooltip has its value now and its mean over the
@@ -868,12 +869,14 @@ left and what each running device costs, in the same list:
   #666, will), so the network slot is there and empty, and says so; energy is empty where the
   host reports none. A shut-down device's row stays one line.
 - **Sorts:** the list's sort control adds CPU, memory and energy to the sorts it always has,
-  costliest first by the minute's mean, so a one-second spike doesn't reorder the list. Most
+  costliest first by the minute's mean, so a one-second spike doesn't reorder the list. The
+  order is ranked again at most every 5 seconds and never while the pointer is over the list, so
+  two devices with close means don't swap under it; choosing a sort ranks at once. Most
   recently focused stays the default; a resource sort chosen and then left by turning the mode
   off sorts as the default until the mode is back.
 - **Rows** do what they always do: a click shows the device in the canvas. A running device's
   row adds Stop the stream (while one runs through the stream API in this window's process) and
-  Shut down. The device on screen shuts down as the toolbar's button does; any other goes
+  Shut down, which asks first (Cancel focused, as the palette's destructive tools do). The device on screen shuts down as the toolbar's button does; any other goes
   through the API's `shutdown`, and the gauges follow at once.
 
 The mode samples at most once a second, on a thread of its own, and only while it shows: off,

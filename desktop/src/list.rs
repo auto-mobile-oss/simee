@@ -325,10 +325,11 @@ pub static SORTS: [SortKey; 4] = [
     SortKey { id: "platform", label: "Platform", rank: platform, runtime: runtimes_by_id },
 ];
 
-/// A resource rank: the device's mean over the last minute of `metric`, highest first; a device
+/// A resource rank: the device's mean over the last minute of `metric` as of the last ranking
+/// (`Resources::reorder`: every few seconds, never under the pointer), highest first; a device
 /// with no line (not running, or a series its host doesn't report) after every one with one.
 fn costliest(s: &State, d: &DeviceInfo, metric: crate::resources::Metric) -> Vec<Part> {
-    let mean = crate::resources::history(s, &d.udid).and_then(|h| h.of(metric).mean());
+    let mean = crate::resources::sample(s, &d.udid).and_then(|r| s.resources.mean(&r.id, metric));
     // Thousandths, so close means still order; then the name.
     vec![Part::Num(mean.map_or(1, |m| -((f64::from(m) * 1000.0).round() as i64)))]
 }
@@ -374,6 +375,7 @@ pub fn sort(s: &State) -> &'static SortKey {
 pub fn set_sort(s: &mut State, id: &str) {
     s.prefs.current.device_sort = if id == SORTS[0].id { String::new() } else { id.to_owned() };
     s.sort_menu = false;
+    s.resources.rank_now();
 }
 
 /// A device's place within its group: the key's rank, then the lowercase name, then the UDID.
@@ -884,7 +886,8 @@ fn id_of<'a>(s: &'a State, r: &Row) -> Cow<'a, str> {
 /// The list: the scrolling pane between the search field and the New device button, holding
 /// only the rows in or near its viewport however many devices there are.
 pub fn view(s: &State, t: Theme, clock: Option<f32>) -> El {
-    let list = col().key("device-list").w_full();
+    // The pointer over the list holds a resource sort's order still (`Resources::reorder`).
+    let list = col().key("device-list").w_full().on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| s.resources.hover = inside);
     let list = if s.devices.is_empty() {
         list.child(text("No devices").key("devices-empty").font(type_::BODY).color(t.text_secondary).padding(8.0))
     } else {

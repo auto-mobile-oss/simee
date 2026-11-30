@@ -113,6 +113,8 @@ pub enum Action {
     Shutdown,
     /// Stop the stock emulator running this AVD and boot it with simee (asked first).
     RestartWithSimee(String),
+    /// A resource-mode row's Shut down, once confirmed: the device's UDID, platform and name.
+    ShutdownRow(String, String, String),
     Button(Button),
     ToggleAppearance,
     Screenshot,
@@ -1408,6 +1410,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 s.sized_for = None;
             }
+            Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
             Action::RestartWithSimee(udid) => {
                 if let Some(backend) = s.android_backend.clone() {
                     s.run_job(&udid.clone(), jobs::BOOTING, move || {
