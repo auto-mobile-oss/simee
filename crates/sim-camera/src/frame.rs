@@ -158,6 +158,7 @@ impl CameraFrame {
 }
 
 /// One picture's pixels fitted to other sizes, by size (`(width, height)`), made once each.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) type Fitted = Vec<((u32, u32), Arc<[u8]>)>;
 
 /// The source pixel each destination column and row samples when `src_w`x`src_h` fills
