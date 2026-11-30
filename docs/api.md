@@ -374,8 +374,12 @@ says what an agent needs to choose and call it. The rest is here.
   Simulator.app's bezel: home and the app switcher from the bottom, Notification Center and Control Center from the top; Android's edge gestures need only the start point.
 - `screen`: `display` car is Android Auto's head unit (`car_start`); carplay is an iPhone's CarPlay screen. A folded Android foldable reports the size its guest lays out for (a Pixel Fold's 1080x2092, as uiautomator's
   bounds). `main` is the screen in use (an unfolded iPhone Duo's inner one); `outer` and `inner` are an iPhone Duo's two.
-- `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840); an iPhone
-  Duo's inner screen as its framebuffer holds it (2007x2853).
+- `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840).
+  - iOS: upright, the way the interface faces, as `simctl io screenshot` gives it (#913, #899): an iPhone turned to
+    landscape gives 2622x1206 (an iPhone 17), one held upside down keeps the interface's last orientation, and an
+    iPhone Duo's inner screen is 2853x2007 in portrait and 2007x2853 in landscape (its framebuffer holds it 2007x2853 in
+    portrait). The turn is the screen's own interface orientation (`uiOrientation`, what `simctl io enumerate` prints);
+    `contrast_check` reads the same picture. `screen`, `tap` and `swipe` still take the framebuffer's unturned pixels.
   - Agent-sized (#200): `scale` (a factor over 0, at most 1) or `max_size` (the longest side's cap in pixels; 0 is full size, as
     in `stream_start`; an image that already fits is left as it is) shrinks the image by area averaging, and `format: "jpeg"`
     with `quality` (1-100, default 80; chroma is subsampled below 90) encodes it as a baseline JPEG, its bytes in `jpeg`

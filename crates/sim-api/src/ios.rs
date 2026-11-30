@@ -19,6 +19,7 @@ use sim_core::hid::{Button, KeyEvent, key_events};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
+use sim_core::rotation::Rotation;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::worker::Workers;
 use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
@@ -929,8 +930,9 @@ struct Screens {
     shots: Shots,
 }
 
-/// The screenshot cache's key: which built-in screen (0 main, 1 inner) and the format.
-type ShotKey = (usize, &'static str);
+/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the format, and the turn
+/// that shows it upright (a kept image is of the screen as it faced then).
+type ShotKey = (usize, &'static str, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
 /// A framebuffer size (width, height) and the [`TURNS`] it was read at.
@@ -956,10 +958,11 @@ impl Screens {
         Ok(Self { main, inner: inner_for(&device.info().device_type_id, inner), sizes: Default::default(), shots: Shots::default() })
     }
 
-    /// The PNG screenshot of `display`, one of these: the kept one while its surface still shows
-    /// it, else the frame to encode, with the cache to store the encoded bytes in.
-    fn shot(&self, display: &Display) -> Result<(Lookup<ShotKey>, Shots), String> {
-        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png");
+    /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
+    /// its surface still shows it, else the frame to encode (as stored, before the turn), with the
+    /// cache to store the encoded bytes in.
+    fn shot(&self, display: &Display, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
+        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png", turn);
         let turns = TURNS.load(Ordering::Acquire);
         let found = self.shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lookup(key, turns, &mut Surfaced(display))?;
         Ok((found, self.shots.clone()))
@@ -1055,7 +1058,7 @@ impl Input {
         &mut self,
         udid: &str,
         which: duo::Display,
-        with: impl FnOnce(&Screens, &Display) -> Result<R, String>,
+        with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String>,
     ) -> Result<R, String> {
         let result = self.try_display(udid, which, with);
         if result.is_err() {
@@ -1069,11 +1072,11 @@ impl Input {
         &mut self,
         udid: &str,
         which: duo::Display,
-        with: impl FnOnce(&Screens, &Display) -> Result<R, String>,
+        with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String>,
     ) -> Result<R, String> {
         let Self { set, open, ctx, device, changes, watch, screens, .. } = self;
         let (device, key) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
-        screens.with(key, || Screens::open(device), |s| with(s, s.pick(which)?.0))
+        screens.with(key, || Screens::open(device), |s| with(s, s.pick(which)?.0, device))
     }
 
     fn try_run<R>(
@@ -1146,7 +1149,7 @@ fn on_display<R: Send + 'static>(
     s: &mut Session,
     p: &Value,
     which: duo::Display,
-    with: impl FnOnce(&Screens, &Display) -> Result<R, String> + Send + 'static,
+    with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
@@ -1173,18 +1176,39 @@ fn as_typed(error: String, p: &Value) -> String {
 fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
-        which => on_display(s, p, which, |screens, d| screens.size(d)),
+        which => on_display(s, p, which, |screens, d, _| screens.size(d)),
     }
 }
 
+/// The screen the `display` parameter names, upright ([`upright_turn`]; CarPlay's display never
+/// turns). The turn is made here, off the device's worker.
 fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.capture()).map_err(err),
-        which => on_display(s, p, which, |_, d| d.capture().map_err(err)),
+        which => {
+            let (frame, turn) = on_display(s, p, which, |_, d, device| {
+                let frame = d.capture().map_err(err)?;
+                let turn = upright_turn(device, d, (frame.width, frame.height));
+                Ok((frame, turn))
+            })?;
+            Ok(sim_core::overlay::upright(frame, turn))
+        }
     }
 }
 
-/// `screenshot`. A built-in screen is looked up in its worker's cache (#114): an unchanged surface
+/// How far `device`'s built-in screen `display`, `raw` pixels as its framebuffer stores them,
+/// turns clockwise to show upright (#913, #899; [`sim_core::rotation::ios_upright`]): by the
+/// screen's own `uiOrientation`, SpringBoard's interface orientation as simctl's screenshot turns
+/// by (whoever turned the device; an iPhone held upside down keeps its interface where it was; an
+/// iPhone Duo's inner screen's stored quarter counted). Where the screen doesn't say, its stored
+/// turn then backboardd's device orientation, else the last one this process sent, else portrait.
+fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+    let info = device.info();
+    let oriented = || device.orientation().ok().flatten().or_else(|| known_orientation(&info.udid)).unwrap_or(Orientation::Portrait);
+    sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, display.ui_orientation(), oriented)
+}
+
+/// `screenshot`, upright ([`upright_turn`]). A built-in screen is looked up in its worker's cache (#114): an unchanged surface
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
 /// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
@@ -1194,9 +1218,15 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() {
         return screenshot_result(&capture(s, p)?, p);
     }
-    let shot = match on_display(s, p, which, |screens, d| screens.shot(d))? {
-        (Lookup::Hit(shot), _) => shot,
-        (Lookup::Miss(frame, ticket), shots) => {
+    let looked = on_display(s, p, which, |screens, d, device| {
+        let turn = upright_turn(device, d, screens.size(d)?);
+        Ok((screens.shot(d, turn)?, turn))
+    })?;
+    let shot = match looked {
+        ((Lookup::Hit(shot), _), _) => shot,
+        ((Lookup::Miss(frame, ticket), shots), turn) => {
+            // Turned here, off the worker, like the encode.
+            let frame = sim_core::overlay::upright(frame, turn);
             let png = encode_png(&frame)?;
             shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store(ticket, frame.width, frame.height, png)
         }

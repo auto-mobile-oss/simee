@@ -10,12 +10,25 @@
 //! Each screen has its own digitizer, addressed by its screen ID with the screen bit set.
 
 use crate::hid::Orientation;
+use crate::rotation::Rotation;
 
 /// The outer screen's pixels (`LCD`), the device type's main screen: what a folded Duo shows.
 pub const OUTER_PX: (u32, u32) = (1398, 2034);
 /// The inner screen's pixels as its framebuffer holds them (`LCD-1`): a landscape panel stored a
 /// quarter turn from upright, so it lies unfolded at (2853, 2007).
 pub const INNER_PX: (u32, u32) = (2007, 2853);
+
+/// The quarter turn the inner screen's frames take to show upright (#880): its framebuffer holds
+/// the landscape panel a quarter turn counter-clockwise from upright (the home screen's dock along
+/// the frame's bottom, its home edge the frame's right), checked on iOS 27.2.
+pub const INNER_TURN: Rotation = Rotation::Deg90;
+
+/// How far a screen of a `device_type_id` device whose framebuffer is `raw` pixels is stored from
+/// upright, before any orientation: an iPhone Duo's inner screen [`INNER_TURN`], anything else
+/// (its outer screen, CarPlay's display, every other device) none.
+pub fn stored_turn(device_type_id: &str, raw: (u32, u32)) -> Rotation {
+    if folds(device_type_id) && raw == INNER_PX { INNER_TURN } else { Rotation::Deg0 }
+}
 
 /// One of a two-screen device's built-in screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
