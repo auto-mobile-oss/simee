@@ -614,8 +614,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, \
          wipes its external dir and resets its runtime permissions)",
     ),
-    ("defaults_read", "device, domain, set?", "Read a preferences domain"),
-    ("defaults_write", "device, domain, key, value, type?, set?", "Write a preference (type: string|int|float|bool)"),
+    ("defaults_read", "device, domain, set?", "Deprecated, removed next release: use `prefs_read`. Read a preferences domain"),
+    (
+        "defaults_write",
+        "device, domain, key, value, type?, set?",
+        "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)",
+    ),
     (
         "prefs_stores",
         "device, bundle_id; iOS: set?",
@@ -1149,6 +1153,16 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     "tooling_pin",
 ];
+
+/// The notice a deprecated method's replies carry (the `warning` field), for one release before it
+/// goes. The CLI prints it on stderr.
+pub fn deprecation(method: &str) -> Option<&'static str> {
+    match method {
+        "defaults_read" => Some("`defaults_read` is deprecated and will be removed in the next release: use `prefs_read`"),
+        "defaults_write" => Some("`defaults_write` is deprecated and will be removed in the next release: use `prefs_write`"),
+        _ => None,
+    }
+}
 
 /// The platforms whose devices `method` works on.
 pub fn platforms(method: &str) -> &'static [Platform] {
