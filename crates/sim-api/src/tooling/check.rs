@@ -71,14 +71,7 @@ pub fn run(sdk_root: Option<&Path>, inventory: &Value, opts: &Options, state: Op
     let max_age = sdk.manifest_max_age;
     let gathered = sdk.repository_manifests();
     let pins = state.and_then(|d| policy::read_state(d).ok()).map(|s| s.pins).unwrap_or_default();
-    let items: Vec<Value> = packages(inventory)
-        .iter()
-        .map(|p| {
-            let host = if p.id == RENDERER_ID { emu_sdk::renderer::host() } else { Host::current() };
-            let c = update::compare(&p.path, p.revision, p.channel.as_deref(), opts.channel, &gathered.manifests, host);
-            item(p, &c, pins.contains(&p.id))
-        })
-        .collect();
+    let items: Vec<Value> = compare_all(&gathered, inventory, opts.channel).iter().map(|(p, c)| item(p, c, pins.contains(&p.id))).collect();
     let updates = items.iter().filter(|i| i["status"] == "update").count();
     let oldest = gathered.oldest();
     let stale = !gathered.errors.is_empty() || oldest.is_none_or(|a| a > max_age);
@@ -112,18 +105,31 @@ pub fn run(sdk_root: Option<&Path>, inventory: &Value, opts: &Options, state: Op
     Ok(out)
 }
 
+/// Every managed package of `inventory` compared with `gathered`'s manifests (`channel` for one with
+/// no install record).
+pub fn compare_all(gathered: &update::Gathered, inventory: &Value, channel: &str) -> Vec<(Package, Check)> {
+    packages(inventory)
+        .into_iter()
+        .map(|p| {
+            let host = if p.id == RENDERER_ID { emu_sdk::renderer::host() } else { Host::current() };
+            let c = update::compare(&p.path, p.revision, p.channel.as_deref(), channel, &gathered.manifests, host);
+            (p, c)
+        })
+        .collect()
+}
+
 fn ago(age: Option<std::time::Duration>) -> String {
     age.map_or_else(|| "unknown".into(), |a| format!("{} h", a.as_secs() / 3600))
 }
 
-/// A package to check: its pin id, repository path and what the inventory knows of it.
-struct Package {
-    id: String,
-    path: String,
-    kind: String,
-    revision: Option<emu_sdk::Revision>,
-    installed_by: Option<String>,
-    channel: Option<String>,
+/// A managed package: its id (the pin and lock id), repository path, and what the inventory knows of it.
+pub struct Package {
+    pub id: String,
+    pub path: String,
+    pub kind: String,
+    pub revision: Option<emu_sdk::Revision>,
+    pub installed_by: Option<String>,
+    pub channel: Option<String>,
 }
 
 /// System images, platform-tools and the renderer loaded now (once, by its package).
