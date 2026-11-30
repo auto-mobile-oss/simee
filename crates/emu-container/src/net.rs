@@ -1182,7 +1182,7 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("emu-container-net-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("ecn-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("mkdir");
         d
@@ -1226,7 +1226,7 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
     fn the_api_call_needs_a_return_in_the_answer() {
         let dir = tmp("api");
         for (answer, ok) in [(r#"{"return":{"id":1}}"#, true), (r#"{"error":{"desc":"bad port"}}"#, false), ("not json", false)] {
-            let socket = dir.join(format!("s{ok}-{}.sock", answer.len()));
+            let socket = dir.join(format!("{}{}.s", u8::from(ok), answer.len()));
             let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
             let reply = answer.to_string();
             let server = std::thread::spawn(move || {
