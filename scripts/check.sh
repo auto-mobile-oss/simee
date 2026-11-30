@@ -79,6 +79,12 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
 done
 # The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
 step "xcode-env test" bash scripts/test-xcode-env.sh
+# The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
+if command -v jq >/dev/null 2>&1; then
+  step "mac pool test" bash scripts/ci/test-mac-pool.sh
+else
+  printf 'check: %-34sskipped: %s not installed\n' "mac pool test" jq
+fi
 # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
 step "desktop-app test" bash scripts/test-desktop-app.sh
 # The LGPL ffmpeg verifier and the mirror's pin check, against fake binaries.

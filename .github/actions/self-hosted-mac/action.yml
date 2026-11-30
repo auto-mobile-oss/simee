@@ -1,0 +1,30 @@
+name: Self-hosted Mac job
+description: >-
+  Readies a macOS job that the `mac-route` job routed to one of the owner's `simee-mac` runners,
+  and cleans up after it (scripts/ci/self-hosted-mac.sh). Callers run it only there
+  (`if: runner.environment == 'self-hosted'`). `setup` refuses a run the routing doesn't allow,
+  as a second check against routing mistakes; it is not a control against a pull request, which
+  can edit this action. It then points everything the job writes away from the owner's: HOME,
+  TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and CARGO_TARGET_DIR in a per-runner
+  directory under $RUNNER_WORKSPACE (simee-ci.noindex) that keeps dependencies built between jobs, the owner's
+  rustup read-only, and Xcode chosen for this job only (DEVELOPER_DIR, never xcode-select).
+  `cleanup` lists any process still running from the job's directories or its target directory,
+  without signalling it (the runner stops what its job started), removes the job's home and
+  empties the runner's directory if the job grew it past its cap. docs/development.md
+  "Self-hosted macOS runners".
+inputs:
+  phase:
+    description: "`setup` (after checkout) or `cleanup` (last, under `always()`)."
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: inputs.phase == 'setup'
+      shell: bash
+      env:
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+      run: bash scripts/ci/self-hosted-mac.sh setup
+    - if: inputs.phase == 'cleanup'
+      shell: bash
+      run: bash scripts/ci/self-hosted-mac.sh cleanup

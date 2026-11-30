@@ -70,6 +70,45 @@ jobs:
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
+  # Picks the runner for each of the two macOS jobs: the owner's Mac (`simee-mac` runners) or
+  # hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). Whether a run may use the
+  # Mac at all is this workflow's expression, evaluated by GitHub, written three times below (the
+  # `route` step's `if` and the two `mac_*` outputs; scripts/ci/test-mac-pool.sh checks they
+  # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is a pull request from a branch of this
+  # repository, opened, pushed and started by the owner. Pushes to main, forks and anyone else's
+  # runs always run hosted (main also keeps the hosted caches fresh that way). Only then the
+  # `route` step runs the base branch's scripts/ci/mac-pool-routing.sh, the only step given the
+  # runner-listing secret. This job runs none of the pull request's code: it checks out only
+  # that script, from the base commit, and so the token never reaches a job that does (the PR's
+  # scope script runs in `changes`, on another runner). The `mac_*` outputs read only this job's
+  # route; `changes`' `lint` can only pick between two of its answers, never widen them.
+  mac-route:
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      mac_emu_desktop: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && ((needs.changes.outputs.lint == 'true' && steps.route.outputs.emu_desktop == 'self-hosted') || (needs.changes.outputs.lint != 'true' && steps.route.outputs.emu_desktop_alone == 'self-hosted')) && 'self-hosted' || 'hosted' }}
+    steps:
+      # The base branch's routing script and nothing else, so the pull request can't change the
+      # script, its environment or its outputs. Neither step can fail the run: a failed step
+      # (main without the script, say) leaves the outputs empty, which is hosted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          sparse-checkout: scripts/ci/mac-pool-routing.sh
+          sparse-checkout-cone-mode: false
+      - id: route
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
+        continue-on-error: true
+        env:
+          SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
+          ELIGIBLE: "true" # this step runs only when the expression above holds
+          SIMEE_MAC_RUNNER_READ_TOKEN: ${{ secrets.SIMEE_MAC_RUNNER_READ_TOKEN }}
+        run: bash scripts/ci/mac-pool-routing.sh
+
   fmt:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -113,6 +152,7 @@ jobs:
       - run: pipx install yamllint==1.38.0
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
       - run: bash scripts/test-xcode-env.sh
+      - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/test-ffmpeg-verify-lgpl.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
@@ -316,10 +356,13 @@ jobs:
   # the listed crates it can reach (`tests`: the crates it changes and those that build from
   # them); the lints are always the whole workspace's. The lints come last, and on a pull
   # request they run in whichever of the two macOS jobs gets to them first (the last steps here).
+  # It runs on the owner's Mac when the `mac-route` job routed it there; the steps marked
+  # self-hosted ready that runner and clean up after the job (the `self-hosted-mac` action), and
+  # those that assume a fresh VM (rust-cache, the simulator service's cold start) are skipped.
   lint-test:
-    needs: changes
+    needs: [changes, mac-route]
     if: needs.changes.outputs.lint == 'true'
-    runs-on: macos-26
+    runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -332,11 +375,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/self-hosted-mac
+        with:
+          phase: setup
       # A fresh runner's CoreSimulatorService can take longer than a test's 30 s to answer its
       # first connection (#110): start it now, in the background, so it is up by the tests.
-      - run: (xcrun simctl list devices > /dev/null 2>&1 &)
+      - if: runner.environment != 'self-hosted'
+        run: (xcrun simctl list devices > /dev/null 2>&1 &)
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: runner.environment != 'self-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -404,6 +453,10 @@ jobs:
         uses: ./.github/actions/macos-lint
         with:
           tests: ${{ needs.changes.outputs.tests }}
+      - if: always() && runner.environment == 'self-hosted'
+        uses: ./.github/actions/self-hosted-mac
+        with:
+          phase: cleanup
 
   # The macOS builds beside lint-test, on one runner so a pull request takes two of the
   # account's macOS slots: the Android emulator's release binary (booting a guest needs nested
@@ -412,11 +465,12 @@ jobs:
   # cache (release artifacts share nothing with the `ci` profile, and the desktop is its own
   # workspace). On a pull request it ends with `lint-test`'s lints and feature builds when it gets
   # to them before `lint-test` does (see that job's last steps). They read the `macos` cache entry
-  # `lint-test` saves on main, and save nothing.
+  # `lint-test` saves on main, and save nothing. On the owner's Mac (when `mac-route` routed it
+  # there) it skips rust-cache and builds in that runner's own target directory, as `lint-test`.
   emu-desktop:
-    needs: changes
+    needs: [changes, mac-route]
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-26
+    runs-on: ${{ needs.mac-route.outputs.mac_emu_desktop == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -427,8 +481,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/self-hosted-mac
+        with:
+          phase: setup
       - uses: ./.github/actions/rust-toolchain
-      - if: needs.changes.outputs.emu == 'true'
+      - if: needs.changes.outputs.emu == 'true' && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos-release
@@ -439,8 +497,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: emu-macos-arm64
-          path: target/release/emu
-      - if: needs.changes.outputs.desktop == 'true'
+          path: ${{ env.CARGO_TARGET_DIR || 'target' }}/release/emu
+      - if: needs.changes.outputs.desktop == 'true' && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
@@ -455,7 +513,7 @@ jobs:
       - id: claim
         if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint-claim
-      - if: ${{ !cancelled() && steps.claim.outputs.claimed == 'true' }}
+      - if: ${{ !cancelled() && steps.claim.outputs.claimed == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
@@ -465,6 +523,31 @@ jobs:
         uses: ./.github/actions/macos-lint
         with:
           tests: ${{ needs.changes.outputs.tests }}
+      - if: always() && runner.environment == 'self-hosted'
+        uses: ./.github/actions/self-hosted-mac
+        with:
+          phase: cleanup
+
+  # Advisory: when a macOS job went to the owner's Mac, says (a warning and the job summary) if it
+  # waits for a runner longer than 15 minutes (scripts/ci/mac-queue-watchdog.sh). It never cancels
+  # anything, always passes, and `ci-ok` doesn't wait for it.
+  mac-runner-queue:
+    needs: mac-route
+    if: needs.mac-route.outputs.mac_lint_test == 'self-hosted' || needs.mac-route.outputs.mac_emu_desktop == 'self-hosted'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # the run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/mac-queue-watchdog.sh
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mac-queue-watchdog.sh
 
   # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
   # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
@@ -494,7 +577,7 @@ jobs:
   # cancelled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, emu-desktop, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, emu-desktop, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
