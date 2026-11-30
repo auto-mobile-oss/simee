@@ -79,9 +79,9 @@ impl Default for Android {
 
 /// Ctrl+V as one console command (KEY_LEFTCTRL 29, KEY_V 47).
 const PASTE_KEYS: &str = "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0";
-/// How long [`Device::type_text`] waits for emu's clipboard to hold the text to paste before Ctrl+V.
+/// How long `type_text` waits for the guest to take the text to paste before Ctrl+V.
 const CLIP_WAIT: Duration = Duration::from_secs(2);
-/// How often that wait reads the clipboard back.
+/// How often that wait asks emu.
 const CLIP_POLL: Duration = Duration::from_millis(20);
 /// The default wait between the last Ctrl+V and putting the old clipboard back. The guest gives the
 /// host no sign that the app read the clip, so this is a guess: raise it for a slow app.
@@ -1526,16 +1526,22 @@ impl Device {
     }
 
     /// Types text. What the US keyboard has keys for goes as key events; anything else (accents,
-    /// other scripts, emoji) is pasted: the clipboard is set to the text byte for byte, read back
-    /// until emu holds it (at most `CLIP_WAIT`), and pasted with Ctrl+V. The clipboard keeps the
-    /// pasted text, unless `restore_clipboard`: then the contents from before are saved first and
-    /// put back `settle` after the last paste. Returns whether it restored the clipboard.
+    /// other scripts, emoji) is pasted: the clipboard is set to the text byte for byte, emu is
+    /// asked until the guest has taken it (`clipboard status` says `delivered`, at most
+    /// `CLIP_WAIT`), and Ctrl+V pastes it. The clipboard keeps the pasted text, unless
+    /// `restore_clipboard`: then the contents from before are saved first and put back `settle`
+    /// after the last paste. Returns whether it restored the clipboard.
     ///
-    /// Two races remain, because the guest tells the host nothing: emu's read-back proves its own
-    /// clipboard holds the text, not that the guest agent has applied it, and nothing says when the
-    /// app has read the clip, so a restore after `settle` can still beat a slow app (which then
-    /// pastes the old contents). Pasting needs simee's emu and a focused field that takes a paste.
+    /// `delivered` means the transport wrote the text into the guest's receive buffers; the agent
+    /// reads it a moment later and puts it on the guest clipboard, which the host can't see. And
+    /// nothing says when the app has read the clip, so a restore after `settle` can still beat a
+    /// slow app (which then pastes the old contents). Pasting needs simee's emu and a focused
+    /// field that takes a paste.
     pub fn type_text(&self, text: &str, restore_clipboard: bool, settle: Duration) -> Result<bool, String> {
+        self.type_text_within(text, restore_clipboard, settle, CLIP_WAIT)
+    }
+
+    fn type_text_within(&self, text: &str, restore_clipboard: bool, settle: Duration, wait: Duration) -> Result<bool, String> {
         let runs = paste::split_runs(text);
         if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
             return self.type_keys(text).map(|()| false);
@@ -1547,7 +1553,7 @@ impl Device {
             Run::Pasted(t) => {
                 let hex = paste::hex_encode(t.as_bytes());
                 self.console(&[format!("clipboard set-hex {hex}")]).map_err(|e| self.clipboard_error(e))?;
-                self.await_clipboard(&hex)?;
+                self.await_delivery(wait)?;
                 self.console(&[PASTE_KEYS.into()]).map(drop)
             }
         });
@@ -1557,7 +1563,12 @@ impl Device {
             .console(&[format!("clipboard set-hex {saved}")])
             .map(drop)
             .map_err(|e| format!("the clipboard wasn't restored: {}", self.clipboard_error(e)));
-        result.and(restored).map(|()| true)
+        match (result, restored) {
+            (Ok(()), Ok(())) => Ok(true),
+            (Err(e), Ok(())) => Err(e),
+            (Ok(()), Err(e)) => Err(e),
+            (Err(paste), Err(restore)) => Err(format!("{paste}; also, {restore}")),
+        }
     }
 
     /// The guest clipboard as hex (`clipboard get-hex`: exact, where `clipboard get` loses
@@ -1567,19 +1578,25 @@ impl Device {
         Ok(lines.first().map_or("", |l| l.trim()).to_owned())
     }
 
-    fn await_clipboard(&self, hex: &str) -> Result<(), String> {
-        let deadline = Instant::now() + CLIP_WAIT;
+    /// Waits for emu to report the queued clipboard text as taken by the guest.
+    fn await_delivery(&self, wait: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + wait;
         loop {
-            let held = self.clipboard_hex()?;
-            if held == hex {
+            let lines = self.console(&["clipboard status".into()]).map_err(|e| self.clipboard_error(e))?;
+            let status = lines.first().map_or("", |l| l.trim());
+            if status == "delivered" {
                 return Ok(());
             }
             if Instant::now() >= deadline {
+                let why = if status == "no-guest" {
+                    "the guest's clipboard agent isn't connected (is the device still booting?)"
+                } else {
+                    "the guest hasn't taken it"
+                };
                 return Err(format!(
-                    "the clipboard didn't hold the text to paste within {} ms (it holds {} bytes, not {}); nothing was pasted",
-                    CLIP_WAIT.as_millis(),
-                    held.len() / 2,
-                    hex.len() / 2
+                    "the text to paste wasn't delivered to {} within {} ms: {why}; nothing was pasted",
+                    self.info.name,
+                    wait.as_millis()
                 ));
             }
             sleep(CLIP_POLL);
@@ -2491,7 +2508,7 @@ mod tests {
             [
                 "event send EV_KEY:30:1 EV_KEY:30:0",
                 "clipboard set-hex c3a9",
-                "clipboard get-hex",
+                "clipboard status",
                 ctrl_v,
                 "event send EV_KEY:48:1 EV_KEY:48:0",
             ],
@@ -2516,11 +2533,51 @@ mod tests {
             [
                 "clipboard get-hex",
                 "clipboard set-hex c3a9",
-                "clipboard get-hex",
+                "clipboard status",
                 "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0",
                 "clipboard set-hex 6869",
             ]
         );
+    }
+
+    #[test]
+    fn ctrl_v_waits_for_the_guest_to_take_the_text_and_says_why_it_gave_up() {
+        let f = fixture("paste-pending");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        let short = Duration::from_millis(100);
+        for (status, why) in [("pending", "the guest hasn't taken it"), ("no-guest", "clipboard agent isn't connected")] {
+            *fake.clipboard_status.lock().expect("status") = status.into();
+            let err = d.type_text_within("\u{e9}", true, Duration::ZERO, short).expect_err("not delivered");
+            assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("nothing was pasted"), "{err}");
+            // The paste never happened, and the old clipboard went back.
+            let log = fake.console.lock().expect("log").clone();
+            assert!(!log.iter().any(|l| l.contains("EV_KEY:47")), "no Ctrl+V: {log:?}");
+            assert_eq!(log.last().map(String::as_str), Some("clipboard set-hex"), "restored");
+            fake.console.lock().expect("log").clear();
+        }
+        // It delivers while the poll is running.
+        *fake.clipboard_status.lock().expect("status") = "pending".into();
+        let flip = fake.clipboard_status.clone();
+        std::thread::spawn(move || {
+            sleep(Duration::from_millis(80));
+            *flip.lock().expect("status") = "delivered".into();
+        });
+        d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_secs(5)).expect("delivered in time");
+        assert!(fake.console.lock().expect("log").iter().any(|l| l.contains("EV_KEY:47")), "then it pasted");
+    }
+
+    #[test]
+    fn a_failed_paste_and_a_failed_restore_are_both_reported() {
+        let f = fixture("paste-both");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        *fake.clipboard_status.lock().expect("status") = "pending".into();
+        fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
+        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_millis(50)).expect_err("both fail");
+        assert!(err.contains("wasn't delivered") && err.contains("also, the clipboard wasn't restored"), "{err}");
     }
 
     #[test]

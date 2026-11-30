@@ -896,8 +896,10 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         // simee extension: `camera list` / `camera link back|front <source id>|emulated|none`.
         "camera" => camera(&words[1..]),
         // simee extension: `clipboard get` / `clipboard set <text>` (words joined by single
-        // spaces), and the byte-exact `clipboard get-hex` / `clipboard set-hex <hex>`.
+        // spaces), and the byte-exact `clipboard get-hex` / `clipboard set-hex <hex>`, and `clipboard status` (`pending` while
+        // the guest hasn't taken the queued text, `delivered`, or `no-guest`).
         "clipboard" => match words.get(1).copied() {
+            Some("status") => format!("{}\r\nOK", info.clipboard.delivery().word()),
             Some("get-hex") => format!("{}\r\nOK", sim_core::paste::hex_encode(&info.clipboard.get())),
             Some("set-hex") => match sim_core::paste::hex_decode(words.get(2).copied().unwrap_or("")) {
                 Some(bytes) if words.len() <= 3 && std::str::from_utf8(&bytes).is_ok() => {
@@ -911,7 +913,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
                 info.clipboard.set(words[2..].join(" ").as_bytes());
                 "OK".into()
             }
-            _ => "KO: usage: clipboard get|set <text>|get-hex|set-hex <hex>".into(),
+            _ => "KO: usage: clipboard get|set <text>|get-hex|set-hex <hex>|status".into(),
         },
         // simee extension: how far the frames are turned clockwise to show the guest's display
         // upright, in degrees (the guest's own rotation): what `touch`, `pen` and screenshots
@@ -1863,6 +1865,7 @@ mod tests {
         assert_eq!(run(&info, &format!("clipboard set-hex {}", sim_core::paste::hex_encode(exact.as_bytes()))), "OK");
         let reply = run(&info, "clipboard get-hex");
         assert_eq!(sim_core::paste::hex_decode(reply.strip_suffix("\r\nOK").expect("OK")), Some(exact.as_bytes().to_vec()));
+        assert_eq!(run(&info, "clipboard status"), "no-guest\r\nOK", "the test console has no guest agent");
         assert_eq!(run(&info, "clipboard set-hex"), "OK", "no argument clears");
         assert_eq!(run(&info, "clipboard get-hex"), "\r\nOK");
         assert_eq!(run(&info, "clipboard set-hex zz"), "KO: usage: clipboard set-hex <hex of UTF-8 text>");

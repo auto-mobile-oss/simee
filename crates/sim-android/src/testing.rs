@@ -28,6 +28,11 @@ pub struct FakeEmulator {
     /// The NAT's conditions, as `network status` reports them: a test can seed them (a loss the
     /// API's integer percent can't ask for).
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// What `clipboard status` answers (`delivered`, `pending`, `no-guest`); starts `delivered`.
+    pub clipboard_status: Arc<Mutex<String>>,
+    /// Once this many `clipboard set-hex` commands have been answered, the next ones fail with `KO`
+    /// (0: never).
+    pub clipboard_fails_after: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, `network loss` fails with `KO` (an emu that has the command but errs).
     pub loss_fails: Arc<std::sync::atomic::AtomicBool>,
     /// When set, `memory` reports a balloon waiting for its driver (no statistics) until this
@@ -99,6 +104,10 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let driver = balloon_driver.clone();
     // The guest clipboard, hex as `clipboard get-hex` and `set-hex` carry it, shared by every session.
     let clipboard: Arc<Mutex<String>> = Arc::default();
+    let clipboard_status: Arc<Mutex<String>> = Arc::new(Mutex::new("delivered".into()));
+    let clipboard_fails_after: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let clipboard_sets: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let (served_status, served_fails_after) = (clipboard_status.clone(), clipboard_fails_after.clone());
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -119,7 +128,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             let (log, status, turned) = (log.clone(), status.clone(), turned.clone());
             let (links, fails, network) = (links.clone(), fails.clone(), network.clone());
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
-            let clipboard = clipboard.clone();
+            let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
+            let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -143,9 +153,16 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         ["frames", "stats", ..] => FAKE_FRAME_STATS.to_owned() + "\r\nOK",
                         ["clipboard", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["clipboard", "get-hex"] => format!("{}\r\nOK", clipboard.lock().expect("clipboard")),
+                        ["clipboard", "status"] => format!("{}\r\nOK", clipboard_status.lock().expect("status")),
                         ["clipboard", "set-hex", rest @ ..] => {
-                            *clipboard.lock().expect("clipboard") = rest.concat();
-                            "OK".to_owned()
+                            let n = sets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let limit = fails_after.load(std::sync::atomic::Ordering::SeqCst);
+                            if limit > 0 && n > limit {
+                                "KO: clipboard unavailable".to_owned()
+                            } else {
+                                *clipboard.lock().expect("clipboard") = rest.concat();
+                                "OK".to_owned()
+                            }
                         }
                         ["rotation"] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["rotation"] => format!("rotation: {}\r\nOK", turned.lock().expect("rotation")),
@@ -258,6 +275,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         network: shared_network,
         loss_fails,
         balloon_driver,
+        clipboard_status,
+        clipboard_fails_after,
     }
 }
 
