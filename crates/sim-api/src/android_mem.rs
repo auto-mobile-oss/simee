@@ -4,7 +4,7 @@
 //! - `mem_vmmap`: `/proc/<pid>/smaps` grouped by kind of mapping (needs root: `su 0` on a
 //!   google_apis image), `mem_leaks`: libmemunreachable's scan (`dumpsys meminfo --unreachable`:
 //!   debuggable or shell-profileable apps, at most 100 leaks), `mem_heap`: the class histogram of
-//!   an `am dumpheap` hprof.
+//!   an `am dumpheap` hprof, with `retained` its retained sizes and dominators (#700).
 //! - `mem_meminfo`: `dumpsys meminfo`'s categories and object counts, which iOS has no row for
 //!   (any app, no root).
 //! - A heap dump is a point-in-time capture the app pays for (it is frozen while ART writes it), so
@@ -48,6 +48,8 @@ const DEFAULT_TIMEOUT_S: u64 = 120;
 const MAX_TIMEOUT_S: u64 = 3600;
 /// The classes `mem_heap` lists when `limit` isn't given: an app has thousands.
 const DEFAULT_LIMIT: u64 = 500;
+/// The dominators `mem_heap {retained}` lists when `top` isn't given.
+const DEFAULT_TOP: u64 = 20;
 
 /// What a call's optional parameters say.
 #[derive(Debug, PartialEq)]
@@ -60,6 +62,10 @@ pub(crate) struct Options {
     pub details: bool,
     /// The most classes `mem_heap` lists.
     pub limit: usize,
+    /// `mem_heap`: also the retained sizes and dominators (#700).
+    pub retained: bool,
+    /// The dominators `mem_heap {retained}` lists.
+    pub top: usize,
     /// `mem_leaks` was given a `timeout_s`, which the scan's fixed 30 s makes meaningless.
     pub timeout_ignored: bool,
 }
@@ -84,6 +90,8 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
         gc: opt_bool(p, "gc_first")?.unwrap_or(true),
         details: opt_bool(p, "details")?.unwrap_or(true),
         limit: usize::try_from(count(p, "limit", 1, 1_000_000)?.unwrap_or(DEFAULT_LIMIT)).unwrap_or(usize::MAX),
+        retained: opt_bool(p, "retained")?.unwrap_or(false),
+        top: usize::try_from(count(p, "top", 1, 1000)?.unwrap_or(DEFAULT_TOP)).unwrap_or(usize::MAX),
         // The default is what an omitted one means, so only another value is worth a warning.
         timeout_ignored: method == "mem_leaks" && timeout.is_some_and(|t| t != DEFAULT_TIMEOUT_S),
     })
@@ -380,10 +388,41 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
         json!(h.heaps.iter().map(|r| json!({"heap": r.heap, "nodes": r.nodes, "bytes": r.bytes})).collect::<Vec<_>>()),
     );
     m.insert("record".into(), record_json(&manifest, &artifact));
+    if opts.retained {
+        let analysis = std::fs::File::open(&artifact).map_err(|e| e.to_string()).and_then(|f| {
+            sim_core::hprof::analyze(std::io::BufReader::new(f), &sim_core::hprof::Options { top: opts.top, ..Default::default() })
+        });
+        match analysis {
+            Ok(r) => {
+                m.insert("retained".into(), retained_json(&r, opts.limit));
+            }
+            Err(e) => {
+                m.insert("retained_error".into(), format!("retained sizes of `{}`: {e}", manifest.id).into());
+            }
+        }
+    }
     if class_count > opts.limit {
         m.insert("note".into(), format!("{} of {class_count} classes listed (`limit`); the totals cover all of them", opts.limit).into());
     }
     Ok(finish(m, opts.raw.then_some(raw)))
+}
+
+/// `mem_heap`'s `retained`: the graph's totals, `limit` classes and the biggest dominators.
+fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
+    let percent = |bytes: u64| (bytes as f64 / r.reachable_bytes.max(1) as f64 * 1000.0).round() / 10.0;
+    json!({
+        "reachable": r.reachable,
+        "reachable_bytes": r.reachable_bytes,
+        "unreachable": r.unreachable,
+        "unreachable_bytes": r.unreachable_bytes,
+        "references": r.edges,
+        "peak_bytes": r.peak_bytes,
+        "classes": r.classes.iter().take(limit).map(|c| json!({"class": c.class, "count": c.count,
+            "shallow_bytes": c.shallow_bytes, "retained_bytes": c.retained_bytes})).collect::<Vec<_>>(),
+        "dominators": r.dominators.iter().map(|d| json!({"id": format!("0x{:x}", d.id), "class": d.class, "heap": d.heap,
+            "shallow_bytes": d.shallow_bytes, "retained_bytes": d.retained_bytes, "dominated": d.dominated,
+            "percent": percent(d.retained_bytes)})).collect::<Vec<_>>(),
+    })
 }
 
 #[cfg(all(test, unix))]

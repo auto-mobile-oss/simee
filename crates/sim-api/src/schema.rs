@@ -67,7 +67,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ops" => Objects,
         // mem_* (and launch's stack logging for them)
         "address" | "record" => Str,
-        "raw" | "malloc_stack_logging" | "gc_first" | "details" => Bool,
+        "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" => Bool,

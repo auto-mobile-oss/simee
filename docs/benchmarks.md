@@ -1373,6 +1373,15 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- `mem_heap {retained: true}` on a real app's dump (#700): wall time and peak RSS against the dump's
+  size and object count, under the quiet-host protocol. Only a synthetic smoke run exists, which is
+  not publishable: a generated heap of a tree with random cross links, a 4-core Linux VM, a busy
+  host, one run, `OBJECTS=<n> cargo test -p simee-core --release --lib hprof::graph::tests::scale -- --ignored --nocapture`:
+  2 million objects (50 MB dump) in 1.9 s, 8 million (200 MB) in 11 s, which is about 1.4 µs per
+  object and slightly super-linear, as resolving each reference is a binary search over the sorted
+  ids. The graph's memory is estimated at 80 bytes per object and 12 per reference (750 MB for the
+  8 million) and the analysis refuses a dump needing over 2 GiB.
+
 - The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
   bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the
   quiet-host protocol. Only a spike run on a busy shared host exists

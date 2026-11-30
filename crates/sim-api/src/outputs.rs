@@ -378,7 +378,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "mem_heap",
         "{...@mem, classes: [object], zones?: number|null, nodes?: number|null, bytes?: number|null, class_count?: number,
-            heaps?: [{heap: string, nodes: number, bytes: number}], record?: @record, note?: string}",
+            heaps?: [{heap: string, nodes: number, bytes: number}], record?: @record, note?: string, retained?: object,
+            retained_error?: string}",
     ),
     (
         "mem_vmmap",
