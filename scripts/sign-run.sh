@@ -80,4 +80,23 @@ if ! fresh; then
     [ "$status" -eq 0 ] || exit "$status"
   fi
 fi
+# An `emu` runs from `<dir>/emulator/emu`, a hard link made after signing (codesign replaces the
+# file): a stock emulator run with -grpc keeps only the running-instance advertisements of
+# processes whose executable path contains `emulator` (#984). A symlink wouldn't do: the kernel
+# runs its target's path. Where the link can't be made, emu runs as is.
+case "$bin" in
+  *emulator*) ;;
+  */emu)
+    staged="${bin%/emu}/emulator/emu"
+    # shellcheck disable=SC3013 # -ef: bash (macOS's sh) and dash both have it
+    if [ ! "$staged" -ef "$bin" ]; then
+      { mkdir -p "${bin%/emu}/emulator" && ln -f "$bin" "$staged.$$" && mv -f "$staged.$$" "$staged"; } 2>/dev/null || {
+        rm -f "$staged.$$"
+        staged=
+      }
+    fi
+    [ -z "$staged" ] || bin="$staged"
+    ;;
+  *) ;;
+esac
 exec "$bin" "$@"

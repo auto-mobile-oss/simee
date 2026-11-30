@@ -147,9 +147,16 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 
 AVDs the stock emulator runs list as `Booted`. simee's `emu` advertises itself in a
 `pid_<pid>.ini` in `~/Library/Caches/TemporaryItems/avd/running` (the stock discovery directory,
-which macOS or a cache cleaner may empty: `emu` checks every 200 ms and writes its file back, #832;
-a stock emulator run with `-grpc` removes it at its start and exit, keeping only entries whose
-executable path has `emulator` in it or is stock's qemu binary, #984).
+which macOS or a cache cleaner may empty: `emu` checks every 200 ms and writes its file back, #832).
+A stock emulator run with `-grpc` empties that directory at its start and exit and keeps only
+entries whose process's executable path has `emulator` in it or is stock's qemu binary, so simee
+starts `<dir>/emu` as `<dir>/emulator/emu`, a hard link to it (#984): `sim-android` links it before
+a launch, `scripts/sign-run.sh` after signing (codesign replaces the file, so the link comes
+second; `cargo run -p simee-emu` goes through it too), the release archive ships the link, and the
+SDK overlay's `emulator/emulator` already qualifies. A symlink doesn't: the kernel runs its
+target's path. The process is still named `emu`, and `emu` itself runs as before. Where the link
+can't be made (an unwritable directory, a bare `emu` from the PATH), emu runs as is and the 200 ms
+check restores what stock removes.
 The stock emulator 36.x (macOS) writes none. Stock 37.x (checked on 37.2.13, macOS, #927) writes
 its own `pid_<pid>.ini` to the same directory, but only while its gRPC service runs (`-grpc
 <port>`): a plain `-no-window` run, with or without `-grpc-use-jwt`,
