@@ -16,6 +16,11 @@
 #               as a device's camera does. Per N: the server side's CPU (capture, fan-out, socket
 #               writes), in all and per device; the readers' process's CPU; the slowest reader's
 #               frame rate; and source to reader latency through the feed.
+#   hal         host-only, no device: an NV12 webcam (1280x720) linked to an Android camera as emu's
+#               HAL reads it, at --size, each frame written as NV21; arms `planar` (the frame stays
+#               NV12 and the HAL repacks its planes) and `bgra round trip` (converted to BGRA at
+#               capture and back by the HAL, the path before #680). CPU as a share of one core
+#               (capture, hub and HAL work in one process) and frames per second, --secs per arm.
 #   --android SERIAL  an emu device that is already booted, with its back camera linked at boot
 #               (the guest reads the camera list once): its back camera is relinked to a feed this
 #               run serves (flat colours numbering each frame, a centre box and its surround, which
@@ -104,6 +109,15 @@ fanout() { # log, camera-bench fanout options
     return 1
   }
   record "$log"
+}
+
+hal() { # log
+  "$BIN" hal --secs "$secs" --size "$size" >"$1" 2>"$1.err" || {
+    tail -5 "$1.err" >&2
+    bench_log "hal: failed"
+    return 1
+  }
+  record "$1"
 }
 
 # latency_run ARM SOCKET SHOT_CMD POINT PIDS_CMD: serves the counter feed on SOCKET (the caller
@@ -266,6 +280,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     fanout "$BENCH_WORK/fan-mixed-$BENCH_ROUND.log" --source fake-webcam --mixed
     fanout "$BENCH_WORK/fan-card-$BENCH_ROUND.log" --source pattern:testcard
     [ -n "$camera" ] && fanout "$BENCH_WORK/fan-camera-$BENCH_ROUND.log" --source "webcam:$camera"
+    hal "$BENCH_WORK/hal-$BENCH_ROUND.log"
   fi
   for s in ${androids[@]+"${androids[@]}"}; do android_round "$s"; done
   for u in ${ioses[@]+"${ioses[@]}"}; do

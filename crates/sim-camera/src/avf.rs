@@ -798,7 +798,7 @@ impl Source for Webcam {
                     drop(guard);
                     return Err(self.stalled());
                 }
-                let frame = CameraFrame { width: arrived.width, height: arrived.height, bgra: arrived.bgra.clone(), tick };
+                let frame = CameraFrame::new(arrived.width, arrived.height, arrived.bgra.clone(), tick);
                 drop(guard);
                 return Ok(frame.fit(spec.width, spec.height));
             }

@@ -26,7 +26,9 @@
 //! - [`tcc`] reads the host camera permission (never prompting) and turns a missing grant into an
 //!   error that names the fix, instead of black frames.
 //!
-//! Frames are plain BGRA buffers shared through an `Arc`. A consumer that needs an IOSurface (a
+//! Frames are plain BGRA buffers shared through an `Arc`, or planar 4:2:0 ([`yuv`]) from a camera
+//! that sends NV12 or I420: fitted to each subscriber's size as planes, converted to BGRA only when
+//! a consumer asks (once, shared), and repacked plane by plane by the Android camera HAL. A consumer that needs an IOSurface (a
 //! VideoToolbox encoder, the iOS feed) copies one in with `sim_coresim::videotoolbox`'s
 //! `PixelBufferPool::fill`, the one copy on that path; this crate doesn't link VideoToolbox.
 
@@ -64,13 +66,15 @@ pub mod tcc;
 mod v4l2;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod video;
+pub mod yuv;
 
 pub use catalog::{CameraKind, Change, Format, HostCamera, host_cameras};
 pub use device::{DeviceSpec, Region};
 pub use error::{Error, Result};
-pub use frame::{CameraFrame, FrameSpec, Tick};
+pub use frame::{CameraFrame, FrameSpec, Pixels, Tick};
 pub use hotplug::{Event, HostHotPlug, HotPlug, Signals};
 pub use hub::{Events, Hub, Subscription};
 pub use id::{Pattern, SourceSpec, resolve_webcam};
 pub use source::{HostOpener, Opener, Source};
 pub use tcc::Authorization;
+pub use yuv::Yuv420;

@@ -4,6 +4,9 @@
 //! tables).
 
 use crate::error::{Error, Result};
+use crate::frame::Pixels;
+pub(crate) use crate::yuv::{Chroma, Matrix, Range, planar_to_bgra};
+use crate::yuv::{Yuv420, clamp};
 
 /// `V4L2_PIX_FMT_YUYV`.
 pub(crate) const YUYV: u32 = u32::from_le_bytes(*b"YUYV");
@@ -69,129 +72,35 @@ pub(crate) fn to_bgra(pixel: Pixel, width: u32, height: u32, stride: usize, data
         }),
         Pixel::Nv12 | Pixel::Yu12 => {
             let layout = if pixel == Pixel::Nv12 { Chroma::Interleaved } else { Chroma::Planar };
-            planar_to_bgra(data, width, height, stride, layout, Matrix::Bt601).map(|px| (width, height, px)).ok_or_else(|| {
-                Error::Capture(format!(
-                    "a {width}x{height} {} frame with {stride}-byte rows needs {} bytes, the camera filled {}",
-                    if pixel == Pixel::Nv12 { "NV12" } else { "YU12" },
-                    layout.size(width as usize, height as usize, stride),
-                    data.len()
-                ))
-            })
+            planar_to_bgra(data, width, height, stride, layout, Matrix::Bt601, Range::Limited).map(|px| (width, height, px)).ok_or_else(
+                || {
+                    Error::Capture(format!(
+                        "a {width}x{height} {} frame with {stride}-byte rows needs {} bytes, the camera filled {}",
+                        if pixel == Pixel::Nv12 { "NV12" } else { "YU12" },
+                        layout.size(width as usize, height as usize, stride),
+                        data.len()
+                    ))
+                },
+            )
         }
         Pixel::Mjpeg => mjpeg_to_bgra(data),
     }
 }
 
-/// The YUV to RGB matrix of a picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Matrix {
-    Bt601,
-    Bt709,
-}
-
-impl Matrix {
-    /// The matrix a player assumes for a stream that doesn't say: BT.709 for HD, BT.601 below.
-    pub(crate) fn for_size(width: u32, height: u32) -> Matrix {
-        if width >= 1280 || height >= 720 { Matrix::Bt709 } else { Matrix::Bt601 }
+/// One frame from the camera as the hub carries it: NV12 and I420 stay planar (a tight copy of
+/// their planes, BT.601 limited range as UVC cameras send them), converted to BGRA only if a
+/// consumer asks; YUYV and Motion JPEG become BGRA here.
+pub(crate) fn to_pixels(pixel: Pixel, width: u32, height: u32, stride: usize, data: &[u8]) -> Result<(u32, u32, Pixels)> {
+    let chroma = match pixel {
+        Pixel::Nv12 => Chroma::Interleaved,
+        Pixel::Yu12 => Chroma::Planar,
+        Pixel::Yuyv | Pixel::Mjpeg => return to_bgra(pixel, width, height, stride, data).map(|(w, h, px)| (w, h, Pixels::Bgra(px.into()))),
+    };
+    match Yuv420::from_strided(data, width, height, stride, chroma, Matrix::Bt601, Range::Limited) {
+        Some(yuv) => Ok((width, height, Pixels::Yuv(yuv.into()))),
+        // The same refusal, with the sizes, as the conversion gives.
+        None => to_bgra(pixel, width, height, stride, data).map(|(w, h, px)| (w, h, Pixels::Bgra(px.into()))),
     }
-
-    /// The limited-range coefficients in 8.8 fixed point: luma gain, then the V term of red, the
-    /// U and V terms of green and the U term of blue.
-    const fn coefficients(self) -> [i32; 5] {
-        match self {
-            Matrix::Bt601 => [298, 409, 100, 208, 516],
-            Matrix::Bt709 => [298, 459, 55, 136, 541],
-        }
-    }
-}
-
-/// How the chroma of a 4:2:0 picture is stored after its Y plane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Chroma {
-    /// One plane of U,V pairs (NV12), rows as long as the Y plane's.
-    Interleaved,
-    /// A U plane, then a V plane (I420), rows half as long as the Y plane's.
-    Planar,
-}
-
-impl Chroma {
-    /// Bytes a `width`x`height` picture needs when its Y rows are `stride` apart (the last chroma
-    /// row may omit its padding).
-    fn size(self, width: usize, height: usize, stride: usize) -> usize {
-        let rows = height.div_ceil(2);
-        match self {
-            Chroma::Interleaved => stride * height + stride * rows.saturating_sub(1) + width.div_ceil(2) * 2,
-            Chroma::Planar => {
-                // The V plane starts after the whole U plane.
-                let c = stride / 2;
-                stride * height + c * rows + c * rows.saturating_sub(1) + width.div_ceil(2)
-            }
-        }
-    }
-}
-
-/// NV12 or I420 to opaque BGRA in limited range, each chroma sample shared by its 2x2 pixels.
-/// The planes follow one another in `src`, the Y plane's rows `stride` bytes apart (chroma rows
-/// as [`Chroma`] says). `None` when `src` is shorter than that, or the size is empty.
-pub(crate) fn planar_to_bgra(src: &[u8], width: u32, height: u32, stride: usize, chroma: Chroma, matrix: Matrix) -> Option<Vec<u8>> {
-    let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || stride < w || (chroma == Chroma::Planar && !stride.is_multiple_of(2)) || src.len() < chroma.size(w, h, stride) {
-        return None;
-    }
-    let k = matrix.coefficients();
-    let luma = &src[..stride * h];
-    let rest = &src[stride * h..];
-    let cw = w.div_ceil(2);
-    let mut out = vec![0u8; w * h * 4];
-    for (y, row) in out.chunks_exact_mut(w * 4).enumerate() {
-        let y_row = &luma[y * stride..][..w];
-        // This row's chroma, a (U, V) pair for each pair of pixels.
-        match chroma {
-            Chroma::Interleaved => {
-                let line = &rest[(y / 2) * stride..][..cw * 2];
-                paint(row, y_row, line.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])), k);
-            }
-            Chroma::Planar => {
-                let c = stride / 2;
-                let (u_row, v_row) = (&rest[(y / 2) * c..][..cw], &rest[c * h.div_ceil(2) + (y / 2) * c..][..cw]);
-                paint(row, y_row, u_row.iter().copied().zip(v_row.iter().copied()), k);
-            }
-        }
-    }
-    Some(out)
-}
-
-/// One row of pixels from its luma and the (U, V) of each pair of them: the chroma terms are worked
-/// out once per pair, and an odd last pixel has a pair of its own.
-fn paint(row: &mut [u8], luma: &[u8], mut chroma: impl Iterator<Item = (u8, u8)>, k: [i32; 5]) {
-    let (pairs, tail) = row.as_chunks_mut::<8>();
-    let (lumas, odd) = luma.as_chunks::<2>();
-    for ((px, l), (u, v)) in pairs.iter_mut().zip(lumas).zip(&mut chroma) {
-        let [blue, green, red] = chroma_terms(u, v, k);
-        px[..4].copy_from_slice(&pixel(l[0], blue, green, red, k[0]));
-        px[4..].copy_from_slice(&pixel(l[1], blue, green, red, k[0]));
-    }
-    if let (Some(&l), Some((u, v))) = (odd.first(), chroma.next()) {
-        let [blue, green, red] = chroma_terms(u, v, k);
-        tail[..4].copy_from_slice(&pixel(l, blue, green, red, k[0]));
-    }
-}
-
-/// What a (U, V) adds to a pixel's blue, green and red, in 8.8 fixed point with the rounding.
-#[inline(always)]
-fn chroma_terms(u: u8, v: u8, [_, v_red, u_green, v_green, u_blue]: [i32; 5]) -> [i32; 3] {
-    let (d, e) = (i32::from(u) - 128, i32::from(v) - 128);
-    [u_blue * d + 128, 128 - u_green * d - v_green * e, v_red * e + 128]
-}
-
-#[inline(always)]
-fn pixel(luma: u8, blue: i32, green: i32, red: i32, gain: i32) -> [u8; 4] {
-    let c = gain * (i32::from(luma) - 16);
-    [clamp((c + blue) >> 8), clamp((c + green) >> 8), clamp((c + red) >> 8), 0xff]
-}
-
-fn clamp(v: i32) -> u8 {
-    v.clamp(0, 255) as u8
 }
 
 /// Packed YUYV (Y0 U Y1 V for each pair of pixels) to opaque BGRA, BT.601 limited range in
@@ -274,6 +183,7 @@ pub(crate) fn mjpeg_to_bgra(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::yuv::tests::{close, picture};
 
     pub(crate) fn fixture_jpeg() -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/red-16x16.jpg");
@@ -381,80 +291,6 @@ pub(crate) mod tests {
         assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{ranks:?}");
     }
 
-    /// A 4:2:0 picture of `width`x`height` from per-pixel luma and per-block chroma, in `layout`
-    /// with Y rows `stride` apart (padding 0xee).
-    fn picture(
-        layout: Chroma,
-        width: usize,
-        height: usize,
-        stride: usize,
-        y: impl Fn(usize, usize) -> u8,
-        uv: impl Fn(usize, usize) -> (u8, u8),
-    ) -> Vec<u8> {
-        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
-        let mut out = vec![0xee; stride * height];
-        for row in 0..height {
-            for col in 0..width {
-                out[row * stride + col] = y(col, row);
-            }
-        }
-        match layout {
-            Chroma::Interleaved => {
-                let mut c = vec![0xee; stride * ch];
-                for row in 0..ch {
-                    for col in 0..cw {
-                        (c[row * stride + 2 * col], c[row * stride + 2 * col + 1]) = uv(col, row);
-                    }
-                }
-                out.extend(c);
-            }
-            Chroma::Planar => {
-                let cs = stride / 2;
-                let (mut u, mut v) = (vec![0xee; cs * ch], vec![0xee; cs * ch]);
-                for row in 0..ch {
-                    for col in 0..cw {
-                        (u[row * cs + col], v[row * cs + col]) = uv(col, row);
-                    }
-                }
-                out.extend(u);
-                out.extend(v);
-            }
-        }
-        out
-    }
-
-    fn close(got: &[u8], want: [u8; 4], tolerance: u8) -> bool {
-        got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= tolerance)
-    }
-
-    #[test]
-    fn nv12_and_i420_convert_with_both_matrices() {
-        // (limited-range Y, U, V) and the colour each matrix gives, as BGRA.
-        let cases = [
-            (Matrix::Bt601, (16, 128, 128), [0, 0, 0, 255]),
-            (Matrix::Bt601, (235, 128, 128), [255, 255, 255, 255]),
-            (Matrix::Bt601, (81, 90, 240), [0, 0, 255, 255]),  // red
-            (Matrix::Bt601, (145, 54, 34), [0, 255, 0, 255]),  // green
-            (Matrix::Bt601, (41, 240, 110), [255, 0, 0, 255]), // blue
-            (Matrix::Bt709, (63, 102, 240), [0, 0, 255, 255]), // red
-            (Matrix::Bt709, (173, 42, 26), [0, 255, 0, 255]),  // green
-            (Matrix::Bt709, (32, 240, 118), [255, 0, 0, 255]), // blue
-        ];
-        for layout in [Chroma::Interleaved, Chroma::Planar] {
-            for (matrix, (y, u, v), bgra) in cases {
-                let src = picture(layout, 4, 2, 4, |_, _| y, |_, _| (u, v));
-                let px = planar_to_bgra(&src, 4, 2, 4, layout, matrix).unwrap_or_default();
-                assert_eq!(px.len(), 4 * 2 * 4);
-                for (i, got) in px.as_chunks::<4>().0.iter().enumerate() {
-                    assert!(close(got, bgra, 3), "{layout:?} {matrix:?} {:?} pixel {i}: {got:?}, want {bgra:?}", (y, u, v));
-                }
-            }
-        }
-        // Out-of-range luma clamps instead of wrapping.
-        let src = picture(Chroma::Interleaved, 2, 2, 2, |_, _| 255, |_, _| (128, 128));
-        assert_eq!(planar_to_bgra(&src, 2, 2, 2, Chroma::Interleaved, Matrix::Bt601).unwrap_or_default()[..4], [255, 255, 255, 255]);
-    }
-
     #[test]
     fn each_chroma_sample_covers_its_own_two_by_two_block() {
         // 4x4: red blocks on the left, blue on the right, top half; green blocks below.
@@ -471,7 +307,7 @@ pub(crate) mod tests {
         for layout in [Chroma::Interleaved, Chroma::Planar] {
             // A stride wider than the picture: padding mustn't leak in.
             let src = picture(layout, 4, 4, 8, luma, uv);
-            let px = planar_to_bgra(&src, 4, 4, 8, layout, Matrix::Bt601).unwrap_or_default();
+            let px = planar_to_bgra(&src, 4, 4, 8, layout, Matrix::Bt601, Range::Limited).unwrap_or_default();
             let at = |x: usize, y: usize| &px[(y * 4 + x) * 4..][..4];
             for (x, y, want) in [(0, 0, [0, 0, 255, 255]), (1, 1, [0, 0, 255, 255]), (2, 0, [255, 0, 0, 255]), (3, 1, [255, 0, 0, 255])]
                 .into_iter()
@@ -487,16 +323,24 @@ pub(crate) mod tests {
         for layout in [Chroma::Interleaved, Chroma::Planar] {
             // 3x3 with the neutral chroma: three chroma columns and rows are read, two of each exist.
             let src = picture(layout, 3, 3, 4, |x, y| (16 + 20 * (x + y)) as u8, |_, _| (128, 128));
-            let px = planar_to_bgra(&src, 3, 3, 4, layout, Matrix::Bt601).unwrap_or_default();
+            let px = planar_to_bgra(&src, 3, 3, 4, layout, Matrix::Bt601, Range::Limited).unwrap_or_default();
             assert_eq!(px.len(), 3 * 3 * 4);
             assert!(px.as_chunks::<4>().0.windows(2).all(|p| p[0][0] == p[0][1] && p[0][1] == p[0][2]), "grey stays grey");
             assert_eq!(px[0], 0, "luma 16 is black");
             assert!(px[(2 * 3 + 2) * 4] > px[0], "luma grows to the corner");
-            assert_eq!(planar_to_bgra(&src[..src.len() - 1], 3, 3, 4, layout, Matrix::Bt601), None, "{layout:?}: one byte short");
-            assert_eq!(planar_to_bgra(&src, 0, 3, 4, layout, Matrix::Bt601), None);
-            assert_eq!(planar_to_bgra(&src, 3, 3, 2, layout, Matrix::Bt601), None, "stride under a row");
+            assert_eq!(
+                planar_to_bgra(&src[..src.len() - 1], 3, 3, 4, layout, Matrix::Bt601, Range::Limited),
+                None,
+                "{layout:?}: one byte short"
+            );
+            assert_eq!(planar_to_bgra(&src, 0, 3, 4, layout, Matrix::Bt601, Range::Limited), None);
+            assert_eq!(planar_to_bgra(&src, 3, 3, 2, layout, Matrix::Bt601, Range::Limited), None, "stride under a row");
         }
-        assert_eq!(planar_to_bgra(&[0; 24], 4, 4, 5, Chroma::Planar, Matrix::Bt601), None, "an odd I420 stride has no chroma stride");
+        assert_eq!(
+            planar_to_bgra(&[0; 24], 4, 4, 5, Chroma::Planar, Matrix::Bt601, Range::Limited),
+            None,
+            "an odd I420 stride has no chroma stride"
+        );
         let err = to_bgra(Pixel::Nv12, 640, 480, 640, &[0; 100]).err();
         assert!(matches!(&err, Some(Error::Capture(m)) if m.contains("NV12") && m.contains("460800")), "{err:?}");
         let err = to_bgra(Pixel::Yu12, 640, 480, 640, &[0; 100]).err();

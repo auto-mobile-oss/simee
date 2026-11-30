@@ -1,10 +1,13 @@
-//! Frames as sources produce them: tightly packed BGRA behind an `Arc`, so a frame fanned out to
-//! many subscribers (and a still source that repeats one image) is never copied.
+//! Frames as sources produce them: tightly packed BGRA, or planar 4:2:0 YUV from a camera or
+//! decoder that delivers it ([`Pixels`]), behind an `Arc`, so a frame fanned out to many
+//! subscribers (and a still source that repeats one image) is never copied. A planar frame is
+//! converted to BGRA only when a consumer asks ([`CameraFrame::bgra`]), once for all of them.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::error::{Error, Result};
+use crate::yuv::Yuv420;
 
 /// The size and rate a consumer asks a source for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,41 +72,108 @@ impl Tick {
     }
 }
 
-/// One frame: opaque BGRA, top row first, `width * 4` bytes per row.
+/// A frame's pixels: opaque BGRA, top row first, `width * 4` bytes per row; or a planar 4:2:0
+/// picture with its matrix and range ([`Yuv420`]), as a YUV camera or a video decoder made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pixels {
+    Bgra(Arc<[u8]>),
+    Yuv(Arc<Yuv420>),
+}
+
+impl Pixels {
+    /// Whether both are the same buffer (not merely equal pixels).
+    pub fn ptr_eq(&self, other: &Pixels) -> bool {
+        match (self, other) {
+            (Pixels::Bgra(a), Pixels::Bgra(b)) => Arc::ptr_eq(a, b),
+            (Pixels::Yuv(a), Pixels::Yuv(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// One frame: its size, its pixels and when it was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CameraFrame {
     pub width: u32,
     pub height: u32,
-    pub bgra: Arc<[u8]>,
+    pub pixels: Pixels,
     pub tick: Tick,
 }
 
 impl CameraFrame {
+    /// A BGRA frame: `bgra` is `width * height * 4` bytes, top row first.
+    pub fn new(width: u32, height: u32, bgra: impl Into<Arc<[u8]>>, tick: Tick) -> CameraFrame {
+        CameraFrame { width, height, pixels: Pixels::Bgra(bgra.into()), tick }
+    }
+
+    /// A planar frame, its size the picture's.
+    pub fn yuv(yuv: impl Into<Arc<Yuv420>>, tick: Tick) -> CameraFrame {
+        let yuv = yuv.into();
+        CameraFrame { width: yuv.width(), height: yuv.height(), pixels: Pixels::Yuv(yuv), tick }
+    }
+
+    /// The frame as BGRA: its own pixels, or a planar frame converted (once; every clone of the
+    /// frame shares the conversion).
+    pub fn bgra(&self) -> Arc<[u8]> {
+        match &self.pixels {
+            Pixels::Bgra(bgra) => bgra.clone(),
+            Pixels::Yuv(yuv) => yuv.bgra(),
+        }
+    }
+
+    /// The planar picture, when the frame is one.
+    pub fn planar(&self) -> Option<&Yuv420> {
+        match &self.pixels {
+            Pixels::Yuv(yuv) => Some(yuv),
+            Pixels::Bgra(_) => None,
+        }
+    }
+
     /// The BGRA bytes of pixel (x, y).
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
-        [self.bgra[i], self.bgra[i + 1], self.bgra[i + 2], self.bgra[i + 3]]
+        let bgra = self.bgra();
+        [bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3]]
     }
 
     /// This frame as RGBA, for a PNG preview (`sim_core::frame::encode_png`).
     pub fn to_rgba(&self) -> sim_core::frame::Frame {
         let (w, h) = (self.width as usize, self.height as usize);
-        let rgba = sim_core::pixels::bgra_to_rgba(&self.bgra, w, h, w * 4).unwrap_or_default();
+        let rgba = sim_core::pixels::bgra_to_rgba(&self.bgra(), w, h, w * 4).unwrap_or_default();
         sim_core::frame::Frame { width: self.width, height: self.height, rgba }
     }
 
     /// This frame at another size, or itself (sharing its pixels) when the size already matches.
+    /// A planar frame stays planar: its planes are scaled, nothing is converted.
     pub fn fit(&self, width: u32, height: u32) -> CameraFrame {
         if (width, height) == (self.width, self.height) {
             return self.clone();
         }
-        let bgra = fill(self.width, self.height, &self.bgra, width, height);
-        CameraFrame { width, height, bgra: bgra.into(), tick: self.tick }
+        let pixels = match &self.pixels {
+            Pixels::Bgra(bgra) => Pixels::Bgra(fill(self.width, self.height, bgra, width, height).into()),
+            Pixels::Yuv(yuv) => Pixels::Yuv(Arc::new(yuv.fill(width, height))),
+        };
+        CameraFrame { width, height, pixels, tick: self.tick }
     }
 }
 
 /// One picture's pixels fitted to other sizes, by size (`(width, height)`), made once each.
 pub(crate) type Fitted = Vec<((u32, u32), Arc<[u8]>)>;
+
+/// The source pixel each destination column and row samples when `src_w`x`src_h` fills
+/// `dst_w`x`dst_h` (see [`fill`]): column indices, then row indices.
+pub(crate) fn sample_map(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (Vec<usize>, Vec<usize>) {
+    // The visible window of the source: as wide as the destination's aspect ratio allows.
+    let (sw, sh, dw, dh) = (u64::from(src_w), u64::from(src_h), u64::from(dst_w), u64::from(dst_h));
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return (vec![0; dst_w as usize], vec![0; dst_h as usize]);
+    }
+    let (win_w, win_h) = if sw * dh > dw * sh { ((sh * dw / dh).max(1), sh) } else { (sw, (sw * dh / dw).max(1)) };
+    let (x0, y0) = ((sw - win_w) / 2, (sh - win_h) / 2);
+    let columns = (0..dw).map(|x| (x0 + x * win_w / dw) as usize).collect();
+    let rows = (0..dh).map(|y| (y0 + y * win_h / dh) as usize).collect();
+    (columns, rows)
+}
 
 /// Scales 4-byte pixels to `dst_w`x`dst_h` the way a camera fills its sensor: keep the aspect
 /// ratio, cover the whole frame, and crop the overflow equally from both sides (nearest
@@ -113,16 +183,11 @@ pub fn fill(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Vec<u
     if src_w == 0 || src_h == 0 || src.len() < src_w as usize * src_h as usize * 4 {
         return out;
     }
-    // The visible window of the source: as wide as the destination's aspect ratio allows.
-    let (sw, sh, dw, dh) = (u64::from(src_w), u64::from(src_h), u64::from(dst_w), u64::from(dst_h));
-    let (win_w, win_h) = if sw * dh > dw * sh { ((sh * dw / dh).max(1), sh) } else { (sw, (sw * dh / dw).max(1)) };
-    let (x0, y0) = ((sw - win_w) / 2, (sh - win_h) / 2);
-    let columns: Vec<usize> = (0..dw).map(|x| ((x0 + x * win_w / dw) * 4) as usize).collect();
-    for (y, row) in out.chunks_exact_mut(dst_w as usize * 4).enumerate() {
-        let sy = (y0 + y as u64 * win_h / dh) as usize;
+    let (columns, rows) = sample_map(src_w, src_h, dst_w, dst_h);
+    for (row, &sy) in out.chunks_exact_mut(dst_w as usize * 4).zip(&rows) {
         let src_row = &src[sy * src_w as usize * 4..][..src_w as usize * 4];
         for (px, &sx) in row.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
-            px.copy_from_slice(&src_row[sx..sx + 4]);
+            px.copy_from_slice(&src_row[sx * 4..sx * 4 + 4]);
         }
     }
     out
@@ -223,10 +288,39 @@ mod tests {
 
     #[test]
     fn fit_shares_pixels_when_the_size_matches() {
-        let frame = CameraFrame { width: 2, height: 1, bgra: vec![1; 8].into(), tick: Tick::start() };
-        assert!(Arc::ptr_eq(&frame.fit(2, 1).bgra, &frame.bgra));
+        let frame = CameraFrame::new(2, 1, vec![1; 8], Tick::start());
+        assert!(frame.fit(2, 1).pixels.ptr_eq(&frame.pixels));
         let big = frame.fit(4, 2);
-        assert_eq!((big.width, big.height, big.bgra.len()), (4, 2, 32));
+        assert_eq!((big.width, big.height, big.bgra().len()), (4, 2, 32));
         assert_eq!(frame.to_rgba().rgba, [1, 1, 1, 255].repeat(2), "opaque RGBA");
+        assert!(frame.planar().is_none());
+    }
+
+    #[test]
+    fn a_planar_frame_fits_as_planes_and_converts_once_on_demand() {
+        use crate::yuv::{Chroma, tests::tight};
+        let yuv = Arc::new(tight(Chroma::Interleaved, 8, 4, |x, _| (16 + 20 * x) as u8, |_, _| (128, 128)));
+        let frame = CameraFrame::yuv(yuv.clone(), Tick::start());
+        assert_eq!((frame.width, frame.height), (8, 4));
+        assert!(frame.fit(8, 4).pixels.ptr_eq(&frame.pixels), "the same size shares the planes");
+        let small = frame.fit(4, 4);
+        assert_eq!((small.width, small.height), (4, 4));
+        let planes = small.planar().unwrap_or_else(|| panic!("still planar"));
+        assert_eq!((planes.width(), planes.height(), planes.converted()), (4, 4, false));
+        assert!(!yuv.converted(), "nothing converted yet");
+        let copy = frame.clone();
+        let a = frame.bgra();
+        assert!(Arc::ptr_eq(&a, &copy.bgra()), "every clone shares the one conversion");
+        assert_eq!(a.len(), 8 * 4 * 4);
+        assert_eq!(frame.pixel(0, 0), [0, 0, 0, 255], "luma 16 is black");
+        assert_eq!(small.pixel(0, 0), frame.pixel(2, 0), "the crop keeps the middle");
+        assert!(!frame.pixels.ptr_eq(&CameraFrame::new(8, 4, a, Tick::start()).pixels), "BGRA is another buffer");
+    }
+
+    #[test]
+    fn sample_maps_cover_the_frame_and_crop_equally() {
+        assert_eq!(sample_map(4, 2, 2, 2), (vec![1, 2], vec![0, 1]));
+        assert_eq!(sample_map(4, 4, 8, 2), (vec![0, 0, 1, 1, 2, 2, 3, 3], vec![1, 1]));
+        assert_eq!(sample_map(0, 4, 2, 2), (vec![0, 0], vec![0, 0]), "an empty source");
     }
 }
