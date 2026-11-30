@@ -40,6 +40,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "import",
     "mem_leaks",
     "mem_heap",
+    // A window of up to 300 s (120 s for Android's trace), plus attaching, capturing or saving.
+    "ui_updates",
     "stream_start",
 ];
 

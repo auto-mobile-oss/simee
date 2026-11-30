@@ -1242,7 +1242,7 @@ case "$1 $2" in
   "shell getprop ro.build.version.sdk") cat "$d/sdk";;
   "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
   "shell dumpsys package "*) cat "$d/dumpsys";;
-  "shell am broadcast -a "*) a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
+  "shell am broadcast -a "*) [ -e "$d/slow" ] && sleep "$(cat "$d/slow")"; a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
   "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
   "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
   "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;

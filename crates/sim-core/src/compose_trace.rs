@@ -11,6 +11,7 @@
 //! the Perfetto SDK) or in a trace the app writes itself (Compose 1.13, through androidx.tracing 2).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::perfetto::{Phase, Print, StackFrame, Trace, TrackEvent};
 
@@ -124,7 +125,7 @@ pub fn sdk_handshake(output: &str) -> SdkHandshake {
 #[derive(Clone, Debug, PartialEq)]
 struct Slice {
     tid: u32,
-    name: String,
+    name: Arc<str>,
     start: u64,
     end: u64,
     /// No enclosing slice of the kind being measured (update work; a composable): its time counts.
@@ -152,7 +153,7 @@ fn sections(prints: &[Print], pid: u32) -> Vec<Slice> {
                 if is_work(name) {
                     *work_depth.entry(print.tid).or_default() -= 1;
                 }
-                out.push(Slice { tid: print.tid, name: name.to_owned(), start, end: print.ts, outermost });
+                out.push(Slice { tid: print.tid, name: Arc::from(name), start, end: print.ts, outermost });
             }
             _ => {}
         }
@@ -253,7 +254,7 @@ pub fn summarize(system: &Trace, in_process: Option<&Trace>, pid: u32, duration_
     if system.compressed || in_process.is_some_and(|t| t.compressed) {
         summary.limits.push("the trace has compressed packets, which aren't read".into());
     }
-    summary.passes = sections.iter().filter(|s| s.name == PASS).count() as u32;
+    summary.passes = sections.iter().filter(|s| &*s.name == PASS).count() as u32;
     summary.compose_sections = sections.iter().filter(|s| is_compose(&s.name)).count() as u32;
     summary.limits.push("a skipped composable writes no trace section: skips aren't counted".into());
     let work: Vec<&Slice> = sections.iter().copied().filter(|s| s.outermost && is_work(&s.name)).collect();
@@ -279,13 +280,13 @@ pub fn summarize(system: &Trace, in_process: Option<&Trace>, pid: u32, duration_
     let mut units: Vec<u64> = if summary.named {
         runs.slices.iter().map(|(s, _)| s.start).collect()
     } else {
-        sections.iter().filter(|s| s.name == COMPOSE).map(|s| s.start).collect()
+        sections.iter().filter(|s| &*s.name == COMPOSE).map(|s| s.start).collect()
     };
     units.sort_unstable();
     summary.updates = units.len() as u64;
 
     let frames: Vec<&Slice> = sections.iter().copied().filter(|s| s.tid == pid && is_frame(&s.name)).collect();
-    let draws: Vec<u64> = sections.iter().filter(|s| s.tid == pid && s.name == DRAW).map(|s| s.start).collect();
+    let draws: Vec<u64> = sections.iter().filter(|s| s.tid == pid && &*s.name == DRAW).map(|s| s.start).collect();
     for frame in frames {
         let drew = draws.partition_point(|&t| t <= frame.end) > draws.partition_point(|&t| t < frame.start);
         summary.frames += u32::from(drew);

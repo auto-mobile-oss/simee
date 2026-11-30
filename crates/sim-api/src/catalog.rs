@@ -63,6 +63,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         // record of simee's own (the perf store's, retention-capped): it observes the app and changes
         // nothing on the device, as `mem_leaks`' scan, which stops its threads for a moment, doesn't.
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" | "mem_meminfo" => Read,
+        // Observes an app over a window and keeps it as a record of simee's own, as `mem_heap` does.
+        // The inspector's agent is a debugger attached to the app for the window (its breakpoints
+        // cleared at the end, its file left in the app's code cache for the next one); the trace
+        // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
+        // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
+        "ui_updates" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -240,7 +246,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
-        "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" => Observe,
+        "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" | "ui_updates" => Observe,
         "tap" | "swipe" | "touch" | "button" | "type" | "key" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
         | "watch_gesture" | "remote_swipe" | "pointer" | "biometric" | "sensor" | "shake" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
