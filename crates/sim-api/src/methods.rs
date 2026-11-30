@@ -586,11 +586,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "mem_heap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500)",
+        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20)",
         "A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average \
          size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof \
          (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered \
-         as `record`, with its id and path); record reads a kept one; raw adds what `am dumpheap` printed",
+         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators); raw adds what `am dumpheap` printed",
     ),
     (
         "mem_vmmap",

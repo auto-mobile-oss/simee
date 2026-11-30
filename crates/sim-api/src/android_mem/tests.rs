@@ -67,6 +67,44 @@ fn hprof() -> Vec<u8> {
     out
 }
 
+/// A dump with a graph: `com.example.Leaky` (size 16, one object field) a → b → c, rooted at a, a byte
+/// array of 100 held by c, and an unreachable d.
+fn graph_hprof() -> Vec<u8> {
+    let mut out = b"JAVA PROFILE 1.0.3\0".to_vec();
+    out.extend(4u32.to_be_bytes());
+    out.extend(1_700_000_000_000u64.to_be_bytes());
+    let mut record = |tag: u8, body: &[u8]| {
+        out.push(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+    };
+    record(0x01, &[&1u32.to_be_bytes()[..], b"com.example.Leaky"].concat());
+    record(0x01, &[&2u32.to_be_bytes()[..], b"next"].concat());
+    record(0x02, &[&1u32.to_be_bytes()[..], &8u32.to_be_bytes(), &0u32.to_be_bytes(), &1u32.to_be_bytes()].concat());
+    let id = |v: u32| v.to_be_bytes().to_vec();
+    let mut heap = vec![0x20];
+    heap.extend(
+        [id(8), id(0), id(0), id(0), id(0), id(0), id(0), id(0), id(16), 0u16.to_be_bytes().to_vec(), 0u16.to_be_bytes().to_vec()].concat(),
+    );
+    heap.extend(1u16.to_be_bytes());
+    heap.extend(id(2));
+    heap.push(2);
+    for (obj, next) in [(0x100u32, 0x108u32), (0x108, 0x110), (0x110, 0x118), (0x120, 0x100)] {
+        heap.push(0x21);
+        heap.extend([id(obj), id(0), id(8), 4u32.to_be_bytes().to_vec(), id(next)].concat());
+    }
+    heap.push(0x23);
+    heap.extend([id(0x118), id(0), 100u32.to_be_bytes().to_vec(), vec![8u8], vec![0u8; 100]].concat());
+    for root in [0x100u32, 8] {
+        heap.push(0x05);
+        heap.extend(id(root));
+    }
+    record(0x1C, &heap);
+    record(0x2C, &[]);
+    out
+}
+
 fn records_of(name: &str) -> PathBuf {
     super::store().expect("store").root().join("records").join(name)
 }
@@ -108,7 +146,16 @@ fn options_are_checked_and_defaults_are_the_advertised_ones() {
     let default = options("mem_heap", &json!({})).expect("defaults");
     assert_eq!(
         default,
-        Options { raw: false, timeout: Duration::from_secs(120), gc: true, details: true, limit: 500, timeout_ignored: false }
+        Options {
+            raw: false,
+            timeout: Duration::from_secs(120),
+            gc: true,
+            details: true,
+            limit: 500,
+            retained: false,
+            top: 20,
+            timeout_ignored: false
+        }
     );
     let given = options("mem_meminfo", &json!({"raw": true, "timeout_s": 5, "details": false})).expect("given");
     assert_eq!((given.raw, given.timeout, given.details), (true, Duration::from_secs(5), false));
@@ -123,6 +170,8 @@ fn options_are_checked_and_defaults_are_the_advertised_ones() {
         ("mem_vmmap", json!({"timeout_s": 99999}), "from 1 to 3600"),
         ("mem_vmmap", json!({"timeout_s": "soon"}), "whole number"),
         ("mem_heap", json!({"limit": 0}), "`limit`"),
+        ("mem_heap", json!({"top": 0}), "`top`"),
+        ("mem_heap", json!({"retained": 1}), "true or false"),
         ("mem_heap", json!({"gc_first": "yes"}), "true or false"),
     ] {
         let e = options(method, &p).expect_err(why);
@@ -312,6 +361,57 @@ fn a_heap_dump_is_kept_as_a_record_and_mem_heap_reads_it() {
     let raw = run(&mut s, "mem_heap", json!({"pid": 4321, "raw": true})).expect("raw");
     assert!(raw["raw"].as_str().is_some_and(|t| t.contains("Waiting for dump to finish")), "{raw}");
     assert!(adb.calls().iter().any(|c| c.starts_with("shell am dumpheap -g 4321 ")), "gc_first is the default");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn retained_sizes_and_dominators_come_with_the_histogram_when_asked() {
+    let (mut s, root, adb, _emulator) = session("retained");
+    adb.put("hprof.sample", &graph_hprof());
+    let plain = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app"})).expect("heap");
+    assert!(plain.get("retained").is_none() && plain.get("retained_error").is_none(), "off unless asked");
+    let id = plain["record"]["id"].as_str().expect("id").to_owned();
+    let before = adb.calls().len();
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "top": 2})).expect("retained");
+    assert_eq!(adb.calls().len(), before, "a kept dump needs no device");
+    let g = &r["retained"];
+    // a, b, c, the byte array and the class are reachable; d is not. Six references: two roots, three links and d's.
+    assert_eq!((g["reachable"].as_u64(), g["unreachable"].as_u64(), g["unreachable_bytes"].as_u64()), (Some(5), Some(1), Some(16)));
+    assert_eq!((g["reachable_bytes"].as_u64(), g["references"].as_u64()), (Some(3 * 16 + 100), Some(6)));
+    let dom = g["dominators"].as_array().expect("dominators");
+    let top: Vec<(&str, u64, u64)> = dom
+        .iter()
+        .map(|d| (d["id"].as_str().expect("id"), d["retained_bytes"].as_u64().expect("bytes"), d["dominated"].as_u64().expect("n")))
+        .collect();
+    assert_eq!(top, [("0x100", 148, 4), ("0x108", 132, 3)], "top 2, a keeps the rest alive");
+    assert_eq!((dom[0]["class"].as_str(), dom[0]["percent"].as_f64()), (Some("com.example.Leaky"), Some(100.0)));
+    let classes = g["classes"].as_array().expect("classes");
+    assert_eq!(
+        (
+            classes[0]["class"].as_str(),
+            classes[0]["count"].as_u64(),
+            classes[0]["shallow_bytes"].as_u64(),
+            classes[0]["retained_bytes"].as_u64()
+        ),
+        (Some("com.example.Leaky"), Some(3), Some(48), Some(148)),
+        "nested instances count once"
+    );
+    assert_eq!(r["classes"][0]["class"], "com.example.Leaky", "the histogram is still there");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dump_the_graph_cant_read_still_answers_its_histogram() {
+    let (mut s, root, adb, _emulator) = session("retained-bad");
+    // Instances with no HEAP DUMP END are refused already; an unknown sub-record passes the histogram's
+    // check only when it is skipped, so use a record the graph and the histogram both read: none fails
+    // only the graph. A dump of one object has no roots: everything is unreachable, and that is an answer.
+    adb.put("hprof.sample", &hprof());
+    let r = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app", "retained": true})).expect("heap");
+    assert_eq!((r["retained"]["reachable"].as_u64(), r["retained"]["unreachable"].as_u64()), (Some(0), Some(2)));
+    assert_eq!(r["retained"]["dominators"], json!([]));
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }
