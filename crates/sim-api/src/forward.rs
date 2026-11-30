@@ -248,7 +248,8 @@ impl Client {
 
     /// [`Client::handshake`] for another simee program of this build (the desktop window, `simee
     /// serve`) that holds something this process can't: its executable and environment differ by
-    /// nature, so it must be this build (the same methods), a simee server, and, on a Unix
+    /// nature, so it must be this build (the same methods) with this environment (the same SDK,
+    /// AVD home and developer directory: its devices are ours), a simee server, and, on a Unix
     /// socket, ours (owned by this user).
     pub fn handshake_peer(path: &Path, timeout: Duration) -> Result<Client, String> {
         Client::handshake_as(path, timeout, true)
@@ -289,7 +290,11 @@ fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Cl
     transport::set_timeouts(&stream, Some(left)).map_err(|e| e.to_string())?;
     let mut client = Client::from_stream(stream);
     let theirs = client.call("identity", &Value::Null)?;
-    let same = if peer { theirs["build"] == identity()["build"] && !theirs["exe"].is_null() } else { theirs == *identity() };
+    let same = if peer {
+        theirs["build"] == identity()["build"] && theirs["env"] == identity()["env"] && !theirs["exe"].is_null()
+    } else {
+        theirs == *identity()
+    };
     if !same {
         return Err(format!("the server is another build or environment: {theirs}"));
     }

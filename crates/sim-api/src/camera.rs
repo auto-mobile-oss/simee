@@ -2583,11 +2583,18 @@ mod tests {
     /// `identity` as a different build of the same methods would, and every other call with `ok`.
     /// Returns the methods it was asked.
     fn stand_in_desktop(path: &Path, own_build: bool) -> Arc<Mutex<Vec<String>>> {
+        stand_in_server(path, own_build, true)
+    }
+
+    /// [`stand_in_desktop`] with this process's environment (`own_env`) or another's (another AVD
+    /// home, SDK root).
+    fn stand_in_server(path: &Path, own_build: bool, own_env: bool) -> Arc<Mutex<Vec<String>>> {
         use std::io::{BufRead, Write};
         let listener = std::os::unix::net::UnixListener::bind(path).expect("bind");
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let log = asked.clone();
         let build = if own_build { crate::forward::build() } else { "0.0.0+other".to_owned() };
+        let env = if own_env { crate::forward::identity()["env"].clone() } else { json!("another-environment") };
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut out = stream.try_clone().expect("clone");
@@ -2596,7 +2603,7 @@ mod tests {
                     let method = req["method"].as_str().expect("method").to_owned();
                     log.lock().expect("log").push(format!("{method} {}", req["params"]["forwarded"]));
                     let result = match method.as_str() {
-                        "identity" => json!({"build": build, "exe": "another-executable", "env": "x", "app": "simee-desktop"}),
+                        "identity" => json!({"build": build, "exe": "another-executable", "env": env, "app": "simee-desktop"}),
                         _ => json!({"stopped": true}),
                     };
                     writeln!(out, "{}", json!({"id": req["id"], "ok": true, "result": result})).expect("reply");
@@ -2620,6 +2627,18 @@ mod tests {
         let mut client = crate::Client::handshake_peer(&path, t).expect("a peer of this build");
         client.call("camera_unlink", &json!({"device": UDID})).expect("call");
         assert!(asked.lock().expect("asked").iter().any(|m| m.starts_with("camera_unlink")));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_peer_with_another_environment_is_refused() {
+        // Another AVD home or SDK root: its feeds and devices aren't this process's.
+        let path = short_socket("peer-env");
+        let asked = stand_in_server(&path, true, false);
+        let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another environment");
+        assert!(e.contains("another build or environment"), "{e}");
+        assert!(super::call_peer(&[path.clone()], "camera_unlink", &json!({})).is_none());
+        assert!(asked.lock().expect("asked").iter().all(|m| m.starts_with("identity")), "nothing but identity was asked");
         std::fs::remove_file(&path).ok();
     }
 
