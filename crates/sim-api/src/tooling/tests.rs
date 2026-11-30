@@ -655,6 +655,11 @@ mod check_tests {
         assert_eq!(options(&json!({"kind": "sim_runtime", "sizes": false})).expect("apple kind"), (Some("sim_runtime"), false, None));
         assert_eq!(options(&json!({"platform": "ios", "kind": "xcode"})).expect("ios"), (Some("xcode"), true, Some("ios")));
         assert!(options(&json!({"platform": "ios", "kind": "avd"})).expect_err("android kind").contains("Android's"));
+        // ffmpeg is the host's, for iOS recordings too.
+        assert_eq!(options(&json!({"platform": "ios", "kind": "ffmpeg"})).expect("ffmpeg"), (Some("ffmpeg"), true, Some("ios")));
+        let v = ios_inventory(Some("ffmpeg"), false).expect("ffmpeg alone answers on any host");
+        assert_eq!((v["platform"].as_str(), v["items"].as_array().map(Vec::len)), (Some("ios"), Some(1)));
+        assert_eq!(v["items"][0]["kind"], "ffmpeg");
         assert!(options(&json!({"platform": "android", "kind": "sim_device"})).expect_err("apple kind").contains("Apple's"));
         assert!(options(&json!({"kind": "simulator"})).expect_err("unknown").contains("sim_runtime"));
     }

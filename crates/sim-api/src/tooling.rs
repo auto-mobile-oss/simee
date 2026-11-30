@@ -59,7 +59,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let (kind, sizes, platform) = options(p)?;
             let apple_kind = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
             if platform == Some("ios") {
-                return apple::inventory(kind, sizes);
+                return ios_inventory(kind, sizes);
             }
             let (scan, reg_note) = scan_now(s, sizes);
             let mut out = inventory(&scan, kind)?;
@@ -275,11 +275,23 @@ pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static 
     let kind = kind_param(p)?;
     let apple = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
     match (platform, kind) {
-        (Some("ios"), Some(k)) if !apple => return Err(format!("kind '{k}' is Android's, not iOS's")),
+        // ffmpeg is the host's: it transcodes iOS recordings too.
+        (Some("ios"), Some(k)) if !apple && k != "ffmpeg" => return Err(format!("kind '{k}' is Android's, not iOS's")),
         (Some("android"), Some(k)) if apple => return Err(format!("kind '{k}' is Apple's, not Android's")),
         _ => {}
     }
     Ok((kind, opt_bool(p, "sizes")?.unwrap_or(true), platform))
+}
+
+/// The iOS inventory: Apple's, plus the host's ffmpeg (which transcodes iOS recordings too).
+/// `kind: ffmpeg` is that item alone, so it answers off macOS as well.
+fn ios_inventory(kind: Option<&str>, sizes: bool) -> Result<Value, String> {
+    let ffmpeg = ffmpeg(&sim_core::ffmpeg::status());
+    let mut out = if kind == Some("ffmpeg") { json!({"platform": "ios", "items": []}) } else { apple::inventory(kind, sizes)? };
+    if let (Some(item), Some(items)) = (ffmpeg, out["items"].as_array_mut()) {
+        items.push(json!(item));
+    }
+    Ok(out)
 }
 
 /// `platform`: `android` or `ios` (`None`: both, Apple's only on macOS).
