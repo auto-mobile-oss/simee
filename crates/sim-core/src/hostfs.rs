@@ -18,6 +18,18 @@ pub use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 pub use windows::{CommandExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
+/// The `CreateProcess` flag that makes a child the root of its own process group, the target of
+/// `GenerateConsoleCtrlEvent` (its group id is the child's PID).
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// Starts `command`'s child in its own console process group on Windows, so a Ctrl+Break can be
+/// sent to it alone. Does nothing on unix, where `kill -INT <pid>` reaches one process.
+pub fn own_console_group(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NEW_PROCESS_GROUP);
+    command
+}
+
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
 /// only. Windows reports the length: std has no allocated size there.
 pub fn allocated_bytes(meta: &Metadata) -> u64 {
@@ -179,6 +191,13 @@ mod tests {
         f.read_exact(&mut next).expect("sequential");
         assert_eq!(&next, b"23", "the cursor stayed at 2");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_console_group_request_is_accepted_everywhere() {
+        let mut command = Command::new("any");
+        own_console_group(&mut command);
+        assert_eq!(CREATE_NEW_PROCESS_GROUP, 0x200, "CREATE_NEW_PROCESS_GROUP's documented value");
     }
 
     #[test]

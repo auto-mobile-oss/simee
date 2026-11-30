@@ -87,16 +87,18 @@ enum StopRequest {
     /// The console's `kill` command on this port: emu shuts down in order (Windows, where there
     /// is no SIGINT to send another process; emu advertises its console port once it is up).
     Console(u16),
-    /// Nothing to ask with (Windows, before the child advertised a console): only the backstop.
-    None,
+    /// Ctrl+Break to the child's console process group, which it was started as the root of
+    /// (`hostfs::own_console_group`): emu's control handler turns it into SIGINT (Windows,
+    /// before the child advertised a console).
+    CtrlBreak(u32),
 }
 
 /// What asks a child to stop on `os`, given the console port it advertised, if any.
-fn stop_request(os: sim_core::exe::Os, console: Option<u16>) -> StopRequest {
+fn stop_request(os: sim_core::exe::Os, console: Option<u16>, pid: u32) -> StopRequest {
     match (os, console) {
         (sim_core::exe::Os::Unix, _) => StopRequest::Interrupt,
         (sim_core::exe::Os::Windows, Some(port)) => StopRequest::Console(port),
-        (sim_core::exe::Os::Windows, None) => StopRequest::None,
+        (sim_core::exe::Os::Windows, None) => StopRequest::CtrlBreak(pid),
     }
 }
 
@@ -110,7 +112,7 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     // The grace starts before the ask: a console that accepts and then hangs spends it, rather
     // than adding its own timeouts in front of it.
     let start = Instant::now();
-    let asked = match stop_request(sim_core::exe::Os::HOST, console) {
+    let asked = match stop_request(sim_core::exe::Os::HOST, console, child.id()) {
         StopRequest::Interrupt => {
             let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
             true
@@ -120,7 +122,7 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
             let _ = console::send(port, &["kill".into()]);
             true
         }
-        StopRequest::None => false,
+        StopRequest::CtrlBreak(pid) => ctrl_break(pid),
     };
     let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
@@ -131,6 +133,17 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     }
     child.kill().map_err(|e| e.to_string())?;
     child.wait().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
+fn ctrl_break(pid: u32) -> bool {
+    #[cfg(windows)]
+    return sim_winpipe::ctrl_break(pid).is_ok();
+    #[cfg(not(windows))]
+    return {
+        let _ = pid;
+        false
+    };
 }
 
 /// A running emulator answers its console within this long of advertising itself.
@@ -1225,6 +1238,7 @@ impl Device {
             tail = Some(LogTail::new(&log_path));
             let err = log.try_clone().map_err(|e| e.to_string())?;
             let mut cmd = cmd();
+            sim_core::hostfs::own_console_group(&mut cmd);
             let spawned = cmd.stdin(Stdio::null()).stdout(log).stderr(err).spawn();
             child = Some(spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?);
         }
@@ -3583,9 +3597,9 @@ mod stop_tests {
 
     #[test]
     fn windows_stops_a_child_through_its_console_and_unix_with_sigint() {
-        assert_eq!(stop_request(Os::Unix, None), StopRequest::Interrupt);
-        assert_eq!(stop_request(Os::Unix, Some(5554)), StopRequest::Interrupt, "SIGINT needs no console");
-        assert_eq!(stop_request(Os::Windows, Some(5554)), StopRequest::Console(5554));
-        assert_eq!(stop_request(Os::Windows, None), StopRequest::None, "nothing to ask: the backstop only");
+        assert_eq!(stop_request(Os::Unix, None, 7), StopRequest::Interrupt);
+        assert_eq!(stop_request(Os::Unix, Some(5554), 7), StopRequest::Interrupt, "SIGINT needs no console");
+        assert_eq!(stop_request(Os::Windows, Some(5554), 7), StopRequest::Console(5554));
+        assert_eq!(stop_request(Os::Windows, None, 7), StopRequest::CtrlBreak(7), "no console yet: Ctrl+Break to its group");
     }
 }
