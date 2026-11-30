@@ -1465,7 +1465,13 @@ fn observe_running(s: &mut Session) {
         Vec::new()
     };
     let android = s.android.backend();
-    let Ok(rows) = crate::usage::rows(&report, &ios, |avd| android.running_info(avd), |avd| android.guest_ram_resident(avd)) else {
+    let Ok(rows) = crate::usage::rows(
+        &report,
+        &ios,
+        |avd| android.running_info(avd),
+        |avd| android.guest_ram_resident(avd),
+        sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+    ) else {
         return;
     };
     let mut est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner());

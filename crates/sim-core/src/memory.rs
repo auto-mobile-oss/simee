@@ -197,12 +197,24 @@ impl Report {
     }
 }
 
-/// A device's host memory with its guest RAM counted once. On macOS the resident guest pages are
-/// in the process's footprint (and RSS) twice, once per mapping (docs/android.md "Where an idle
-/// emu's memory goes"); `guest_resident` is what emu measured over its own mapping, and the
-/// second count is subtracted. Without a measurement the figure stands, and the subtraction never
-/// takes more than the footprint holds.
-pub fn single_count(footprint_bytes: u64, guest_resident: Option<u64>) -> u64 {
+/// Whether `os` (a `std::env::consts::OS` name) reports a VM's resident guest RAM twice in a
+/// process's memory figure. Only macOS does: `phys_footprint` counts the pages once for the
+/// host's mapping and once for the VM's. Linux KVM maps the guest RAM once, so what a sampler
+/// reads there is already single-counted and nothing comes off (#1016).
+pub fn double_counts_guest_ram(os: &str) -> bool {
+    os == "macos"
+}
+
+/// A device's host memory with its guest RAM counted once. Where the host double-counts it
+/// ([`double_counts_guest_ram`]) the resident guest pages are in the process's footprint (and RSS)
+/// twice, once per mapping (docs/android.md "Where an idle emu's memory goes"); `guest_resident`
+/// is what emu measured over its own mapping, and the second count is subtracted. Without a
+/// measurement, or where the host counts once, the figure stands, and the subtraction never takes
+/// more than the footprint holds.
+pub fn single_count(footprint_bytes: u64, guest_resident: Option<u64>, host_double_counts: bool) -> u64 {
+    if !host_double_counts {
+        return footprint_bytes;
+    }
     footprint_bytes.saturating_sub(guest_resident.unwrap_or(0))
 }
 
@@ -319,9 +331,18 @@ mod tests {
     #[test]
     fn the_second_count_of_guest_ram_comes_off_once() {
         // #997's idle 2 GB emu: 4078 MB by phys_footprint, 1750 MB of guest RAM resident.
-        assert_eq!(single_count(4078, Some(1750)), 2328);
-        assert_eq!(single_count(4078, None), 4078, "unmeasured: unchanged");
-        assert_eq!(single_count(1000, Some(1750)), 0, "never below zero");
+        assert_eq!(single_count(4078, Some(1750), true), 2328);
+        assert_eq!(single_count(4078, None, true), 4078, "unmeasured: unchanged");
+        assert_eq!(single_count(1000, Some(1750), true), 0, "never below zero");
+    }
+
+    #[test]
+    fn a_linux_style_sample_is_not_reduced() {
+        assert!(double_counts_guest_ram("macos"));
+        assert!(!double_counts_guest_ram("linux"));
+        assert!(!double_counts_guest_ram("windows"));
+        // KVM maps guest RAM once: a reported resident size is already inside the footprint once.
+        assert_eq!(single_count(4078, Some(1750), double_counts_guest_ram("linux")), 4078);
     }
 
     #[test]
