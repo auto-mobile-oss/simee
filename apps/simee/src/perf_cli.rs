@@ -259,6 +259,7 @@ fn cli_terms(msg: &str) -> String {
         ("`to`", "--to"),
         ("`app`", "--app"),
         ("`replace: true`", "--replace"),
+        ("`replace`", "--replace"),
         ("`min_samples`", "--min-samples"),
         ("`max_host_load`", "--max-host-load"),
         ("`allow_inexact`", "--allow-inexact"),
@@ -774,6 +775,14 @@ mod tests {
             err.to_string(),
             "`pixel` already has baseline `main` (2 runs): pass --weight to fold this window in, or --replace to start over"
         );
+    }
+
+    #[test]
+    fn the_weight_and_replace_error_names_both_flags() {
+        let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
+        let msg = "`weight` folds a window in and `replace` starts over: pass one";
+        let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!(msg)), &mut Vec::new()).expect_err("fails");
+        assert_eq!(err.to_string(), "--weight folds a window in and --replace starts over: pass one");
     }
 
     #[test]
