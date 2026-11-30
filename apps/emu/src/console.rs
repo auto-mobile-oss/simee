@@ -991,15 +991,35 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
 }
 
 /// `<discovery dir>/avd/running/pid_<pid>.ini`, which tools read to find running instances.
+///
+/// The directory is the one the stock emulator and the SDK tools use
+/// (`~/Library/Caches/TemporaryItems/avd/running` on macOS), so it can't move; but something can
+/// empty it while emu runs (#832: macOS's temporary-items purge, a cache cleaner), and then
+/// discovery says the device isn't running. While the advertisement lives, a thread checks
+/// every [`ADVERTISEMENT_REFRESH`] and writes it back when it is gone.
 pub struct Advertisement {
     path: PathBuf,
+    keeper: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 }
+
+/// How often a running emu checks that its advertisement is still there: one `stat`.
+const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Advertisement {
     pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16) -> Option<Advertisement> {
-        let dir = emu_avd::running_dir()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        prune_stale(&dir);
+        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, ADVERTISEMENT_REFRESH)
+    }
+
+    /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
+    fn write_in(
+        dir: &std::path::Path,
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        console_port: u16,
+        every: std::time::Duration,
+    ) -> Option<Advertisement> {
+        std::fs::create_dir_all(dir).ok()?;
+        prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
@@ -1008,9 +1028,32 @@ impl Advertisement {
             avd_dir.display(),
             cmdline.join("\" \"")
         );
-        std::fs::write(&path, body).ok()?;
-        Some(Advertisement { path })
+        write_atomically(&path, &body).ok()?;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let keeper = {
+            let path = path.clone();
+            std::thread::Builder::new()
+                .name("advertisement".into())
+                .spawn(move || {
+                    // Until the sender drops (or sends): `Drop` stops this before it removes the file.
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
+                        restore(&path, &body);
+                    }
+                })
+                .ok()
+                .map(|handle| (tx, handle))
+        };
+        Some(Advertisement { path, keeper })
     }
+}
+
+/// Writes the advertisement `body` back to `path` (and its directory) when something removed it;
+/// whether it did. One in place is left as it is.
+fn restore(path: &std::path::Path, body: &str) -> bool {
+    if path.symlink_metadata().is_ok() {
+        return false;
+    }
+    path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && write_atomically(path, body).is_ok()
 }
 
 /// Removes simee advertisements whose process is gone (a teardown that hit the hard-exit
@@ -1027,8 +1070,17 @@ fn prune_stale(dir: &std::path::Path) {
     }
 }
 
+/// Every way `run` ends (power-off, console `kill`, a signal, an error) drops this; a forced
+/// `process::exit` skips it, and the next start's [`prune_stale`] removes the file. Dropping the
+/// sender wakes the refresh thread out of its wait at once, so the join is bounded by one `stat`
+/// (or one rewrite), never by [`ADVERTISEMENT_REFRESH`]; the file goes only after the thread has
+/// stopped, so it can't be written back.
 impl Drop for Advertisement {
     fn drop(&mut self) {
+        if let Some((tx, handle)) = self.keeper.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -1876,5 +1928,78 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(reply, format!("{} (1x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((1, 1)));
+    }
+
+    /// A fresh `avd/running` directory under the temp dir, named for `what`.
+    fn running_dir(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("emu-advert-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("avd/running")
+    }
+
+    /// Something empties the discovery directory while emu runs (#832): the advertisement comes
+    /// back, with the same contents, and an advertisement still in place is left alone.
+    #[test]
+    fn a_removed_advertisement_is_restored() {
+        let dir = running_dir("restore");
+        let path = dir.join("pid_42.ini");
+        let body = "port.serial=5700\navd.name=x\n";
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&path, body).expect("ad");
+        assert!(!restore(&path, body), "in place: not rewritten");
+        std::fs::remove_file(&path).expect("rm ad");
+        assert!(restore(&path, body), "file removed: rewritten");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), body);
+        let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("rm whole tree");
+        assert!(restore(&path, body), "whole tree removed: rewritten");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A running emu keeps its advertisement: removed, it is back within a few refresh periods;
+    /// dropped (emu stopping), it is gone and stays gone. Readers see it as a live simee instance.
+    #[test]
+    fn the_advertisement_is_kept_while_emu_runs() {
+        let dir = running_dir("keep");
+        let every = Duration::from_millis(20);
+        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, every).expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        let found = emu_avd::running_instances_in(&dir);
+        assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702 && r.simee), "{found:?}");
+        let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("clean the tree");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(every);
+        }
+        let found = emu_avd::running_instances_in(&dir);
+        assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702), "restored: {found:?}");
+        drop(ad);
+        assert!(!path.exists(), "dropped: removed");
+        std::thread::sleep(every * 5);
+        assert!(!path.exists(), "dropped: not restored");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
+    /// thread is mid-wait on an hour-long period, the advertisement stops the thread, joins it and
+    /// removes the file at once.
+    #[test]
+    fn dropping_the_advertisement_mid_wait_returns_at_once() {
+        let dir = running_dir("drop");
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, Duration::from_secs(3600))
+            .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(ad.keeper.is_some(), "the refresh thread runs");
+        // Long enough for the thread to be parked in its wait.
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        drop(ad);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(100), "drop took {took:?}");
+        assert!(!path.exists(), "dropped: removed");
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 }
