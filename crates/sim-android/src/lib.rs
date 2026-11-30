@@ -1586,15 +1586,27 @@ impl Device {
         }
         self.running_simee("pasting non-ASCII text")?;
         let saved = if restore_clipboard { Some(self.clipboard_hex()?) } else { None };
-        let result = runs.iter().try_for_each(|run| match run {
-            Run::Typed(t) => self.type_keys(t),
-            Run::Pasted(t) => {
-                let hex = paste::hex_encode(t.as_bytes());
-                self.console(&[format!("clipboard set-hex {hex}")]).map_err(|e| self.clipboard_error(e))?;
-                self.await_delivery(wait)?;
-                self.console(&[PASTE_KEYS.into()]).map(drop)
+        let mut result = Ok(());
+        for (done, run) in runs.iter().enumerate() {
+            let step = match run {
+                Run::Typed(t) => self.type_keys(t),
+                Run::Pasted(t) => {
+                    let hex = paste::hex_encode(t.as_bytes());
+                    self.console(&[format!("clipboard set-hex {hex}")])
+                        .map_err(|e| self.clipboard_error(e))
+                        .and_then(|_| self.await_delivery(wait))
+                        .and_then(|()| self.console(&[PASTE_KEYS.into()]).map(drop))
+                }
+            };
+            if let Err(e) = step {
+                result = Err(if done == 0 {
+                    e
+                } else {
+                    format!("{e}; the first {done} of {} parts were already typed, so don't type them again", runs.len())
+                });
+                break;
             }
-        });
+        }
         let Some(saved) = saved else { return result.map(|()| false) };
         sleep(settle);
         let restored = self
@@ -1604,7 +1616,7 @@ impl Device {
         match (result, restored) {
             (Ok(()), Ok(())) => Ok(true),
             (Err(e), Ok(())) => Err(e),
-            (Ok(()), Err(e)) => Err(e),
+            (Ok(()), Err(e)) => Err(format!("the text was typed, but {e}")),
             (Err(paste), Err(restore)) => Err(format!("{paste}; also, {restore}")),
         }
     }
@@ -1632,7 +1644,7 @@ impl Device {
                     "the guest hasn't taken it"
                 };
                 return Err(format!(
-                    "the text to paste wasn't delivered to {} within {} ms: {why}; nothing was pasted",
+                    "the text to paste wasn't delivered to {} within {} ms: {why}; this part wasn't pasted",
                     self.info.name,
                     wait.as_millis()
                 ));
@@ -2601,7 +2613,7 @@ mod tests {
         for (status, why) in [("pending", "the guest hasn't taken it"), ("no-guest", "clipboard agent isn't connected")] {
             *fake.clipboard_status.lock().expect("status") = status.into();
             let err = d.type_text_within("\u{e9}", true, Duration::ZERO, short).expect_err("not delivered");
-            assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("nothing was pasted"), "{err}");
+            assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("wasn't pasted"), "{err}");
             // The paste never happened, and the old clipboard went back.
             let log = fake.console.lock().expect("log").clone();
             assert!(!log.iter().any(|l| l.contains("EV_KEY:47")), "no Ctrl+V: {log:?}");
@@ -2629,6 +2641,30 @@ mod tests {
         fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
         let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_millis(50)).expect_err("both fail");
         assert!(err.contains("wasn't delivered") && err.contains("also, the clipboard wasn't restored"), "{err}");
+    }
+
+    #[test]
+    fn a_later_paste_that_times_out_says_what_was_already_typed() {
+        let f = fixture("paste-partial");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        *fake.clipboard_status.lock().expect("status") = "pending".into();
+        let err = d.type_text_within("a\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        assert!(err.contains("the first 1 of 2 parts were already typed"), "{err}");
+        let err = d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        assert!(!err.contains("already typed"), "nothing was typed before: {err}");
+    }
+
+    #[test]
+    fn a_failed_restore_alone_says_the_text_was_typed() {
+        let f = fixture("paste-restore-only");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
+        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_secs(5)).expect_err("restore fails");
+        assert!(err.starts_with("the text was typed, but the clipboard wasn't restored"), "{err}");
     }
 
     #[test]
