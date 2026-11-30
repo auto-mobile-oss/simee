@@ -4097,8 +4097,13 @@ mod tests {
             eprintln!("skipped: no simulator service on this host");
             return;
         };
-        let home = std::env::var("HOME").expect("HOME");
-        assert_eq!(default.set_path(), format!("{home}/Library/Developer/CoreSimulator/Devices"));
+        // CoreSimulator takes the account's home from the user database, not `$HOME`, which CI on a
+        // self-hosted runner points at a per-job directory: compare the set's place under a home.
+        assert!(
+            default.set_path().starts_with("/Users/") && default.set_path().ends_with("/Library/Developer/CoreSimulator/Devices"),
+            "{}",
+            default.set_path()
+        );
         assert_eq!(Context::open(None).expect("default set").set_path(), default.set_path());
         let dir = std::env::temp_dir().join(format!("simee-409-set-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("the set's directory (`create` makes it)");
