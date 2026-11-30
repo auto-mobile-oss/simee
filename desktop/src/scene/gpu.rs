@@ -422,8 +422,6 @@ struct Gpu {
     blit_module: wgpu::ShaderModule,
     blits: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     blit_u: wgpu::Buffer,
-    /// The blit's uniform for copying the live screen into its display's cache.
-    cache_blit_u: wgpu::Buffer,
     /// Each display's last frame of the device on show, so a foldable's face whose display is
     /// off keeps its picture while the other display is live (`Cached`).
     cache: Vec<Cached>,
@@ -598,7 +596,6 @@ impl Gpu {
             blit_module,
             blits: Vec::new(),
             blit_u: uniform_buffer(device, "simee scene blit", 48),
-            cache_blit_u: uniform_buffer(device, "simee scene cache blit", 48),
             cache: Vec::new(),
             ready: false,
         }
@@ -711,7 +708,7 @@ impl Gpu {
         let [x, y, w, h] = super::screen_rect_sides(r, site.scale, site.data, right);
         // A foldable keeps each display's last frame for its face while the other is live.
         if job.body.fold.is_some() {
-            self.cache_live(device, queue, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
+            self.cache_live(device, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
         } else {
             // A body that doesn't fold keeps no last frames: a foldable's go with it.
             self.cache.clear();
@@ -943,13 +940,10 @@ impl Gpu {
     }
 
     /// Copies the live screen's rect of the backdrop (`rect`, backdrop pixels) into its display's
-    /// cache for `job`'s device, as a render pass: Rune's backdrop copy can't be a copy source
-    /// (no `COPY_SRC`). Drops the caches of other devices.
-    #[allow(clippy::too_many_arguments)]
+    /// cache for `job`'s device, as a texture copy. Drops the caches of other devices.
     fn cache_live(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         backdrop: &wgpu::TextureView,
         job: &Job,
@@ -968,7 +962,7 @@ impl Gpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
@@ -996,43 +990,28 @@ impl Gpu {
                 c.live_since = None;
             }
         }
-        self.blit_pipeline(device, format);
-        let (Some(c), Some((_, pipeline))) =
-            (self.cache.iter_mut().find(|c| c.display == display), self.blits.iter().find(|(f, _)| *f == format))
-        else {
-            return;
-        };
+        let Some(c) = self.cache.iter_mut().find(|c| c.display == display) else { return };
         c.quarters = job.placement.quarters;
         let bd = backdrop.texture();
-        // The whole backdrop drawn so that the screen's rect fills the cache: values copied as
-        // they are (no encoding), so the cache holds what the backdrop does.
-        let u = [0.0, 0.0, bd.width() as f32, bd.height() as f32, rect[0], rect[1], rect[2].max(1.0), rect[3].max(1.0), 0.0, 0.0, 0.0, 0.0];
-        queue.write_buffer(&self.cache_blit_u, 0, &bytes(&u));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("simee scene cache blit"),
-            layout: &self.blit_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.cache_blit_u.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(backdrop) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("simee scene display cache"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &c.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..4, 0..1);
+        // The screen's rect, in whole pixels, as much of it as lies on the backdrop.
+        let at = |v: f32, len: u32| (v.round().max(0.0) as u32).min(len.saturating_sub(1));
+        let origin = (at(rect[0], bd.width()), at(rect[1], bd.height()));
+        let copy = (size.0.min(bd.width() - origin.0), size.1.min(bd.height() - origin.1));
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: bd,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: origin.0, y: origin.1, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &c.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d { width: copy.0, height: copy.1, depth_or_array_layers: 1 },
+        );
     }
 }
 
