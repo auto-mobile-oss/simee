@@ -16,7 +16,7 @@ published rows.
   Mac or macOS; see "Not measured").
 - **GOP: keep 2 s** (`-g 60` at the recorder's 30 fps), as the design has it. With VideoToolbox a
   2 s GOP seeks in p95 74 ms at full size and 22 ms at 1280; a 1 s GOP halves that but costs file
-  size (only 2–3% on this synthetic clip; the size benchmark should measure it on real screens).
+  size (not measured here: the synthetic clip says nothing about real screens; the size benchmark measures it).
 - **Proposed seek threshold** (the issue set none): **p95 click-to-decoded-frame under 100 ms**,
   every configuration, measured as below. VideoToolbox passes everywhere. The ffmpeg pipe (a process
   per seek) passes at 1280 but not at full-size VP9 (p95 116 ms at 1 s, 174 ms at 2 s): on Linux the
@@ -96,7 +96,7 @@ cargo run -p simee-coresim --release --example vt_seek -- bench v.ivf 200 1   # 
 
 The example reads VP9 from IVF (the WebM's frames, remuxed unchanged) with a hand-written `vpcC`
 (profile 0, 8-bit 4:2:0, BT.709) in the format description, and H.264 from Annex B split on access
-unit delimiters, so it needs no demuxer. The product reads the WebM itself (`sim_core::webm`) and
+unit delimiters, so it needs no demuxer. The product will read the WebM itself (`sim_core::webm`, #1046) and
 builds `vpcC` from its `CodecPrivate` and the stream.
 
 ## Not measured
