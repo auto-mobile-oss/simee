@@ -172,7 +172,24 @@ pub const POSTURES: &str = "closed, half-opened (the book posture, 100°), lapto
 pub struct Target {
     pub angle: f64,
     pub orientation: Option<Orientation>,
+    /// The posture asked for by a name SpringBoard has no word for (`laptop`, `tent`): its angle
+    /// alone reads `half-opened`, so [`Target::posture_at`] answers with this name instead.
+    pub named: Option<&'static str>,
 }
+
+impl Target {
+    /// The posture name `fold` reports for the hinge resting at `angle`: the posture asked for when
+    /// the hinge reached it (within [`NAMED_SLACK`]), else the one SpringBoard calls that angle.
+    pub fn posture_at(&self, angle: f64) -> &'static str {
+        match self.named {
+            Some(name) if (angle - self.angle).abs() <= NAMED_SLACK => name,
+            _ => posture(angle),
+        }
+    }
+}
+
+/// How far from a named posture's angle the hinge may rest and still be reported as that posture, degrees.
+pub const NAMED_SLACK: f64 = 5.0;
 
 /// The orientation the laptop and tent postures stand the device in: the hinge level and on top.
 /// Held closed, the hinge is the cover screen's left edge, so a quarter turn clockwise
@@ -188,7 +205,7 @@ pub fn hinge_angle(folded: Option<bool>, angle: Option<f64>, posture: Option<&st
 /// A `fold` request's [`Target`]: [`hinge_angle`]'s angle, and the orientation of the laptop
 /// (book angle, hinge level) and tent postures. A book and a laptop differ only in it.
 pub fn target(folded: Option<bool>, angle: Option<f64>, posture: Option<&str>) -> Result<Target, String> {
-    let at = |angle| Ok(Target { angle, orientation: None });
+    let at = |angle| Ok(Target { angle, orientation: None, named: None });
     match (folded, angle, posture) {
         (Some(folded), ..) => at(if folded { CLOSED } else { OPEN }),
         (None, Some(a), _) if (CLOSED..=OPEN).contains(&a) => at(a),
@@ -197,8 +214,8 @@ pub fn target(folded: Option<bool>, angle: Option<f64>, posture: Option<&str>) -
             "closed" | "1" => at(CLOSED),
             "half-opened" | "half_opened" | "book" | "2" => at(BOOK),
             "opened" | "open" | "3" => at(OPEN),
-            "laptop" => Ok(Target { angle: BOOK, orientation: Some(HINGE_LEVEL) }),
-            "tent" | "5" => Ok(Target { angle: TENT, orientation: Some(HINGE_LEVEL) }),
+            "laptop" => Ok(Target { angle: BOOK, orientation: Some(HINGE_LEVEL), named: Some("laptop") }),
+            "tent" | "5" => Ok(Target { angle: TENT, orientation: Some(HINGE_LEVEL), named: Some("tent") }),
             "flipped" | "4" => {
                 Err(format!("`{name}` folds a dual-screen Android device back; an iPhone Duo folds inward only: {POSTURES}"))
             }
@@ -410,7 +427,7 @@ impl Fold {
 
     /// A sweep to where the hinge already is that only tells SpringBoard `orientation`.
     pub fn turn(angle: f64, orientation: Orientation) -> Self {
-        let target = Target { angle: angle.clamp(CLOSED, OPEN), orientation: Some(orientation) };
+        let target = Target { angle: angle.clamp(CLOSED, OPEN), orientation: Some(orientation), named: None };
         Self { target, duration: None, profile: Profile::default(), motion: Motion::Sweep, band: Band::default() }
     }
 
@@ -975,7 +992,7 @@ mod tests {
     #[test]
     fn tent_and_laptop_stand_the_hinge_level_and_book_keeps_the_orientation() {
         let tent = target(None, None, Some("tent")).expect("tent");
-        assert_eq!(tent, Target { angle: TENT, orientation: Some(Orientation::LandscapeRight) });
+        assert_eq!(tent, Target { angle: TENT, orientation: Some(Orientation::LandscapeRight), named: Some("tent") });
         assert_eq!(target(None, None, Some("5")), Ok(tent), "stock's posture number");
         assert_eq!(expected_screen(TENT), None, "short of the swap boundary, from closed the cover stays in use");
         assert_eq!(posture(TENT), "half-opened");
@@ -984,6 +1001,18 @@ mod tests {
         assert_eq!(laptop.angle, book.angle, "a laptop is a book turned a quarter");
         assert_eq!((laptop.orientation, book.orientation), (Some(HINGE_LEVEL), None));
         assert_eq!(target(None, Some(42.0), None).map(|t| t.orientation), Ok(None), "an angle keeps the orientation");
+    }
+
+    #[test]
+    fn a_fold_names_the_posture_asked_for_when_the_hinge_reached_it() {
+        let named = |p| target(None, None, Some(p)).expect(p);
+        let (laptop, tent, book) = (named("laptop"), named("tent"), named("half-opened"));
+        assert_eq!((laptop.posture_at(BOOK), tent.posture_at(TENT)), ("laptop", "tent"));
+        assert_eq!(laptop.posture_at(BOOK - NAMED_SLACK), "laptop", "SpringBoard's rest is a little off");
+        assert_eq!(book.posture_at(BOOK), "half-opened", "a book has no other name");
+        // The hinge stopped elsewhere: what SpringBoard calls that angle, not the one asked for.
+        assert_eq!((laptop.posture_at(0.0), tent.posture_at(OPEN), tent.posture_at(BOOK)), ("closed", "opened", "half-opened"));
+        assert_eq!(target(None, Some(BOOK), None).map(|t| t.posture_at(BOOK)), Ok("half-opened"), "an angle is no posture");
     }
 
     #[test]
@@ -1051,7 +1080,7 @@ mod tests {
             (Some(Direction::Open), Some(Direction::Close), None)
         );
         // A replay's settings carry no orientation: given one, the device turns first. A sweep's carry it.
-        let turned = Target { angle: OPEN, orientation: Some(Orientation::LandscapeLeft) };
+        let turned = Target { angle: OPEN, orientation: Some(Orientation::LandscapeLeft), named: None };
         let replay = Fold::new(turned, None, Profile::default(), Motion::Hand, None).expect("fold");
         assert_eq!((replay.turn_first(), fold("tent").turn_first()), (Some(Orientation::LandscapeLeft), None));
         assert!(!replay.args().iter().any(|a| a.starts_with("-deviceOrientation")));
