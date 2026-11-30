@@ -224,7 +224,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md),
   `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
-  started and stopped by broadcast, `perfetto` over `adb exec-out`). No FFI.
+  started and stopped by broadcast, `perfetto` over `adb exec-out`).`clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
   `host` (thread QoS, process liveness) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.

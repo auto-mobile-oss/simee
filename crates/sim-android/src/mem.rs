@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::apps::{Adb, failure};
 
@@ -203,7 +203,7 @@ impl Adb {
         // The size, then the nine bytes ending at that size: the file only grows, so the bytes are the
         // END record only if the file ended there, whatever it does between the two reads.
         let probe = format!("s=$(stat -c %s {device}) && echo $s && tail -c +$((s>8?s-8:1)) {device} | head -c 9 | od -An -tx1");
-        let deadline = Instant::now() + limit;
+        let deadline = crate::clock::now(crate::clock::Scope::Wait) + limit;
         let mut previous = None;
         loop {
             let (ok, text) = self.run(&["shell", &probe], self.deadlines.query)?;
@@ -214,7 +214,8 @@ impl Adb {
                 Some(size) if ended && previous == Some(size) => return Ok(size),
                 _ => previous = size,
             }
-            if Instant::now() >= deadline {
+            if crate::clock::now(crate::clock::Scope::Wait) >= deadline {
+                crate::clock::expired();
                 return Err(match size {
                     None => format!("am dumpheap {pid} wrote no file: {}", failure("stat", &text).trim_start_matches("stat failed: ")),
                     Some(size) => format!(
@@ -497,9 +498,7 @@ mod tests {
         let mut junk = vec![b'x'; 31];
         junk.extend([0x2C, 0, 0, 0, 0, 0, 0, 0, 0]);
         rig.fake.put("hprof.sample", &junk);
-        let began = Instant::now();
         let e = adb.dump_heap(4321, true, &to, Duration::from_secs(20), &roomy).expect_err("garbage");
-        let took = began.elapsed();
         assert!(e.contains("wrote no hprof") && e.contains("not an hprof"), "{e}");
         assert!(!to.exists() && !to.with_extension("hprof.partial").exists());
         // No room on the host: refused before the pull.
@@ -514,7 +513,10 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| c.starts_with("shell rm -f /data/local/tmp/simee-")).count(), 2, "{calls:?}");
         // Nothing to wait for.
         std::fs::remove_file(rig.root.join("sdk/platform-tools/hprof.sample")).expect("rm sample");
-        let e = adb.dump_heap(4321, true, &to, crate::testing::patience(took, Duration::from_millis(300)), &roomy).expect_err("no file");
+        // Its wait ends once the guest has been asked for the dump's size once and had none: the
+        // clock jumps past the limit then, not after however long a loaded host takes to get there.
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, rig.fake.has_call("shell s=$(stat", true));
+        let e = adb.dump_heap(4321, true, &to, crate::clock::LIMIT, &roomy).expect_err("no file");
         assert!(e.contains("wrote no file"), "{e}");
     }
 

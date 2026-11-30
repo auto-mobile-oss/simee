@@ -32,6 +32,8 @@ const BRIDGE_TRIES: usize = 64;
 /// anyway: `logcat -T 1` prints the last line at once, so a reader that is silent this long is
 /// broken, and the deadline will say so.
 const LISTEN_WAIT: Duration = Duration::from_secs(3);
+/// How often the handshake looks at its deadline while the log is quiet.
+const TICK: Duration = Duration::from_millis(20);
 
 /// How long a [`handshake`] waits for the companion to finish by default: Studio waits a minute
 /// before it looks at the status again.
@@ -229,7 +231,8 @@ pub fn handshake(
     wear::companion_check(&phone.serial, &companion, &installed, &[]).map_err(|p| p.to_string())?;
     let command = emulator_activity_command(&companion, name, &node)?;
 
-    let deadline = Instant::now().checked_add(wait).ok_or_else(|| format!("a wait of {wait:?} is too long"))?;
+    let deadline =
+        crate::clock::now(crate::clock::Scope::Wait).checked_add(wait).ok_or_else(|| format!("a wait of {wait:?} is too long"))?;
     let logcat = Logcat::start(phone)?;
     // `logcat -T 1` prints a divider and the last line the log ended with, whatever it was: an
     // earlier pairing's marker, say. Once the reader has shown it is listening, everything it has
@@ -247,8 +250,12 @@ pub fn handshake(
 
     let mut progress = Vec::new();
     let end = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match logcat.lines.recv_timeout(left) {
+        let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait));
+        if left.is_zero() {
+            crate::clock::expired();
+            break End::Deadline;
+        }
+        match logcat.lines.recv_timeout(left.min(TICK)) {
             Ok(line) => {
                 let Some(state) = wear::parse_progress_line(&line) else { continue };
                 report(&state);
@@ -260,7 +267,7 @@ pub fn handshake(
                     break End::Consent;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => break End::Deadline,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(format!("`adb logcat` on {} ended before the companion finished (is the device still running?)", phone.serial));
             }
@@ -1001,20 +1008,20 @@ mod tests {
     fn handshake_ends_at_its_deadline_with_what_it_saw() {
         let p = Pair::ready("deadline");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "PAIRING"]);
-        // Time a handshake that finishes, so the deadline is long enough for the states to arrive.
-        let done = Pair::ready("deadline-baseline");
-        done.rig.fake.wear_logcat(PHONE, &["STARTED", "SUCCESS"]);
-        let baseline = Instant::now();
-        done.handshake(Duration::from_secs(60)).expect("baseline");
-        let short = crate::testing::patience(baseline.elapsed(), SHORT);
-        let started = Instant::now();
-        let h = p.handshake(short).expect("handshake");
+        // The deadline passes once both states have been reported, however long a loaded host
+        // takes to deliver them; and the wait is never cut short before.
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, {
+            let seen = seen.clone();
+            move || seen.get() >= 2
+        });
+        let h = handshake(&p.phone, &p.watch, "Wear Small", crate::clock::LIMIT, |_| seen.set(seen.get() + 1)).expect("handshake");
         assert_eq!(h.end, End::Deadline);
         assert_eq!(h.progress, [PairingProgress::Started, PairingProgress::Pairing]);
-        assert!(started.elapsed() < short + Duration::from_secs(10));
-        // A companion that logs nothing at all ends the same way.
+        // A companion that logs nothing at all ends the same way, once it has been started.
         let quiet = Pair::ready("quiet");
-        let h = quiet.handshake(short).expect("handshake");
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, quiet.rig.fake.has_call("am start -n", false));
+        let h = quiet.handshake(crate::clock::LIMIT).expect("handshake");
         assert_eq!((h.end, h.progress.len()), (End::Deadline, 0));
     }
 
