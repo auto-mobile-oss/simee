@@ -19,6 +19,10 @@ pub struct ConsoleInfo {
     pub stop: Arc<AtomicBool>,
     pub display: Option<Arc<emu_vmm::display::FrameStore>>,
     pub inputs: Arc<std::sync::Mutex<Option<emu_vmm::Inputs>>>,
+    /// Held across every `xr pointer` phase, a click's press, hold and release included, so a
+    /// concurrent pointer command can't land between them. Separate from `inputs`: other
+    /// console commands stay responsive during the hold.
+    pub pointer: std::sync::Mutex<()>,
     pub sensors: Arc<emu_vmm::pipe::sensors::Sensors>,
     pub clipboard: Arc<emu_vmm::pipe::clipboard::Clipboard>,
     pub fingerprint: Arc<emu_vmm::pipe::fingerprint::Fingerprint>,
@@ -480,6 +484,7 @@ fn xr(info: &ConsoleInfo, words: &[&str]) -> String {
         Err(e) => return format!("KO: {e}"),
     };
     if let XrCommand::Pointer { x, y, phase } = command {
+        let _pointer = info.pointer.lock().unwrap_or_else(|e| e.into_inner());
         let (mouse, (width, height)) = {
             let guard = info.inputs.lock().unwrap_or_else(|e| e.into_inner());
             let Some(inputs) = guard.as_ref() else { return "KO: no input devices".into() };
@@ -1142,6 +1147,7 @@ mod tests {
             stop: Arc::default(),
             display: None,
             inputs: Arc::default(),
+            pointer: Default::default(),
             sensors,
             clipboard: Arc::default(),
             fingerprint: Arc::default(),
@@ -1801,6 +1807,24 @@ mod tests {
         assert!(mouse[0].contains(&left(1)) && mouse[1].contains(&left(0)));
         assert!(mouse[0].contains(&InputEvent::new(emu_vmm::virtio::input::EV_ABS, emu_vmm::virtio::input::ABS_X, x)));
         assert!(mouse[0].contains(&InputEvent::new(emu_vmm::virtio::input::EV_ABS, emu_vmm::virtio::input::ABS_Y, y)));
+    }
+
+    #[test]
+    fn xr_pointer_click_is_not_split_by_a_concurrent_move() {
+        let info = Arc::new(console(FormFactor::Vision));
+        let devices = attach_inputs(&info, true);
+        let click = {
+            let info = info.clone();
+            std::thread::spawn(move || run(&info, "xr pointer 100 100 click"))
+        };
+        std::thread::sleep(XR_CLICK_HOLD / 4);
+        assert_eq!(run(&info, "xr pointer 500 500 move"), "OK");
+        assert_eq!(click.join().expect("click"), "OK");
+        let left = |down| InputEvent::new(EV_KEY, emu_vmm::virtio::input::BTN_LEFT, down);
+        let mouse = devices.mouse.expect("mouse").take_queued();
+        assert_eq!(mouse.len(), 3, "press, release, move");
+        assert!(mouse[0].contains(&left(1)) && mouse[1].contains(&left(0)));
+        assert!(!mouse[2].iter().any(|e| e.typ == EV_KEY), "the move comes last");
     }
 
     /// Answers the next vehicle HAL command the console sends, as the guest's VHAL does.

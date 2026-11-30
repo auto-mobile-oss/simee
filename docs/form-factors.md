@@ -130,11 +130,8 @@ every `xr` message as it logs stock's. Neither emulator shows a change for `rota
 for `options` (the guest logs the new environment and passthrough, and the desert home
 environment stays the same). This image's XR service predates message types 12 and 13. It
 answers `xr hand` and `xr eye`, and stock's `xr_hand_event` and `xr_eye_event`, with "Received
-unexpected message type". On this image, select with the pointer instead: `xr pointer X Y click`
-in mouse or eye mode opens the app under the pointer. In hand mode the guest takes the click as a
-pinch, but it selected nothing in our check. Pan and zoom drags move and scale the home panel. The
-Meta key toggles the home panel (clock, buttons, apps), on stock too:
-`adb shell input keyevent KEYCODE_META_LEFT`.
+unexpected message type". On this image, select with the pointer instead: `xr pointer X Y click` in mouse mode opens the
+app under the pointer. Pan and zoom drags move and scale the home panel.
 
 `--form-factor` on iOS only checks the device type; on Android it also shapes the new AVD (screen
 size, a foldable's hinge sensor). An image can't boot another family's form factor:
