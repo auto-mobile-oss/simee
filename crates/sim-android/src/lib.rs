@@ -1527,7 +1527,7 @@ impl Device {
 
     /// Types text. What the US keyboard has keys for goes as key events; anything else (accents,
     /// other scripts, emoji) is pasted: the clipboard is set to the text byte for byte, read back
-    /// until emu holds it (at most [`CLIP_WAIT`]), and pasted with Ctrl+V. The clipboard keeps the
+    /// until emu holds it (at most `CLIP_WAIT`), and pasted with Ctrl+V. The clipboard keeps the
     /// pasted text, unless `restore_clipboard`: then the contents from before are saved first and
     /// put back `settle` after the last paste. Returns whether it restored the clipboard.
     ///
