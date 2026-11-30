@@ -165,10 +165,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
         "duration" => Num,
-        "booted" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes" | "offline"
-        | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
-            Bool
-        }
+        "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
+        | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh"
+        | "bytes" => Bool,
         // iOS points in the framebuffer's pixels as stored, not upright (#943).
         "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.

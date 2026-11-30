@@ -278,7 +278,7 @@ the saved port again, and refuses with `broken` when it is taken. A forward that
 port (its member was shut down when linked) gets a new one, saved with a higher `rev` in every
 member's copy, and a copy that can't be written takes it back down. A link with a deleted member
 is said once per server process, not on every boot.
-Not yet: `create {companion}` and `boot {companions}` (they wait on #427's API).
+Not yet: `create {companion}` (it waits on #427's API). `boot {companions}` is built (#1190), as a boolean: see "A companion on `create` and `boot`".
 
 Device checks still owed (no device was available to the lanes that built this): a booted visionOS
 and iPhone simulator pair linked, one serving on a port and the other reaching `127.0.0.1:<port>`;
@@ -390,9 +390,12 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
   anything is created. If `link` fails after the create, the new device is deleted, as a cancelled
   `create` already is (`methods.rs`: "a `create` or `clone` cancelled while it ran deletes the
   device it made").
-- `boot {device, companions?: "boot" | "leave"}`: `boot` boots the device and, with `boot`, every
-  device it is linked to that isn't running, as one admitted group. The default is `leave` (open
-  question 2): a boot never starts devices the caller didn't name.
+- `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is
+  linked to (kept links and iOS watch pairs), the phone first, then the device, then its watches and
+  headsets, each through `boot` with the call's timeout and admission. A companion that fails is
+  reported in `companions` (`booted`, `error`) and doesn't fail the boot; none boots after a device
+  that failed. The default is `false` (open question 2): a boot never starts devices the caller
+  didn't name. Not yet: the group isn't admitted as one unit (each boot is judged alone).
 - `boot_many` takes linked devices as they are listed; when a group's members are all in the list,
   it orders and admits them as one unit (below).
 
@@ -443,7 +446,7 @@ phone's error as its reason.
 
 A linked group is one unit:
 
-- `boot` with `companions: "boot"`, `create` with a companion, and `boot_many` over a whole group
+- `boot` with `companions: true`, `create` with a companion, and `boot_many` over a whole group
   pass every member that isn't running to `admitted` as one list of `Item`s, with the group's
   size as its concurrency (`judge_now` already takes a list), so the cost judged is the group's
   sum.
@@ -484,7 +487,7 @@ With fakes, in each PR:
 - `sim-api` with `links/fake.rs`, a scripted adapter (plan refuses, establish fails, probe flips
   state): `link`, `unlink`, `links`, `link_status`; `create` with a companion rolled back when the
   link fails; `delete` unlinking first; the file saved around iOS `erase`; two concurrent `link`
-  calls on one phone writing both copies; `companions: "boot"` booting in order against fake
+  calls on one phone writing both copies; `companions: true` booting in order against fake
   devices; admission refusing and waiting for a group as one unit (`Session.fake_host`).
 - Android against `crates/sim-android/src/testing.rs` (the fake emulator and fake `adb`): the
   forwards the `adb-forward` and `net-forward` adapters ask for, and their re-adding after a boot.
@@ -495,7 +498,7 @@ With fakes, in each PR:
 Device checks after merge, each with the result expected:
 
 - iOS: `simee create W "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor watch
-  --companion <iPhone UDID>`, then `simee boot W --companions boot`: the phone boots first,
+  --companion <iPhone UDID>`, then `simee boot W --companions`: the phone boots first,
   `simee links` shows the link `active`, `xcrun simctl list pairs` shows the same pair as
   (active, connected). A WatchConnectivity message crosses in the #423 fixture. `simee serve`
   restarted: the link is still `active`. `simee unlink`: note whether the watch was erased.
@@ -516,8 +519,8 @@ Each has the default this design uses if nobody decides otherwise.
 1. **One API or `pair` names too?** #423/#424 say `pair`, `unpair`, `pairs`, `pair_activate`.
    Default: only `link`, `unlink`, `links`, `link_status`; `active: true` on `link` is
    `pair_activate`; UI and docs say "pair" for `watch-phone`.
-2. **Does booting a member boot its peers?** Default: no (`companions: "leave"`); the caller asks
-   with `companions: "boot"`. The desktop's "boot group" sends that.
+2. **Does booting a member boot its peers?** Default: no (`companions: false`); the caller asks
+   with `companions: true`. The desktop's "boot group" sends that.
 3. **Does shutting down the phone shut down its watch?** Default: no; the watch's link goes
    `pending`. `shutdown {companions: "shutdown"}` is added only if asked for.
 4. **Deleting a member.** Default: `delete` unlinks it everywhere and reports it, rather than

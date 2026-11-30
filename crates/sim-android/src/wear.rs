@@ -206,6 +206,7 @@ pub struct Handshake {
 /// is up first, and the caller has run `sim_core::wear::preflight`.
 pub fn handshake(
     phone: &Adb,
+    phone_name: &str,
     watch: &Adb,
     watch_name: &str,
     wait: Duration,
@@ -214,19 +215,18 @@ pub fn handshake(
     let name = wear::emulator_name(watch_name)?;
     let node = watch.pairing_status()?.local.ok_or_else(|| {
         format!(
-            "the watch {} has no Data Layer node yet: Google Play services isn't ready (wait for the device to finish booting), \
+            "the watch {watch_name} has no Data Layer node yet: Google Play services isn't ready (wait for the device to finish booting), \
              or is older than {} (the pairing status)",
-            watch.serial,
             wear::Feature::PairingStatus.min_version()
         )
     })?;
     let companion = watch.companion()?.package;
     let installed = phone.package_version(&companion)?;
     if !installed.installed() {
-        let problem = wear::companion_check(&phone.serial, &companion, &installed, &phone.abis()?).err();
-        return Err(problem.map_or_else(|| format!("{companion} isn't installed on {}", phone.serial), |p| p.to_string()));
+        let problem = wear::companion_check(phone_name, &companion, &installed, &phone.abis()?).err();
+        return Err(problem.map_or_else(|| format!("{companion} isn't installed on {phone_name}"), |p| p.to_string()));
     }
-    wear::companion_check(&phone.serial, &companion, &installed, &[]).map_err(|p| p.to_string())?;
+    wear::companion_check(phone_name, &companion, &installed, &[]).map_err(|p| p.to_string())?;
     let command = emulator_activity_command(&companion, name, &node)?;
 
     let deadline = Instant::now().checked_add(wait).ok_or_else(|| format!("a wait of {wait:?} is too long"))?;
@@ -239,9 +239,9 @@ pub fn handshake(
     let started = phone.shell(&command, phone.deadlines.start)?;
     if let Some(error) = am_error(&started) {
         return Err(if error.contains("does not exist") || error.contains("not found") {
-            wear::no_emulator_activity(&phone.serial, &companion).to_string()
+            wear::no_emulator_activity(phone_name, &companion).to_string()
         } else {
-            format!("starting {companion}/{EMULATOR_ACTIVITY} on {}: {error}", phone.serial)
+            format!("starting {companion}/{EMULATOR_ACTIVITY} on {phone_name}: {error}")
         });
     }
 
@@ -262,7 +262,7 @@ pub fn handshake(
             }
             Err(RecvTimeoutError::Timeout) => break End::Deadline,
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(format!("`adb logcat` on {} ended before the companion finished (is the device still running?)", phone.serial));
+                return Err(format!("`adb logcat` on {phone_name} ended before the companion finished (is the device still running?)"));
             }
         }
     };
@@ -506,7 +506,7 @@ mod tests {
         }
 
         fn handshake(&self, wait: Duration) -> Result<Handshake, String> {
-            handshake(&self.phone, &self.watch, "Wear Small", wait, |_| {})
+            handshake(&self.phone, "Pixel 9", &self.watch, "Wear Small", wait, |_| {})
         }
     }
 
@@ -945,7 +945,8 @@ mod tests {
         let p = Pair::ready("shake");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "PAIRING", "SUCCESS"]);
         let mut seen = Vec::new();
-        let h = handshake(&p.phone, &p.watch, "Wear Small", Duration::from_secs(10), |s| seen.push(s.clone())).expect("handshake");
+        let h =
+            handshake(&p.phone, "Pixel 9", &p.watch, "Wear Small", Duration::from_secs(10), |s| seen.push(s.clone())).expect("handshake");
         assert_eq!(
             p.calls(),
             [
@@ -1024,7 +1025,7 @@ mod tests {
         p.rig.fake.wear_logcat(PHONE, &["STARTED"]);
         p.rig.fake.wear("logcat.exit", PHONE, "");
         let err = p.handshake(Duration::from_secs(10)).expect_err("log ended");
-        assert!(err.contains("`adb logcat` on emulator-5554 ended before the companion finished"), "{err}");
+        assert!(err.contains("`adb logcat` on Pixel 9 ended before the companion finished"), "{err}");
         // A log that ends after a finished state is not an error: the state came first.
         let p = Pair::ready("logend-done");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "SUCCESS"]);
@@ -1083,6 +1084,7 @@ mod tests {
         p.rig.fake.wear("noactivity", PHONE, "");
         let err = p.handshake(SHORT).expect_err("no activity");
         assert!(err.contains("pair the watch by hand") && err.contains(PIXEL_COMPANION), "{err}");
+        assert!(err.contains("Pixel 9") && !err.contains(PHONE), "the AVD, not the serial: {err}");
     }
 
     #[test]
@@ -1091,6 +1093,7 @@ mod tests {
         p.rig.fake.wear_status(WATCH, None, &[]);
         let err = p.handshake(SHORT).expect_err("no node");
         assert!(err.contains("isn't ready") && err.contains("214412000"), "{err}");
+        assert!(err.contains("the watch Wear Small") && !err.contains(WATCH), "the AVD, not the serial: {err}");
         assert_eq!(p.calls(), [STATUS], "nothing else ran");
     }
 
@@ -1110,7 +1113,7 @@ mod tests {
         assert!(p.calls().iter().any(|c| c.contains(LEGACY_COMPANION)), "{:?}", p.calls());
         // A watch name with a newline never reaches adb.
         let p = Pair::ready("hostile-name");
-        assert!(handshake(&p.phone, &p.watch, "a\nb", SHORT, |_| {}).is_err());
+        assert!(handshake(&p.phone, "Pixel 9", &p.watch, "a\nb", SHORT, |_| {}).is_err());
         assert!(p.calls().is_empty());
     }
 
