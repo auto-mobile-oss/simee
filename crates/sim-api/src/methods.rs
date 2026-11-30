@@ -1088,6 +1088,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          server, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
     ),
     (
+        "vision",
+        "device, action(gaze|pinch: x, y, phase?(click|down|move|up) | look: yaw, pitch | move: dx, dy, dz | recenter), set?",
+        "Apple Vision Pro only (visionOS 26.5 and 27.2): rest the gaze on the screenshot's pixels (gaze), look and pinch there \
+         (pinch: a click, or down, move and up for a drag, which holds the pinch on a server, `simee serve`), turn the head by \
+         yaw (positive turns left) and pitch (positive looks up) degrees (look; pitch stops at ±89), move it by metres in its \
+         level frame, x right, y up, z back (move), or put it back (recenter). The head is held per device and boot in the \
+         process that runs the call, so on a server turns and moves add up; without one each call starts recentered. Returns \
+         the head: yaw, pitch, position [x, y, z] and pinching",
+    ),
+    (
         "carplay",
         "device, on, set?",
         "Attach (or detach) the CarPlay display to a booted iPhone (iOS 27 through a CarPlayApp shim); then tap/swipe/screenshot with display=carplay",

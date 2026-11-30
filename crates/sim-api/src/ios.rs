@@ -21,6 +21,7 @@ use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
 use sim_core::rotation::Rotation;
 use sim_core::shot::{Lookup, ShotCache};
+use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
 use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
 
@@ -897,7 +898,7 @@ pub const KEY_GAP: Duration = Duration::from_millis(3);
 
 /// The methods that send input, each run on its device's input worker.
 const INPUT_METHODS: &[&str] =
-    &["tap", "swipe", "touch", "rotary", "watch_gesture", "remote_swipe", "button", "type", "key", "pointer", "stylus"];
+    &["tap", "swipe", "touch", "rotary", "watch_gesture", "remote_swipe", "button", "type", "key", "pointer", "stylus", "vision"];
 
 /// One input worker per device (by UDID), shared by every API connection. A worker keeps its
 /// device's HID client and display between calls (the service's objects stay on the thread that
@@ -1663,6 +1664,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             }))
         }
         "pointer" => pointer_on(input, udid, p),
+        "vision" => vision_on(input, udid, p),
         "rotary" => {
             let delta = crown_delta(p)?;
             input.run(udid, false, |hid, _| hid.crown(delta).map_err(err)).map(|()| json!({"delta": delta}))
@@ -1773,6 +1775,63 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
 /// [`pointer::REHOME_EVERY`] calls (touches, the only other input, don't move the pointer). A
 /// `down` that no later call could see (an in-process run), an `up` with nothing held, and a
 /// `move` or `up` after a failed call lost what was held are refused ([`pointer::check`]).
+/// `vision`'s state per device (by device set and UDID) in this process: the head the camera
+/// message last put (it is absolute, so turns and moves compose onto it) and a held pinch. Kept
+/// apart from the input worker, which lets go of an idle device while the device keeps its head.
+type VisionKey = (Option<String>, String);
+static VISION: std::sync::Mutex<Option<std::collections::HashMap<VisionKey, VisionState>>> = std::sync::Mutex::new(None);
+
+fn vision_state(key: &VisionKey) -> VisionState {
+    VISION.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(key).copied()).unwrap_or_default()
+}
+
+fn keep_vision(key: VisionKey, state: VisionState) {
+    VISION.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(key, state);
+}
+
+/// visionOS input (#1134): gaze and pinch at the screenshot's pixels, and turns and moves of the
+/// head, composed onto the head this process holds for the device's boot.
+fn vision_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
+    let command: VisionCommand = serde_json::from_value(p.clone()).map_err(|e| format!("vision: {e} ({})", vision::USAGE))?;
+    command.check()?;
+    let boot = input.boot(udid)?;
+    let key = (input.set.clone(), udid.to_owned());
+    let kept = vision_state(&key).in_boot(boot);
+    let sent = input.run(udid, true, |hid, screen| {
+        let size = screen.ok_or("no screen size")?.size();
+        let (sends, next) = match kept.plan(command, size, crate::serving()) {
+            Ok(planned) => planned,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        for (i, send) in sends.iter().enumerate() {
+            if i > 0 {
+                sleep(vision::PINCH_GAP);
+            }
+            match *send {
+                vision::Send::Camera(pose) => hid.vision_camera(pose),
+                vision::Send::Manipulator { gaze, left, right } => hid.vision_manipulator(gaze, left, right),
+            }
+            .map_err(err)?;
+        }
+        Ok(Ok(next))
+    });
+    let next = match sent {
+        Ok(Ok(next)) => next,
+        // Refused before anything was sent: the state stays.
+        Ok(Err(refused)) => return Err(refused),
+        Err(failed) => {
+            // A failed send may have left a pinch down or not: nothing is held from here, and a
+            // `pinch` (a click) starts over. The head is where the last good call put it.
+            let mut kept = kept;
+            kept.pinch = None;
+            keep_vision(key, kept);
+            return Err(failed);
+        }
+    };
+    keep_vision(key, next);
+    Ok(json!({"yaw": next.head.yaw, "pitch": next.head.pitch, "position": next.head.position, "pinching": next.pinch.is_some()}))
+}
+
 fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let PointerRequest { at, action, button, hold, drag_to } = pointer_request(p)?;
     let boot = input.boot(udid)?;
@@ -3883,6 +3942,7 @@ mod tests {
                 "contrast_check" => p["appearance"] = json!("both"),
                 "watch_gesture" => p["gesture"] = json!("double-tap"),
                 "privacy" => p["action"] = json!("grant"),
+                "vision" => p["action"] = json!("recenter"),
                 // A link joins two devices; `links`' state is a link state's name.
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),

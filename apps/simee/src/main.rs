@@ -492,6 +492,14 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
+    /// Apple Vision Pro: gaze X Y, pinch X Y \[click|down|move|up\] (the screenshot's pixels),
+    /// look YAW PITCH (degrees: positive turns left and looks up), move DX DY DZ (metres: right,
+    /// up, back), recenter. Prints the head: yaw, pitch and position.
+    Vision {
+        device: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
     /// Touch the touchpad beside the screen (Android XR display glasses), in touchpad units: X Y
     /// [down|move|up|tap], or swipe with --to X2 Y2.
     Touchpad {
@@ -1534,6 +1542,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,
+        Cmd::Vision { device, command } => {
+            let head = call("vision", vision_params(&device, &command)?)?;
+            writeln!(out, "{}", vision_line(&head))?;
+            input = true;
+        }
         Cmd::Touchpad { device, x, y, phase, to, duration_ms } => {
             let params = match to.as_deref() {
                 Some([tx, ty]) => json!({"device": device, "x": x, "y": y, "to_x": tx, "to_y": ty, "duration_ms": duration_ms}),
@@ -2151,6 +2164,24 @@ fn fold_line(r: &Value) -> String {
     }
 }
 
+/// The `vision` method's parameters for `simee vision DEVICE WORDS...` (`look 30 0`).
+fn vision_params(device: &str, words: &[String]) -> Result<Value> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let command = sim_core::vision::VisionCommand::parse(&words).map_err(anyhow::Error::msg)?;
+    let mut params = serde_json::to_value(command)?;
+    params["device"] = Value::from(device);
+    Ok(params)
+}
+
+/// The head `vision` returns, on one line: `yaw 30 pitch 0 position 0 0 0`, and `pinching` while
+/// a pinch is held.
+fn vision_line(head: &Value) -> String {
+    let num = |v: &Value| v.as_f64().map_or_else(|| "?".to_owned(), |n| format!("{}", (n * 1000.0).round() / 1000.0));
+    let position: Vec<String> = items(&head["position"]).iter().map(num).collect();
+    let pinching = if head["pinching"].as_bool() == Some(true) { "  pinching" } else { "" };
+    format!("yaw {}  pitch {}  position {}{pinching}", num(&head["yaw"]), num(&head["pitch"]), position.join(" "))
+}
+
 /// The `xr` method's parameters for `simee xr DEVICE WORDS...` (the console's `xr` syntax).
 fn xr_params(device: &str, words: &[String]) -> Result<Value> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -2350,6 +2381,7 @@ mod tests {
             "remote_swipe",
             "carplay",
             "xr",
+            "vision",
             "vehicle",
             "touchpad",
             "stylus",
@@ -2371,6 +2403,21 @@ mod tests {
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
+    }
+
+    #[test]
+    fn vision_words_become_the_methods_params_and_the_head_one_line() {
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let p = vision_params("V", &words("look -30 5")).expect("look");
+        assert_eq!(p, json!({"device": "V", "action": "look", "yaw": -30.0, "pitch": 5.0}));
+        let p = vision_params("V", &words("pinch 1920 1210")).expect("pinch");
+        assert_eq!(p, json!({"device": "V", "action": "pinch", "x": 1920.0, "y": 1210.0, "phase": "click"}));
+        assert_eq!(vision_params("V", &words("recenter")).expect("recenter"), json!({"device": "V", "action": "recenter"}));
+        assert!(vision_params("V", &words("spin 3")).is_err());
+        let head = json!({"yaw": 30.0, "pitch": -0.5, "position": [0.0, 0.1234567, -1.0], "pinching": false});
+        assert_eq!(vision_line(&head), "yaw 30  pitch -0.5  position 0 0.123 -1");
+        let held = json!({"yaw": 0.0, "pitch": 0.0, "position": [0.0, 0.0, 0.0], "pinching": true});
+        assert!(vision_line(&held).ends_with("  pinching"));
     }
 
     #[test]

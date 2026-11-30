@@ -198,6 +198,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,
+        // vision (#1134): head turns in degrees, moves in metres.
+        "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,
     })
 }
@@ -341,7 +343,10 @@ pub(crate) fn one_of(method: &str) -> Vec<Vec<String>> {
 
 /// Parameters a method takes that its grammar can't write as a list of names (`xr`'s actions each
 /// read different ones).
-const IRREGULAR: &[(&str, &[&str])] = &[("xr", &["x", "y", "z", "environment", "passthrough", "mode", "phase", "press", "gesture"])];
+const IRREGULAR: &[(&str, &[&str])] = &[
+    ("xr", &["x", "y", "z", "environment", "passthrough", "mode", "phase", "press", "gesture"]),
+    ("vision", &["x", "y", "phase", "yaw", "pitch", "dx", "dy", "dz"]),
+];
 
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
@@ -413,7 +418,7 @@ fn object(v: Value) -> Map<String, Value> {
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
 /// (`touchpad` takes touchpad units; `xr` turns and moves in radians and metres.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer"];
+const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer", "vision"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
