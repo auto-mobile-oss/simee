@@ -77,7 +77,7 @@ fn tool(device: &Device) -> Result<Tool, String> {
 pub fn request(p: &Value) -> Result<duo::Fold, String> {
     let mut target = duo::target(opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture"))?;
     if let Some(o) = opt_orientation(p)? {
-        target.orientation = Some(o);
+        target = target.with_orientation(o);
     }
     let duration = match p.get("duration") {
         None | Some(Value::Null) => None,
@@ -484,6 +484,14 @@ mod tests {
         assert_eq!((fold.duration, fold.profile), (Some(1.25), Profile::Fade));
         let hand = request(&json!({"folded": false, "motion": "hand", "band": "slow", "orientation": "portrait"})).expect("hand");
         assert_eq!((hand.motion, hand.band, hand.target.orientation), (Motion::Hand, Band::Slow, Some(Orientation::Portrait)));
+        let upright = request(&json!({"posture": "laptop", "orientation": "portrait"})).expect("laptop upright");
+        assert_eq!(
+            upright.target.posture_at(sim_core::duo::BOOK),
+            "half-opened",
+            "an orientation override reports what the device ends up in"
+        );
+        let level = request(&json!({"posture": "laptop", "orientation": "landscape-right"})).expect("laptop level");
+        assert_eq!(level.target.posture_at(sim_core::duo::BOOK), "laptop");
         assert!(request(&json!({"folded": false, "duration": "fast"})).expect_err("type").contains("number of seconds"));
         assert!(request(&json!({"folded": false, "orientation": "sideways"})).expect_err("orientation").contains("unknown orientation"));
         assert!(request(&json!({"folded": false, "band": "fast"})).expect_err("band without hand").contains("motion `hand`"));

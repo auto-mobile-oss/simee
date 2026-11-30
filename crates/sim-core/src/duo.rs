@@ -178,6 +178,17 @@ pub struct Target {
 }
 
 impl Target {
+    /// The target with an `orientation` asked for over the posture's own. A laptop or tent is its
+    /// angle held in the hinge-level orientation: stood another way up it is a book (or the
+    /// angle's own name), so the posture's name is dropped.
+    pub fn with_orientation(mut self, orientation: Orientation) -> Self {
+        if self.orientation != Some(orientation) {
+            self.named = None;
+        }
+        self.orientation = Some(orientation);
+        self
+    }
+
     /// The posture name `fold` reports for the hinge resting at `angle`: the posture asked for when
     /// the hinge reached it (within [`NAMED_SLACK`]), else the one SpringBoard calls that angle.
     pub fn posture_at(&self, angle: f64) -> &'static str {
@@ -1013,6 +1024,18 @@ mod tests {
         // The hinge stopped elsewhere: what SpringBoard calls that angle, not the one asked for.
         assert_eq!((laptop.posture_at(0.0), tent.posture_at(OPEN), tent.posture_at(BOOK)), ("closed", "opened", "half-opened"));
         assert_eq!(target(None, Some(BOOK), None).map(|t| t.posture_at(BOOK)), Ok("half-opened"), "an angle is no posture");
+    }
+
+    #[test]
+    fn an_orientation_over_a_named_posture_drops_its_name() {
+        let named = |p| target(None, None, Some(p)).expect(p);
+        let (laptop, tent) = (named("laptop"), named("tent"));
+        let turned = laptop.with_orientation(Orientation::Portrait);
+        assert_eq!((turned.angle, turned.orientation), (BOOK, Some(Orientation::Portrait)));
+        assert_eq!(turned.posture_at(BOOK), "half-opened", "a laptop stood upright is a book");
+        assert_eq!(tent.with_orientation(Orientation::LandscapeLeft).posture_at(TENT), "half-opened");
+        assert_eq!(laptop.with_orientation(HINGE_LEVEL).posture_at(BOOK), "laptop", "the posture's own orientation keeps it");
+        assert_eq!(named("book").with_orientation(HINGE_LEVEL).posture_at(BOOK), "half-opened", "a book stays a book");
     }
 
     #[test]

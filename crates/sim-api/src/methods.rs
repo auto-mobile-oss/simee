@@ -900,7 +900,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand \
          recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard \
          is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
-         when it says, named in angle_source, else the target), target, posture (laptop and tent by name; springboard_posture is SpringBoard's), folded, the size the guest lays out for (iOS: of \
+         when it says, named in angle_source, else the target), target, posture (iOS: laptop and tent by name, unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
          the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept",
     ),
