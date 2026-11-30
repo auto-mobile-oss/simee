@@ -43,6 +43,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A window of up to 300 s (120 s for Android's trace), plus attaching, capturing or saving.
     "ui_updates",
     "stream_start",
+    // An iPhone Duo's turn may read SpringBoard's whole log once: about 6 s per day of uptime.
+    "rotate",
 ];
 
 /// The environment variable that picks the toolsets: names separated by commas (`core,debug`), or
