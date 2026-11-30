@@ -946,7 +946,7 @@
       "inputSchema": {
         "properties": {
           "bundle_id": {
-            "description": "Android: the package name (`package` is an alias)",
+            "description": "Android: or `package`",
             "type": "string"
           },
           "confirm": {
@@ -958,7 +958,6 @@
             "type": "string"
           },
           "package": {
-            "description": "Android only; an alias of `bundle_id`, the package name (give one, not both)",
             "type": "string"
           },
           "set": {
@@ -1003,7 +1002,7 @@
             "type": "array"
           },
           "bundle_id": {
-            "description": "Android: the package name (`package` is an alias)",
+            "description": "Android: or `package`",
             "type": "string"
           },
           "device": {
@@ -1022,7 +1021,6 @@
             "type": "boolean"
           },
           "package": {
-            "description": "Android only; an alias of `bundle_id`, the package name (give one, not both)",
             "type": "string"
           },
           "restart": {
@@ -1079,7 +1077,7 @@
       "inputSchema": {
         "properties": {
           "bundle_id": {
-            "description": "Android: the package name (`package` is an alias)",
+            "description": "Android: or `package`",
             "type": "string"
           },
           "device": {
@@ -1087,7 +1085,6 @@
             "type": "string"
           },
           "package": {
-            "description": "Android only; an alias of `bundle_id`, the package name (give one, not both)",
             "type": "string"
           },
           "set": {

@@ -313,8 +313,7 @@ const REQUIRED: &[(&str, &[&str])] =
 
 /// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
 /// Android dispatcher reads `package` as `bundle_id` and refuses both at once.
-const PACKAGE_ALIAS: (&str, &str) =
-    ("Android: the package name (`package` is an alias)", "Android only; an alias of `bundle_id`, the package name (give one, not both)");
+const PACKAGE_ALIAS: &str = "Android: or `package`";
 
 /// The JSON Schema (an object schema) of `method`'s parameters, or `None` for a name that isn't in
 /// [`METHODS`]. Choices, ranges and defaults become `enum`, `minimum`/`maximum` and `default`;
@@ -351,15 +350,14 @@ pub fn input_schema(method: &str) -> Option<Value> {
         properties.insert(param.name.clone(), prop);
     }
     if properties.contains_key("bundle_id") && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android) {
-        let alias = PACKAGE_ALIAS;
         if let Some(Value::Object(prop)) = properties.get_mut("bundle_id") {
             let text = match prop.get("description").and_then(Value::as_str) {
-                Some(text) => format!("{text}; {}", alias.0),
-                None => alias.0.to_owned(),
+                Some(text) => format!("{text}; {}", PACKAGE_ALIAS),
+                None => PACKAGE_ALIAS.to_owned(),
             };
             prop.insert("description".into(), text.into());
         }
-        properties.insert("package".into(), json!({"type": "string", "description": alias.1}));
+        properties.insert("package".into(), json!({"type": "string"}));
     }
     let mut schema = json!({"type": "object", "properties": properties});
     if !required.is_empty() {
@@ -468,10 +466,8 @@ mod tests {
         for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning"] {
             let s = schema(method);
             assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
-            let alias = s["properties"]["package"]["description"].as_str().unwrap_or_default();
-            assert!(alias.contains("alias of `bundle_id`"), "{method}: {alias}");
             let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
-            assert!(bundle.contains("`package` is an alias"), "{method}: {bundle}");
+            assert!(bundle.contains("or `package`"), "{method}: {bundle}");
             assert!(!s["required"].as_array().is_some_and(|r| r.contains(&json!("package"))), "{method}");
         }
         // iOS-only methods keep `bundle_id` alone.
