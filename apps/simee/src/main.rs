@@ -2135,7 +2135,9 @@ mod tests {
         assert_eq!(out, "", "nothing ran here");
         let err = err.expect("fails instead of running here");
         assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: no simee server at "), "{err}");
-        assert!(err.contains("api.sock ") && err.contains("simee serve"), "{err}");
+        assert!(err.contains("simee serve --socket ") && err.contains("api.sock`"), "{err}");
+        // The error that ends the command doesn't also say the command can run here.
+        assert!(!err.contains("when no server answers") && err.matches("api.sock").count() == 2, "{err}");
         // Without the requirement the same command runs here, and the reason stays known.
         let mut transport = Transport::open(&socket);
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
