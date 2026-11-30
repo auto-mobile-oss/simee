@@ -1062,6 +1062,11 @@ fn prune_stale(dir: &std::path::Path) {
     }
 }
 
+/// Every way `run` ends (power-off, console `kill`, a signal, an error) drops this; a forced
+/// `process::exit` skips it, and the next start's [`prune_stale`] removes the file. Dropping the
+/// sender wakes the refresh thread out of its wait at once, so the join is bounded by one `stat`
+/// (or one rewrite), never by [`ADVERTISEMENT_REFRESH`]; the file goes only after the thread has
+/// stopped, so it can't be written back.
 impl Drop for Advertisement {
     fn drop(&mut self) {
         if let Some((tx, handle)) = self.keeper.take() {
@@ -1947,5 +1952,25 @@ mod tests {
         assert!(!path.exists(), "dropped: not restored");
         assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0, "no temporary file left");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
+    /// thread is mid-wait on an hour-long period, the advertisement stops the thread, joins it and
+    /// removes the file at once.
+    #[test]
+    fn dropping_the_advertisement_mid_wait_returns_at_once() {
+        let dir = running_dir("drop");
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, Duration::from_secs(3600))
+            .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(ad.keeper.is_some(), "the refresh thread runs");
+        // Long enough for the thread to be parked in its wait.
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        drop(ad);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(100), "drop took {took:?}");
+        assert!(!path.exists(), "dropped: removed");
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 }
