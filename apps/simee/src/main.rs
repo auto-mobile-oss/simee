@@ -1436,12 +1436,10 @@ fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, 
             for c in items(&r["certs"]) {
                 let mut flags = String::new();
                 for (key, word) in [("added", "added"), ("simee", "simee"), ("expired", "expired"), ("disabled", "disabled")] {
-                    if c[key] == true {
+                    // simee's own CA in the user store is marked `simee`, not also as added.
+                    if c[key] == true && !(key == "added" && c["store"] == "user" && c["simee"] == true) {
                         flags.push_str(&format!(" ({word})"));
                     }
-                }
-                if c["store"] == "user" && c["simee"] != true {
-                    flags.insert_str(0, " (added)");
                 }
                 let sha = text(&c["sha256"]);
                 writeln!(
@@ -2482,6 +2480,28 @@ mod tests {
         assert_eq!(out, "");
         assert!(err.expect("refused").starts_with("`create` takes `profile` for iOS devices only"));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A user-store CA is marked `(added)` once, and simee's own `(simee)` alone; a shipped one has no mark.
+    #[test]
+    fn certs_list_marks_each_row_once() {
+        let row = |store: &str, sha: &str, added: bool, simee: bool| json!({"store": store, "expires": "2036-01-01", "sha256": sha, "label": sha, "added": added, "simee": simee});
+        let rows = json!({"certs": [
+            row("user", "aaaaaaaaaaaaaaaaaa", true, false),
+            row("user", "bbbbbbbbbbbbbbbbbb", true, true),
+            row("system", "cccccccccccccccccc", true, false),
+            row("system", "dddddddddddddddddd", false, false),
+        ], "inspection_ca": {"present": false, "trusted": false}, "notes": []});
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        certs(CertsCmd::List { device: "d".into(), json: false }, &mut |_, _| Ok(rows.clone()), &mut out, &mut err).expect("list");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "user   2036-01-01 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaa (added)\n\
+             user   2036-01-01 bbbbbbbbbbbbbbbb bbbbbbbbbbbbbbbbbb (simee)\n\
+             system 2036-01-01 cccccccccccccccc cccccccccccccccccc (added)\n\
+             system 2036-01-01 dddddddddddddddd dddddddddddddddddd\n\
+             simee inspection CA: not trusted\n"
+        );
     }
 
     /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.
