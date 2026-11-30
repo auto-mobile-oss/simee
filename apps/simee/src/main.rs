@@ -252,7 +252,7 @@ enum Cmd {
         /// sections in a Perfetto capture, any app).
         #[arg(long)]
         source: Option<String>,
-        /// The window in seconds (default 5; at most 300, or 120 for trace).
+        /// The window in seconds (default 5; at most 300; Android's trace source: at most 120).
         #[arg(long)]
         duration: Option<f64>,
         /// How many nodes to list (default 50).

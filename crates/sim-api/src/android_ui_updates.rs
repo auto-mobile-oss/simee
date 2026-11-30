@@ -446,7 +446,11 @@ mod tests {
         assert!(err.starts_with(&format!("mapping {}: ", missing.display())), "{err}");
         std::fs::write(&missing, "hello\n").expect("junk");
         let err = run(&mut s, json!({"app": "com.example.app", "mapping": missing.to_string_lossy()})).expect_err("junk");
-        assert_eq!(err, format!("mapping {}: mapping line 1: `hello`: not a class line", missing.display()));
+        assert_eq!(err, format!("mapping {}: mapping line 1: not a class line", missing.display()));
+        // A read-only tool never echoes a host file: the secret on a bad line stays out of the error.
+        std::fs::write(&missing, "hunter2-secret-token\n").expect("secret");
+        let err = run(&mut s, json!({"app": "com.example.app", "mapping": missing.to_string_lossy()})).expect_err("secret");
+        assert!(!err.contains("hunter2"), "{err}");
         std::fs::write(&missing, "a.B -> c:\n").expect("no composer");
         let err = run(&mut s, json!({"app": "com.example.app", "mapping": missing.to_string_lossy()})).expect_err("no composer");
         assert!(err.starts_with("the mapping file has no Compose composer"), "{err}");
