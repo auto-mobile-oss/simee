@@ -170,7 +170,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
   passes, per-frame work and per-composable counts, and the capture's config;
   docs/research/compose-trace.md), `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859), `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863), `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic; truncated or malformed input is an error or `truncated`, never a panic; #1046), `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
-  `hprof.rs` (a heap dump's class histogram). No FFI.
+  `hprof.rs` (a heap dump's class histogram), `timeline.rs` (a recording's shared cursor: seek, anchors for rows sharing a time, follow, play and step). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
