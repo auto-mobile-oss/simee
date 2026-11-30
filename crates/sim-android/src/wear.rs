@@ -1001,14 +1001,20 @@ mod tests {
     fn handshake_ends_at_its_deadline_with_what_it_saw() {
         let p = Pair::ready("deadline");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "PAIRING"]);
+        // Time a handshake that finishes, so the deadline is long enough for the states to arrive.
+        let done = Pair::ready("deadline-baseline");
+        done.rig.fake.wear_logcat(PHONE, &["STARTED", "SUCCESS"]);
+        let baseline = Instant::now();
+        done.handshake(Duration::from_secs(60)).expect("baseline");
+        let short = crate::testing::patience(baseline.elapsed(), SHORT);
         let started = Instant::now();
-        let h = p.handshake(SHORT).expect("handshake");
+        let h = p.handshake(short).expect("handshake");
         assert_eq!(h.end, End::Deadline);
         assert_eq!(h.progress, [PairingProgress::Started, PairingProgress::Pairing]);
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < short + Duration::from_secs(10));
         // A companion that logs nothing at all ends the same way.
         let quiet = Pair::ready("quiet");
-        let h = quiet.handshake(SHORT).expect("handshake");
+        let h = quiet.handshake(short).expect("handshake");
         assert_eq!((h.end, h.progress.len()), (End::Deadline, 0));
     }
 

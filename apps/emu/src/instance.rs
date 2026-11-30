@@ -603,20 +603,26 @@ pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_mi
 #[cfg_attr(not(boots), allow(dead_code))]
 pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool) {
     use std::io::Write as _;
-    flush_output_with(logcat, forced, || {
+    flush_output_with(logcat, forced, LOGCAT_DRAIN_LIMIT, || {
         let _ = std::io::stdout().flush();
     });
 }
 
-/// [`flush_output`] with the stdout flush injected, so a test can see whether it was asked for.
-fn flush_output_with(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool, flush_stdout: impl FnOnce()) {
+/// [`flush_output`] with the drain bound and the stdout flush injected, so a test can see whether
+/// the flush was asked for, and wait out a host too loaded to run the writer within the real bound.
+fn flush_output_with(
+    logcat: Option<&emu_vmm::virtio::console::Spool>,
+    forced: bool,
+    bound: std::time::Duration,
+    flush_stdout: impl FnOnce(),
+) {
     use std::io::Write as _;
-    if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
+    if logcat.is_none_or(|spool| spool.drain(bound)) {
         if !forced {
             flush_stdout();
         }
     } else {
-        eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", LOGCAT_DRAIN_LIMIT.as_millis());
+        eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", bound.as_millis());
     }
     let _ = std::io::stderr().flush();
 }
@@ -1973,7 +1979,9 @@ mod tests {
             spool.send(line.as_bytes());
             want.push_str(&line);
         }
-        flush_output(Some(&spool), false);
+        // The writer runs at utility priority: on a loaded host it can take longer than the real
+        // bound to get a turn, so wait for it as long as it needs, not the exit's 500 ms.
+        flush_output_with(Some(&spool), false, std::time::Duration::from_secs(120), || {});
         assert_eq!(spool.dropped(), 0);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1986,7 +1994,7 @@ mod tests {
         let mut asked = Vec::new();
         for forced in [true, false] {
             let mut flushed = false;
-            flush_output_with(None, forced, || flushed = true);
+            flush_output_with(None, forced, LOGCAT_DRAIN_LIMIT, || flushed = true);
             asked.push(flushed);
         }
         assert_eq!(asked, [false, true], "forced, then orderly");

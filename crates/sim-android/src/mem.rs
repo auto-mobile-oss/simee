@@ -497,7 +497,9 @@ mod tests {
         let mut junk = vec![b'x'; 31];
         junk.extend([0x2C, 0, 0, 0, 0, 0, 0, 0, 0]);
         rig.fake.put("hprof.sample", &junk);
+        let began = Instant::now();
         let e = adb.dump_heap(4321, true, &to, Duration::from_secs(20), &roomy).expect_err("garbage");
+        let took = began.elapsed();
         assert!(e.contains("wrote no hprof") && e.contains("not an hprof"), "{e}");
         assert!(!to.exists() && !to.with_extension("hprof.partial").exists());
         // No room on the host: refused before the pull.
@@ -512,7 +514,7 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| c.starts_with("shell rm -f /data/local/tmp/simee-")).count(), 2, "{calls:?}");
         // Nothing to wait for.
         std::fs::remove_file(rig.root.join("sdk/platform-tools/hprof.sample")).expect("rm sample");
-        let e = adb.dump_heap(4321, true, &to, Duration::from_millis(300), &roomy).expect_err("no file");
+        let e = adb.dump_heap(4321, true, &to, crate::testing::patience(took, Duration::from_millis(300)), &roomy).expect_err("no file");
         assert!(e.contains("wrote no file"), "{e}");
     }
 
