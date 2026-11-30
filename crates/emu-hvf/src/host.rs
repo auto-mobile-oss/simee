@@ -77,6 +77,34 @@ pub fn exit_now(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// The host's raw monotonic clock in nanoseconds, comparable across processes on this boot. macOS:
+/// `CLOCK_UPTIME_RAW`, which is `mach_absolute_time()` in nanoseconds and stops while the host
+/// sleeps (rustix doesn't expose it on Darwin, and macOS's `CLOCK_MONOTONIC` keeps running in
+/// sleep, so it is a different clock). Other unix hosts: `CLOCK_MONOTONIC`.
+#[cfg(unix)]
+pub fn mono_ns() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        // `CLOCK_UPTIME_RAW` in `<time.h>`'s `clockid_t` enum; the libc crate has neither it nor
+        // this function.
+        const CLOCK_UPTIME_RAW: u32 = 8;
+        unsafe extern "C" {
+            fn clock_gettime_nsec_np(clock_id: u32) -> u64;
+        }
+        // SAFETY: a libSystem function taking a clock id by value and returning the reading
+        // (0 on an invalid id, which this one is not); it touches no memory of ours.
+        unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `ts` is a live, writable `timespec` for the call; `CLOCK_MONOTONIC` is valid
+        // on every supported unix host, so the call cannot fail.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+    }
+}
+
 /// Whether process `pid` exists and hasn't exited.
 #[cfg(windows)]
 pub fn process_alive(pid: u32) -> bool {
@@ -114,6 +142,18 @@ mod tests {
             .join()
             .expect("thread");
             assert_eq!(back, cfg!(target_os = "macos").then_some(q));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mono_ns_never_goes_back() {
+        let mut last = mono_ns();
+        assert!(last > 0);
+        for _ in 0..1000 {
+            let now = mono_ns();
+            assert!(now >= last);
+            last = now;
         }
     }
 

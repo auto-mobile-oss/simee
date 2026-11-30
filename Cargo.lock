@@ -2181,6 +2181,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "simee-emu-hvf",
  "toml_edit",
 ]
 

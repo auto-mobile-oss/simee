@@ -35,5 +35,9 @@ toml_edit.workspace = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom.workspace = true
 
+# `clock`: the host monotonic reader (the one `unsafe` call lives there).
+[target.'cfg(unix)'.dependencies]
+emu-hvf.workspace = true
+
 [lints]
 workspace = true

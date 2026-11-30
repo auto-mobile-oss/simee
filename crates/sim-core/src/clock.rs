@@ -1,0 +1,519 @@
+//! The recording clock (docs/design/record-playback.md, "One clock"): the host's monotonic clock in
+//! nanoseconds, and the mappings onto it from wall time, from `Instant`s and from an Android
+//! guest's clocks. Pure arithmetic over readings the caller takes; the manifest's `clock` section
+//! is these types serialized.
+
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+/// How often the recorder adds a snapshot to a [`ClockMap`].
+pub const SNAPSHOT_EVERY_NS: u64 = 60_000_000_000;
+/// A change in `unix - mono` above this is a host sleep or a stepped wall clock.
+pub const STEP_THRESHOLD_NS: u64 = 50_000_000;
+/// A guest pair and counter that disagree by more than this raise [`CLOCK_SKEW_GUEST`].
+pub const GUEST_SKEW_NS: u64 = 1_000_000;
+/// The manifest warning for a guest pair that disagrees with the exact counter mapping.
+pub const CLOCK_SKEW_GUEST: &str = "clock_skew:guest";
+/// Reads of the guest clock a calibration takes by default; the smallest bracket wins.
+pub const DEFAULT_GUEST_READS: u32 = 8;
+
+/// The host's raw monotonic clock in nanoseconds. Comparable across processes (emu is one) on
+/// this boot. macOS: `CLOCK_UPTIME_RAW` (`mach_absolute_time`, stopped while the host sleeps);
+/// other unix hosts: `CLOCK_MONOTONIC`. Read by `emu_hvf::host`, the one crate allowed the
+/// `unsafe` (rustix doesn't expose `CLOCK_UPTIME_RAW` on Darwin). Windows has no such reader yet:
+/// it counts from the first call in this process, so it is not comparable across processes.
+pub fn mono_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        emu_hvf::host::mono_ns()
+    }
+    #[cfg(not(unix))]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(Instant::now);
+        u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+/// An `Instant` and `mono_ns()` read together, so an `Instant`-stamped event (a frame's capture
+/// time) converts onto the recording clock: `mono = base + (instant - base_instant)`.
+#[derive(Clone, Copy, Debug)]
+pub struct InstantBase {
+    pub instant: Instant,
+    pub mono_ns: u64,
+}
+
+impl InstantBase {
+    /// Reads both clocks now.
+    pub fn now() -> Self {
+        Self::at(Instant::now(), mono_ns())
+    }
+
+    /// A pair already read together.
+    pub fn at(instant: Instant, mono_ns: u64) -> Self {
+        Self { instant, mono_ns }
+    }
+
+    /// `instant` on the recording clock; an instant before the base maps before it (floored at 0).
+    pub fn to_mono(&self, instant: Instant) -> u64 {
+        if instant >= self.instant {
+            let d = u64::try_from(instant.duration_since(self.instant).as_nanos()).unwrap_or(u64::MAX);
+            self.mono_ns.saturating_add(d)
+        } else {
+            let d = u64::try_from(self.instant.duration_since(instant).as_nanos()).unwrap_or(u64::MAX);
+            self.mono_ns.saturating_sub(d)
+        }
+    }
+
+    /// The inverse of [`InstantBase::to_mono`], `None` when `mono` is out of `Instant`'s range.
+    pub fn to_instant(&self, mono: u64) -> Option<Instant> {
+        if mono >= self.mono_ns {
+            self.instant.checked_add(std::time::Duration::from_nanos(mono - self.mono_ns))
+        } else {
+            self.instant.checked_sub(std::time::Duration::from_nanos(self.mono_ns - mono))
+        }
+    }
+}
+
+/// A monotonic and a Unix time read together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub mono_ns: u64,
+    pub unix_ns: u64,
+}
+
+impl Snapshot {
+    /// `unix - mono`: constant while both clocks run, which is what a step breaks.
+    fn gap(&self) -> i128 {
+        i128::from(self.unix_ns) - i128::from(self.mono_ns)
+    }
+}
+
+/// A wall clock step [`ClockMap::observe`] saw: the new snapshot and how far the gap moved
+/// (positive: the wall clock ran ahead, as over a host sleep).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockStep {
+    pub snapshot: Snapshot,
+    pub step_ns: i64,
+}
+
+/// Wall time against the recording clock: `(mono, unix)` snapshots, one at start, one every
+/// [`SNAPSHOT_EVERY_NS`], one at stop and one at each step. A wall time maps through the latest
+/// snapshot at or before it, so an NTP slew shows as a step between snapshots and no guess is made
+/// across a gap.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockMap {
+    pub snapshots: Vec<Snapshot>,
+}
+
+impl ClockMap {
+    /// A map with its first snapshot.
+    pub fn new(first: Snapshot) -> Self {
+        Self { snapshots: vec![first] }
+    }
+
+    pub fn add_snapshot(&mut self, snapshot: Snapshot) {
+        self.snapshots.push(snapshot);
+    }
+
+    /// A wall time on the recording clock; a time before the first snapshot extrapolates from it.
+    /// Floored at 0. `None` for a map with no snapshot.
+    pub fn wall_to_mono(&self, unix_ns: u64) -> Option<u64> {
+        let snap = self.snapshots.iter().rev().find(|s| s.unix_ns <= unix_ns).or(self.snapshots.first())?;
+        Some(clamp(i128::from(snap.mono_ns) + i128::from(unix_ns) - i128::from(snap.unix_ns)))
+    }
+
+    /// A recording-clock time as wall time, for display; the same table the other way.
+    pub fn mono_to_wall(&self, mono_ns: u64) -> Option<u64> {
+        let snap = self.snapshots.iter().rev().find(|s| s.mono_ns <= mono_ns).or(self.snapshots.first())?;
+        Some(clamp(i128::from(snap.unix_ns) + i128::from(mono_ns) - i128::from(snap.mono_ns)))
+    }
+
+    /// Whether the periodic snapshot is due: `every` ns since the latest one.
+    pub fn due(&self, now_mono_ns: u64, every_ns: u64) -> bool {
+        self.snapshots.last().is_none_or(|s| now_mono_ns.saturating_sub(s.mono_ns) >= every_ns)
+    }
+
+    /// The once-a-second check: reads of both clocks taken together. When `unix - mono` differs
+    /// from the latest snapshot's by more than [`STEP_THRESHOLD_NS`] (the host slept while
+    /// `CLOCK_UPTIME_RAW` stopped, or the clock was stepped) it adds a snapshot and reports the
+    /// step; wall-stamped sources after it map through the new snapshot. An empty map takes the
+    /// reading as its first snapshot without reporting a step.
+    pub fn observe(&mut self, unix_ns: u64, mono_ns: u64) -> Option<ClockStep> {
+        let now = Snapshot { mono_ns, unix_ns };
+        let Some(last) = self.snapshots.last() else {
+            self.snapshots.push(now);
+            return None;
+        };
+        let step = now.gap() - last.gap();
+        if step.unsigned_abs() <= u128::from(STEP_THRESHOLD_NS) {
+            return None;
+        }
+        self.snapshots.push(now);
+        Some(ClockStep { snapshot: now, step_ns: i64::try_from(step).unwrap_or(if step < 0 { i64::MIN } else { i64::MAX }) })
+    }
+}
+
+fn clamp(v: i128) -> u64 {
+    u64::try_from(v.max(0)).unwrap_or(u64::MAX)
+}
+
+/// Apple's `mach_timebase_info`: host ticks to nanoseconds is `ticks * numer / denom`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timebase {
+    pub numer: u32,
+    pub denom: u32,
+}
+
+/// The guest counter's mapping on HVF (an optional refinement; KVM has no equivalent and
+/// publishes none): emu sets `hv_vcpu_set_vtimer_offset` at vCPU start, so
+/// `host_ticks = CNTVCT + offset_ticks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vtimer {
+    pub offset_ticks: u64,
+    pub cntfrq_hz: u64,
+    pub timebase: Timebase,
+}
+
+impl Vtimer {
+    /// A guest counter reading on the recording clock, exact. `None` for a zero timebase
+    /// denominator (a corrupt record).
+    pub fn cntvct_to_mono(&self, cntvct: u64) -> Option<u64> {
+        if self.timebase.denom == 0 {
+            return None;
+        }
+        let host_ticks = cntvct.wrapping_add(self.offset_ticks);
+        let ns = u128::from(host_ticks) * u128::from(self.timebase.numer) / u128::from(self.timebase.denom);
+        Some(u64::try_from(ns).unwrap_or(u64::MAX))
+    }
+}
+
+/// One read of the guest's `CLOCK_MONOTONIC`: host readings before and after, the guest's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestRead {
+    pub before_mono_ns: u64,
+    pub guest_ns: u64,
+    pub after_mono_ns: u64,
+}
+
+/// The guest's monotonic clock against the host's: the guest's `guest_ns` was read at
+/// `host_mono_ns` give or take `bracket_ns / 2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonotonicPair {
+    pub guest_ns: u64,
+    pub host_mono_ns: u64,
+    pub bracket_ns: u64,
+    /// How many reads the pair was the best of.
+    pub reads: u32,
+}
+
+/// How a guest's clocks reach the recording clock. Always `adb-pair` for the pair; the vtimer is
+/// an HVF refinement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuestKind {
+    #[default]
+    #[serde(rename = "adb-pair")]
+    AdbPair,
+}
+
+/// What [`GuestClock::resolve_pair`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairCheck {
+    /// The adb pair's host time minus the exact one (positive: the pair read late).
+    pub disagreement_ns: i64,
+    /// Above [`GUEST_SKEW_NS`]: the manifest gets a [`CLOCK_SKEW_GUEST`] warning.
+    pub skewed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestClock {
+    pub kind: GuestKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monotonic_pair: Option<MonotonicPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vtimer: Option<Vtimer>,
+}
+
+impl GuestClock {
+    /// The best of the reads: the one with the smallest bracket (the first of equals), at its
+    /// midpoint. An adb round trip is tens of ms, so the minimum of eight is what makes the
+    /// mapping good to a few ms. `None` for no reads; a read whose clock ran backwards counts as
+    /// a zero bracket.
+    pub fn calibrate(reads: &[GuestRead]) -> Option<MonotonicPair> {
+        let best = reads.iter().min_by_key(|r| r.after_mono_ns.saturating_sub(r.before_mono_ns))?;
+        let bracket = best.after_mono_ns.saturating_sub(best.before_mono_ns);
+        Some(MonotonicPair {
+            guest_ns: best.guest_ns,
+            host_mono_ns: best.before_mono_ns + bracket / 2,
+            bracket_ns: bracket,
+            reads: u32::try_from(reads.len()).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// A guest `CLOCK_MONOTONIC` value on the recording clock. The counter's rate is the clock's,
+    /// so one pair maps everything. `None` before a pair exists; floored at 0.
+    pub fn guest_monotonic_to_mono(&self, guest_ns: u64) -> Option<u64> {
+        let p = self.monotonic_pair?;
+        Some(clamp(i128::from(p.host_mono_ns) + i128::from(guest_ns) - i128::from(p.guest_ns)))
+    }
+
+    /// A guest counter reading on the recording clock, exact; `None` without a vtimer.
+    pub fn cntvct_to_mono(&self, cntvct: u64) -> Option<u64> {
+        self.vtimer?.cntvct_to_mono(cntvct)
+    }
+
+    /// Checks the adb pair against the exact mapping, given a guest counter reading taken with
+    /// the pair's (the same instant). With a vtimer the exact value wins: the pair's host time is
+    /// replaced by it and its bracket becomes 0. `None` without both a pair and a vtimer
+    /// (KVM recordings rely on the pair alone).
+    pub fn resolve_pair(&mut self, cntvct_at_pair: u64) -> Option<PairCheck> {
+        let exact = self.cntvct_to_mono(cntvct_at_pair)?;
+        let pair = self.monotonic_pair.as_mut()?;
+        let d = i128::from(pair.host_mono_ns) - i128::from(exact);
+        pair.host_mono_ns = exact;
+        pair.bracket_ns = 0;
+        Some(PairCheck {
+            disagreement_ns: i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX }),
+            skewed: d.unsigned_abs() > u128::from(GUEST_SKEW_NS),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use super::*;
+
+    const S: u64 = 1_000_000_000;
+    const MS: u64 = 1_000_000;
+    const UNIX0: u64 = 1_795_000_000 * S;
+
+    fn snap(mono: u64, unix: u64) -> Snapshot {
+        Snapshot { mono_ns: mono, unix_ns: unix }
+    }
+
+    #[test]
+    fn mono_ns_never_goes_back() {
+        let mut last = mono_ns();
+        for _ in 0..1000 {
+            let now = mono_ns();
+            assert!(now >= last);
+            last = now;
+        }
+    }
+
+    #[test]
+    fn instant_round_trips_through_the_base() {
+        let i0 = Instant::now();
+        let base = InstantBase::at(i0, 5 * S);
+        let later = i0 + Duration::from_millis(250);
+        assert_eq!(base.to_mono(later), 5 * S + 250 * MS);
+        assert_eq!(base.to_instant(5 * S + 250 * MS), Some(later));
+        assert_eq!(base.to_mono(base.to_instant(4 * S).unwrap()), 4 * S);
+        assert_eq!(InstantBase::at(i0, 10 * MS).to_mono(i0 + Duration::ZERO), 10 * MS);
+    }
+
+    #[test]
+    fn an_instant_before_the_base_floors_at_zero() {
+        let i0 = Instant::now() + Duration::from_secs(10);
+        let base = InstantBase::at(i0, 2 * S);
+        assert_eq!(base.to_mono(i0 - Duration::from_secs(1)), S);
+        assert_eq!(base.to_mono(i0 - Duration::from_secs(5)), 0);
+    }
+
+    #[test]
+    fn a_live_base_tracks_a_later_instant() {
+        let base = InstantBase::now();
+        let t = base.instant + Duration::from_secs(1);
+        assert_eq!(base.to_mono(t), base.mono_ns + S);
+    }
+
+    #[test]
+    fn wall_maps_through_the_latest_snapshot_at_or_before_it() {
+        // An NTP slew of +20 ms between the first and second snapshot.
+        let mut m = ClockMap::new(snap(1000 * S, UNIX0));
+        m.add_snapshot(snap(1060 * S, UNIX0 + 60 * S + 20 * MS));
+        assert_eq!(m.wall_to_mono(UNIX0 + 30 * S), Some(1030 * S));
+        // Past the second snapshot the new offset applies; just before it the old one still does.
+        assert_eq!(m.wall_to_mono(UNIX0 + 60 * S + 20 * MS), Some(1060 * S));
+        assert_eq!(m.wall_to_mono(UNIX0 + 60 * S + 19 * MS), Some(1060 * S + 19 * MS));
+        assert_eq!(m.wall_to_mono(UNIX0 + 70 * S + 20 * MS), Some(1070 * S));
+    }
+
+    #[test]
+    fn wall_before_the_first_snapshot_extrapolates_from_it() {
+        let m = ClockMap::new(snap(1000 * S, UNIX0));
+        assert_eq!(m.wall_to_mono(UNIX0 - 2 * S), Some(998 * S));
+        assert_eq!(m.wall_to_mono(UNIX0 - 2000 * S), Some(0));
+    }
+
+    #[test]
+    fn mono_to_wall_is_the_same_table_backwards() {
+        let mut m = ClockMap::new(snap(1000 * S, UNIX0));
+        m.add_snapshot(snap(1060 * S, UNIX0 + 80 * S));
+        assert_eq!(m.mono_to_wall(1030 * S), Some(UNIX0 + 30 * S));
+        assert_eq!(m.mono_to_wall(1070 * S), Some(UNIX0 + 90 * S));
+        assert_eq!(m.mono_to_wall(990 * S), Some(UNIX0 - 10 * S));
+        assert_eq!(ClockMap::default().mono_to_wall(1), None);
+        assert_eq!(ClockMap::default().wall_to_mono(1), None);
+    }
+
+    #[test]
+    fn due_every_sixty_seconds_from_the_latest_snapshot() {
+        let mut m = ClockMap::new(snap(100 * S, UNIX0));
+        assert!(!m.due(159 * S, SNAPSHOT_EVERY_NS));
+        assert!(m.due(160 * S, SNAPSHOT_EVERY_NS));
+        m.add_snapshot(snap(160 * S, UNIX0 + 60 * S));
+        assert!(!m.due(200 * S, SNAPSHOT_EVERY_NS));
+        assert!(ClockMap::default().due(0, SNAPSHOT_EVERY_NS));
+    }
+
+    #[test]
+    fn a_host_sleep_adds_a_snapshot_and_later_wall_times_map_through_it() {
+        let mut m = ClockMap::new(snap(1000 * S, UNIX0));
+        assert_eq!(m.observe(UNIX0 + S, 1001 * S), None);
+        // 20 s asleep: the wall clock ran on while CLOCK_UPTIME_RAW stopped.
+        let step = m.observe(UNIX0 + 22 * S, 1002 * S).unwrap();
+        assert_eq!(step.step_ns, (20 * S) as i64);
+        assert_eq!(step.snapshot, snap(1002 * S, UNIX0 + 22 * S));
+        assert_eq!(m.snapshots.len(), 2);
+        assert_eq!(m.wall_to_mono(UNIX0 + 25 * S), Some(1005 * S));
+        // Before the sleep the first snapshot still applies.
+        assert_eq!(m.wall_to_mono(UNIX0 + 500 * MS), Some(1000 * S + 500 * MS));
+        // Steady afterwards: no new snapshot.
+        assert_eq!(m.observe(UNIX0 + 23 * S, 1003 * S), None);
+    }
+
+    #[test]
+    fn a_backward_wall_step_is_reported_negative() {
+        let mut m = ClockMap::new(snap(1000 * S, UNIX0));
+        let step = m.observe(UNIX0 - 5 * S, 1001 * S).unwrap();
+        assert_eq!(step.step_ns, -(6 * S as i64));
+    }
+
+    #[test]
+    fn a_gap_change_within_fifty_ms_adds_nothing() {
+        let mut m = ClockMap::new(snap(1000 * S, UNIX0));
+        assert_eq!(m.observe(UNIX0 + S + 50 * MS, 1001 * S), None);
+        assert_eq!(m.observe(UNIX0 + S - 50 * MS, 1001 * S), None);
+        assert!(m.observe(UNIX0 + S + 51 * MS, 1001 * S).is_some());
+        assert_eq!(m.snapshots.len(), 2);
+    }
+
+    #[test]
+    fn observing_an_empty_map_seeds_it() {
+        let mut m = ClockMap::default();
+        assert_eq!(m.observe(UNIX0, 7 * S), None);
+        assert_eq!(m.snapshots, vec![snap(7 * S, UNIX0)]);
+    }
+
+    fn vtimer() -> Vtimer {
+        Vtimer { offset_ticks: 123_456_789, cntfrq_hz: 24_000_000, timebase: Timebase { numer: 125, denom: 3 } }
+    }
+
+    #[test]
+    fn cntvct_maps_through_the_offset_and_the_timebase() {
+        // (24_000_000 + 123_456_789) ticks * 125 / 3 ns.
+        assert_eq!(vtimer().cntvct_to_mono(24_000_000), Some(6_144_032_875));
+        // Counter zero is the offset itself; the sum wraps like the hardware's.
+        assert_eq!(vtimer().cntvct_to_mono(0), Some(123_456_789 * 125 / 3));
+        let wrap = Vtimer { offset_ticks: 10, ..vtimer() };
+        assert_eq!(wrap.cntvct_to_mono(u64::MAX - 4), Some(5 * 125 / 3));
+        let bad = Vtimer { timebase: Timebase { numer: 1, denom: 0 }, ..vtimer() };
+        assert_eq!(bad.cntvct_to_mono(1), None);
+    }
+
+    fn read(before: u64, guest: u64, after: u64) -> GuestRead {
+        GuestRead { before_mono_ns: before, guest_ns: guest, after_mono_ns: after }
+    }
+
+    #[test]
+    fn calibration_keeps_the_smallest_bracket_of_eight() {
+        let mut reads: Vec<GuestRead> =
+            (0..8).map(|i| read(100 * S + i * S, 5 * S + i * S + 20 * MS, 100 * S + i * S + (40 + i * 7) * MS)).collect();
+        // Read 5 is the tight one: 3 ms.
+        reads[5] = read(105 * S, 10 * S + 2 * MS, 105 * S + 3 * MS);
+        let p = GuestClock::calibrate(&reads).unwrap();
+        assert_eq!(p, MonotonicPair { guest_ns: 10 * S + 2 * MS, host_mono_ns: 105 * S + MS + 500_000, bracket_ns: 3 * MS, reads: 8 });
+        assert_eq!(GuestClock::calibrate(&[]), None);
+    }
+
+    #[test]
+    fn calibration_ties_go_to_the_first_and_a_backward_read_is_a_zero_bracket() {
+        let p = GuestClock::calibrate(&[read(10, 1, 20), read(30, 2, 40)]).unwrap();
+        assert_eq!((p.guest_ns, p.host_mono_ns, p.bracket_ns), (1, 15, 10));
+        let p = GuestClock::calibrate(&[read(50, 1, 40)]).unwrap();
+        assert_eq!((p.host_mono_ns, p.bracket_ns), (50, 0));
+    }
+
+    fn clock_with(pair_host: u64, vt: Option<Vtimer>) -> GuestClock {
+        GuestClock {
+            kind: GuestKind::AdbPair,
+            monotonic_pair: Some(MonotonicPair { guest_ns: 5 * S, host_mono_ns: pair_host, bracket_ns: 800_000, reads: 8 }),
+            vtimer: vt,
+        }
+    }
+
+    #[test]
+    fn guest_monotonic_maps_by_one_pair() {
+        let c = clock_with(900 * S, None);
+        assert_eq!(c.guest_monotonic_to_mono(5 * S), Some(900 * S));
+        assert_eq!(c.guest_monotonic_to_mono(65 * S), Some(960 * S));
+        assert_eq!(c.guest_monotonic_to_mono(4 * S), Some(899 * S));
+        assert_eq!(GuestClock::default().guest_monotonic_to_mono(1), None);
+        assert_eq!(c.cntvct_to_mono(1), None);
+    }
+
+    #[test]
+    fn without_a_vtimer_the_pair_stands_unchecked() {
+        let mut c = clock_with(900 * S, None);
+        assert_eq!(c.resolve_pair(123), None);
+        assert_eq!(c.monotonic_pair.unwrap().host_mono_ns, 900 * S);
+    }
+
+    #[test]
+    fn with_a_vtimer_the_exact_value_wins_and_a_small_disagreement_is_quiet() {
+        let vt = vtimer();
+        let cnt = 24_000_000u64;
+        let exact = vt.cntvct_to_mono(cnt).unwrap();
+        let mut c = clock_with(exact + 700_000, Some(vt));
+        let check = c.resolve_pair(cnt).unwrap();
+        assert_eq!(check, PairCheck { disagreement_ns: 700_000, skewed: false });
+        let p = c.monotonic_pair.unwrap();
+        assert_eq!((p.host_mono_ns, p.bracket_ns), (exact, 0));
+    }
+
+    #[test]
+    fn a_disagreement_over_a_millisecond_warns() {
+        let vt = vtimer();
+        let exact = vt.cntvct_to_mono(1_000).unwrap();
+        let mut late = clock_with(exact + 1_000_001, Some(vt));
+        assert!(late.resolve_pair(1_000).unwrap().skewed);
+        let mut early = clock_with(exact - 3 * MS, Some(vt));
+        let c = early.resolve_pair(1_000).unwrap();
+        assert_eq!(c.disagreement_ns, -(3 * MS as i64));
+        assert!(c.skewed);
+        assert_eq!(CLOCK_SKEW_GUEST, "clock_skew:guest");
+        let mut edge = clock_with(exact + MS, Some(vt));
+        assert!(!edge.resolve_pair(1_000).unwrap().skewed);
+    }
+
+    #[test]
+    fn the_manifest_clock_round_trips_as_json() {
+        let c = clock_with(912_350 * S, Some(vtimer()));
+        let json = serde_json::to_value(c).unwrap();
+        assert_eq!(json["kind"], "adb-pair");
+        assert_eq!(json["monotonic_pair"]["bracket_ns"], 800_000);
+        assert_eq!(json["vtimer"]["timebase"]["numer"], 125);
+        assert_eq!(serde_json::from_value::<GuestClock>(json).unwrap(), c);
+        let kvm = serde_json::to_value(clock_with(1, None)).unwrap();
+        assert!(kvm.get("vtimer").is_none());
+        let map = ClockMap::new(snap(1, 2));
+        let back: ClockMap = serde_json::from_str(&serde_json::to_string(&map).unwrap()).unwrap();
+        assert_eq!(back, map);
+    }
+}
