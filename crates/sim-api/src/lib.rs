@@ -447,6 +447,13 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     }
 }
 
+/// Rebuilds the bridges of saved pairs whose devices run, on a thread of its own: it asks adb, which
+/// the server's first connection shouldn't wait for.
+fn reconcile_pairs(make: &MakeSession) {
+    let make = Arc::clone(make);
+    std::thread::spawn(move || links::reconcile(&mut make()));
+}
+
 /// [`serve`]'s loop and shutdown, with each connection's session made by `make` and `drain` for
 /// how long the calls in flight get; `ready` is called once the socket is bound and the signals
 /// are watched.
@@ -463,6 +470,8 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
         shut_down(drain);
         let _ = (&says_done).write_all(&[1]);
     })?;
+    // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
+    reconcile_pairs(&make);
     let threads = Threads::new(make);
     ready();
     let served = accept_until_done(&listener, &done, &threads);

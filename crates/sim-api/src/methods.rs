@@ -235,25 +235,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files \
          are left alone (its `-wipe-data` clears them)",
     ),
-    // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone links simee's own
-    // records (#535).
+    // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone and Android watch-phone links simee's own
+    // records (#535, #445).
     (
         "link",
         "devices?, kind?(watch-phone|car-phone|headset-phone|network), ports?, active?, link?; iOS: set?",
         "Link two devices that work together. kind is inferred from the form factors (watch + phone: watch-phone; vision + phone: \
-         headset-phone); other form factors (two watches, a watch and an iPad) are refused naming what each device is. iOS \
+         headset-phone); other form factors are refused, naming each device. iOS \
          watch-phone: a CoreSimulator device pair (as `simctl pair`), kept in the device set, so it outlives the server and a host \
          reboot; a watch already paired with another phone is refused; active true makes it the phone's active watch (as \
-         `pair_activate`: a phone may have several watches, one of them active). headset-phone (a visionOS or Android XR headset \
+         `pair_activate`). Android watch-phone (Wear OS, both running, the phone first): the phone forwards a host port to the \
+         companion app and the watch reverses to it (`adb`), then the companion pairs; a consent screen on the phone leaves it \
+         pending, with needs saying so; saved in links.json (port, node), the bridge rebuilt when a device boots or the server \
+         starts; active is ignored. headset-phone (a visionOS or Android XR headset \
          with a phone of the same platform): saved in each member's links.json; on iOS mechanism network (simulators share the \
          host's network: a port one listens on is 127.0.0.1:<port> in the other); on Android mechanism net-forward: ports \
          ({\"<device>\": [8080]}) names the ports members listen on, each forwarded to a host port (`adb forward`) that the other \
-         device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); a member that isn't running gets its forward when the devices \
-         are linked again, which also re-adds forwards a reboot or an adb server restart dropped. Android XR glasses are refused \
-         until the Bluetooth bridge (#435); Wear OS and Android Automotive links are not yet (#445, #439). Linking devices that are \
+         device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); linking again adds a forward a stopped member lacked or a \
+         reboot dropped. Android XR glasses are refused until the Bluetooth bridge (#435); Android Automotive links are not yet (#439). Linking devices that are \
          linked returns their link; link (an id) names an existing one. Returns `link`: id (a pair's UUID, or lnk-…), kind, \
-         mechanism (coresim-pair, network, net-forward), state (active: both booted and, for a pair, connected; pending: a member \
-         is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone) with reason, since, active \
+         mechanism (coresim-pair, network, net-forward, adb-forward), state (active: both booted and, for a pair, connected; pending: a member \
+         is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone; Wear OS: a member not running or the bridge down) with reason, needs (Wear OS: what a person must do), since, active \
          (watch pairs; null otherwise), members (device, name, platform, role, running) and, for net-forward, forwards (device, \
          port, host_port)",
     ),
@@ -262,14 +264,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "link?, device?, kind?; iOS: set?",
         "Remove a link (link, an id) or every link of device (of kind). iOS watch pairs: CoreSimulator unpairs it (as `simctl \
          unpair`) and may shut the watch down and erase it while doing so. headset-phone: its forwards are removed and every \
-         member's copy. Returns unlinked (the ids) and teardown, one entry per link: id, and for a pair watch and shut_down (the \
+         member's copy. Wear OS: the bridge is taken down; a stopped member keeps a tombstone its next boot applies. Returns unlinked (the ids) and teardown, one entry per link: id, and for a pair watch and shut_down (the \
          watch ran and was shut down); error when a step failed",
     ),
     (
         "links",
         "device?, kind?, state?(pending|active|broken); iOS: set?",
         "Every link (of one device, of a kind, in a state), each as `link` returns it, its state derived now from the device set, \
-         the saved links and whether each member runs (no device I/O: a forward the adb server dropped shows in link_status)",
+         the saved links and whether each member runs (no device I/O, except that a Wear OS pair is read from its guests: a bridge the adb server dropped shows as broken, and link_status rebuilds it)",
     ),
     (
         "link_status",
@@ -277,7 +279,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "One link (by id, or the one device is in) as `links` shows it, probed now, with checks, each with ok and detail: whether \
          each member exists and runs; for a watch pair whether CoreSimulator has it connected and whether it is the phone's active \
          watch; for a headset-phone on iOS the host network; for net-forward whether each forward is still the adb server's and \
-         whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending)",
+         whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending); for a Wear OS pair the bridge (rebuilt first when both run and it is gone) and whether the phone lists the watch connected",
     ),
     // The performance store (#664, perf.rs): history by device id, not resolved against running devices.
     (
@@ -2083,8 +2085,17 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
-/// Dispatches one method, past admission.
+/// Dispatches one method, past admission. A device that booted owes the saved Wear OS pairs a
+/// rebuilt bridge when its peer already runs (`links::reconcile`).
 fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = dispatch_method(s, method, p)?;
+    if matches!(method, "boot" | "boot_many") {
+        crate::links::reconcile(s);
+    }
+    Ok(result)
+}
+
+fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // `camera_back` / `camera_front` are linked (and saved) first, so the boot passes them to emu.
     if method == "boot" {
         crate::camera::before_boot(s, p)?;
