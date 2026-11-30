@@ -380,6 +380,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // `DYLD_INSERT_LIBRARIES` is a `:`-separated list of unix paths: a drive letter would split.
+    #[cfg(unix)]
     #[test]
     fn prune_keeps_what_launchd_inserts_and_prunes_nothing_when_it_cannot_read() {
         let dir = scratch("prune");
