@@ -107,6 +107,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing was replaced or the copy aged out",
     ),
     (
+        "tooling_cleanup",
+        "platform?(android), dry_run?(true), compact?, older_than_days?, include_devices?, plan_token?, only?, devices?, all_devices?, confirm?, confirm_all_devices?",
+        "Clean up the Android SDK in two steps (#864, part of #834). The default is a dry run: it deletes nothing and returns the plan: \
+         `candidates` (what, `path`, `bytes`, `reason`; least destructive first), `kept` (what it leaves and why: in use, referenced \
+         by an AVD or golden in any scanned home, pinned, named by the lock file, the current renderer), `reclaimable_bytes` and \
+         a `plan_token`. Offered: `partial_download`s and unapplied `staged` packages older than `older_than_days` (default 14), \
+         rollback copies (`previous`) past their 7 days, empty orphan AVD directories, goldens whose image is gone, `renderer` \
+         revisions retention lets go of, and `system_image`s nothing references. `compact: true` adds compactions: holes punched in \
+         the zero runs of idle images, nothing lost (`compactable_bytes`; reads every image once). `include_devices: true` lists \
+         AVDs (with size and last use) and orphan directories that aren't empty, which run only by name. Running it takes \
+         `dry_run: false` with the same options and the `plan_token`: a fresh plan must name exactly the reviewed candidates, \
+         or nothing runs and the new plan comes back as `status: replanned`. `only` limits a run to some candidates of the plan \
+         (ids or paths). Every candidate is checked again right before it is touched (in use, unknown, referenced, pinned, a \
+         stage or apply holding its package) and goes through the policy's `delete` class (`apply` for a compaction): `ask` needs \
+         `confirm: true`, `auto` runs only for what nothing references or uses and the lock doesn't name. Devices are never \
+         deleted by default: `devices` names the ones to delete, each its own confirmation; `all_devices` deletes every one the \
+         plan lists and also needs `confirm_all_devices`. Per item `status`: `deleted`, `compacted`, `needs_confirmation`, \
+         `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `failed`, `cancelled`. The SDK's `emulator` package and \
+         `platform-tools` are never offered; iOS (device caches, unused runtimes) is not built yet",
+    ),
+    (
         "tooling_policy",
         "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
         "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \
@@ -1263,6 +1284,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
+    // The plan, then the plan's token: cleanup of what the SDK holds (#864).
+    "tooling_cleanup",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it

@@ -51,6 +51,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
+    // A plan reads every image once when it compacts, and a run deletes gigabytes.
+    "tooling_cleanup",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
 ];

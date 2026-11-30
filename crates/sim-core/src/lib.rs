@@ -83,6 +83,7 @@ pub mod stylus;
 pub mod support;
 pub mod timeline;
 pub mod tooling_apply;
+pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod vhal;
 pub mod vision;

@@ -182,6 +182,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),
     (
+        "tooling_cleanup",
+        r#"{platform: "android", method: string, dry_run: boolean, executed?: boolean, status?: "replanned", plan_token: string,
+            candidates: [{step: "compact"|"delete", kind: "system_image"|"renderer"|"golden"|"orphan_avd_dir"|"avd"|"staged"|"previous"|"partial_download",
+                id: string, path: string, bytes?: number, reason: string, device: boolean, policy_id: string, last_used_unix?: number, home?: string}],
+            kept: [{kind: string, id: string, path: string, why: string}], avd_homes: [object],
+            reclaimable_bytes: number, compactable_bytes: number, device_bytes: number,
+            next?: string, done?: number, freed_bytes?: number, needs_confirmation?: boolean,
+            results?: [{id: string, kind: string, step: string, path: string, status: string, reason?: string, freed_bytes?: number}],
+            note?: string, policy_note?: string}"#,
+    ),
+    (
         "tooling_check",
         r#"@apple_check | {platform: "android", checked_at: number, host?: string, channel?: string, offline?: boolean, stale: boolean, stale_reason?: string,
             updates: number, manifests?: [{url: string, age_secs: number|null}], errors?: [string],

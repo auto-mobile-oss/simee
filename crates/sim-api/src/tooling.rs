@@ -28,6 +28,7 @@
 pub mod apple;
 pub mod change;
 pub mod check;
+pub mod cleanup;
 pub mod policy;
 pub mod registry;
 
@@ -41,8 +42,16 @@ use serde_json::{Value, json};
 
 use crate::params::{opt_bool, str_param};
 
-pub const METHODS: &[&str] =
-    &["tooling_inventory", "tooling_check", "tooling_policy", "tooling_pin", "tooling_stage", "tooling_apply", "tooling_rollback"];
+pub const METHODS: &[&str] = &[
+    "tooling_inventory",
+    "tooling_check",
+    "tooling_policy",
+    "tooling_pin",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
+    "tooling_cleanup",
+];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
 /// of Apple's (`sim_core::apple_tooling::KINDS`).
@@ -119,6 +128,22 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let (view, sdk, _) = changing(s)?;
             let Some(sdk) = sdk else { return Ok(no_sdk("tooling_rollback")) };
             change::rollback(&view.with(&sdk), &o)
+        }
+        "tooling_cleanup" => {
+            let o = cleanup::options(p)?;
+            let (view, sdk, _) = changing(s)?;
+            let Some(sdk) = sdk else { return Ok(no_sdk("tooling_cleanup")) };
+            let env = view.env.clone();
+            cleanup::cleanup(
+                &cleanup::CleanView {
+                    host: view.with(&sdk),
+                    sized: Box::new(move || inventory(&scan_for(&env, true).0, None).unwrap_or_else(|_| json!({"items": []}))),
+                    running_dir: emu_avd::running_dir(),
+                    args: &emu_avd::process_args,
+                    now: std::time::SystemTime::now(),
+                },
+                &o,
+            )
         }
         _ => Err(format!("unknown tooling method {method}")),
     }

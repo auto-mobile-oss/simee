@@ -46,6 +46,49 @@ pub enum ToolingCmd {
     /// Restore a package's rollback copy: the revision before the last apply comes back, and the
     /// installed one becomes the rollback copy. Same policy and in-use checks as `apply`.
     Rollback(RollbackArgs),
+    /// Clean up the Android SDK in two steps. With no `--plan-token` it plans and deletes nothing:
+    /// the candidates (unused system images, old renderer revisions, rollback copies past 7 days,
+    /// stale partial downloads and stages, goldens of a missing image; `--compact` adds holes
+    /// punched in idle images), what is kept and why, and a plan token. `clean --plan-token T`
+    /// runs that plan only if a fresh plan still matches it, checking each item again right before
+    /// it is touched, and asks first (`--yes` answers). Devices (AVDs) go only by name
+    /// (`--device`), or all at once with `--all-devices --yes-all-devices`. iOS is not built yet.
+    Clean(CleanArgs),
+}
+
+/// `simee tooling clean`'s arguments.
+#[derive(clap::Args)]
+pub struct CleanArgs {
+    /// Also plan holes punched in the zero runs of idle images (reads every image once).
+    #[arg(long)]
+    pub compact: bool,
+    /// Offer partial downloads and unapplied stages this old (default 14); with a value, unused
+    /// images and devices too only when they are this old.
+    #[arg(long)]
+    pub older_than_days: Option<u64>,
+    /// List AVDs and orphan directories with files in them as candidates (deleted only by name).
+    #[arg(long)]
+    pub include_devices: bool,
+    /// Run the plan this token came from (the same flags as the plan).
+    #[arg(long)]
+    pub plan_token: Option<String>,
+    /// Run only these candidates of the plan (ids or paths); default: all but devices.
+    #[arg(long = "only")]
+    pub only: Vec<String>,
+    /// Delete this device (an AVD); repeat for more. Implies `--include-devices`.
+    #[arg(long = "device")]
+    pub devices: Vec<String>,
+    /// Delete every device the plan lists. Implies `--include-devices`; asks once more.
+    #[arg(long)]
+    pub all_devices: bool,
+    /// Answer the policy's prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Answer the bulk device prompt too (with `--all-devices`).
+    #[arg(long)]
+    pub yes_all_devices: bool,
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `simee tooling stage`'s arguments.
@@ -225,6 +268,7 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
         ToolingCmd::Rollback(RollbackArgs { item, when, wait_secs, yes, json }) => {
             change("tooling_rollback", json!({"item": item, "when": when, "wait_secs": wait_secs}), yes, json, call, out, ask)?;
         }
+        ToolingCmd::Clean(a) => clean(a, call, out, ask)?,
         ToolingCmd::List(ListArgs { kind, platform, no_sizes, json, missing }) => {
             let mut params = json!({"kind": kind, "sizes": !no_sizes});
             if let Some(p) = platform {
@@ -248,6 +292,100 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             }
         }
     }
+    Ok(())
+}
+
+/// `tooling clean`: the plan, or with `--plan-token` that plan's run.
+fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
+    let CleanArgs { compact, older_than_days, include_devices, plan_token, only, devices, all_devices, yes, yes_all_devices, json } = a;
+    let include_devices = include_devices || !devices.is_empty() || all_devices;
+    let mut params = json!({"compact": compact, "older_than_days": older_than_days, "include_devices": include_devices});
+    let Some(token) = plan_token else {
+        let r = call("tooling_cleanup", params)?;
+        if json {
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        } else {
+            print_plan(&r, out)?;
+        }
+        return Ok(());
+    };
+    params["dry_run"] = json!(false);
+    params["plan_token"] = json!(token);
+    params["only"] = json!((!only.is_empty()).then_some(only));
+    params["devices"] = json!((!devices.is_empty()).then_some(devices));
+    params["all_devices"] = json!(all_devices);
+    params["confirm"] = json!(yes);
+    let mut bulk = yes_all_devices;
+    if all_devices && !bulk {
+        agree(ask, "Delete EVERY device the plan lists, with everything on it?", "deleting all devices")?;
+        bulk = true;
+    }
+    params["confirm_all_devices"] = json!(bulk);
+    let mut r = call("tooling_cleanup", params.clone())?;
+    let pending: Vec<&Value> = r["results"].as_array().into_iter().flatten().filter(|i| i["status"] == "needs_confirmation").collect();
+    if !yes && !pending.is_empty() {
+        let lines: Vec<String> =
+            pending.iter().map(|i| format!("{} {}: {}", text(&i["kind"]), text(&i["id"]), text(&i["would"]))).collect();
+        agree(ask, &format!("{}\nGo ahead?", lines.join("\n")), "this cleanup")?;
+        params["confirm"] = json!(true);
+        r = call("tooling_cleanup", params)?;
+    }
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else if r["status"] == "replanned" {
+        writeln!(out, "{}", text(&r["note"]))?;
+        print_plan(&r, out)?;
+    } else {
+        print_clean_results(&r, out)?;
+    }
+    Ok(())
+}
+
+fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if let Some(note) = r["note"].as_str().filter(|_| r["status"] != "replanned") {
+        writeln!(out, "{note}")?;
+    }
+    for c in r["candidates"].as_array().into_iter().flatten() {
+        let bytes = c["bytes"].as_u64().map_or(String::new(), |b| format!("  {}", size(b)));
+        let device = if c["device"] == true { "  [device: by name only]" } else { "" };
+        let verb = if c["step"] == "compact" { "compact" } else { "delete " };
+        writeln!(out, "{verb} {}  {}{bytes}{device}  {}", text(&c["kind"]), text(&c["id"]), text(&c["reason"]))?;
+    }
+    for k in r["kept"].as_array().into_iter().flatten() {
+        writeln!(out, "kept    {}  {}  {}", text(&k["kind"]), text(&k["id"]), text(&k["why"]))?;
+    }
+    let (freed, compactable) = (r["reclaimable_bytes"].as_u64().unwrap_or(0), r["compactable_bytes"].as_u64().unwrap_or(0));
+    writeln!(
+        out,
+        "would free {}{}",
+        size(freed),
+        if compactable > 0 { format!(", and about {} more by compacting", size(compactable)) } else { String::new() }
+    )?;
+    if let Some(d) = r["device_bytes"].as_u64().filter(|d| *d > 0) {
+        writeln!(out, "devices listed take {} (deleted only by name: --device NAME)", size(d))?;
+    }
+    if let Some(n) = r["next"].as_str() {
+        writeln!(out, "{n}")?;
+    }
+    writeln!(
+        out,
+        "plan token: {}  (simee tooling clean --plan-token {} with the same flags runs it)",
+        text(&r["plan_token"]),
+        text(&r["plan_token"])
+    )?;
+    if let Some(p) = r["policy_note"].as_str() {
+        writeln!(out, "note: {p}")?;
+    }
+    Ok(())
+}
+
+fn print_clean_results(r: &Value, out: &mut dyn Write) -> Result<()> {
+    for i in r["results"].as_array().into_iter().flatten() {
+        let freed = i["freed_bytes"].as_u64().map_or(String::new(), |b| format!("  freed {}", size(b)));
+        let why = i["reason"].as_str().map_or(String::new(), |w| format!("  {w}"));
+        writeln!(out, "{:<19} {} {}{freed}{why}", text(&i["status"]), text(&i["kind"]), text(&i["id"]))?;
+    }
+    writeln!(out, "freed {}", size(r["freed_bytes"].as_u64().unwrap_or(0)))?;
     Ok(())
 }
 
@@ -993,5 +1131,112 @@ mod tests {
         assert_eq!(calls[0].0, "tooling_rollback");
         assert_eq!(calls[0].1["item"], "platform-tools");
         assert!(out.contains("rolled_back") && out.contains("37.0.3 -> 36"), "{out}");
+    }
+    fn clean_args() -> CleanArgs {
+        CleanArgs {
+            compact: false,
+            older_than_days: None,
+            include_devices: false,
+            plan_token: None,
+            only: vec![],
+            devices: vec![],
+            all_devices: false,
+            yes: false,
+            yes_all_devices: false,
+            json: false,
+        }
+    }
+
+    fn plan_reply() -> Value {
+        json!({"plan_token": "0123456789abcdef", "reclaimable_bytes": 2_000_000, "compactable_bytes": 0, "device_bytes": 5_000_000,
+            "candidates": [
+                {"step": "delete", "kind": "system_image", "id": "system-images;android-35;default;arm64-v8a", "bytes": 2_000_000, "device": false,
+                 "reason": "no AVD or golden in the 1 scanned homes uses it"},
+                {"step": "delete", "kind": "avd", "id": "tv", "bytes": 5_000_000, "device": true, "reason": "a device, deleted only by name"}],
+            "kept": [{"kind": "system_image", "id": "system-images;android-36;google_apis;arm64-v8a", "why": "referenced by avd pixel"}]})
+    }
+
+    #[test]
+    fn clean_without_a_token_only_plans_and_prints_the_token() {
+        let (out, calls) = printed(ToolingCmd::Clean(clean_args()), plan_reply());
+        assert_eq!(calls, [("tooling_cleanup".to_owned(), json!({"compact": false, "older_than_days": null, "include_devices": false}))]);
+        assert!(out.contains("delete  system_image  system-images;android-35;default;arm64-v8a  2.0 MB"), "{out}");
+        assert!(out.contains("[device: by name only]"), "{out}");
+        assert!(out.contains("kept    system_image  system-images;android-36;google_apis;arm64-v8a  referenced by avd pixel"), "{out}");
+        assert!(out.contains("would free 2.0 MB"), "{out}");
+        assert!(out.contains("plan token: 0123456789abcdef  (simee tooling clean --plan-token 0123456789abcdef"), "{out}");
+    }
+
+    #[test]
+    fn clean_with_a_token_asks_then_runs_with_confirm() {
+        let done = json!({"results": [{"id": "x", "kind": "system_image", "status": "deleted", "freed_bytes": 2_000_000}], "freed_bytes": 2_000_000});
+        let pending = json!({"results": [{"id": "x", "kind": "system_image", "status": "needs_confirmation", "would": "delete it"}]});
+        let (mut calls, mut out, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+        let mut args = clean_args();
+        args.plan_token = Some("0123456789abcdef".into());
+        run(
+            ToolingCmd::Clean(args),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p.clone()));
+                Ok(if p["confirm"] == true { done.clone() } else { pending.clone() })
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(calls.len(), 2);
+        assert_eq!((calls[0].1["dry_run"].clone(), calls[0].1["plan_token"].clone()), (json!(false), json!("0123456789abcdef")));
+        assert_eq!((calls[0].1["confirm"].clone(), calls[1].1["confirm"].clone()), (json!(false), json!(true)));
+        assert!(asked[0].contains("system_image x: delete it"), "{asked:?}");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("deleted") && text.contains("freed 2.0 MB"), "{text}");
+    }
+
+    #[test]
+    fn deleting_every_device_is_its_own_question_and_yes_does_not_answer_it() {
+        let mut args = clean_args();
+        args.plan_token = Some("t".into());
+        args.all_devices = true;
+        args.yes = true;
+        let mut asked = Vec::new();
+        let mut sent = Vec::new();
+        let mut out = Vec::new();
+        run(
+            ToolingCmd::Clean(args),
+            &mut |_, p| {
+                sent.push(p);
+                Ok(json!({"results": [], "freed_bytes": 0}))
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("EVERY device"), "{asked:?}");
+        assert_eq!(
+            (sent[0]["include_devices"].clone(), sent[0]["all_devices"].clone(), sent[0]["confirm_all_devices"].clone()),
+            (json!(true), json!(true), json!(true))
+        );
+    }
+
+    #[test]
+    fn a_device_by_name_needs_no_bulk_question_and_a_replanned_run_shows_the_new_plan() {
+        let mut args = clean_args();
+        args.plan_token = Some("old".into());
+        args.devices = vec!["tv".into()];
+        args.yes = true;
+        let mut replanned = plan_reply();
+        replanned["status"] = json!("replanned");
+        replanned["note"] = json!("what a cleanup would remove changed");
+        let (out, calls) = printed(ToolingCmd::Clean(args), replanned);
+        assert_eq!((calls[0].1["devices"].clone(), calls[0].1["confirm_all_devices"].clone()), (json!(["tv"]), json!(false)));
+        assert!(out.starts_with("what a cleanup would remove changed\n"), "{out}");
+        assert!(out.contains("plan token: 0123456789abcdef"), "{out}");
     }
 }
