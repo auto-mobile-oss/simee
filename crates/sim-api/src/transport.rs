@@ -48,6 +48,38 @@ pub fn set_timeouts(stream: &Stream, timeout: Option<std::time::Duration>) -> st
     }
 }
 
+/// The longest path a Unix socket can have here, in bytes: `sockaddr_un`'s `sun_path` (104 on
+/// macOS and the BSDs, 108 on Linux) less the NUL that ends it.
+#[cfg(unix)]
+pub const MAX_SOCKET_PATH: usize = if cfg!(any(target_os = "linux", target_os = "android")) { 107 } else { 103 };
+
+/// Refuses a socket path longer than [`MAX_SOCKET_PATH`], saying so and what to do (#725), where
+/// `bind` and `connect` would fail with only "path must be shorter than SUN_LEN". The server and
+/// the client both check, so `simee serve`, the desktop and every CLI command say the same.
+#[cfg(unix)]
+pub fn check_socket_path(path: &std::path::Path) -> std::io::Result<()> {
+    let len = path.as_os_str().len();
+    if len <= MAX_SOCKET_PATH {
+        return Ok(());
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, socket_path_too_long(len)))
+}
+
+/// Why a socket path of `len` bytes can't be used, and a shorter one to use instead.
+#[cfg(unix)]
+fn socket_path_too_long(len: usize) -> String {
+    format!(
+        "the socket path is {len} bytes, longer than the {MAX_SOCKET_PATH} a Unix socket's path can have on this host: \
+         set SIMEE_SOCKET (or --socket) to a shorter path, such as /tmp/simee.sock"
+    )
+}
+
+/// A pipe name has no such limit.
+#[cfg(windows)]
+pub fn check_socket_path(_: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(windows)]
 mod pipe {
     use std::io::{self, Read, Write};

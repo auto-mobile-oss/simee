@@ -29,7 +29,8 @@ const DEFS: &[(&str, &str)] = &[
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
-            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null"#,
+            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null,
+            runner: "stock"|"simee"|null"#,
     ),
     (
         "admission",
@@ -138,6 +139,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("devices", "[{...@device_fields, parked?: boolean, parked_since?: string|null}]"),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
+    (
+        "tooling_inventory",
+        r#"{platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+            running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
+            items: [{kind: "system_image"|"renderer"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
+                id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
+                in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
+                home?: string, image?: string|null, loaded?: boolean, image_installed?: boolean, empty?: boolean,
+                entries?: number, partial?: [string]}],
+            totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
+    ),
     (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
@@ -377,6 +389,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string}]"#,
     ),
     (
+        "network_har",
+        "{path: string, bytes: number, entries: number, tunnels_skipped: number, flows_dropped: number, bodies_dropped: number,
+            headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
+    ),
+    (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
@@ -440,7 +457,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
     (
         "fold",
-        "{angle?: number|null, posture?: string, folded?: boolean, display?: string, width?: number, height?: number, postures?: [string]}",
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, folded?: boolean, display?: string, \
+         width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
+         duration?: number|null, orientation?: string|null, seconds?: number}",
     ),
     ("xr", "[string]"),
     ("touchpad", "null"),

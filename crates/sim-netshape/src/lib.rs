@@ -13,6 +13,7 @@
 pub mod capture;
 pub mod h1;
 pub mod h2;
+pub mod har;
 pub mod hpack;
 #[cfg(feature = "inspect")]
 pub mod inspect;

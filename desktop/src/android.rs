@@ -339,6 +339,7 @@ mod tests {
                 platform: sim_core::platform::Platform::Android,
                 form_factor: None,
                 sub_platform: None,
+                runner: None,
             };
             Ok(sim_android::Device { info, avd: None, running: None })
         });

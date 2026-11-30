@@ -1,0 +1,36 @@
+[package]
+name = "simee-emu-sparse"
+description = "Sparse files: deallocating a file's zero ranges (hole punching) on macOS and Linux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["sparse", "fallocate", "punch-hole", "filesystem"]
+categories = ["filesystem"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+# Linux: rustix's safe `fallocate`.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+# macOS: `fcntl(F_PUNCHHOLE)`, which neither std nor rustix wraps (one `unsafe` call, `macos.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+# The workspace's lints, but `unsafe` is denied rather than forbidden: `macos.rs` has one `unsafe`
+# call (`fcntl(F_PUNCHHOLE)`), allowed on that function alone.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

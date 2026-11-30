@@ -1,8 +1,5 @@
-//! Host file and thread operations that std and rustix don't wrap.
-use std::fs::File;
-use std::io;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
+//! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
+//! `emu-sparse`.
 
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
@@ -64,51 +61,20 @@ pub fn qos() -> Option<Qos> {
     None
 }
 
-/// Deallocates `len` bytes of `file` at `offset` with `fcntl(F_PUNCHHOLE)`. The range reads back
-/// as zeroes and the file's length is unchanged. `offset` and `len` must be multiples of the
-/// filesystem block size (4096 on APFS); filesystems without hole support fail with `ENOTSUP`.
-#[cfg(target_os = "macos")]
-pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
-    let too_big = |_| io::Error::new(io::ErrorKind::InvalidInput, "punch range exceeds off_t");
-    let arg = libc::fpunchhole_t {
-        fp_flags: 0,
-        reserved: 0,
-        fp_offset: libc::off_t::try_from(offset).map_err(too_big)?,
-        fp_length: libc::off_t::try_from(len).map_err(too_big)?,
-    };
-    loop {
-        // SAFETY: F_PUNCHHOLE reads one fpunchhole_t through the pointer, which references a live
-        // local for the duration of the call; the descriptor is owned by `file`, which outlives it.
-        let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &arg as *const libc::fpunchhole_t) };
-        if rc != -1 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
-        }
+/// Ends the process now with `code`, as `_exit(2)` does: no `atexit` handlers, no C++ static
+/// destructors, no stdio flush. emu exits this way once its own state is written out (#829), so a
+/// native library's static teardown (the GPU renderer's) can't race threads still running in it.
+/// Flush what must reach a file before calling it. Windows: `std::process::exit` (emu boots no
+/// guest there).
+pub fn exit_now(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` takes a plain integer and never returns; it touches no Rust-owned memory,
+    // and skipping destructors and exit handlers is its documented purpose.
+    unsafe {
+        libc::_exit(code)
     }
-}
-
-/// Deallocates `len` bytes of `file` at `offset` with `fallocate(PUNCH_HOLE | KEEP_SIZE)`: the
-/// range reads back as zeroes and the file's length is unchanged. Filesystems without hole
-/// support fail with `EOPNOTSUPP`.
-#[cfg(target_os = "linux")]
-pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
-    let too_big = |_| io::Error::new(io::ErrorKind::InvalidInput, "punch range exceeds off_t");
-    let offset = libc::off_t::try_from(offset).map_err(too_big)?;
-    let len = libc::off_t::try_from(len).map_err(too_big)?;
-    loop {
-        // SAFETY: plain integer arguments; the descriptor is owned by `file`, which outlives the call.
-        let rc = unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, offset, len) };
-        if rc != -1 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
-        }
-    }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 /// Whether process `pid` exists and hasn't exited.
@@ -117,17 +83,8 @@ pub fn process_alive(pid: u32) -> bool {
     crate::win::process_alive(pid)
 }
 
-/// Windows has no `fallocate`; a sparse range would take `FSCTL_SET_ZERO_DATA` on a file marked
-/// sparse, which nothing here does yet. Always `Unsupported`, which callers treat as a
-/// filesystem without holes.
-#[cfg(windows)]
-pub fn punch_hole(_file: &File, _offset: u64, _len: u64) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Seek, SeekFrom, Write};
 
     use super::*;
 
@@ -160,6 +117,40 @@ mod tests {
         }
     }
 
+    /// Makes the test binary the child of [`exit_now_skips_exit_handlers_and_keeps_the_code`].
+    #[cfg(unix)]
+    const EXIT_CHILD: &str = "EMU_HVF_EXIT_NOW_CHILD";
+
+    /// The child's half: registers an exit handler that would print, then exits with 7.
+    #[cfg(unix)]
+    #[test]
+    fn exit_now_child() {
+        if std::env::var_os(EXIT_CHILD).is_none() {
+            return;
+        }
+        extern "C" fn handler() {
+            println!("atexit ran");
+        }
+        // SAFETY: registers a plain `extern "C" fn()` that touches no borrowed state.
+        assert_eq!(unsafe { libc::atexit(handler) }, 0);
+        exit_now(7);
+    }
+
+    /// `exit_now` exits with its code and runs no exit handlers (`exit` runs C++ static
+    /// destructors among them).
+    #[cfg(unix)]
+    #[test]
+    fn exit_now_skips_exit_handlers_and_keeps_the_code() {
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "host::tests::exit_now_child", "--nocapture", "--test-threads=1"])
+            .env(EXIT_CHILD, "1")
+            .output()
+            .expect("run the child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(7), "{stdout}");
+        assert!(!stdout.contains("atexit ran"), "{stdout}");
+    }
+
     #[cfg(windows)]
     #[test]
     fn this_process_is_alive_and_an_exited_child_is_not() {
@@ -168,29 +159,5 @@ mod tests {
         let pid = child.id();
         child.wait().expect("wait");
         assert!(!process_alive(pid), "an exited process is gone even while a handle to it is open");
-    }
-
-    #[test]
-    fn punched_range_reads_zero_and_keeps_length() {
-        let path = std::env::temp_dir().join(format!("emu-hvf-punch-{}", std::process::id()));
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).expect("create");
-        f.write_all(&vec![0xab; 3 * 4096]).expect("fill");
-        let punched = punch_hole(&f, 4096, 4096);
-        let mut back = Vec::new();
-        f.seek(SeekFrom::Start(0)).expect("seek");
-        f.read_to_end(&mut back).expect("read");
-        let _ = std::fs::remove_file(&path);
-        if let Err(e) = punched {
-            // tmpfs and some overlay filesystems have no holes; nothing to check there.
-            #[cfg(unix)]
-            assert_eq!(e.raw_os_error(), Some(libc::EOPNOTSUPP), "{e}");
-            #[cfg(windows)]
-            assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
-            return;
-        }
-        assert_eq!(back.len(), 3 * 4096, "length unchanged");
-        assert!(back[..4096].iter().all(|&b| b == 0xab));
-        assert!(back[4096..8192].iter().all(|&b| b == 0), "hole reads as zeroes");
-        assert!(back[8192..].iter().all(|&b| b == 0xab));
     }
 }
