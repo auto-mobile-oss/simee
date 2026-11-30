@@ -6,8 +6,11 @@
 //! 2. Find the TVOut screen through the framebuffer server's screen adapter (the I/O port whose
 //!    descriptor enumerates screens) and, if it's already on as a plain display, turn it off first:
 //!    otherwise the guest keeps it as an AirPlay display.
-//! 3. Set its mode at 800×480 with CarPlay properties, which powers it on; the guest re-reads the
-//!    StarkConfig and makes it the car display.
+//! 3. Set its mode at the plan's size ([`carplay::plan`]: 800×480, or TVOut's 720×480 on iOS 27)
+//!    with CarPlay properties, which powers it on; the guest re-reads the StarkConfig and makes it
+//!    the car display.
+//!
+//! iOS 27's CarPlayApp also needs a shim injected (an Apple bug, #831); `sim-api` does that.
 //!
 //! The screen objects are remote proxies, so every message goes through `objc_msgSend` with its
 //! real signature, after a `respondsToSelector:` check.
@@ -144,7 +147,7 @@ fn property_key(name: &CStr) -> Result<Obj> {
     rt::string_symbol(name)
 }
 
-fn set_carplay_mode(screen: &AnyObject) -> Result<()> {
+fn set_carplay_mode(screen: &AnyObject, plan: carplay::Plan) -> Result<()> {
     let sel = sel!(setCurrentMode:pixelSize:carPlayProperties:completionQueue:completionHandler:);
     rt::require(screen, sel)?;
     let props = rt::object_prop(screen, sel!(screenProperties))?;
@@ -167,20 +170,20 @@ fn set_carplay_mode(screen: &AnyObject) -> Result<()> {
     // SAFETY: the method's signature is (SimScreenMode, CGSize, NSDictionary, dispatch_queue_t,
     // void (^)(NSError *)).
     let send: ModeFn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
-    let size = CGSize { width: f64::from(carplay::WIDTH), height: f64::from(carplay::HEIGHT) };
+    let size = CGSize { width: f64::from(plan.width), height: f64::from(plan.height) };
     // SAFETY: `screen` responds (checked); every object argument is live for the call and the
     // block is copied by the service.
     unsafe { send(screen, sel, &*mode, size, &*properties, rt::global_queue(), &*block) };
     wait(&rx, "set the CarPlay mode")
 }
 
-fn write_config(data_path: &str, on: bool) -> Result<()> {
+fn write_config(data_path: &str, plan: Option<carplay::Plan>) -> Result<()> {
     let path = std::path::Path::new(data_path).join(carplay::CONFIG_PATH);
     let io = |e: std::io::Error| Error::Service { op: "write the CarPlay configuration", message: format!("{}: {e}", path.display()) };
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    std::fs::write(&path, carplay::config_plist(on)).map_err(io)
+    std::fs::write(&path, carplay::config_plist(plan.map(|p| (p.width, p.height)))).map_err(io)
 }
 
 /// `-[SimDevice enableCarPlay:error:]`: CoreSimulator's own CarPlay switch for a booted device. It
@@ -201,11 +204,12 @@ fn enable_carplay(device: &AnyObject, on: bool) -> Result<()> {
 
 /// Attaches (or detaches) the car display. The HID service for its touches is the caller's
 /// ([`crate::Hid::carplay_service`]), created after this and removed before detaching.
-pub(crate) fn set_display(device: &AnyObject, data_path: &str, on: bool) -> Result<()> {
-    if !on {
+/// `plan` is `None` to detach.
+pub(crate) fn set_display(device: &AnyObject, data_path: &str, plan: Option<carplay::Plan>) -> Result<()> {
+    let Some(plan) = plan else {
         return detach(device, data_path);
-    }
-    write_config(data_path, true)?;
+    };
+    write_config(data_path, Some(plan))?;
     let attached = (|| {
         enable(device, true)?;
         std::thread::sleep(ENABLE_SETTLE);
@@ -214,7 +218,7 @@ pub(crate) fn set_display(device: &AnyObject, data_path: &str, on: bool) -> Resu
             set_power(&screen.obj, false)?;
             std::thread::sleep(RECONNECT_DELAY);
         }
-        set_carplay_mode(&screen.obj)
+        set_carplay_mode(&screen.obj, plan)
     })();
     if attached.is_err() {
         // Undo what attach changed: the configuration survives a reboot, so a half attach
@@ -229,7 +233,7 @@ pub(crate) fn set_display(device: &AnyObject, data_path: &str, on: bool) -> Resu
 fn detach(device: &AnyObject, data_path: &str) -> Result<()> {
     let power = tvout(device).and_then(|screen| set_power(&screen.obj, false));
     let enabled = enable(device, false);
-    let config = write_config(data_path, false);
+    let config = write_config(data_path, None);
     power.and(enabled).and(config)
 }
 

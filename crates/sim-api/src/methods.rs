@@ -961,7 +961,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "carplay",
         "device, on, set?",
-        "Attach (or detach) the CarPlay display to a booted iPhone (iOS 26 runtimes); then tap/swipe/screenshot with display=carplay",
+        "Attach (or detach) the CarPlay display to a booted iPhone (iOS 27 through a CarPlayApp shim); then tap/swipe/screenshot with display=carplay",
     ),
 ];
 

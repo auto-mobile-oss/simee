@@ -1069,6 +1069,13 @@ impl Input {
         result
     }
 
+    /// The CarPlay screen's size on the device's runtime ([`sim_core::carplay::plan`]).
+    fn carplay_screen(&mut self, udid: &str) -> Result<Size, String> {
+        let Self { set, open, ctx, device, changes, watch, .. } = self;
+        let (device, _) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
+        sim_core::carplay::plan(&device.info().runtime_id).map(carplay_screen)
+    }
+
     /// The key of the device's current boot (none when its boots can't be told apart); the device
     /// is dropped on failure, as in [`Input::run`].
     fn boot(&mut self, udid: &str) -> Result<Option<BootKey>, String> {
@@ -1680,9 +1687,23 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
     }
 }
 
-/// The CarPlay screen's size: the car display simee attaches.
-fn carplay_screen() -> Size {
-    Size::new(f64::from(sim_core::carplay::WIDTH), f64::from(sim_core::carplay::HEIGHT))
+/// The CarPlay screen's size: the car display simee attaches on this plan's runtime.
+fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
+    Size::new(f64::from(plan.width), f64::from(plan.height))
+}
+
+/// Puts the CarPlayApp shim an iOS 27 runtime needs ([`crate::carplay_shim`]) into the device, or
+/// takes it out.
+fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
+    use crate::carplay_shim as shim;
+    let mut launchctl =
+        |args: &[String], env: &[(String, String)]| device.exec("launchctl", args, env).map(|o| (o.stdout, o.stderr)).map_err(err);
+    if !on {
+        return shim::uninject(&mut launchctl);
+    }
+    let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+    let staged = shim::stage(Path::new(&device.data_path()), &built)?;
+    shim::inject(&mut launchctl, &staged)
 }
 
 /// Plays samples on a built-in screen: the main digitizer, or the screen `screen_id` names (an
@@ -1715,9 +1736,10 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
     if carplay && edge.is_some() {
         return Err("`edge` is for the device's own screen, not CarPlay's".into());
     }
+    let car = if carplay { input.carplay_screen(udid)? } else { Size::new(0.0, 0.0) };
     let played = input.run_on(udid, (!carplay).then_some(which), |hid, screen| match screen {
         Some(screen) => play(hid, screen.facing(panel), samples, edge),
-        None => paced(samples, |s| hid.carplay_touch(carplay_screen().normalize(s.point), s.phase).map_err(err)),
+        None => paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err)),
     });
     played.map(|()| Value::Null)
 }
@@ -2742,7 +2764,7 @@ fn park_spares(results: &mut [Value], n: usize, mut park: impl FnMut(&str) -> Re
 fn check_form_factor(ctx: &Context, device_type: &str, form_factor: FormFactor) -> Result<(), String> {
     if form_factor == FormFactor::Auto {
         return Err("CarPlay is a display attached to an iPhone simulator, not a device type: create an iPhone, boot it, then call \
-                    `carplay` with on=true (iOS 26 runtimes)"
+                    `carplay` with on=true"
             .into());
     }
     let types = ctx.device_types().map_err(err)?;
@@ -2976,8 +2998,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "carplay" => {
             let on = need_bool(p, "on")?;
-            s.device(p)?.set_carplay(on).map_err(err)?;
-            let size = carplay_screen();
+            let device = s.device(p)?;
+            let plan = device.set_carplay(on).map_err(err)?;
+            if plan.shim {
+                // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). A shim that
+                // can't go in leaves CarPlay off rather than attached and black.
+                if let Err(e) = carplay_shim(&device, on) {
+                    if on {
+                        let _ = device.set_carplay(false);
+                        let _ = carplay_shim(&device, false);
+                    }
+                    return Err(e);
+                }
+            }
+            let size = carplay_screen(plan);
             Ok(if on { json!({"display": "carplay", "width": size.width, "height": size.height}) } else { Value::Null })
         }
         "open_url" => ok(s.device(p)?.open_url(need_str(p, "url")?)),
