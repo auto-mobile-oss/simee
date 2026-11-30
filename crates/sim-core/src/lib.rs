@@ -19,6 +19,7 @@ pub mod duo;
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
 pub mod exe;
+pub mod fmp4;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;
