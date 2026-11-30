@@ -25,7 +25,7 @@ pub fn page(s: &State, cx: &Cx<State>, bp: Bp) -> El {
             .role("figure")
             .w_full()
             .mt(28.0)
-            .child(shot(s, cx, name, alt, 2480.0 / 1740.0))
+            .child(shot(s, cx, name, alt, 2680.0 / 1740.0))
             .child(centered(&format!("fig{n}-cap"), &format!("Figure {n}. {cap}"), SMALL, fg2()).mt(8.0))
     };
     col()
