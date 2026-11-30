@@ -8,8 +8,9 @@
 //! depth targets, sampling the screen element's rect of that copy, and draws the result into the
 //! slot, which hides the flat screen. So whatever the flat view shows (an iOS IOSurface sampled
 //! in place, Android's frames, a turned panel, an iPhone Duo's screen in use) is on the body,
-//! with no CPU copy of any pixel: the copy is one GPU texture copy per drawn frame. Rune can't
-//! hand a compositor a `NativeSurface`'s texture yet (anomalyco/rune#2546, simee#192).
+//! with no CPU copy of any pixel: the copy is one GPU texture copy per drawn frame.
+//! (`Frame::surface_texture` imports a `NativeSurface`'s texture, but only for the iOS IOSurface;
+//! the backdrop copy serves every device alike, so it stays the one path.)
 //!
 //! Both of Rune's backends draw it: its native Metal backend (macOS's default) has depth
 //! attachments and MSAA resolves since anomalyco/rune#2563 (simee#193), and wgpu's
@@ -38,6 +39,7 @@ mod layout;
 mod motion;
 
 pub use sim_core::hinge;
+pub use sim_core::screen_hold;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -706,6 +708,9 @@ pub struct Hinge {
     /// view's), by device: all the desktop knows of the device's own posture while its screen
     /// says only which side of the swap it is on. Kept when the view lets go of its track.
     known: Option<(String, f32)>,
+    /// Each display's kept frame and the posture change under way (#896): through the change a
+    /// blank live frame shows the display's last lit one, so both faces stay on.
+    pub hold: screen_hold::Hold<Display>,
 }
 
 /// The device a track's angles go to through the API's `fold`, and how it takes them.
@@ -999,7 +1004,54 @@ pub fn poll_hinge(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= moving || s.hinge.moving;
     s.hinge.moving = moving;
+    changed |= poll_hold(s, t, placement.display, tx);
     changed
+}
+
+/// The posture change and the kept frames at clock `t`, with `live` the display shown (#896). A
+/// change is under way while the drawn hinge sweeps, a `fold` call is out or the toolbar's fold
+/// job runs, and for [`screen_hold::HOLD_AFTER`] after; meanwhile the live frame's blank verdict
+/// is read (the capture thread's for an iOS device, the frame's pixels otherwise), and a blank one
+/// shows the display's kept frame. True when what the live face shows changed.
+fn poll_hold(s: &mut State, t: f64, live: Display, tx: &mut Tx) -> bool {
+    let folding_job = s.selected.as_deref().is_some_and(|d| s.jobs.label(d) == Some(crate::FOLDING));
+    let running =
+        s.hinge.track.as_ref().is_some_and(|k| k.moving(t)) || s.hinge.throttle.in_flight() || inbox(&s.hinge.inbox).sending || folding_job;
+    if running {
+        s.hinge.hold.changing(t);
+    }
+    let active = s.hinge.hold.active(t);
+    if let Some(l) = &s.live {
+        l.shared.watch_blank.store(active, Ordering::Relaxed);
+    }
+    let blank = active && live_blank(s);
+    let before = s.hinge.hold.show();
+    let show = s.hinge.hold.frame(live, blank, t);
+    // The change ends by the clock: a held face goes back to its live frame then.
+    if let Some(end) = s.hinge.hold.ends(t) {
+        tx.wake_after(std::time::Duration::from_secs_f64((end - t).max(0.0)));
+    }
+    show != before
+}
+
+/// Whether the live frame shows nothing ([`screen_hold::blank`]): an iOS device's as its capture
+/// thread read it, an Android device's or a headless scene's from its pixels.
+fn live_blank(s: &State) -> bool {
+    let pixels = |p: &rune::Pixels| {
+        p.with_rgba(|w, h, px| screen_hold::blank(px, w as usize, h as usize, w as usize * 4, screen_hold::BLANK_STEP)).unwrap_or(false)
+    };
+    match (&s.live, &s.screen) {
+        (Some(l), _) => l.shared.blank.load(Ordering::Relaxed),
+        (None, Some(sc)) => pixels(&sc.pixels),
+        (None, None) if s.offline_screen => pixels(&s.pixels),
+        (None, None) => false,
+    }
+}
+
+/// What the live display's face shows now, for tests: its live frame or its kept one.
+#[cfg(test)]
+pub fn held(s: &State) -> screen_hold::Show {
+    s.hinge.hold.show()
 }
 
 /// The API's `fold` parameters that send `angle` to `dest`: the angle itself, or the nearest
@@ -1575,11 +1627,7 @@ mod tests {
     fn scroll_momentum_continues_a_pan_but_never_freezes_a_view_change() {
         let mut v = View::new(Preset::ThreeQuarter);
         v.slot = SLOT;
-        let coast = || {
-            let mut e = WheelEvent::new(20.0, 0.0).precise(true);
-            e.momentum = true;
-            e
-        };
+        let coast = || WheelEvent::new(20.0, 0.0).precise(true).momentum(true);
         // A flick: the fingers pan, then the pan coasts on.
         v.wheel(&WheelEvent::new(40.0, 0.0).precise(true), 0.0);
         v.wheel(&coast(), 0.02);

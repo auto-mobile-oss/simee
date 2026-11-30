@@ -87,6 +87,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
         "perf_check" | "perf_baselines" => Read,
+        // The host's SDK, AVD homes and goldens, listed (#859).
+        "tooling_inventory" => Read,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
@@ -239,7 +241,7 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

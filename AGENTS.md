@@ -11,7 +11,7 @@ for both is to match the stock tools exactly and then exceed them.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
-  `crates/emu-hvf` (Hypervisor.framework and guest RAM), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
+  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `crates/emu-sparse`'s `src/macos.rs` (one
   `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
@@ -159,7 +159,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
-  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `agtrace.rs` (AttributeGraph trace
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-8 sniffing), `agtrace.rs` (AttributeGraph trace
   files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
   and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
@@ -254,7 +254,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
   (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing.
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
-  on-demand gfxstream renderer; `stage.rs` (stage, then apply: `staged/` with `staged.json`,
+  on-demand gfxstream renderer; `local.rs` (an installed package's revision and who installed
+  it); `stage.rs` (stage, then apply: `staged/` with `staged.json`,
   one rollback copy per package in `simee/previous/` kept until the next apply or 7 days,
   `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package
   `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.
@@ -266,7 +267,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   device tree writer.
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
-  (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), the iOS backend's methods (`ios.rs`; on
+  (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834), the iOS backend's methods (`ios.rs`; on
   non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), server
   and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.

@@ -12,6 +12,7 @@ mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
 mod stream_cli;
+mod tooling_cli;
 
 use std::io::Write;
 use std::time::Duration;
@@ -316,7 +317,7 @@ enum Cmd {
         #[arg(long)]
         quality: Option<u64>,
     },
-    /// Tap at a point, in pixels from the top-left of the screen.
+    /// Tap at a point, in pixels from the top-left of the upright screen (as a screenshot shows it).
     Tap {
         device: String,
         x: f64,
@@ -402,8 +403,26 @@ enum Cmd {
         orientation: Option<String>,
     },
     /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
-    /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, opened, 0-180).
-    Fold { device: String, posture: String },
+    /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
+    Fold {
+        device: String,
+        posture: String,
+        /// iOS: sweep (SpringBoard's synthetic sweep, the default) or hand (a replay of its hand recording).
+        #[arg(long)]
+        motion: Option<String>,
+        /// iOS: a sweep's duration in seconds (0-10; default: SpringBoard's median hand fold).
+        #[arg(long)]
+        duration: Option<f64>,
+        /// iOS: a sweep's profile: continuous (the default), fade or default (SpringBoard's).
+        #[arg(long)]
+        profile: Option<String>,
+        /// iOS: a hand replay's speed: fast, medium (the default), slow or any.
+        #[arg(long)]
+        band: Option<String>,
+        /// iOS: the orientation SpringBoard is told with the fold: portrait, landscape-right, portrait-upside-down or landscape-left.
+        #[arg(long)]
+        orientation: Option<String>,
+    },
     /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (metres), options day|night
     /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y \[PHASE\].
     Xr {
@@ -521,6 +540,12 @@ enum Cmd {
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,
+    },
+    /// The tools devices depend on (Android SDK packages, simee's renderer, AVD homes, goldens):
+    /// what they take on this host, what uses them.
+    Tooling {
+        #[command(subcommand)]
+        command: tooling_cli::ToolingCmd,
     },
     /// Publish device screens over WHIP (WebRTC): start, inspect, keep alive and stop streams.
     /// Streams live in a running `simee serve` (never in this process).
@@ -894,6 +919,7 @@ impl Transport {
         if let Some(socket) = self.socket.take() {
             match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
                 Ok(client) => self.server = Some(client),
+                Err(e) if e.starts_with(sim_api::NO_SERVER) => self.unused = Some(e),
                 Err(e) => self.unused = Some(format!("the server on {} can't be used: {e}", socket.display())),
             }
         }
@@ -1083,8 +1109,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             // The device is made either way; stdout stays the UDID alone.
-            if let Some(e) = d["profile"]["preset_error"].as_str() {
-                writeln!(err, "profile {}: {e}", text(&d["profile"]["name"]))?;
+            // `applied` true says nothing; false or null (not measured on this runtime) says why.
+            let p = &d["profile"];
+            if let Some(why) = p["reason"].as_str().filter(|_| p["applied"] != json!(true)) {
+                let state = if p["applied"].is_null() { "not verified" } else { "not applied" };
+                writeln!(err, "profile {} {state}: {why}", text(&p["name"]))?;
             }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
@@ -1230,6 +1259,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for l in items(&r["failed"]) {
                 writeln!(err, "simee: {} not {}", text(l), changed.0)?;
             }
+            for l in items(&r["kept"]) {
+                writeln!(err, "simee: {} left disabled", text(l))?;
+            }
         }
         Cmd::Clone { template, name } => {
             let d = call("clone", json!({"device": template, "name": name}))?;
@@ -1363,13 +1395,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "rotation: {degrees}")?;
             }
         }
-        Cmd::Fold { device, posture } => {
-            let params = match (posture.as_str(), posture.parse::<f64>()) {
+        Cmd::Fold { device, posture, motion, duration, profile, band, orientation } => {
+            let mut params = match (posture.as_str(), posture.parse::<f64>()) {
                 // The console's `fold` and `unfold`: to the folded screen, or flat.
                 ("fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
                 (_, Ok(angle)) => json!({"device": device, "angle": angle}),
                 (_, Err(_)) => json!({"device": device, "posture": posture}),
             };
+            // How an iPhone Duo's hinge moves; only the options given are sent.
+            let how = [("motion", motion.map(Value::from)), ("duration", duration.map(Value::from)), ("profile", profile.map(Value::from))];
+            let more = [("band", band.map(Value::from)), ("orientation", orientation.map(Value::from))];
+            for (name, value) in how.into_iter().chain(more) {
+                if let Some(v) = value {
+                    params[name] = v;
+                }
+            }
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,
@@ -1439,6 +1479,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
+        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -1474,12 +1515,10 @@ fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, 
             for c in items(&r["certs"]) {
                 let mut flags = String::new();
                 for (key, word) in [("added", "added"), ("simee", "simee"), ("expired", "expired"), ("disabled", "disabled")] {
-                    if c[key] == true {
+                    // simee's own CA in the user store is marked `simee`, not also as added.
+                    if c[key] == true && !(key == "added" && c["store"] == "user" && c["simee"] == true) {
                         flags.push_str(&format!(" ({word})"));
                     }
-                }
-                if c["store"] == "user" && c["simee"] != true {
-                    flags.insert_str(0, " (added)");
                 }
                 let sha = text(&c["sha256"]);
                 writeln!(
@@ -1759,7 +1798,8 @@ fn list_text(devices: &[DeviceInfo]) -> String {
             out.push_str(&format!("-- {runtime} --\n"));
         }
         let note = if d.available { "" } else { " (unavailable)" };
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]\n", d.name, d.udid, d.state.as_str(), d.label()));
+        let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
+        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}\n", d.name, d.udid, d.state.as_str(), d.label()));
     }
     out
 }
@@ -1965,6 +2005,23 @@ mod tests {
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
+    }
+
+    #[test]
+    fn list_names_the_emulator_of_running_android_devices() {
+        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+            {"udid": "p1", "name": "p1", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "simee"},
+            {"udid": "p2", "name": "p2", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "stock"},
+            {"udid": "p3", "name": "p3", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null},
+        ]))
+        .expect("devices");
+        let out = list_text(&devices);
+        assert!(out.contains("p1 (p1) (Booted) [Android · Phone] (emulator: simee)\n"), "{out}");
+        assert!(out.contains("(emulator: stock)\n"), "{out}");
+        assert!(out.contains("p3 (p3) (Shutdown) [Android · Phone]\n"), "{out}");
     }
 
     #[test]
@@ -2270,12 +2327,14 @@ mod tests {
         let (out, _, err) = outputs(&mut transport, &["form-factors"]);
         assert_eq!(out, "", "nothing ran here");
         let err = err.expect("fails instead of running here");
-        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: the server on "), "{err}");
-        assert!(err.contains("api.sock can't be used: "), "{err}");
+        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `form_factors` would run in this process: no simee server at "), "{err}");
+        assert!(err.contains("simee serve --socket ") && err.contains("api.sock`"), "{err}");
+        // The error that ends the command doesn't also say the command can run here.
+        assert!(!err.contains("when no server answers") && err.matches("api.sock").count() == 2, "{err}");
         // Without the requirement the same command runs here, and the reason stays known.
         let mut transport = Transport::open(&socket);
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
-        assert!(transport.unused.as_deref().is_some_and(|u| u.contains("can't be used")), "{:?}", transport.unused);
+        assert!(transport.unused.as_deref().is_some_and(|u| u.starts_with(sim_api::NO_SERVER)), "{:?}", transport.unused);
         // A matching server satisfies it.
         let live = root.join("live.sock");
         sim_api::serve_in_background(live.clone()).expect("serve");
@@ -2619,6 +2678,28 @@ mod tests {
         assert_eq!(out, "");
         assert!(err.expect("refused").starts_with("`create` takes `profile` for iOS devices only"));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A user-store CA is marked `(added)` once, and simee's own `(simee)` alone; a shipped one has no mark.
+    #[test]
+    fn certs_list_marks_each_row_once() {
+        let row = |store: &str, sha: &str, added: bool, simee: bool| json!({"store": store, "expires": "2036-01-01", "sha256": sha, "label": sha, "added": added, "simee": simee});
+        let rows = json!({"certs": [
+            row("user", "aaaaaaaaaaaaaaaaaa", true, false),
+            row("user", "bbbbbbbbbbbbbbbbbb", true, true),
+            row("system", "cccccccccccccccccc", true, false),
+            row("system", "dddddddddddddddddd", false, false),
+        ], "inspection_ca": {"present": false, "trusted": false}, "notes": []});
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        certs(CertsCmd::List { device: "d".into(), json: false }, &mut |_, _| Ok(rows.clone()), &mut out, &mut err).expect("list");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "user   2036-01-01 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaa (added)\n\
+             user   2036-01-01 bbbbbbbbbbbbbbbb bbbbbbbbbbbbbbbbbb (simee)\n\
+             system 2036-01-01 cccccccccccccccc cccccccccccccccccc (added)\n\
+             system 2036-01-01 dddddddddddddddd dddddddddddddddddd\n\
+             simee inspection CA: not trusted\n"
+        );
     }
 
     /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.

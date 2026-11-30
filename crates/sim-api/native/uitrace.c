@@ -76,13 +76,17 @@ static const char *run(const char *command) {
 
 // Runs the command file, if there is one, and answers it.
 static void check(void) {
-    char path[PATH_MAX], command[32] = {0}, answer[256];
+    char path[PATH_MAX], claimed[PATH_MAX], command[32] = {0}, answer[256];
     path_for(path, sizeof path, ".cmd");
-    FILE *f = fopen(path, "r");
+    path_for(claimed, sizeof claimed, ".cmd.claimed");
+    // Claimed by rename, then read: a command renamed over the file after this point is a new file
+    // that stays for the next check, never one read-then-unlinked unseen.
+    if (rename(path, claimed) != 0) return;
+    FILE *f = fopen(claimed, "r");
     if (!f) return;
     if (fgets(command, sizeof command, f)) command[strcspn(command, "\r\n")] = 0;
     fclose(f);
-    unlink(path);
+    unlink(claimed);
     snprintf(answer, sizeof answer, "%s %s\n", command, run(command));
     put(".ack", answer);
 }

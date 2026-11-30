@@ -1,7 +1,7 @@
 # CLI
 
 Every command is a method in the [socket API](api.md); the CLI formats its output. `<device>` is a
-UDID (an Android device's is its AVD name), an exact name, or `booted`.
+UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.
 
 ```bash
 cargo build
@@ -39,8 +39,12 @@ simee pointer iPad 500 520                   # the iPad's pointer: hover there (
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
 simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
+<<<<<<< HEAD
 simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
 simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
+=======
+simee fold Duo closed --motion hand          # a replay of SpringBoard's hand recording (--band); --duration, --profile, --orientation
+>>>>>>> origin/main
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```
 
@@ -131,7 +135,7 @@ simee location <device> 37.33 -122.03
 simee shutdown|delete <device>
 ```
 
-`<device>` is a UDID (an Android device's is its AVD name), an exact name, or `booted`.
+`<device>` is a UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.
 iOS-only commands: `install|uninstall|launch|terminate|apps`, `open-url`, `appearance`, `privacy`,
 `carplay`, `watch-gesture`, `remote-swipe`, `pointer`
 (and `swipe --edge`); Android-only:

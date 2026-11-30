@@ -142,6 +142,15 @@ pub struct Instance {
 
 #[cfg(boots)]
 impl Instance {
+    /// Writes out what emu's logs still hold in this process: stdout and stderr (`emu.log` when a
+    /// launcher redirects them, the kernel's lines with `-show-kernel`) and `console.log`. The
+    /// process exits without flushing them (`emu_hvf::host::exit_now`), so this runs first.
+    pub fn flush_logs(&self) {
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        let _ = (&self.console_log).flush();
+    }
+
     pub fn prepare(avd: &Avd, opts: &Opts) -> Result<Instance> {
         let dir = emu_avd::state_dir(&avd.dir);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;

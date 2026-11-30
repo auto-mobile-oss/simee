@@ -10,7 +10,7 @@ all of it is on without a flag except the limits on devices and tools, which you
 | --- | --- | --- |
 | Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `cert_install`, `cert_remove`, `perf_record_delete`, `perf_retention`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
-| Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log` |
+| Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log`, `SIMEE_MCP_AUDIT_DIR` (the log's directory), `SIMEE_STATE_DIR` |
 | No limits on devices or tools | A client may touch any device and use the toolsets the server serves | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
 
 The rules apply to MCP only. `simee call`, the socket API and the CLI are the user's own hands and
@@ -201,9 +201,20 @@ a loaded host by not asking:
 
 ## The audit log
 
-Every `tools/call` is one JSON line in `mcp-audit.log` in simee's state directory (`$SIMEE_STATE_DIR`,
-else `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` or
-`~/.local/state/simee` elsewhere), or in `--audit-log PATH`:
+Every `tools/call` is one JSON line in `mcp-audit.log`. The first of these that is set says where:
+
+1. `--audit-log PATH` (that file; `--no-audit-log` keeps none);
+2. `$SIMEE_MCP_AUDIT_DIR` (`mcp-audit.log` in that directory, which moves the log alone);
+3. `$SIMEE_STATE_DIR` (simee's state directory, which moves the token, the certificate and the
+   other state too);
+4. `~/Library/Application Support/simee` on macOS, `$XDG_STATE_HOME/simee` or
+   `~/.local/state/simee` elsewhere.
+
+An empty variable counts as unset. `$SIMEE_MCP_AUDIT_DIR` must be an absolute path (a relative one
+follows the MCP client's working directory, so the server refuses it at start-up). A directory that
+exists must be owned by you and not writable by its group or others, or the server refuses it and
+says to `chmod 700` it; one that doesn't exist is created 0700. `simee mcp-audit` reads from the same place. Set one of them in
+test and smoke runs, so their calls stay out of the user's own log. One call's line:
 
 ```json
 {"ts_ms":1795830000123,"client":"claude-code","tool":"erase","args":{"device":"ci-1","confirm":true},"status":"ok","duration_ms":4120}
@@ -238,7 +249,8 @@ look like one (`curl -u me:hunter2`) is logged as written. Don't put credentials
 
 **Size and files.** The log is capped at `--audit-max-bytes` (8 MiB): past it, `mcp-audit.log`
 becomes `mcp-audit.log.1`, the older files move up one, and the oldest of the three kept is deleted,
-so the history is at most four times the cap. Each file is mode 0600 in a directory made 0700, a link
+so the history is at most four times the cap. Each file is mode 0600 (in a directory the server creates, made 0700; an existing
+`$SIMEE_MCP_AUDIT_DIR` is checked as above, and any other existing directory is used as it is), a link
 in the log's place is refused, and an existing file with looser permissions is tightened. A line is
 one append, so servers sharing a file don't tear each other's lines (they can race at a rotation: give
 each its own `--audit-log` for a clean history). The server won't start if it can't open the log.

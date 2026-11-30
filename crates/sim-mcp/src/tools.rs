@@ -160,11 +160,11 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The device's screen as an image, returned in the result: full-size PNG by default. For reading the screen, ask for \
-         max_size 1024 and format jpeg, a small fraction of the full PNG's bytes (scale (0-1] or max_size shrinks it, quality \
-         1-100 for JPEG). width and height are the screenshot's own size at full resolution; a resized image adds \
-         image_width and image_height, so multiply image coordinates by width / image_width to get them. tap and swipe take the \
-         units of the `screen` tool, which equal width and height except on a folded Android foldable (screenshot: its outer \
+        "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for \
+         max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality \
+         1-100 for JPEG). width and height are the full-resolution size; a resized image adds \
+         image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the \
+         units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer \
          screen as scanned out; screen: the size its guest lays out for)",
     ),
     (
@@ -256,7 +256,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         .flatten()
         .any(|(_, p)| p["description"].as_str().is_some_and(|d| d.contains("device pixels")));
     if pixels {
-        text.push_str(" Coordinates are device pixels, the space `screen` reports (not points).");
+        text.push_str(" Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).");
     }
     if LONG_RUNNING.contains(&method) {
         text.push_str(" Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.");

@@ -234,7 +234,8 @@ impl Client {
 /// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
 fn connect_and_identify(path: &Path, timeout: Duration) -> Result<Client, String> {
     let start = Instant::now();
-    let stream = Stream::connect(path).map_err(|e| e.to_string())?;
+    transport::check_socket_path(path).map_err(|e| e.to_string())?;
+    let stream = Stream::connect(path).map_err(|e| crate::no_server_error(path, &e).unwrap_or_else(|| e.to_string()))?;
     let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     transport::set_timeouts(&stream, Some(left)).map_err(|e| e.to_string())?;
     let mut client = Client::from_stream(stream);

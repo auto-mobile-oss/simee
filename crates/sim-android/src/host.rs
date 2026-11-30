@@ -24,6 +24,10 @@ impl Host for Native {
     fn listening(&self, pid: i32) -> Vec<u16> {
         imp::listening(pid)
     }
+
+    fn pids(&self) -> Vec<i32> {
+        imp::pids()
+    }
 }
 
 /// A `KERN_PROCARGS2` record's argv as the command line `ps` prints: the words joined by spaces.
@@ -49,6 +53,10 @@ mod imp {
     pub(super) fn starttime(stat: &str) -> Option<u64> {
         // After the `)`: state (field 3), then fields 4.. so `starttime` is the 20th.
         stat.get(stat.rfind(')')? + 1..)?.split_whitespace().nth(19)?.parse().ok()
+    }
+
+    pub fn pids() -> Vec<i32> {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
     }
 
     /// `/proc/<pid>/cmdline`'s NUL-separated words, joined by spaces; `None` for a process that
@@ -125,6 +133,10 @@ mod imp {
 mod imp {
     use sim_coresim::procs;
 
+    pub fn pids() -> Vec<i32> {
+        procs::all()
+    }
+
     pub fn start(pid: i32) -> Option<u64> {
         procs::usage(pid).map(|u| u.start_ns)
     }
@@ -150,6 +162,12 @@ mod imp {
 
     pub fn start(_: i32) -> Option<u64> {
         None
+    }
+
+    pub fn pids() -> Vec<i32> {
+        let out = Command::new("ps").args(["-axo", "pid="]).output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        text.split_whitespace().filter_map(|w| w.parse().ok()).collect()
     }
 
     pub fn args(pid: i32) -> Option<String> {
@@ -190,6 +208,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn this_process_reads_back_as_itself() {
         let me = std::process::id() as i32;
+        assert!(Native.pids().contains(&me), "the process table lists this process");
         let start = Native.start(me).expect("start");
         assert_eq!(Native.start(me), Some(start), "stable while it lives");
         let exe = std::env::current_exe().expect("exe");
