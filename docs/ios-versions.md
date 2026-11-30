@@ -71,7 +71,8 @@ above. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
 
 | Date | Xcode | Runtime | `carplay on` | Renders |
 | --- | --- | --- | --- | --- |
-| 2026-11-28 | 26.6 (17F113) | iOS 26.5 (23F77), iPhone 17 | ok | no (screenshot all black) |
+| 2026-11-28 | 26.6 (17F113) | iOS 26.5 (23F77), iPhone 17 | ok | no (screenshot all black; before `enableCarPlay`) |
+| 2026-11-30 | 27.2 | iOS 26.5, iPhone 17 | ok | yes (with `enableCarPlay`, #831; touches unverified, #1024) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.0 (24A434), iPhone 17 | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.1 (24A94401), iPhone Duo | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.2 (24B8117), iPhone 17 | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |

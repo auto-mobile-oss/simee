@@ -203,18 +203,41 @@ fn enable_carplay(device: &AnyObject, on: bool) -> Result<()> {
 /// ([`crate::Hid::carplay_service`]), created after this and removed before detaching.
 pub(crate) fn set_display(device: &AnyObject, data_path: &str, on: bool) -> Result<()> {
     if !on {
-        let screen = tvout(device)?;
-        set_power(&screen.obj, false)?;
-        enable_carplay(device, false)?;
-        return write_config(data_path, false);
+        return detach(device, data_path);
     }
     write_config(data_path, true)?;
-    enable_carplay(device, true)?;
-    std::thread::sleep(ENABLE_SETTLE);
-    let screen = tvout(device)?;
-    if screen.powered && !screen.carplay {
-        set_power(&screen.obj, false)?;
-        std::thread::sleep(RECONNECT_DELAY);
+    let attached = (|| {
+        enable(device, true)?;
+        std::thread::sleep(ENABLE_SETTLE);
+        let screen = tvout(device)?;
+        if screen.powered && !screen.carplay {
+            set_power(&screen.obj, false)?;
+            std::thread::sleep(RECONNECT_DELAY);
+        }
+        set_carplay_mode(&screen.obj)
+    })();
+    if attached.is_err() {
+        // Undo what attach changed: the configuration survives a reboot, so a half attach
+        // would leave CarPlay set up.
+        let _ = detach(device, data_path);
     }
-    set_carplay_mode(&screen.obj)
+    attached
+}
+
+/// Every detach step runs, even after one fails (the configuration file outlives a reboot, so it
+/// must always be cleared); the first error is returned.
+fn detach(device: &AnyObject, data_path: &str) -> Result<()> {
+    let power = tvout(device).and_then(|screen| set_power(&screen.obj, false));
+    let enabled = enable(device, false);
+    let config = write_config(data_path, false);
+    power.and(enabled).and(config)
+}
+
+/// `enable_carplay`, except that a host whose CoreSimulator lacks the selector attaches as it did
+/// before #831 (tagged, but black) instead of failing.
+fn enable(device: &AnyObject, on: bool) -> Result<()> {
+    match enable_carplay(device, on) {
+        Err(Error::Unavailable(_)) => Ok(()),
+        other => other,
+    }
 }
