@@ -192,9 +192,10 @@ impl Android {
         // The check delete makes, made now rather than from the device's earlier look: an
         // advertisement under any name for this directory, stock's held locks, and a `-read-only`
         // boot (no instance lock) that advertised since the device was listed.
-        let busy = emu_avd::running_blocker(&device.info.udid, &avd.dir, self.running_dir.as_deref())
-            .map(|b| b.to_string())
-            .or_else(|| device.running.as_ref().map(|r| format!("is running ({}, PID {})", r.serial(), r.pid)));
+        let busy =
+            emu_avd::running_blocker_with(&device.info.udid, &avd.dir, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid))
+                .map(|b| b.to_string())
+                .or_else(|| device.running.as_ref().map(|r| format!("is running ({}, PID {})", r.serial(), r.pid)));
         if let Some(busy) = busy {
             return Err(format!("{name} {busy}; shut it down before erasing it"));
         }

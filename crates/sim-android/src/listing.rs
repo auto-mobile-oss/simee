@@ -67,6 +67,12 @@ impl StockCache {
         StockCache { host, by_pid: Mutex::default() }
     }
 
+    /// The command line of process `pid` as the host says it (uncached: a blocker check is made
+    /// once, right before a destructive step).
+    pub fn host_args(&self, pid: i32) -> Option<String> {
+        self.host.args(pid)
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<i32, Seen>> {
         self.by_pid.lock().unwrap_or_else(|e| e.into_inner())
     }

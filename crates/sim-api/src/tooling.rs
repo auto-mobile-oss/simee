@@ -14,7 +14,9 @@
 //! A golden's `in_use` is its build lock only. Nothing marks a clone from it in progress: `apply`
 //! holds the target AVD's `simee/instance.lock` (so that AVD reads as in use), not the golden's.
 
-//! A stock emulator 36.x writes no `pid_<pid>.ini` (37.x writes one only while its gRPC service
+//! A stock `pid_<pid>.ini` counts only while its PID is a qemu for its AVD (`-avd <name>`): a crash
+//! leaves the file behind and the PID may be another program's (#985). A stock emulator 36.x
+//! writes no `pid_<pid>.ini` (37.x writes one only while its gRPC service
 //! runs, #927), so one running from a home no scan covers is
 //! invisible here: an image only it uses would read `idle`. When a process named `qemu-system-*` or
 //! `emulator` runs (other than one that advertised itself in a `pid_<pid>.ini`, as simee's own emu
@@ -93,6 +95,7 @@ fn scan_now(s: &mut crate::methods::Session, sizes: bool) -> (Scan, Option<Strin
         running_dir: emu_avd::running_dir(),
         sizes,
         processes: host_processes(),
+        args: emu_avd::process_args,
     };
     (scan, registry_note(reg_err, &kept))
 }
@@ -200,6 +203,9 @@ pub struct Scan {
     /// emulator among them, or not knowing, makes an image nothing else claims read `in_use: null`,
     /// not `false`.
     pub processes: Option<Vec<(i32, String)>>,
+    /// A process's command line (`emu_avd::process_args`), `None` once it has gone: a stock
+    /// advertisement counts only while its PID is a qemu for its AVD (#985).
+    pub args: fn(i32) -> Option<String>,
 }
 
 /// Whether `comm` (a process name or path) is a stock emulator: `qemu-system-*` or `emulator*`.
@@ -320,7 +326,16 @@ fn running_only_images(sdk: Option<&Path>, running: &[Running], known: &[PathBuf
 
 /// The inventory of `scan`, only items of `kind` when given.
 pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
-    let running: Vec<Running> = scan.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default();
+    // A stock advertisement outlives a crashed emulator, and its PID may be another program's now:
+    // only one whose PID is still a qemu for its AVD counts as running.
+    let running: Vec<Running> = scan
+        .running_dir
+        .as_deref()
+        .map(emu_avd::running_instances_in)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| emu_avd::advertised_live(r, &scan.args))
+        .collect();
     let size = |p: &Path| scan.sizes.then(|| allocated(p));
     let stock_emulators = stock_emulator_among(scan.processes.as_deref(), &running);
     let mut avds: Vec<AvdRow> = Vec::new();
@@ -335,7 +350,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         for name in env.list_avds() {
             let Ok(dir) = env.content_dir(&name) else { continue };
             all_dirs.push(canonical(&dir));
-            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), size(&dir)));
+            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args, size(&dir)));
         }
         for g in env.goldens() {
             let mut item = Item {
@@ -411,7 +426,14 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     Ok(out)
 }
 
-fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, bytes: Option<u64>) -> AvdRow {
+fn avd_row(
+    env: &Env,
+    name: &str,
+    dir: &Path,
+    running_dir: Option<&Path>,
+    args: &dyn Fn(i32) -> Option<String>,
+    bytes: Option<u64>,
+) -> AvdRow {
     let mut item = Item {
         kind: "avd",
         id: name.to_owned(),
@@ -423,7 +445,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, bytes:
     };
     item.note = Some("the user's own device: `delete` removes it; tooling never does without a per-device confirmation".into());
     item.extra.insert("home".into(), json!(env.avd_home));
-    let busy = emu_avd::running_blocker(name, dir, running_dir);
+    let busy = emu_avd::running_blocker_with(name, dir, running_dir, args);
     item.in_use = Some(busy.is_some());
     match busy {
         Some(emu_avd::Busy::Advertised(r)) => item.in_use_by.push(r.serial()),

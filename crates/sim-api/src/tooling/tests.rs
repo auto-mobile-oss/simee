@@ -90,6 +90,7 @@ impl Fixture {
             running_dir: Some(self.running.clone()),
             sizes,
             processes: Some(vec![(1, "launchd".into())]),
+            args: |_| None,
         }
     }
 }
@@ -271,15 +272,48 @@ fn an_image_a_running_emulator_uses_is_in_use_from_a_home_nobody_scanned() {
         &f.running.join(format!("pid_{}.ini", child.id())),
         &format!("avd.name=studio\navd.dir={}\nport.serial=5560\nport.adb=5561\n", custom.display()),
     );
-    let v = inventory(&f.scan(false), Some("system_image")).expect("inventory");
+    // Its PID is a qemu started for `studio`: the advertisement stands.
+    let scan = Scan { args: |_| Some("qemu-system-aarch64-headless -avd studio -no-window".into()), ..f.scan(false) };
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
     let i35 = item(&v, "system_image", "system-images;android-34;default;arm64-v8a");
     assert_eq!(i35["in_use"], true);
     assert_eq!(i35["in_use_by"], serde_json::json!(["emulator-5560"]));
     assert_eq!(i35["referenced_by"][0]["kind"], "running_avd");
     assert_eq!(i35["referenced_by"][0]["id"], "studio");
     assert!(i35["note"].is_null(), "something uses it: {i35:#}");
+    // The same file after a crash, its PID now another program's (or gone): nothing runs `studio`.
+    for args in [
+        (|_| Some("/usr/bin/vim notes.txt".into())) as fn(i32) -> Option<String>,
+        |_| Some("qemu-system-aarch64 -avd other".into()),
+        |_| None,
+    ] {
+        let v = inventory(&Scan { args, ..f.scan(false) }, None).expect("inventory");
+        assert_eq!(v["running"].as_array().map(|r| r.iter().filter(|r| r["avd"] == "studio").count()), Some(0), "{v:#}");
+        let i34 = item(&v, "system_image", "system-images;android-34;default;arm64-v8a");
+        assert_ne!(i34["in_use"], true, "{i34:#}");
+    }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stale_stock_advertisement_for_a_scanned_avd_does_not_mark_it_in_use() {
+    let f = Fixture::new("stale-ad");
+    let pixel = f.home.join("pixel.avd");
+    // pixel's fixture advertisement is simee's; replace it with a stock one (no `emulator=simee`).
+    write(
+        &f.running.join(format!("pid_{}.ini", std::process::id())),
+        &format!("avd.name=pixel\navd.dir={}\nport.serial=5554\nport.adb=5555\n", pixel.display()),
+    );
+    let in_use = |args: fn(i32) -> Option<String>| {
+        let v = inventory(&Scan { args, ..f.scan(false) }, Some("avd")).expect("inventory");
+        item(&v, "avd", "pixel")["in_use"].clone()
+    };
+    assert_eq!(in_use(|_| Some("qemu-system-aarch64-headless -avd pixel -port 5554".into())), true, "a live qemu for it");
+    assert_eq!(in_use(|_| Some("/usr/bin/vim pixel".into())), false, "a reused pid");
+    assert_eq!(in_use(|_| Some("qemu-system-aarch64 -avd pixel2".into())), false, "a qemu for another AVD");
+    assert_eq!(in_use(|_| None), false, "a pid that has gone");
 }
 
 #[test]

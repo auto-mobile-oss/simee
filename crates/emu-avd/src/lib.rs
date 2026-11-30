@@ -346,15 +346,36 @@ impl std::fmt::Display for Busy {
 /// (`held_lock`). The check every operation that rewrites an AVD's files makes (delete, erase):
 /// a `-read-only` emu skips `simee/instance.lock`, so that lock alone misses it.
 pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option<Busy> {
+    running_blocker_with(name, dir, running, &host_probe_args)
+}
+
+/// [`running_blocker`] with the command line of a process given by `args` (`None` when it has
+/// gone) instead of asked of the host. A stock advertisement counts only when [`advertised_live`].
+pub fn running_blocker_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
     let real = dir.canonicalize().ok();
-    let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| match r.avd_dir.as_deref() {
-        Some(d) => d == dir || (real.is_some() && d.canonicalize().ok() == real),
-        None => r.avd_name == name,
+    let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| {
+        let this_avd = match r.avd_dir.as_deref() {
+            Some(d) => d == dir || (real.is_some() && d.canonicalize().ok() == real),
+            None => r.avd_name == name,
+        };
+        this_avd && advertised_live(r, args)
     });
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));
     }
     held_lock(dir).map(Busy::Locked)
+}
+
+/// Whether the advertisement `r` still names its emulator: simee's `emu` removes its own on exit,
+/// so a live PID is enough; a stock emulator may leave one behind after a crash, so its PID must
+/// be a qemu whose command line has the exact pair `-avd <name>` (a reused PID is another program).
+pub fn advertised_live(r: &Running, args: &dyn Fn(i32) -> Option<String>) -> bool {
+    r.simee || (r.alive() && args(r.pid).is_some_and(|a| qemu_args_run_avd(&a, &r.avd_name)))
+}
+
+/// The command line of process `pid` as the host says it, `None` when it has gone or the host can't say.
+pub fn process_args(pid: i32) -> Option<String> {
+    host_probe_args(pid)
 }
 
 /// A resolved AVD: its directory, config and system image.
@@ -916,6 +937,11 @@ impl Env {
 
     /// [`Env::delete_avd`] with running emulators advertised in `running`.
     pub fn delete_avd_in(&self, name: &str, running: Option<&Path>) -> Result<()> {
+        self.delete_avd_with(name, running, &host_probe_args)
+    }
+
+    /// [`Env::delete_avd_in`] with process command lines given by `args`, as [`running_blocker_with`].
+    pub fn delete_avd_with(&self, name: &str, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Result<()> {
         if !valid_avd_name(name) {
             return Err(Error::Config(format!("invalid AVD name '{name}' (letters, digits, . _ -)")));
         }
@@ -924,7 +950,7 @@ impl Env {
         if dir.exists() && !dir.join("config.ini").is_file() {
             return Err(Error::Config(format!("{} has no config.ini; not deleting a directory that isn't an AVD", dir.display())));
         }
-        if let Some(busy) = running_blocker(name, &dir, running) {
+        if let Some(busy) = running_blocker_with(name, &dir, running, args) {
             return Err(Error::Config(format!("{name} {busy}; stop it before deleting it")));
         }
         if dir.exists() {
@@ -1978,7 +2004,8 @@ mod tests {
         std::fs::write(dir.join("hardware-qemu.ini.lock"), b"999999999\0").expect("stale pid lock");
         // An advertised instance of it (stock writes the same running file) refuses too.
         std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), "port.serial=5600\navd.name=stock\n").expect("ad");
-        assert!(env.delete_avd_in("stock", Some(&running)).expect_err("advertised").to_string().contains("emulator-5600"));
+        let qemu = |_: i32| Some("qemu-system-aarch64 -avd stock -port 5600".to_owned());
+        assert!(env.delete_avd_with("stock", Some(&running), &qemu).expect_err("advertised").to_string().contains("emulator-5600"));
         std::fs::remove_file(running.join(format!("pid_{}.ini", std::process::id()))).expect("rm ad");
         env.delete_avd_in("stock", Some(&running)).expect("stopped: deleted");
         assert!(!dir.exists() && !env.avd_home.join("stock.ini").exists());
@@ -2001,11 +2028,39 @@ mod tests {
         }
         let ad = running.join(format!("pid_{}.ini", std::process::id()));
         std::fs::write(&ad, format!("port.serial=5600\navd.name=pixel\navd.dir={}\n", here.display())).expect("ad");
-        assert!(matches!(running_blocker("pixel", &here, Some(&running)), Some(Busy::Advertised(_))));
-        assert!(running_blocker("pixel", &there, Some(&running)).is_none(), "same name, another directory: not running");
+        let qemu = |_: i32| Some("qemu-system-aarch64 -avd pixel".to_owned());
+        let blocker = |dir: &Path| running_blocker_with("pixel", dir, Some(&running), &qemu);
+        assert!(matches!(blocker(&here), Some(Busy::Advertised(_))));
+        assert!(blocker(&there).is_none(), "same name, another directory: not running");
         // Without a directory (stock's file) the name is all there is to go by.
         std::fs::write(&ad, "port.serial=5600\navd.name=pixel\n").expect("ad");
-        assert!(matches!(running_blocker("pixel", &there, Some(&running)), Some(Busy::Advertised(_))));
+        assert!(matches!(blocker(&there), Some(Busy::Advertised(_))));
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_stale_stock_advertisement_blocks_nothing() {
+        let tmp = std::env::temp_dir().join(format!("simee-blocker-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (running, dir) = (tmp.join("running"), tmp.join("a/pixel.avd"));
+        for d in [&running, &dir] {
+            std::fs::create_dir_all(d).expect("mkdir");
+        }
+        let ad = running.join(format!("pid_{}.ini", std::process::id()));
+        let stock = format!("port.serial=5600\navd.name=pixel\navd.dir={}\n", dir.display());
+        std::fs::write(&ad, &stock).expect("ad");
+        let blocked = |args: &dyn Fn(i32) -> Option<String>| running_blocker_with("pixel", &dir, Some(&running), args).is_some();
+        assert!(blocked(&|_| Some("qemu-system-aarch64 -avd pixel -no-window".into())), "a live qemu for it");
+        assert!(!blocked(&|_| Some("/usr/bin/vim pixel".into())), "a reused pid, not a qemu");
+        assert!(!blocked(&|_| Some("qemu-system-aarch64 -avd pixel2".into())), "a qemu for another AVD");
+        assert!(!blocked(&|_| Some("qemu-system-aarch64 -name pixel -avd".into())), "no exact -avd pair");
+        assert!(!blocked(&|_| None), "the process has gone");
+        // The same without a directory (stock 36's shape): the name is checked the same way.
+        std::fs::write(&ad, "port.serial=5600\navd.name=pixel\n").expect("ad");
+        assert!(!blocked(&|_| Some("/usr/bin/vim pixel".into())));
+        // simee's own advertisement is removed by emu on exit: a live PID is enough.
+        std::fs::write(&ad, format!("{stock}emulator=simee\n")).expect("ad");
+        assert!(blocked(&|_| None));
         let _ = std::fs::remove_dir_all(tmp);
     }
 
