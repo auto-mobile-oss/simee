@@ -194,7 +194,7 @@ fn an_adb_server_from_platform_tools_puts_it_in_use() {
     let t = tools(&inventory(&scan, None).expect("inventory"));
     assert_eq!(t["in_use"], Value::Null, "an adb whose path can't be read");
     assert!(t["note"].as_str().expect("note").contains("adb"), "{t:#}");
-    scan.processes = Some(vec![(900, format!("{}/platform-tools/adb", fx.sdk.display()))]);
+    scan.processes = Some(vec![(900, fx.sdk.join("platform-tools").join("adb").display().to_string())]);
     let t = tools(&inventory(&scan, None).expect("inventory"));
     assert_eq!(t["in_use"], true);
     assert_eq!(t["in_use_by"], serde_json::json!(["adb pid 900"]));
