@@ -308,3 +308,16 @@ mod audit_dir_checks {
         assert_eq!(std::fs::metadata(&dir).expect("meta").permissions().mode() & 0o777, 0o700);
     }
 }
+
+#[test]
+fn the_audit_log_writes_what_sim_core_redacts() {
+    // The redactor moved to `sim_core::redact` (#1038): the log's line is that function's output.
+    let args = json!({"device": "d", "text": "hunter2", "password": "p", "note": "token=abc"});
+    let mut e = entry("type", status::OK);
+    e.args = args.clone();
+    e.detail = Some("password=hunter2".into());
+    let line = e.to_json(1);
+    assert_eq!(line["args"], sim_core::redact::redact("type", &args));
+    assert_eq!(line["args"], json!({"device": "d", "text": "[redacted] (7 bytes)", "password": REDACTED, "note": "token=[redacted]"}));
+    assert_eq!(line["detail"], "password=[redacted]");
+}
