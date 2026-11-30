@@ -169,7 +169,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   ftrace print events and track events, read from the protobuf with no schema and no
   `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
   passes, per-frame work and per-composable counts, and the capture's config;
-  docs/research/compose-trace.md), `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  docs/research/compose-trace.md), `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859), `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
   `hprof.rs` (a heap dump's class histogram). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main

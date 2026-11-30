@@ -91,6 +91,7 @@ impl Fixture {
             sizes,
             processes: Some(vec![(1, "launchd".into())]),
             args: |_| None,
+            exe: |_| None,
         }
     }
 }
@@ -176,10 +177,42 @@ fn platform_tools_and_downloads() {
     let v = inventory(&f.scan(false), None).expect("inventory");
     let pt = item(&v, "platform_tools", "platform-tools");
     assert_eq!(pt["revision"], "37.0.3");
-    assert_eq!(pt["in_use"], Value::Null, "not detected yet: null, never false");
+    assert_eq!(pt["in_use"], false, "no adb among the processes");
     let d = item(&v, "downloads", ".downloads");
     assert_eq!(d["entries"], 2);
     assert_eq!(d["partial"], serde_json::json!(["emulator.zip.part"]));
+}
+
+#[test]
+fn an_adb_server_from_platform_tools_puts_it_in_use() {
+    let fx = Fixture::new("adb");
+    let mut scan = fx.scan(false);
+    let tools = |v: &Value| item(v, "platform_tools", "platform-tools").clone();
+    // The server's argv[0] is the bare word `adb`: only its executable's path tells.
+    scan.processes = Some(vec![(1, "launchd".into()), (900, "adb".into())]);
+    scan.exe = |_| Some("/elsewhere/platform-tools/adb".into());
+    assert_eq!(tools(&inventory(&scan, None).expect("inventory"))["in_use"], false, "another SDK's adb");
+    scan.exe = |_| None;
+    let t = tools(&inventory(&scan, None).expect("inventory"));
+    assert_eq!(t["in_use"], Value::Null, "an adb whose path can't be read");
+    assert!(t["note"].as_str().expect("note").contains("adb"), "{t:#}");
+    thread_local!(static EXE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    EXE.with(|e| *e.borrow_mut() = fx.sdk.join("platform-tools").join("adb").display().to_string());
+    scan.exe = |_| Some(EXE.with(|e| e.borrow().clone()));
+    let t = tools(&inventory(&scan, None).expect("inventory"));
+    assert_eq!(t["in_use"], true);
+    assert_eq!(t["in_use_by"], serde_json::json!(["adb pid 900"]));
+    #[cfg(unix)]
+    {
+        // Started through a symlink, as a package manager's `bin/adb` is.
+        let link = fx.root.join("bin-adb");
+        write(&fx.sdk.join("platform-tools/adb"), "");
+        std::os::unix::fs::symlink(fx.sdk.join("platform-tools").join("adb"), &link).expect("link");
+        EXE.with(|e| *e.borrow_mut() = link.display().to_string());
+        assert_eq!(tools(&inventory(&scan, None).expect("inventory"))["in_use"], true, "a symlink to its adb");
+    }
+    scan.processes = None;
+    assert_eq!(tools(&inventory(&scan, None).expect("inventory"))["in_use"], Value::Null, "no process listing");
 }
 
 #[test]
@@ -494,6 +527,7 @@ mod check_tests {
                 sizes: false,
                 processes: None,
                 args: emu_avd::process_args,
+                exe: |_| None,
             };
             let inv = inventory(&scan, None).expect("inventory");
             check::run(Some(&self.sdk), &inv, opts, Some(&self.state)).expect("check")
