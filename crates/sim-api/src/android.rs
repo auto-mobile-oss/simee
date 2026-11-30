@@ -522,7 +522,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             sleep(hold);
             null(d.button(button, Direction::Up))
         }
-        "type" => null(d.type_text(need_str(p, "text")?)),
+        "type" => null(d.type_text(need_str(p, "text")?, opt_bool(p, "restore_clipboard")?.unwrap_or(false))),
         "key" => {
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
             d.key(usage, Direction::Down)?;

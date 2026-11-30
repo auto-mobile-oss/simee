@@ -97,6 +97,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let hardware: Arc<Mutex<Hardware>> = Arc::default();
     let balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
     let driver = balloon_driver.clone();
+    // The guest clipboard, hex as `clipboard get-hex` and `set-hex` carry it, shared by every session.
+    let clipboard: Arc<Mutex<String>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -117,6 +119,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             let (log, status, turned) = (log.clone(), status.clone(), turned.clone());
             let (links, fails, network) = (links.clone(), fails.clone(), network.clone());
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
+            let clipboard = clipboard.clone();
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -138,6 +141,12 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         ["frames", "stats", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["frames", "stats", ..] if no_loss => "3\r\nOK".to_owned(),
                         ["frames", "stats", ..] => FAKE_FRAME_STATS.to_owned() + "\r\nOK",
+                        ["clipboard", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["clipboard", "get-hex"] => format!("{}\r\nOK", clipboard.lock().expect("clipboard")),
+                        ["clipboard", "set-hex", rest @ ..] => {
+                            *clipboard.lock().expect("clipboard") = rest.concat();
+                            "OK".to_owned()
+                        }
                         ["rotation"] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["rotation"] => format!("rotation: {}\r\nOK", turned.lock().expect("rotation")),
                         ["fold", "status"] if stock => "KO: Usage: \"fold\"".to_owned(),

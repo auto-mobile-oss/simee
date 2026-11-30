@@ -17,7 +17,8 @@ pub enum Run {
 /// Splits `text` into alternating typed and pasted runs, in order. A character is typed when
 /// [`keystroke`] has a key for it. Pasting is costly (a clipboard round trip), so a run of
 /// untypeable characters is one paste, and a typeable character between two untypeable ones
-/// stays inside the paste (typing it would cost two more pastes).
+/// stays inside the paste (typing it would cost two more pastes), unless it is a control
+/// character, which only a key event enters.
 pub fn split_runs(text: &str) -> Vec<Run> {
     let typeable: Vec<bool> = text.chars().map(|c| keystroke(c).is_some()).collect();
     let chars: Vec<char> = text.chars().collect();
@@ -27,7 +28,7 @@ pub fn split_runs(text: &str) -> Vec<Run> {
     }
     // Absorb a lone typeable character that sits between two pasted ones.
     for i in 1..chars.len().saturating_sub(1) {
-        if !pasted[i] && pasted[i - 1] && pasted[i + 1] && chars[i] != '\n' && chars[i] != '\r' && chars[i] != '\t' {
+        if !pasted[i] && pasted[i - 1] && pasted[i + 1] && !chars[i].is_control() {
             pasted[i] = true;
         }
     }
@@ -92,7 +93,8 @@ mod tests {
         assert_eq!(split_runs("\u{e9}a\u{e9}"), [p("\u{e9}a\u{e9}")]);
         // Two in a row are typed: a paste costs more than two keys.
         assert_eq!(split_runs("\u{e9}ab\u{e9}"), [p("\u{e9}"), t("ab"), p("\u{e9}")]);
-        // Control keys stay key events: a pasted newline would not press Enter.
+        // Control keys (Enter, Tab, Escape, Backspace) stay key events: a pasted one would not press the key.
+        assert_eq!(split_runs("\u{e9}\u{1b}\u{e9}"), [p("\u{e9}"), t("\u{1b}"), p("\u{e9}")]);
         assert_eq!(split_runs("\u{e9}\n\u{e9}"), [p("\u{e9}"), t("\n"), p("\u{e9}")]);
     }
 

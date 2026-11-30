@@ -447,7 +447,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?",
         "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80)",
     ),
-    ("type", "device, text; iOS: set?", "Type on the hardware keyboard (iOS: a key report every 3 ms)"),
+    (
+        "type",
+        "device, text; Android: restore_clipboard?; iOS: set?",
+        "Type on the hardware keyboard (iOS: a key report every 3 ms; Android: text the US keyboard lacks is pasted through the guest clipboard, which then holds it unless restore_clipboard)",
+    ),
     ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
