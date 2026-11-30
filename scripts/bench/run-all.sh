@@ -41,6 +41,7 @@ android-gles-first|android|android-idle.sh --arms "emu emu:ANGLE_DEFAULT_PLATFOR
 android-gles-warm|android|android-idle.sh --warm --arms "emu emu:ANGLE_DEFAULT_PLATFORM=swiftshader" --launcher --window 0|API 29 (GLES over the goldfish pipe), warm boots by host GLES
 android-frames-phone|android|android-frames.sh --device phone|Frame pacing
 android-frames-tablet|android|android-frames.sh --device tablet|Frame pacing
+android-command|android|android-command.sh|Screenshot as a command, Android
 android-renderers|android|renderers.sh|Android renderers (docs/research/renderers.md)
 android-net|android|android-net.sh|Idle host CPU (the NAT) and NAT throughput
 android-reset|android|android-reset.sh|Emulator internals: guest resets
@@ -52,6 +53,7 @@ encode-linux|linux|encode-linux.sh|Video encode (H.264, OpenH264 on Linux)
 software-profile|linux|software-profile.sh|Software mode: a smaller screen and 30 Hz
 ios-boot|ios|ios-boot.sh|iOS: simee against simctl (boots)
 ios-command|ios|ios-command.sh|iOS: simee against simctl (one screenshot as a command)
+ios-frames|ios|ios-frames.sh|Frame pacing, iOS
 ios-steps|ios|api-steps.sh|iOS: simee against simctl (time per automation step)
 ios-farm|ios|ios-farm.sh|iOS: simee against simctl (farm, default and slim)
 ios-settle|ios|ios-settle.sh|The slim profile, one clone at a time

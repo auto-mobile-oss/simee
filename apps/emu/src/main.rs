@@ -71,9 +71,16 @@ const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(hv)]
 const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// The teardown step once the machine is down (`emu_vmm::teardown_step`).
+/// The teardown step once the machine is down (`emu_vmm::teardown_step`), and the start of each
+/// of [`exit_after_stop`]'s steps' names (`Shutdown`), so `-verbose` names a slow one (#838).
 #[cfg_attr(not(hv), allow(dead_code))]
 const EXITING: &str = "exiting after the machine stopped";
+
+/// Whether teardown step `step` is the orderly exit's: [`EXITING`] or one of its steps.
+#[cfg_attr(not(hv), allow(dead_code))]
+fn exiting(step: &str) -> bool {
+    step.strip_prefix(EXITING).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
+}
 
 /// What the stop watcher prints when a stop overran [`SHUTDOWN_LIMIT`]: the teardown step it was
 /// waiting for (as `emu_vmm::teardown_status` gives it) and for how long.
@@ -181,22 +188,42 @@ struct Shutdown<'a> {
     inst: &'a instance::Instance,
     held: &'a Held,
     display: Option<display_server::DisplayServer>,
+    /// `-verbose`: each step that takes over `emu_vmm::SLOW_TEARDOWN_STEP` is printed.
+    verbose: bool,
+}
+
+#[cfg(boots)]
+impl Shutdown<'_> {
+    /// Marks exit step `what` (with no machine to tear down, as in software mode, there are no
+    /// teardown steps to mark).
+    fn step(&self, what: &str) {
+        #[cfg(hv)]
+        emu_vmm::teardown_step(Some(&format!("{EXITING}: {what}")), self.verbose);
+        #[cfg(not(hv))]
+        let _ = (what, self.verbose);
+    }
 }
 
 #[cfg(boots)]
 impl Exiting for Shutdown<'_> {
     fn flush_logs(&mut self) {
+        self.step("flushing the logs");
         self.inst.flush_logs();
     }
     fn remove_advertisement(&mut self) {
+        self.step("removing the advertisement");
         // Dropped, not only its file removed: its Drop stops whatever keeps the file current
         // before removing it, so nothing writes it back.
         drop(self.held.take_advert());
     }
     fn remove_display_socket(&mut self) {
+        self.step("removing the display socket");
         drop(self.display.take());
     }
     fn exit(&mut self, code: i32) -> ! {
+        // Ends the last step, so a slow one is printed (stderr is unbuffered).
+        #[cfg(hv)]
+        emu_vmm::teardown_step(None, self.verbose);
         emu_hvf::host::exit_now(code)
     }
 }
@@ -512,14 +539,14 @@ fn boot(
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
             }
-            if emu_vmm::teardown_status().is_some_and(|(s, _)| s == EXITING) {
+            if emu_vmm::teardown_status().is_some_and(|(s, _)| exiting(&s)) {
                 // The orderly exit is writing out its logs (a bounded drain) before its `_exit`:
                 // give it that long rather than racing it with a spurious overrun.
                 std::thread::sleep(instance::LOGCAT_DRAIN_LIMIT + EXIT_GRACE);
             }
             let step = emu_vmm::teardown_status();
             // The orderly path prints the counts once the machine is down; it didn't get there.
-            let counts = verbose && step.as_ref().is_none_or(|(s, _)| s != EXITING);
+            let counts = verbose && step.as_ref().is_none_or(|(s, _)| !exiting(s));
             eprintln!("emu: {}", overrun_line(step));
             if let Some(exits) = emu_vmm::exit_counts().filter(|_| counts) {
                 for line in exit_lines(&exits) {
@@ -638,7 +665,7 @@ fn boot(
             _ => break on_signal::stopped_code(),
         }
     };
-    exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, display })
+    exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, display, verbose: opts.verbose })
 }
 
 #[cfg(test)]
@@ -817,5 +844,17 @@ mod tests {
         assert!(overrun_line(None).contains("had not started tearing down"));
         let exits = vec![vec![("mmio_read", 3), ("wfi", 0), ("canceled", 1)], vec![("mmio_read", 0)]];
         assert_eq!(exit_lines(&exits), ["  vcpu0: mmio_read=3 canceled=1", "  vcpu1: "]);
+    }
+
+    /// The stop watcher gives the orderly exit its grace in any of its steps (#838), and only in
+    /// those.
+    #[test]
+    fn the_orderly_exits_steps_are_named_as_its_own() {
+        assert!(exiting(EXITING));
+        assert!(exiting(&format!("{EXITING}: flushing the logs")));
+        assert!(exiting(&format!("{EXITING}: removing the display socket")));
+        assert!(!exiting(&format!("{EXITING}s")));
+        assert!(!exiting("releasing virtio-gpu"));
+        assert!(!exiting("dropping the machine's remaining state"));
     }
 }

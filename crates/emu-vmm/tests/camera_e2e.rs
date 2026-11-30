@@ -110,7 +110,7 @@ impl Poster {
             let spec = FrameSpec::new(SCREEN.0, SCREEN.1, 60).expect("spec");
             let mut n = from;
             while !flag.load(Ordering::SeqCst) {
-                let bgra = card.frame(spec, Tick { seq: n, pts: Duration::ZERO, wall: SystemTime::now() }).expect("card").bgra;
+                let bgra = card.frame(spec, Tick { seq: n, pts: Duration::ZERO, wall: SystemTime::now() }).expect("card").bgra();
                 let rgba: Vec<u8> = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
                 screen.post(SCREEN.0, SCREEN.1, SCREEN, rgba);
                 n += 1;
@@ -220,7 +220,7 @@ impl Guest {
             }
         };
         let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-        CameraFrame { width: w, height: h, bgra: bgra.into(), tick: Tick::start() }
+        CameraFrame::new(w, h, bgra, Tick::start())
     }
 
     /// The next frame that differs from `last` (the HAL answers the newest frame again when the
@@ -230,7 +230,7 @@ impl Guest {
         let deadline = Instant::now() + GUARD;
         loop {
             let f = self.frame();
-            if last.is_none_or(|l| l.bgra != f.bgra) || Instant::now() >= deadline {
+            if last.is_none_or(|l| l.bgra() != f.bgra()) || Instant::now() >= deadline {
                 return f;
             }
             thread::sleep(Duration::from_millis(5));
@@ -277,7 +277,7 @@ fn has_bars(f: &CameraFrame) -> bool {
 }
 
 fn shows(f: &CameraFrame) -> Shows {
-    if f.bgra.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]) {
+    if f.bgra().as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]) {
         return Shows::Black;
     }
     if !has_bars(f) {
@@ -317,7 +317,7 @@ fn still(source: &SourceSpec) -> Is<'_> {
         check: Box::new(move |f| {
             let spec = FrameSpec::new(f.width, f.height, 30).expect("spec");
             let drawn = synth::open(source).expect("still").frame(spec, Tick::start()).expect("frame");
-            drawn.bgra == f.bgra && (!matches!(source, SourceSpec::Image(_)) || quadrants_ok(f))
+            drawn.bgra() == f.bgra() && (!matches!(source, SourceSpec::Image(_)) || quadrants_ok(f))
         }),
         still: true,
     }

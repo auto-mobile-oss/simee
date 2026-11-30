@@ -40,7 +40,7 @@ fn rgb(i: usize) -> Vec<u8> {
 /// Frame `i` of the clip as a camera shows it at `width`x`height` (filled the way every source is).
 pub fn expected(i: usize, width: u32, height: u32) -> CameraFrame {
     let bgra: Vec<u8> = rgb(i).as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-    CameraFrame { width: WIDTH, height: HEIGHT, bgra: bgra.into(), tick: Tick::start() }.fit(width, height)
+    CameraFrame::new(WIDTH, HEIGHT, bgra, Tick::start()).fit(width, height)
 }
 
 /// How far a decoded channel may be from the one written: AVFoundation's colour matching rounds
@@ -50,7 +50,7 @@ const ROUNDING: u8 = 4;
 /// Which clip frame `f` is, if every pixel is that frame's, drawn at `f`'s size, within
 /// [`ROUNDING`].
 pub fn which(f: &CameraFrame) -> Option<usize> {
-    (0..COLOURS.len()).find(|&i| expected(i, f.width, f.height).bgra.iter().zip(f.bgra.iter()).all(|(a, b)| a.abs_diff(*b) <= ROUNDING))
+    (0..COLOURS.len()).find(|&i| expected(i, f.width, f.height).bgra().iter().zip(f.bgra().iter()).all(|(a, b)| a.abs_diff(*b) <= ROUNDING))
 }
 
 /// A movie file the test wrote, removed when dropped (a failing test too).
