@@ -340,6 +340,11 @@ mod tests {
         for big in [false, true] {
             let all = utf16(s, big, true);
             for n in 0..=all.len() {
+                // One byte is half a byte order mark, which no layout reads: binary, not text.
+                if n == 1 {
+                    assert_eq!(decode_body(None, &all[..n], true), None, "big={big}");
+                    continue;
+                }
                 let got = decode_body(None, &all[..n], true).expect("text");
                 assert!(s.starts_with(&got), "big={big} {n}: {got:?}");
             }
