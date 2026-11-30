@@ -1485,6 +1485,7 @@ fn observe_running(s: &mut Session) {
         |avd| android.running_info(avd),
         |avd| android.guest_ram_resident(avd),
         sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+        &crate::usage::host_ios_memory(&report),
     ) else {
         return;
     };
