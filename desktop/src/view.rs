@@ -600,18 +600,71 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, controls)).child(below)
 }
 
+/// What the empty stage says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Empty {
+    /// Nothing runs the device: boot it.
+    Boot,
+    /// A boot from here is waiting for the guest.
+    Booting,
+    /// The stock emulator runs it, on this console port: it has no display socket for simee to read.
+    Stock { port: u16 },
+}
+
+impl Empty {
+    /// The empty state for a device: its boot job, and the emulator advertising it.
+    pub fn of(booting: bool, running: Option<&sim_android::RunningInstance>) -> Empty {
+        match running {
+            _ if booting => Empty::Booting,
+            Some(r) if !r.simee => Empty::Stock { port: r.console_port },
+            _ => Empty::Boot,
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Empty::Boot => "Boot a device to see its screen".into(),
+            Empty::Booting => "Waiting for the device to finish booting…".into(),
+            Empty::Stock { port } => format!(
+                "Running in the stock emulator (port {port}). simee shows the screens of devices it runs itself; its console and adb tools still work."
+            ),
+        }
+    }
+}
+
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
-    let booting = s.selected.as_deref().is_some_and(|u| s.jobs.booting(u));
-    let msg = if booting { "Waiting for the device to finish booting…" } else { "Boot a device to see its screen" };
+    let selected = s.selected.as_deref();
+    let booting = selected.is_some_and(|u| s.jobs.booting(u));
+    let device = s.android.as_ref().filter(|d| Some(d.info.udid.as_str()) == selected);
+    let empty = Empty::of(booting, device.and_then(|d| d.running.as_ref()));
     let motion = if booting { sim_core::mark::Motion::Boot } else { sim_core::mark::Motion::Idle };
-    col()
+    let mut body = col()
         .key("placeholder")
         .w_full()
         .grow(1.0)
         .center()
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
-        .child(text(msg).font(type_::BODY).color(t.text_secondary))
+        .child(text(empty.message()).key("placeholder-text").font(type_::BODY).color(t.text_secondary).wrap().max_w(460.0));
+    if let (Empty::Stock { .. }, Some(udid)) = (&empty, selected) {
+        let tool = crate::tools::restart_with_simee(udid, &device.map_or_else(String::new, |d| d.info.name.clone()));
+        body = body.child(
+            row()
+                .key("restart-with-simee")
+                .role("button")
+                .label("Restart with simee")
+                .help("Stops the stock emulator and boots this device with simee, asking first")
+                .h(28.0)
+                .px(12.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .child(text("Restart with simee").font(type_::LABEL).color(t.text))
+                .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
+        );
+    }
+    body
 }
 
 /// An Android device's log (the console's critical lines, then logcat), the last `last` lines or
@@ -1390,5 +1443,44 @@ mod tests {
             assert!(count.rect[1] >= refresh.rect[1] + refresh.rect[3] - 0.5, "under the title and Refresh");
             drop(tx);
         }
+    }
+
+    fn advertised(simee: bool) -> sim_android::RunningInstance {
+        sim_android::RunningInstance { pid: 1, avd_name: "lane".into(), console_port: 5610, adb_port: 5611, avd_dir: None, simee }
+    }
+
+    /// #1136: the empty state follows who runs the device: the stock emulator is named with its
+    /// port, simee's own and an unadvertised device say boot, and a boot from here wins.
+    #[test]
+    fn the_empty_state_follows_who_runs_the_device() {
+        assert_eq!(Empty::of(false, None), Empty::Boot);
+        assert_eq!(Empty::of(false, Some(&advertised(true))), Empty::Boot);
+        assert_eq!(Empty::of(false, Some(&advertised(false))), Empty::Stock { port: 5610 });
+        assert_eq!(Empty::of(true, None), Empty::Booting);
+        assert_eq!(Empty::of(true, Some(&advertised(false))), Empty::Booting);
+    }
+
+    /// #1136: a booted AVD the stock emulator runs says so instead of inviting a boot, and
+    /// Restart with simee asks before it stops anything.
+    #[test]
+    fn a_stock_device_says_so_and_restart_asks_first() {
+        let mut rt = runtime(crate::empty, (1240.0, 870.0));
+        rt.poll = None;
+        rt.update(|s, _| {
+            let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
+            s.devices.push(info.clone());
+            s.selected = Some("lane".into());
+            s.android = Some(sim_android::Device { info, avd: None, running: Some(advertised(false)) });
+        });
+        settle(&mut rt);
+        let text = info(&rt, "placeholder-text").and_then(|e| e.text).expect("the message");
+        assert!(text.contains("stock emulator") && text.contains("5610") && !text.contains("Boot a device"), "{text}");
+        crate::registry::testing::press(&mut rt, "restart-with-simee");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
+        crate::registry::testing::press(&mut rt, "tool-confirm-cancel");
+        assert!(rt.state.actions.is_empty(), "Cancel stops nothing");
+        crate::registry::testing::press(&mut rt, "restart-with-simee");
+        crate::registry::testing::press(&mut rt, "tool-confirm-yes");
+        assert_eq!(rt.state.actions, [Action::RestartWithSimee("lane".into())]);
     }
 }
