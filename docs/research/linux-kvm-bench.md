@@ -3,13 +3,13 @@
 Method and reading guide for [#453](https://github.com/kaeawc/simee/issues/453), part of the
 benchmark epic [#456](https://github.com/kaeawc/simee/issues/456). `docs/benchmarks.md` has numbers
 for Linux without KVM and for a Mac; none for Linux with KVM. This workflow measures them on the
-runner every contributor can reach. Nothing here is a published number yet: the first run has to be
-dispatched after this merges, and `docs/benchmarks.md` quotes a row only once a run has produced it.
+runner every contributor can reach. `docs/benchmarks.md` "Android: Linux with KVM (GitHub runner)"
+quotes a row only from a run of this workflow, with the run's link.
 
 ## What runs
 
 `.github/workflows/bench-linux.yml` ("Bench Linux KVM"), on `workflow_dispatch` (input: rounds,
-default 5) and weekly (Monday 04:17 UTC). Never on a push or a pull request; a run takes about 45
+default 5) and nightly (04:17 UTC). Never on a push or a pull request; a run takes about 25
 minutes. On `ubuntu-latest` it:
 
 1. opens `/dev/kvm` to the runner user (`.github/actions/enable-kvm`, the same step `ci.yml` and
@@ -19,8 +19,10 @@ minutes. On `ubuntu-latest` it:
    first cold boot doesn't include a download;
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
    the runner), then runs `scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate`;
-4. appends the table and the runner's profile to the job summary and uploads `bench/results/` as the
-   `bench-linux-kvm` artifact.
+4. boots the stock emulator against emu on the same runner (the stock arm, below);
+5. appends the table and the runner's profile to the job summary and uploads `bench/results/` and
+   `bench/results-stock/` as the `bench-linux-kvm` artifact;
+6. on `main` only, the `history` job records the run (see "History and regressions").
 
 ## What the script measures
 
@@ -83,6 +85,28 @@ So:
 - **PSS** is the memory number to publish; RSS is there to compare with the rows `docs/benchmarks.md`
   already has, which are RSS.
 
+## History and regressions
+
+On `main`, after the benchmark succeeds, the `history` job:
+
+1. checks out the `bench-data` branch (an orphan branch it creates on the first run) and appends one
+   line to `history/linux-kvm.jsonl` (`scripts/bench/linux-history.py record`: date, run link, commit,
+   runner CPU model, rounds, the median of every measure per arm, and the measures over their noise
+   budget), and copies the full result to `history/linux-kvm-<date>.json`;
+2. compares the run with the median of the last 5 earlier runs **on the same CPU model** (GitHub's
+   pool mixes CPU generations, so another model is no baseline; with fewer than 3 such runs there
+   is nothing to compare and the report says so). A measure regresses when it is worse than that
+   median by more than max(20%, twice its noise budget from `noise-budgets.tsv`) and by at least
+   0.5 of its unit. A measure that was over its noise budget in the new run, or in a baseline run,
+   is skipped; `frames rendered` is a count, not a cost;
+3. opens an issue titled "bench: Linux KVM benchmark regression", labelled `bench-regression`, with
+   the table, or comments on the open one. A run with no regression comments on an open issue with
+   its report; closing it is a person's decision.
+
+A manual run from another branch never writes to the history. The tolerance is a default: raise it
+with `--tolerance` in the workflow if the first weeks of nightly data show more spread.
+`scripts/bench/test-linux-history.sh` tests the record and the comparison on fixtures.
+
 ## Choices and sources
 
 - **Why `ubuntu-latest` x86_64.** GitHub's hosted Linux runners expose `/dev/kvm` as `root:kvm 0660`;
@@ -95,11 +119,14 @@ So:
 - **Why reuse `lib.sh`.** Boots, PID tracking (SIGINT first, only PIDs the script started), AVD
   creation and deletion, port checks (`bench_refuse_protected_port`) and the JSON and table are
   already there and already used by `android-boot.sh` and `android-frames.sh`.
-- **Why not the stock emulator here.** The stock comparison on KVM already runs in
-  `software-mode.yml`'s KVM leg (`android-boot.sh`, pinned release and SHA-256). Adding it to this
-  workflow doubles the run for boot rows that exist; the rest of #453's list (a `bench-data` branch
-  with history, a regression issue, `docs/benchmarks.md`'s section, a nightly schedule) is left for
-  after the first runs show how much the runner's spread allows.
+- **The stock arm.** `scripts/bench/android-boot.sh` runs emu and the stock emulator (the release and
+  SHA-256 `software-mode.yml` pins, in an SDK of its own that links this one's image, platform-tools
+  and renderer) on this runner, in this job, after the measures above: 3 rounds, a new AVD each,
+  cold and warm boots to `sys.boot_completed`, adb listing, peak RSS, the order alternating. It
+  covers boot and memory only; the stock emulator has no `simee screenshot` and the frame-pacing
+  script drives emu's launcher swipes. The step is `continue-on-error`: a download or stock-emulator
+  failure is visible in the job and the summary but doesn't discard the run's own numbers, which are
+  the regression signal. Its results are in the artifact's `bench/results-stock/`.
 - **Cold means a new AVD.** `-no-golden` keeps `emu -create-avd` from starting the AVD with a settled
   userdata, so the cold boot formats and encrypts `/data` as a user's first boot does.
 
@@ -107,5 +134,9 @@ So:
 
 On a host without `/dev/kvm`: `shellcheck` and `shfmt` over `scripts/bench/linux-kvm.sh`,
 `scripts/bench/linux-kvm.sh --dry-run` (the plan, the port refusals), the runner-profile and summary
-steps run on their own, and the percentile helper against `seq`. The boots, memory, CPU, screenshot
-and frame-pacing steps run only in the workflow, and have not run yet.
+steps run on their own, the percentile helper against `seq`, and `scripts/bench/test-linux-history.sh`.
+The boots, memory, CPU, screenshot and frame-pacing steps run only in the workflow: runs
+[46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669) (2026-11-28, manual) and
+[46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445) (2026-11-30, scheduled)
+completed with five rounds each. The stock arm and the history job were added after them and
+have not run yet; the first nightly run on `main` after this merges is their first.

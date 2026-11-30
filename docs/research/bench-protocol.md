@@ -65,8 +65,13 @@ the same host) and exits 4.
   8-CPU host; that wait is part of the protocol, not an error.
 - **`--no-quiet-gate`** skips the gate, for CI smoke runs and a developer's check that a script
   works. The record says `quiet_gate: disabled (--no-quiet-gate)` and the run is not publishable.
-  `software-mode.yml`'s KVM leg passes it: a hosted runner has just built the workspace, and
-  [#453](https://github.com/kaeawc/simee/issues/453) decides how runner data is gated.
+  `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it: a hosted runner is a shared VM that
+  has just built the workspace and is never quiet. Runner data is gated differently
+  ([#453](https://github.com/kaeawc/simee/issues/453)): `summarize.py check` calls it not
+  publishable under this protocol, so it enters `docs/benchmarks.md` only in a section labelled with
+  the runner ("GitHub runner"), with the CPU model, the rounds and the run's link, never beside a
+  quiet-host row, and a regression is judged only against earlier runs on the same CPU model
+  (`scripts/bench/linux-history.py`; `docs/research/linux-kvm-bench.md` "History and regressions").
 - **`run-all.sh --quiet`** is the run whose numbers are published. It looks once before starting
   (a refusal costs no build), refuses `--quick`, `--rounds` under 3 and `--no-quiet-gate`, and
   reports a benchmark whose result is not publishable as `NOISY`, exiting 1.
