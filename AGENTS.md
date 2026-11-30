@@ -159,7 +159,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
-  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-8 sniffing), `agtrace.rs` (AttributeGraph trace
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap), `agtrace.rs` (AttributeGraph trace
   files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
   and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
