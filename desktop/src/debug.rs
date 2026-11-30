@@ -138,6 +138,14 @@ pub struct Debug {
     pub requests: crate::requests::Stream,
     /// When the Network pane next lists, in the window's clock.
     next_stream: f64,
+    /// A pane's read found an Android device adb doesn't have online yet (it is booting or
+    /// restarting, #821): the pane on screen reloads at the time this holds, set by the next
+    /// [`Debug::due`], with nothing on the status line meanwhile.
+    retry: Option<Option<f64>>,
+    /// How many times in a row [`Debug::retry_due`] has reloaded for a device not online yet;
+    /// at [`MAX_RETRIES`] the next such error is shown, so an adb that stays offline isn't
+    /// retried forever. A reload by hand or a new device starts again at 0.
+    retries: u32,
     /// The Preferences pane ([`crate::data`]).
     pub prefs: crate::data::Prefs,
     /// The Memory pane's last tool run.
@@ -201,6 +209,10 @@ type Results = Arc<Mutex<Vec<Finished>>>;
 
 type Jobs = mpsc::Sender<(Tag, u64, &'static str, Value)>;
 
+/// How many times in a row a pane reads again for a device adb doesn't have online yet (every
+/// [`crate::requests::INTERVAL`], so 30 s) before the error is shown.
+const MAX_RETRIES: u32 = 15;
+
 /// Three lanes, each a thread with its own API session, so a slow listing (container sizes,
 /// `nettop`, a log query) never holds up a toggle, and a long tool run never holds up a listing:
 /// commands and the reloads that must follow them go on `quick`, the panes' listings on `slow`,
@@ -213,6 +225,17 @@ struct Worker {
     results: Results,
 }
 
+/// Whether `error` is adb saying the device isn't online yet: offline, not listed or still
+/// connecting, as it is while an emulator boots or restarts (#821). An unauthorized device or
+/// any other failure is a real error.
+fn adb_not_ready(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("device offline")
+        || e.contains("no devices/emulators found")
+        || e.contains("device still connecting")
+        || (e.contains("device '") && e.contains("' not found"))
+}
+
 /// Which lane a job goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
@@ -223,6 +246,25 @@ enum Lane {
 }
 
 impl Tag {
+    /// What a failed result is called on the status line: a command's label, or the pane whose
+    /// read failed, in the words the window shows (never the variant's name, #821).
+    fn label(self) -> &'static str {
+        match self {
+            Tag::Done(label) => label,
+            Tag::CaState | Tag::Audio => "Tools",
+            Tag::Processes => "Processes",
+            Tag::Connections | Tag::Traffic | Tag::NetState | Tag::Flows | Tag::Bodies(_) => "Network",
+            Tag::Har => "HAR export",
+            Tag::Containers => "Storage",
+            Tag::Logs | Tag::Tail => "Logs",
+            Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop => "Preferences",
+            Tag::Mem => "Memory",
+            Tag::Certs | Tag::CertChange => "Certificates",
+            Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
+            Tag::RecordStarted => "recording",
+        }
+    }
+
     /// Commands (and the cheap overlay state) are quick; listings are slow; memory tools have a
     /// lane of their own.
     fn lane(self) -> Lane {
@@ -371,12 +413,22 @@ impl Debug {
             self.certs.clear();
             self.net_state = Value::Null;
             self.inspect_refusal = None;
+            self.retry = None;
+            self.retries = 0;
         }
         self.android = android;
     }
 
     /// Loads what the pane on screen shows; nothing while no pane is.
     pub fn reload(&mut self, udid: &str) {
+        self.retries = 0;
+        self.load(udid);
+    }
+
+    /// [`Debug::reload`] without starting the retry count over.
+    fn load(&mut self, udid: &str) {
+        // This is the retry a not-ready device was waiting for.
+        self.retry = None;
         let Some(pane) = self.pane else { return };
         match pane {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
@@ -503,6 +555,28 @@ impl Debug {
     /// no wake is asked for.
     pub fn due(&mut self, udid: &str, now: f64) -> Option<f64> {
         self.worker.as_ref()?;
+        let retry = self.retry_due(udid, now);
+        let pane = self.due_pane(udid, now);
+        match (retry, pane) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Reloads the pane on screen once an interval has passed since a read found the device not
+    /// online yet (#821); how long until then, while one is waiting.
+    fn retry_due(&mut self, udid: &str, now: f64) -> Option<f64> {
+        let at = *self.retry.as_mut()?.get_or_insert(now + crate::requests::INTERVAL);
+        if now < at {
+            return Some(at - now);
+        }
+        self.retries += 1;
+        self.load(udid);
+        None
+    }
+
+    /// The pane on screen's own periodic reads ([`Debug::due`]).
+    fn due_pane(&mut self, udid: &str, now: f64) -> Option<f64> {
         let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
         if !log {
             self.log_on = false;
@@ -836,6 +910,12 @@ impl Debug {
                     status = Some(format!("HAR export failed: {e}"));
                     continue;
                 }
+                // A device adb doesn't have online yet (booting, or back from a restart) has
+                // nothing to read: the pane reads again shortly, and the status line stays clear.
+                Err(e) if !matches!(tag, Tag::Done(_)) && self.android && self.retries < MAX_RETRIES && adb_not_ready(&e) => {
+                    self.retry.get_or_insert(None);
+                    continue;
+                }
                 Err(e) => {
                     // Only an `on` request's refusal (a failed off carries the same words), and only
                     // for the device on screen.
@@ -845,7 +925,12 @@ impl Debug {
                     {
                         self.inspect_refusal = Some((device.clone(), e.clone()));
                     }
-                    status = Some(format!("{tag:?}: {e}"));
+                    let hint = if self.android && adb_not_ready(&e) {
+                        " (adb still doesn't have the device online: restart it, or run `adb kill-server`, then reload)"
+                    } else {
+                        ""
+                    };
+                    status = Some(format!("{}: {e}{hint}", tag.label()));
                     continue;
                 }
             };
@@ -1630,6 +1715,134 @@ mod tests {
         }
         assert_eq!(Tag::Containers.lane(), Lane::Slow);
         assert_eq!(Tag::Done("x").lane(), Lane::Quick);
+    }
+
+    /// How many `audio_state` calls [`booting_call`] has answered, per device.
+    static AUDIO_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A stand-in for an Android device that is restarting: its first `audio_state` finds adb
+    /// without it online, later ones answer muted. Its log has no lines yet.
+    fn booting_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        match method {
+            "audio_state" => {
+                let mut calls = AUDIO_CALLS.lock().map_err(|e| e.to_string())?;
+                calls.push(device.clone());
+                if calls.iter().filter(|d| **d == device).count() == 1 {
+                    return Err("dumpsys audio failed: adb: device offline".into());
+                }
+                Ok(json!({"muted": true}))
+            }
+            "processes" => Err("adb: error: device 'emulator-5700' not found".into()),
+            "containers" => Err("adb: error: device unauthorized.".into()),
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// #821: after a restart the Tools pane's first `audio_state` finds the device offline. That
+    /// says nothing on the status line, and the pane reads again an interval later, which loads
+    /// the mute state.
+    #[test]
+    fn an_offline_device_retries_its_tools_pane_without_a_status() {
+        let device = "restart-a";
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), booting_call);
+        d.aim(device, true);
+        d.pane = Some(PaneId::Tools);
+        d.reload(device);
+        let (start, mut status) = (std::time::Instant::now(), None);
+        while d.retry.is_none() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the offline answer");
+            status = status.or(d.drain().1);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(status, None, "a device not online yet isn't an error");
+        assert!(!d.muted);
+        assert_eq!(d.retry, Some(None), "a retry waits for the next poll");
+        let wait = d.due(device, 10.0).expect("a wake is scheduled");
+        assert!(wait <= crate::requests::INTERVAL);
+        assert_eq!(d.retry, Some(Some(10.0 + crate::requests::INTERVAL)));
+        let audio = || AUDIO_CALLS.lock().expect("calls").iter().filter(|d| *d == device).count();
+        assert_eq!(audio(), 1, "not before the interval");
+        d.due(device, 10.0 + crate::requests::INTERVAL);
+        assert_eq!(d.retry, None);
+        while !d.muted {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the mute state loads");
+            status = status.or(d.drain().1);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(audio(), 2, "read again, once");
+        assert_eq!(status, None);
+    }
+
+    /// A device adb doesn't list yet is retried like an offline one; a real failure (an
+    /// unauthorized device) goes to the status line under the pane's name, not a variant's.
+    #[test]
+    fn a_failed_read_is_labelled_by_its_pane() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), booting_call);
+        d.aim("restart-b", true);
+        d.pane = Some(PaneId::Processes);
+        d.reload("restart-b");
+        drain_until(&mut d, "not found", |d| d.retry.is_some());
+        d.pane = Some(PaneId::Storage);
+        d.reload("restart-b");
+        assert_eq!(d.retry, None, "a reload is the retry");
+        let start = std::time::Instant::now();
+        let mut status = None;
+        while status.is_none() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the failure is reported");
+            status = d.drain().1;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(status.as_deref(), Some("Storage: adb: error: device unauthorized."));
+        assert_eq!(d.retry, None);
+    }
+
+    /// A stand-in for an adb that never brings the device online.
+    fn offline_call(_: &mut Session, _: &str, _: &Value) -> Result<Value, String> {
+        Err("dumpsys audio failed: adb: device offline".into())
+    }
+
+    /// An adb that stays offline is retried [`MAX_RETRIES`] times, then the error is shown with
+    /// what to do, and nothing retries after it.
+    #[test]
+    fn an_offline_device_stops_retrying_and_shows_the_error() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), offline_call);
+        d.aim("restart-c", true);
+        d.pane = Some(PaneId::Tools);
+        d.reload("restart-c");
+        let start = std::time::Instant::now();
+        let mut now = 0.0;
+        let mut status = None;
+        while status.is_none() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20), "the error appears");
+            status = d.drain().1;
+            if d.retry.is_some() {
+                d.due("restart-c", now);
+                now += crate::requests::INTERVAL;
+                d.due("restart-c", now);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let status = status.expect("an error");
+        assert!(status.contains("adb: device offline"), "{status}");
+        assert!(status.contains("adb kill-server"), "says what to do: {status}");
+        assert_eq!(d.retries, MAX_RETRIES);
+        assert_eq!(d.retry, None, "no retry after the cap");
+    }
+
+    #[test]
+    fn adb_not_ready_is_only_a_device_not_online_yet() {
+        assert!(adb_not_ready("dumpsys audio failed: adb: device offline"));
+        assert!(adb_not_ready("adb: error: device 'emulator-5700' not found"));
+        assert!(adb_not_ready("error: no devices/emulators found"));
+        assert!(adb_not_ready("error: device still connecting"));
+        assert!(!adb_not_ready("error: device unauthorized."));
+        assert!(!adb_not_ready("file not found"));
+        assert_eq!(Tag::Audio.label(), "Tools");
+        assert_eq!(Tag::Done("audio mute").label(), "audio mute");
     }
 
     static STALE_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
