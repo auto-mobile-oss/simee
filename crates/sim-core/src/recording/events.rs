@@ -1,0 +1,128 @@
+//! The typed lines of the track files (design: docs/design/record-playback.md, section 1, "Event
+//! line", "Log line" and "Flow line"): [`Event`] for `events.jsonl`, [`LogLine`] for
+//! `logs/<source>.jsonl`, [`Flow`] for `network/flows.jsonl` and [`Sample`] for
+//! `perf/samples.jsonl`.
+//!
+//! Every line is one JSON object whose first key is `t`, the line's time in non-negative
+//! nanoseconds from the manifest's origin: [`crate::recording::track`] reads `t` without parsing
+//! the rest. Field order here is the serialised order, so keep `t` first.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A line with a time: what a track's index orders by.
+pub trait Line: Serialize {
+    /// The line's time in nanoseconds from the recording's origin.
+    fn t_ns(&self) -> i64;
+}
+
+/// One serialised line (no newline) for [`crate::recording::track::TrackSink::append`].
+pub fn encode<T: Line>(line: &T) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(line)
+}
+
+/// An input, device or app event, or a marker. `d_ns` is the call's span, so a `swipe` is a range.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub t: i64,
+    #[serde(rename = "d", default, skip_serializing_if = "Option::is_none")]
+    pub d_ns: Option<i64>,
+    /// `input`, `device`, `app` or `marker`.
+    pub track: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `api`, `desktop`, `display` or `mcp`.
+    pub src: String,
+    #[serde(default)]
+    pub args: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+}
+
+/// One log record. `src_t` is the source's own stamp, kept so a clock mapping can be redone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub t: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src_t: Option<i64>,
+    /// `V`, `D`, `I`, `W`, `E` or `F`.
+    pub lvl: String,
+    pub tag: String,
+    pub pid: i64,
+    pub msg: String,
+}
+
+/// One network flow, a subset of the `network_flows` row. `t` is the start, `end` the end; a flow
+/// is written at completion, so starts can arrive out of order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    pub t: i64,
+    pub end: i64,
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub bytes_in: u64,
+    #[serde(default)]
+    pub bytes_out: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttfb_ms: Option<f64>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// One perf sample: metric `m` had value `v` at `t`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub t: i64,
+    pub m: String,
+    pub v: f64,
+}
+
+macro_rules! timed {
+    ($($ty:ty),*) => {$(impl Line for $ty { fn t_ns(&self) -> i64 { self.t } })*};
+}
+timed!(Event, LogLine, Flow, Sample);
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn t_is_the_first_key_and_lines_round_trip() {
+        let e = Event {
+            t: 5,
+            d_ns: Some(7),
+            track: "input".into(),
+            kind: "tap".into(),
+            src: "api".into(),
+            args: serde_json::json!({"x": 1}),
+            ok: Some(true),
+        };
+        let bytes = encode(&e).unwrap();
+        assert!(bytes.starts_with(b"{\"t\":5,"));
+        assert_eq!(serde_json::from_slice::<Event>(&bytes).unwrap(), e);
+        let l = LogLine { t: 9, src_t: None, lvl: "E".into(), tag: "x".into(), pid: 1, msg: "m".into() };
+        assert_eq!(String::from_utf8(encode(&l).unwrap()).unwrap(), r#"{"t":9,"lvl":"E","tag":"x","pid":1,"msg":"m"}"#);
+        let s = Sample { t: 1, m: "cpu.pct".into(), v: 12.5 };
+        assert_eq!(serde_json::from_slice::<Sample>(&encode(&s).unwrap()).unwrap(), s);
+        let f = Flow {
+            t: 1,
+            end: 2,
+            method: "GET".into(),
+            url: "u".into(),
+            status: Some(200),
+            bytes_in: 1,
+            bytes_out: 2,
+            ttfb_ms: Some(1.5),
+            headers: BTreeMap::new(),
+        };
+        assert_eq!(serde_json::from_slice::<Flow>(&encode(&f).unwrap()).unwrap(), f);
+        assert_eq!(f.t_ns(), 1);
+    }
+}
