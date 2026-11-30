@@ -1,6 +1,7 @@
 //! Pure, dependency-light simee building blocks. No FFI, no I/O (`net` and `hostfs` name the
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
+pub mod adb_server;
 pub mod agtrace;
 pub mod androidmem;
 pub mod body;
