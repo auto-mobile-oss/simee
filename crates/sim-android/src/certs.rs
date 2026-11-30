@@ -17,7 +17,7 @@
 use base64::Engine as _;
 
 use crate::apps::Adb;
-use crate::inspect::{ADDED, APEX_STORE, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
+use crate::inspect::{ADDED, ADDED_BOOT, APEX_STORE, BOOT_ID, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
 
 use sim_core::ca_trust::TRUST_STORE_CHANGED;
 pub use sim_core::ca_trust::USER_STORE;
@@ -45,8 +45,14 @@ pub struct Listing {
     pub overlay: bool,
     /// Every file of the system store and, when [`Listing::root`], the user store.
     pub files: Vec<StoreFile>,
-    /// System-store files simee added (only while its tmpfs covers the store).
+    /// System-store files simee added (only while its tmpfs covers the store, and the list is
+    /// from this boot).
     pub added: Vec<String>,
+    /// The guest's boot id.
+    pub boot_id: String,
+    /// Whether simee's added list was from an earlier boot (cleared by this listing): any tmpfs
+    /// over the store now isn't simee's.
+    pub stale: bool,
     /// System CAs turned off in Settings, by file name.
     pub disabled: Vec<String>,
     /// Whether the listing ran as root (so the user store was read).
@@ -61,9 +67,13 @@ fn list_script() -> String {
     format!(
         "S={s}; O=0; grep -q \" $S \" /proc/mounts && O=1; \
          [ $O = 0 ] && [ -d {a} ] && S={a}; \
+         B=$(cat {BOOT_ID}); echo \"@simee-ca:boot $B\"; \
          echo \"@simee-ca:store $O $S\"; \
          for f in $S/*; do [ -f \"$f\" ] && echo \"@simee-ca:file system ${{f##*/}}\" && base64 \"$f\" 2>/dev/null; done; \
-         [ $O = 1 ] && [ -f {ADDED} ] && sed \"s/^/@simee-ca:added /\" {ADDED}; \
+         if [ -f {ADDED} ]; then \
+           if [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" = \"$B\" ]; then [ $O = 1 ] && sed \"s/^/@simee-ca:added /\" {ADDED}; \
+           else echo @simee-ca:stale; rm -f {ADDED} {ADDED_BOOT}; fi; \
+         fi; \
          for f in {USER_STORE}/*; do [ -f \"$f\" ] && echo \"@simee-ca:file user ${{f##*/}}\" && base64 \"$f\" 2>/dev/null; done; \
          for f in {DISABLED_STORE}/*; do [ -f \"$f\" ] && echo \"@simee-ca:disabled ${{f##*/}}\"; done; \
          echo {OK}"
@@ -95,6 +105,8 @@ pub fn parse_listing(out: &str) -> Result<Listing, String> {
         finish(&mut current, &mut l);
         let mut words = mark.split_whitespace();
         match (words.next(), words.next(), words.next()) {
+            (Some("boot"), Some(id), None) => l.boot_id = id.to_owned(),
+            (Some("stale"), None, None) => l.stale = true,
             (Some("store"), Some(overlay), Some(dir)) => {
                 l.overlay = overlay == "1";
                 l.system_dir = dir.to_owned();

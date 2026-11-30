@@ -5,7 +5,7 @@
 //! - [`GuestRam`]: host memory mapped into the guest, with bounds-checked accessors,
 //! - `Vcpu`: a virtual CPU, pinned to the thread that created it,
 //! - `VcpuHandle`: a sendable token used to kick a vCPU out of the guest,
-//! - [`host`]: host file syscalls std doesn't wrap (hole punching),
+//! - [`host`]: host thread and process calls std doesn't wrap (QoS classes, process liveness),
 //! - [`SharedMap`]: a file mapped shared, which the display server's frame ring lives in.
 //!
 //! Guest RAM, [`host`] and [`SharedMap`] build on every host (mmap on unix, `VirtualAlloc` and
