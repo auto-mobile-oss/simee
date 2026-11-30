@@ -439,7 +439,22 @@ fn a_loaded_host_is_said_and_regressions_are_not_judged() {
     // A quiet host judges.
     let at = Against { baseline: Some(&base), ..at };
     assert_eq!(evaluate(&fps, &fixture(true), at).verdict, Verdict::Fail);
-    assert!(!loaded(Some(1.0)) && loaded(Some(1.01)) && !loaded(None));
+    assert!(!loaded(Some(1.0), LOADED_HOST) && loaded(Some(1.01), LOADED_HOST) && !loaded(None, LOADED_HOST));
+}
+
+#[test]
+fn max_host_load_moves_the_threshold_and_the_window_peak_is_its_highest_point() {
+    let off = fixture(false);
+    let base = baseline_of(&off, i64::MAX);
+    let fps = parse_rule("frames.fps p50 >= 0.9x baseline").expect("rule");
+    let at = Against { baseline: Some(&base), host_load: Some(2.5), ..Against::new(Platform::Android, 1) };
+    assert_eq!(evaluate(&fps, &fixture(true), at).verdict, Verdict::NotEvaluated, "over the default 1.0");
+    // A dense farm that runs above 1.0 raises the limit, and the check judges.
+    let farm = Against { max_host_load: 3.0, ..at };
+    assert_eq!(evaluate(&fps, &fixture(true), farm).verdict, Verdict::Fail);
+    assert!(loaded(Some(3.1), 3.0) && !loaded(Some(3.0), 3.0));
+    assert_eq!(peak_load(&raw(&[0.2, 3.4, 0.9])), Some(3.4));
+    assert_eq!(peak_load(&[]), None);
 }
 
 #[test]

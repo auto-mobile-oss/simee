@@ -571,6 +571,15 @@ pub const MIN_SAMPLES: u64 = 10;
 /// CPUs, and a slowdown can be the host's rather than the app's.
 pub const LOADED_HOST: f64 = 1.0;
 
+/// The host's 1-minute load over its CPUs, as a sampler records it beside a device's own metrics:
+/// a check and a baseline take the peak over their window, not the load when they run.
+pub const HOST_LOAD_METRIC: &str = "host.load_per_cpu";
+
+/// The highest host load a window of [`HOST_LOAD_METRIC`] points holds, `None` when it holds none.
+pub fn peak_load(points: &[super::tier::Agg]) -> Option<f64> {
+    points.iter().map(|p| p.max).filter(|l| l.is_finite()).reduce(f64::max)
+}
+
 /// What a check compares with, and how strict it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Against<'a> {
@@ -587,18 +596,29 @@ pub struct Against<'a> {
     pub allow_inexact: bool,
     /// The host's 1-minute load over its CPUs when the check runs, if known ([`LOADED_HOST`]).
     pub host_load: Option<f64>,
+    /// The load over its CPUs above which the host is loaded ([`LOADED_HOST`] by default).
+    pub max_host_load: f64,
 }
 
 impl<'a> Against<'a> {
     /// A check of a `platform` device at `now` with no baseline and the defaults.
     pub fn new(platform: Platform, now: i64) -> Against<'a> {
-        Against { baseline: None, platform, now, app: None, min_samples: MIN_SAMPLES, allow_inexact: false, host_load: None }
+        Against {
+            baseline: None,
+            platform,
+            now,
+            app: None,
+            min_samples: MIN_SAMPLES,
+            allow_inexact: false,
+            host_load: None,
+            max_host_load: LOADED_HOST,
+        }
     }
 }
 
-/// Whether a host load (over its CPUs) is a loaded host's.
-pub fn loaded(host_load: Option<f64>) -> bool {
-    host_load.is_some_and(|l| l > LOADED_HOST)
+/// Whether a host load (over its CPUs) is above `max`: a loaded host's.
+pub fn loaded(host_load: Option<f64>, max: f64) -> bool {
+    host_load.is_some_and(|l| l > max)
 }
 
 /// Evaluates `rule` over its metric's window in `series`.
@@ -685,8 +705,11 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
         ));
         return o;
     }
-    let host_note = loaded(at.host_load).then(|| {
-        format!("the host was loaded ({:.2} runnable tasks a CPU) when checked: a slowdown may be the host's", at.host_load.unwrap_or(0.0))
+    let host_note = loaded(at.host_load, at.max_host_load).then(|| {
+        format!(
+            "the host was loaded (peak {:.2} runnable tasks a CPU over the window): a slowdown may be the host's",
+            at.host_load.unwrap_or(0.0)
+        )
     });
     let breach = match rule.limit {
         Limit::Value(limit) => {
@@ -708,8 +731,8 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
             let limit = b * factor;
             o.limit = Some(limit);
             let baseline_load = at.baseline.and_then(|b| b.host_load);
-            if loaded(at.host_load) || loaded(baseline_load) {
-                let (when, l, fix) = if loaded(at.host_load) {
+            if loaded(at.host_load, at.max_host_load) || loaded(baseline_load, at.max_host_load) {
+                let (when, l, fix) = if loaded(at.host_load, at.max_host_load) {
                     ("this check ran", at.host_load, "check again on a quieter host")
                 } else {
                     ("the baseline was recorded", baseline_load, "record the baseline again on a quiet host with `replace: true`")

@@ -54,7 +54,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // perf_check, perf_baseline, perf_baselines (#670)
         "budget" => Doc,
         "baseline" => Str,
-        "tolerance" | "weight" => Num,
+        "tolerance" | "weight" | "max_host_load" => Num,
         "ttl_d" | "min_samples" => Int,
         "allow_inexact" => Bool,
         "replace" if method == "perf_baseline" => Bool,

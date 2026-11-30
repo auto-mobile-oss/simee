@@ -39,8 +39,14 @@ pub mod tier;
 
 /// The metric names both platforms share, with their units. Platform-specific detail goes under
 /// `native.` (`native.ios.hitches`, `native.android.jank_pct`).
-pub const METRICS: &[(&str, &str)] =
-    &[("frames.fps", "frames/s"), ("frames.long", "frames"), ("cpu.pct", "% of a core"), ("mem.footprint", "bytes"), ("energy.w", "W")];
+pub const METRICS: &[(&str, &str)] = &[
+    ("frames.fps", "frames/s"),
+    ("frames.long", "frames"),
+    ("cpu.pct", "% of a core"),
+    ("mem.footprint", "bytes"),
+    ("energy.w", "W"),
+    ("host.load_per_cpu", "runnable tasks/CPU"),
+];
 
 /// The unit of a shared metric.
 pub fn unit(metric: &str) -> Option<&'static str> {
