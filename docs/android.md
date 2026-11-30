@@ -147,8 +147,9 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 
 AVDs the stock emulator runs list as `Booted`. The stock emulator 36.x (macOS) does not write the
 `pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`
-(the stock discovery directory, which macOS or a cache cleaner may empty: `emu` checks every 2 s
-and writes its file back, #832); stock 37.x writes its own `pid_<pid>.ini` there too (#927); it holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
+(the stock discovery directory, which macOS or a cache cleaner may empty: `emu` checks every 200 ms
+and writes its file back, #832; a stock emulator run with `-grpc` removes it at its start and exit,
+keeping only entries whose executable path has `emulator` in it or is stock's qemu binary, #984); stock 37.x writes its own `pid_<pid>.ini` there too (#927); it holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
 reads that PID, checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes
 the ports from `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port it
 listens on. The process facts come from the kernel for that one PID, with nothing spawned:
