@@ -707,6 +707,7 @@ fn info(udid: &str, name: &str, device_type: &str, runtime: &str, state: DeviceS
         platform: Platform::Ios,
         form_factor: None,
         sub_platform: None,
+        runner: None,
     }
     .with_kind(kind)
 }
@@ -724,6 +725,7 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
         platform: Platform::Android,
         form_factor: None,
         sub_platform: None,
+        runner: None,
     }
     .with_kind(Kind::new(Platform::Android, form_factor).ok())
 }
@@ -1176,12 +1178,15 @@ fn fold_to(d: &sim_android::Device, posture: Posture) -> Result<(), String> {
     }
 }
 
+/// The job label of an iPhone Duo's toolbar fold: a posture change while it runs.
+pub const FOLDING: &str = "Folding…";
+
 /// Folds an iPhone Duo through the API's `fold` (SpringBoard sweeps its hinge: a second or two),
 /// off the UI thread; the capture thread then shows the screen in use. It is the device's job: a
 /// fold while that device's CarPlay attaches waits for the attach to finish.
 fn apple_fold(s: &mut State, udid: String, posture: Posture) {
     let call = s.api;
-    s.run_job(&udid.clone(), "Folding…", move || {
+    s.run_job(&udid.clone(), FOLDING, move || {
         let params = serde_json::json!({"device": udid, "posture": posture});
         call(&mut sim_api::Session::default(), "fold", &params).map(drop)
     });
@@ -1796,15 +1801,26 @@ fn at_size(p: &rune::WindowPlacement, to: (f32, f32)) -> bool {
     (now.0 - f64::from(to.0)).abs() <= 1.0 && (now.1 - f64::from(to.1)).abs() <= 1.0
 }
 
-/// `size` held to its display, less room for the menu bar, the title bar and the dock: a fit
-/// grown by the 3D margin can't pass the screen's edge (Rune keeps a frame on its display but
-/// not its size). Rune reports the display's full size, not its visible frame, hence the room.
+/// `size` held to the usable area of its display (below the menu bar, above the Dock: Rune's
+/// work area), so a fit grown by the 3D margin can't pass the screen's edge. The window's
+/// titlebar is transparent over the content, so the content may take the whole area. A placement
+/// with no work area is held to the display's full size.
 fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -> (f32, f32) {
-    const ROOM: f64 = 120.0;
-    let Some(p) = placement.filter(|p| p.scale > 0.0) else { return size };
-    let Some((_, (dw, dh))) = p.display else { return size };
-    let max = |px: u32| ((f64::from(px) / p.scale - ROOM) as f32).max(420.0);
-    (size.0.min(max(dw)), size.1.min(max(dh)))
+    let Some(room) = placement.and_then(room_on_display) else { return size };
+    (size.0.min(room.0.max(420.0)), size.1.min(room.1.max(420.0)))
+}
+
+/// The room a window has on its display in points: the usable area (Rune's work area), else the
+/// whole display; none without a display or a scale to read. The main window and a pop-out fit
+/// to it.
+pub fn room_on_display(p: &rune::WindowPlacement) -> Option<(f32, f32)> {
+    if p.scale <= 0.0 {
+        return None;
+    }
+    match p.logical_work_area() {
+        Some((_, room)) => Some(room),
+        None => p.display.map(|(_, (dw, dh))| ((f64::from(dw) / p.scale) as f32, (f64::from(dh) / p.scale) as f32)),
+    }
 }
 
 /// The quarter turn an iPhone Duo's inner screen's frames take to show upright (#880): the
@@ -2452,6 +2468,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Both screens on through a posture change (#896, owner 2026-11-29: "keep last known frame of
+    /// the screen that was closed as the other one starts"). The iPhone Duo's screens go black
+    /// for about 1.5 s while it changes posture: a lit frame, then black frames while the hinge
+    /// sweeps (the face keeps the lit frame), then a lit frame (shown live). Outside a change a
+    /// black screen is shown black, never frozen.
+    #[test]
+    fn a_duo_keeps_its_last_lit_frame_through_a_posture_changes_black_frames() {
+        use scene::screen_hold::{HOLD_AFTER, Show};
+        let mut rt = polled_runtime(duo_3d);
+        let (w, h) = rt.state.pixels.size();
+        let lit = rt.state.pixels.with_rgba(|_, _, px| px.to_vec()).expect("the scene's frame");
+        let black = vec![0u8; lit.len()];
+        // Lit long enough for the inner screen's frame to be kept.
+        run_for(&mut rt, 1.0);
+        assert_eq!(scene::held(&rt.state), Show::Live, "lit: live");
+        // The toggle folds it: the hinge sweeps and the device's screens go black.
+        press(&mut rt, "hinge-toggle");
+        rt.state.pixels.set(w, h, black.clone());
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            assert!(scene::hinge_angle(&rt.state).is_some());
+            assert_eq!(scene::held(&rt.state), Show::Kept, "black mid-sweep: the last lit frame stays");
+        }
+        // Still black after the sweep landed, within the change's bound: still held.
+        run_for(&mut rt, 2.0);
+        assert_eq!(scene::held(&rt.state), Show::Kept, "the swap's black after the sweep");
+        // The device lights a screen again: live.
+        rt.state.pixels.set(w, h, lit.clone());
+        rt.frame(1.0 / 60.0);
+        assert_eq!(scene::held(&rt.state), Show::Live, "lit again: live");
+        // Long after the change, a black screen (the screen off) shows black.
+        run_for(&mut rt, HOLD_AFTER + 1.0);
+        rt.state.pixels.set(w, h, black);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            assert_eq!(scene::held(&rt.state), Show::Live, "dark outside a change: shown dark");
+        }
+    }
+
+    /// A posture change that never lights a screen again holds only until its bound.
+    #[test]
+    fn a_hold_ends_at_the_changes_bound() {
+        use scene::screen_hold::{HOLD_AFTER, Show};
+        let mut rt = polled_runtime(duo_3d);
+        let (w, h) = rt.state.pixels.size();
+        run_for(&mut rt, 1.0);
+        press(&mut rt, "hinge-toggle");
+        let sweep = rt.state.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
+        rt.state.pixels.set(w, h, vec![0u8; (w * h * 4) as usize]);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(scene::held(&rt.state), Show::Kept);
+        run_for(&mut rt, sweep + HOLD_AFTER + 0.2);
+        assert_eq!(scene::held(&rt.state), Show::Live, "past the bound: the black shows");
     }
 
     /// The hinge controls show only over a foldable in 3D, and the drawn body is the tracked one.
@@ -4240,17 +4311,48 @@ mod tests {
         panes::set_test_placement(None, DISPLAY);
     }
 
-    /// A refit window stays within its display (less the menu bar and dock) where it can.
+    /// A refit window stays within its display's usable area (below the menu bar, above the
+    /// Dock) where it can (#819).
     #[test]
     fn a_grown_window_is_held_to_its_display() {
         let (mut rt, flat) = fitted_runtime(turned_scene);
-        // A display 900 points tall: the 3D fit can't pass it.
+        // A display 900 points tall, less a 37-point menu bar and a 128-point Dock: 735 points
+        // the 3D fit can't pass.
         let small = (2880, 1800);
-        panes::set_test_placement(Some(flat), small);
+        panes::set_test_placement_in(Some(flat), small, Some(((0, 74), (2880, 1470))));
         toggle_3d(&mut rt);
         let to = rt.state.fitted_to.expect("refit");
-        assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
+        assert!(to.1 <= 735.0 + 0.01, "{to:?}");
         panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// #819: the fit is held to the work area Rune reports, wherever the Dock is, and to the
+    /// whole display where none is reported; never below the window's floor.
+    #[test]
+    fn a_fit_is_held_to_the_work_area() {
+        fn placement(work_area: Option<((i32, i32), (u32, u32))>) -> rune::WindowPlacement {
+            rune::WindowPlacement {
+                position: (0, 0),
+                content_position: (0, 0),
+                content_size: (1600, 1200),
+                scale: 2.0,
+                maximized: false,
+                minimized: false,
+                full_screen: false,
+                restore: None,
+                display: Some(((0, 0), (2880, 1800))),
+                work_area,
+            }
+        }
+        let big = (3000.0, 3000.0);
+        // A Dock on the left, 200 points wide, under a 37-point menu bar.
+        let left_dock = placement(Some(((400, 74), (2480, 1726))));
+        assert_eq!(fit_on_display(big, Some(&left_dock)), (1240.0, 863.0));
+        assert_eq!(fit_on_display(big, Some(&placement(None))), (1440.0, 900.0), "the whole display");
+        assert_eq!(fit_on_display((800.0, 600.0), Some(&left_dock)), (800.0, 600.0), "a fit that fits is kept");
+        let tiny = placement(Some(((0, 0), (400, 400))));
+        assert_eq!(fit_on_display(big, Some(&tiny)), (420.0, 420.0), "the floor");
+        assert_eq!(fit_on_display(big, None), big, "no window to read");
     }
 
     /// #809: a phone shown in landscape is fitted within a small display on its first fit, not
@@ -4270,11 +4372,12 @@ mod tests {
             assert!(size.0 > size.1, "{name}: landscape {size:?}");
             let unbounded = fit_window(size, Some(FormFactor::Phone), false, scene::fit_bleed(&rt.state), false);
             assert!(unbounded.0 > 1440.0, "{name}: the unbounded fit passes the display: {unbounded:?}");
-            panes::set_test_placement(Some((800.0, 600.0)), small);
+            // Its usable area: 1240 by 863 points, beside a Dock on the left (#819).
+            panes::set_test_placement_in(Some((800.0, 600.0)), small, Some(((400, 74), (2480, 1726))));
             rt.frame(1.0 / 60.0);
             let to = rt.state.fitted_to.expect("the first fit sized the window");
             panes::set_test_placement(None, DISPLAY);
-            assert!(to.0 <= 1440.0 - 120.0 + 0.01 && to.1 <= 900.0 - 120.0 + 0.01, "{name}: {to:?}");
+            assert!(to.0 <= 1240.0 + 0.01 && to.1 <= 863.0 + 0.01, "{name}: {to:?}");
         }
     }
 

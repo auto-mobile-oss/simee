@@ -1,5 +1,7 @@
 //! `simee perf ...`: the performance store's methods (`perf_*`, docs/api.md), printed as lines
-//! (or as JSON). Times are Unix ms, as the API takes them; `--last` is seconds back from now.
+//! (or as JSON). `--from`/`--to` take Unix ms, as the API does; `--last` is a duration back from now.
+//! Times print as UTC clock times and the API's errors are mapped to CLI flags and commands
+//! ([`cli_terms`]); `--json` keeps the API's raw numbers.
 //!
 //! `simee perf check` is the CI gate (#670): it prints a line a rule and exits 1 when the check
 //! fails, 3 when no rule could be evaluated ([`CheckExit`]).
@@ -66,7 +68,9 @@ pub struct SeriesArgs {
 /// `simee perf metrics`'s arguments.
 #[derive(clap::Args)]
 pub struct MetricsArgs {
+    /// Only this device's metrics.
     pub device: Option<String>,
+    /// Print the listing as JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -109,9 +113,12 @@ pub struct RetentionArgs {
 /// `simee perf baselines`'s arguments.
 #[derive(clap::Args)]
 pub struct BaselinesArgs {
+    /// Only this device's baselines.
     pub device: Option<String>,
+    /// One baseline's statistics, as JSON.
     #[arg(long)]
     pub name: Option<String>,
+    /// Print the listing as JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -130,9 +137,11 @@ pub struct CheckArgs {
     /// The app the budget is for.
     #[arg(long)]
     pub app: Option<String>,
-    #[arg(long)]
+    /// Window start, Unix ms (default: --last back from --to).
+    #[arg(long, value_name = "UNIX_MS")]
     pub from: Option<i64>,
-    #[arg(long)]
+    /// Window end, Unix ms (default now).
+    #[arg(long, value_name = "UNIX_MS")]
     pub to: Option<i64>,
     /// The last N seconds (`60`, `60s`, `5m`, `1h`; default 900 s), when --from isn't given.
     #[arg(long, value_name = "DURATION", value_parser = seconds)]
@@ -149,6 +158,7 @@ pub struct CheckArgs {
     /// ios or android (default: iOS for a simulator UDID, else Android).
     #[arg(long)]
     pub platform: Option<String>,
+    /// Print the report as JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -156,11 +166,15 @@ pub struct CheckArgs {
 /// `simee perf baseline`'s arguments.
 #[derive(clap::Args)]
 pub struct BaselineArgs {
+    /// The device's id in the store (a UDID or an AVD name).
     pub device: String,
+    /// The baseline's name.
     pub name: String,
-    #[arg(long)]
+    /// Window start, Unix ms (default: --last back from --to).
+    #[arg(long, value_name = "UNIX_MS")]
     pub from: Option<i64>,
-    #[arg(long)]
+    /// Window end, Unix ms (default now).
+    #[arg(long, value_name = "UNIX_MS")]
     pub to: Option<i64>,
     /// The last N seconds (`60`, `60s`, `5m`, `1h`; default 900 s), when --from isn't given.
     #[arg(long, value_name = "DURATION", value_parser = seconds)]
@@ -168,6 +182,7 @@ pub struct BaselineArgs {
     /// The metrics to keep (default: every metric the device recorded).
     #[arg(long, value_delimiter = ',')]
     pub metrics: Vec<String>,
+    /// The app the window's metrics belong to.
     #[arg(long)]
     pub app: Option<String>,
     /// Days the baseline is trusted (default 30).
@@ -176,6 +191,7 @@ pub struct BaselineArgs {
     /// Fold this window into the existing baseline at this weight, in (0, 1].
     #[arg(long)]
     pub weight: Option<f64>,
+    /// Print the baseline as JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -209,6 +225,54 @@ fn seconds(s: &str) -> Result<i64, String> {
     n.checked_mul(factor).filter(|n| *n > 0).ok_or(format!("`{s}` is out of range"))
 }
 
+/// The API's wording in the CLI's: its parameters as flags, its methods as commands, and the
+/// Unix-ms window of "between A and B" as clock times.
+fn cli_terms(msg: &str) -> String {
+    let mut s = msg.to_owned();
+    for (api, cli) in [
+        ("`budget`", "--budget"),
+        ("`baseline`", "--baseline"),
+        ("`fail_on`", "--fail-on"),
+        ("`form_factor`", "--form-factor"),
+        ("`last_s`", "--last"),
+        ("`step_s`", "--step"),
+        ("`ttl_d`", "--ttl-days"),
+        ("`weight`", "--weight"),
+        ("`tolerance`", "--tolerance"),
+        ("`platform`", "--platform"),
+        ("`from`", "--from"),
+        ("`to`", "--to"),
+        ("`app`", "--app"),
+        ("perf_baselines", "simee perf baselines"),
+        ("perf_baseline", "simee perf baseline"),
+        ("perf_metrics", "simee perf metrics"),
+        ("perf_records", "simee perf records"),
+        ("perf_series", "simee perf series"),
+    ] {
+        s = s.replace(api, cli);
+    }
+    if let Some(i) = s.find(" between ") {
+        let rest = &s[i + " between ".len()..];
+        if let Some((a, tail)) = rest.split_once(" and ") {
+            let end = tail.find(|c: char| !c.is_ascii_digit()).unwrap_or(tail.len());
+            if let (Ok(a), Ok(b)) = (a.parse::<i64>(), tail[..end].parse::<i64>()) {
+                s = format!("{} between {} and {} UTC{}", &s[..i], time(a), time(b), &tail[end..]);
+            }
+        }
+    }
+    s
+}
+
+/// A Unix-ms time as a UTC clock time.
+fn time(ms: i64) -> String {
+    sim_core::cert::datetime_ms(ms)
+}
+
+/// A Unix-ms time in a JSON reply, as a UTC clock time (the value itself when it isn't a number).
+fn when(v: &Value) -> String {
+    v.as_i64().map_or_else(|| text(v), time)
+}
+
 /// A number as a person reads it: at most 2 decimals, no trailing zeros.
 fn num(v: &Value) -> String {
     match v.as_f64() {
@@ -231,7 +295,7 @@ fn outcome_line(o: &Value) -> String {
     };
     let rule = text(&o["rule"]);
     if o["value"].is_null() {
-        return format!("{tag}  {rule}  ({})", text(&o["reason"]));
+        return format!("{tag}  {rule}  ({})", cli_terms(&text(&o["reason"])));
     }
     let unit = o["unit"].as_str().map(|u| format!(" {u}")).unwrap_or_default();
     let mut detail = vec![format!("limit {}", num(&o["limit"]))];
@@ -240,7 +304,7 @@ fn outcome_line(o: &Value) -> String {
         detail.push(format!("baseline {}{pct}", num(&o["baseline"])));
     }
     if let Some(r) = o["reason"].as_str() {
-        detail.push(r.to_owned());
+        detail.push(cli_terms(r));
     }
     format!("{tag}  {rule}  {}{unit} ({})", num(&o["value"]), detail.join("; "))
 }
@@ -274,7 +338,8 @@ fn record_line(r: &Value) -> String {
     )
 }
 
-pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+    let mut call = |method: &str, params: Value| api(method, params).map_err(|e| anyhow::anyhow!(cli_terms(&format!("{e:#}"))));
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     let empty = Vec::new();
     match command {
@@ -302,6 +367,9 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let r = call("perf_metrics", json!({"device": device}))?;
             if json {
                 return print_json(out, &r);
+            }
+            if r["devices"].as_array().is_none_or(Vec::is_empty) {
+                return Ok(writeln!(out, "no metrics recorded{}", device.as_deref().map(|d| format!(" for {d}")).unwrap_or_default())?);
             }
             for d in r["devices"].as_array().unwrap_or(&empty) {
                 writeln!(out, "{} ({} records)", text(&d["device"]), d["records"])?;
@@ -416,14 +484,14 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let names: Vec<&str> = r["metrics"].as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
             writeln!(
                 out,
-                "{how} baseline {} of {} over {}..{}: {} ({} runs, expires {})",
+                "{how} baseline {} of {} over {} .. {} UTC: {} ({} runs, expires {} UTC)",
                 text(&r["name"]),
                 text(&r["device"]),
-                r["from"],
-                r["to"],
+                when(&r["from"]),
+                when(&r["to"]),
                 names.join(", "),
                 r["runs"],
-                r["expires"]
+                when(&r["expires"])
             )?;
         }
         PerfCmd::Baselines(BaselinesArgs { device, name, json }) => {
@@ -431,18 +499,22 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             if json || name.is_some() {
                 return print_json(out, &r);
             }
+            if r["baselines"].as_array().is_none_or(Vec::is_empty) {
+                let of = device.as_deref().map(|d| format!(" for {d}")).unwrap_or_default();
+                return Ok(writeln!(out, "no baselines{of}: `simee perf baseline` saves one")?);
+            }
             for b in r["baselines"].as_array().unwrap_or(&empty) {
                 let names: Vec<String> = b["metrics"].as_array().unwrap_or(&empty).iter().map(text).collect();
                 let expired = if b["expired"] == true { " EXPIRED" } else { "" };
                 writeln!(
                     out,
-                    "{} {}  {}..{}  {} runs  expires {}{expired}  {}",
+                    "{} {}  {} .. {} UTC  {} runs  expires {} UTC{expired}  {}",
                     text(&b["device"]),
                     text(&b["name"]),
-                    b["from"],
-                    b["to"],
+                    when(&b["from"]),
+                    when(&b["to"]),
                     b["runs"],
-                    b["expires"],
+                    when(&b["expires"]),
                     names.join(", ")
                 )?;
             }
@@ -604,13 +676,51 @@ mod tests {
             json: false,
         });
         let (out, calls) = printed(cmd, reply);
-        assert_eq!(out, "merged baseline main of pixel over 1..2: cpu.pct, frames.fps (2 runs, expires 9)\n");
+        assert_eq!(
+            out,
+            "merged baseline main of pixel over 1970-01-01 00:00:00 .. 1970-01-01 00:00:00 UTC: cpu.pct, frames.fps (2 runs, expires 1970-01-01 00:00:00 UTC)\n"
+        );
         assert_eq!((calls[0].1["ttl_d"].as_u64(), calls[0].1["weight"].as_f64()), (Some(7), Some(0.25)));
         assert_eq!(calls[0].1["metrics"], json!(["cpu.pct", "frames.fps"]));
         let list = json!({"baselines": [{"device": "pixel", "name": "main", "from": 1, "to": 2, "runs": 1, "expires": 9,
             "expired": true, "metrics": ["frames.fps"]}]});
         let (out, _) = printed(PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false }), list);
-        assert_eq!(out, "pixel main  1..2  1 runs  expires 9 EXPIRED  frames.fps\n");
+        assert_eq!(
+            out,
+            "pixel main  1970-01-01 00:00:00 .. 1970-01-01 00:00:00 UTC  1 runs  expires 1970-01-01 00:00:00 UTC EXPIRED  frames.fps\n"
+        );
+    }
+
+    #[test]
+    fn api_names_become_flags_and_commands_and_the_window_clock_times() {
+        assert_eq!(cli_terms("missing `budget` or `baseline`: the rules to check"), "missing --budget or --baseline: the rules to check");
+        assert_eq!(
+            cli_terms("`pixel` has no baseline `b1` (perf_baselines lists them; perf_baseline records one)"),
+            "`pixel` has no baseline `b1` (simee perf baselines lists them; simee perf baseline records one)"
+        );
+        assert_eq!(
+            cli_terms(
+                "no samples of any metric on `pixel` between 1795969826475 and 1795970726475: nothing (perf_metrics lists what was recorded)"
+            ),
+            "no samples of any metric on `pixel` between 2026-11-29 16:30:26 and 2026-11-29 16:45:26 UTC: nothing (simee perf metrics lists what was recorded)"
+        );
+        assert_eq!(cli_terms("no `frames.fps` samples"), "no `frames.fps` samples", "metric names stay");
+    }
+
+    #[test]
+    fn errors_from_the_api_reach_the_user_in_cli_terms() {
+        let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
+        let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!("missing `budget` or `baseline`")), &mut Vec::new()).expect_err("fails");
+        assert_eq!(err.to_string(), "missing --budget or --baseline");
+    }
+
+    #[test]
+    fn empty_listings_say_so() {
+        let (out, _) = printed(PerfCmd::Metrics(MetricsArgs { device: None, json: false }), json!({"devices": []}));
+        assert_eq!(out, "no metrics recorded\n");
+        let cmd = PerfCmd::Baselines(BaselinesArgs { device: Some("pixel".into()), name: None, json: false });
+        let (out, _) = printed(cmd, json!({"baselines": []}));
+        assert_eq!(out, "no baselines for pixel: `simee perf baseline` saves one\n");
     }
 
     #[test]

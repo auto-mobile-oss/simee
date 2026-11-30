@@ -7,6 +7,11 @@
 //! The host answers per PID from the kernel ([`crate::host::Native`]), so a first lookup costs
 //! microseconds where a host-wide `ps` and `lsof` cost ~60 ms each.
 //!
+//! An emulator run with `-read-only` writes no PID lock (#822): an AVD that has run but has no
+//! live PID lock is looked for among the host's qemu processes instead (the one case that lists
+//! every PID; the AVD's lock file is never taken to test it, which could fail an emulator
+//! starting then).
+//!
 //! A qemu's command line and console ports never change while it lives, so a kept connection
 //! remembers them by PID *and start time*: a PID the kernel hands to another program later starts
 //! later, so its entry no longer matches and is asked about again. An emulator is never listed
@@ -29,6 +34,8 @@ pub trait Host: Send + Sync {
     fn args(&self, pid: i32) -> Option<String>;
     /// The TCP ports it listens on.
     fn listening(&self, pid: i32) -> Vec<u16>;
+    /// Every PID on the host.
+    fn pids(&self) -> Vec<i32>;
 }
 
 /// A qemu process as last seen.
@@ -111,7 +118,7 @@ impl StockCache {
             }
             ports
         };
-        let found = Env::stock_instances_in_with(avds, skip, &Probe { args: &args, listening: &listening });
+        let found = Env::stock_instances_in_with(avds, skip, &Probe { args: &args, listening: &listening, pids: &|| self.host.pids() });
         *seen = table.into_inner();
         if forget {
             let touched = touched.into_inner();
@@ -160,6 +167,9 @@ mod tests {
         fn args(&self, pid: i32) -> Option<String> {
             self.args.fetch_add(1, Ordering::SeqCst);
             self.procs.lock().expect("procs").get(&pid).map(|p| p.args.clone())
+        }
+        fn pids(&self) -> Vec<i32> {
+            self.procs.lock().expect("procs").keys().copied().collect()
         }
         fn listening(&self, pid: i32) -> Vec<u16> {
             self.lsof.fetch_add(1, Ordering::SeqCst);
@@ -242,6 +252,26 @@ mod tests {
 
     fn avds(env: &Env) -> Vec<(String, PathBuf)> {
         env.list_avds().into_iter().filter_map(|n| Some((n.clone(), env.content_dir(&n).ok()?))).collect()
+    }
+
+    #[test]
+    fn a_read_only_emulator_is_found_without_a_pid_lock_and_one_is_chosen_for_both_calls() {
+        let (_home, env) = home("ro", &["ro", "idle", "fresh"]);
+        for name in ["ro", "idle"] {
+            std::fs::write(env.avd_home.join(format!("{name}.avd/multiinstance.lock")), b"").expect("lock");
+        }
+        let host = Arc::new(FakeHost::default());
+        host.qemu(900_002, 8, "ro", Some(5558));
+        host.qemu(900_001, 7, "ro", Some(5556));
+        host.other(900_003, 9, "/usr/bin/vim notes.txt");
+        let stock = cache(&host);
+        let found = all(&stock, &env, &[]);
+        assert_eq!(names(&found), ["ro"], "one instance per AVD; `idle` runs nothing, `fresh` never ran");
+        assert_eq!((found[0].pid, found[0].console_port, found[0].adb_port), (900_001, 5556, 5557));
+        assert_eq!(stock.instance(&env, "ro", &[]), Some(found[0].clone()), "a lookup picks the listed instance");
+        assert_eq!(all(&stock, &env, &[]), found, "remembered");
+        host.procs.lock().expect("procs").clear();
+        assert!(all(&stock, &env, &[]).is_empty(), "a stopped emulator is gone");
     }
 
     #[test]
@@ -402,7 +432,7 @@ mod tests {
         let plain = env.stock_instances_among_with(
             &env.list_avds(),
             &skip,
-            &Probe { args: &|pid| host.args(pid), listening: &|pid| host.listening(pid) },
+            &Probe { args: &|pid| host.args(pid), listening: &|pid| host.listening(pid), pids: &|| host.pids() },
         );
         assert_eq!(names(&plain), ["a", "b"]);
         let stock = cache(&host);
