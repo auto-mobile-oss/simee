@@ -605,7 +605,10 @@ pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write) -> Result<()> {
             let path = a.client.config_path(a.scope, host)?;
             install_into(a, &path, &entry, *dry_run, *force, out, &mut || {})?;
             for old in a.client.legacy_paths(a.scope, host).into_iter().filter(|p| p.is_file()) {
-                install_into(a, &old, &entry, *dry_run, *force, out, &mut || {})?;
+                // The file the client reads now is written; an older one failing is a warning.
+                if let Err(e) = install_into(a, &old, &entry, *dry_run, *force, out, &mut || {}) {
+                    writeln!(out, "{}: warning: left the legacy file {} unchanged: {e:#}", a.client.label(), old.display())?;
+                }
             }
         }
     }
@@ -709,6 +712,22 @@ mod tests {
         std::fs::write(&old, "{}").expect("ok");
         run(&args("windsurf", &[]), &host, &mut out).expect("ok");
         assert!(std::fs::read_to_string(&old).expect("ok").contains("simee"), "an existing legacy file is updated");
+    }
+
+    #[test]
+    fn a_legacy_file_failure_after_the_new_file_is_a_warning() {
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let old = Client::Windsurf.legacy_paths(Scope::User, &host).remove(0);
+        let new = Client::Windsurf.config_path(Scope::User, &host).expect("ok");
+        std::fs::create_dir_all(old.parent().expect("dir")).expect("ok");
+        std::fs::write(&old, "not json").expect("ok");
+        let mut out = Vec::new();
+        run(&args("windsurf", &[]), &host, &mut out).expect("legacy failure does not fail the command");
+        assert!(new.is_file(), "the new file was written");
+        assert_eq!(std::fs::read_to_string(&old).expect("ok"), "not json");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("warning") && text.contains(&old.display().to_string()), "{text}");
     }
 
     /// A Windows host as `Host::current` builds it: home is `%USERPROFILE%`, app config `%APPDATA%`.
