@@ -610,6 +610,7 @@ pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bo
 
 /// [`flush_output`] with the stdout flush injected, so a test can see whether it was asked for.
 fn flush_output_with(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool, flush_stdout: impl FnOnce()) {
+    use std::io::Write as _;
     if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
         if !forced {
             flush_stdout();

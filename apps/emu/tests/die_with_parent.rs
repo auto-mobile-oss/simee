@@ -12,17 +12,19 @@ fn gone(pid: u32) -> bool {
     }
 }
 
-/// A shell stands in for `emu`'s launcher and QEMU is a `sleep`: when the shell exits, the
-/// guarded `sleep` is killed; one run without the guard shows the test would notice a survivor.
+/// A shell stands in for `emu`'s launcher and QEMU is a `sleep`. The shell waits until the
+/// helper has exec'd `sleep` (so the death signal is armed, and the helper's "parent already
+/// gone" exit can't be what ends it), then exits: the guarded `sleep` must die. An unguarded one
+/// survives, which shows the test would notice.
 #[test]
 fn the_guarded_child_dies_when_its_parent_does() {
     let emu = env!("CARGO_BIN_EXE_emu");
     let run = |guarded: bool| -> u32 {
-        let script = if guarded {
-            format!("{emu} __die-with-parent $$ -- sleep 300 >/dev/null 2>&1 & echo $!")
-        } else {
-            "sleep 300 >/dev/null 2>&1 & echo $!".to_string()
-        };
+        let start = if guarded { format!("{emu} __die-with-parent $$ -- sleep 300") } else { "sleep 300".to_string() };
+        let script = format!(
+            "{start} >/dev/null 2>&1 & pid=$!; n=0; \
+             while [ \"$(cat /proc/$pid/comm 2>/dev/null)\" != sleep ] && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done; echo $pid"
+        );
         let out = Command::new("/bin/sh").args(["-c", &script]).stdout(Stdio::piped()).output().expect("sh");
         String::from_utf8_lossy(&out.stdout).trim().parse().expect("a pid")
     };

@@ -223,7 +223,7 @@ pub struct Config {
     pub accel_fallback: bool,
     /// A program and leading arguments that run QEMU for us: on Linux, `emu` itself as
     /// `__die-with-parent <pid> --` ([`die_with_parent`]), so QEMU dies with this process even
-    /// when it is killed or `_exit`s without reaching [`supervise`]. Empty runs QEMU directly.
+    /// when it is killed or `_exit`s without reaching `supervise`. Empty runs QEMU directly.
     pub launcher: Vec<std::ffi::OsString>,
     /// QEMU's pid while it runs, 0 otherwise: what a forced exit passes to [`kill_qemu`].
     pub child_pid: Arc<AtomicU32>,

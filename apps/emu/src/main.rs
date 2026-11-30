@@ -153,6 +153,7 @@ struct Held {
     /// The instance's logcat spool, once it has one (a forced exit drains it).
     logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
     /// Software mode's QEMU pid while it runs, 0 otherwise: a forced exit kills it.
+    #[cfg(soft)]
     qemu_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
