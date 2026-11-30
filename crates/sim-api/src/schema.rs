@@ -78,6 +78,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mapping" => Str,
         "duration_s" => Num,
         "top" => Int,
+        // ui_updates on iOS (#742): keep the raw .ag-trace or Instruments .trace with the record
+        "keep_trace" => Bool,
         // link, unlink, links and link_status (docs/design/device-links.md)
         "link" => Str,
         "active" => Bool,
@@ -636,7 +638,9 @@ mod tests {
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
             (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
-            (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| Ok((w, crate::ui_trace::top(p)?)))),
+            (Platform::Ios, "ui_updates") => {
+                text(crate::ui_trace::window(p).and_then(|w| Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?))))
+            }
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
