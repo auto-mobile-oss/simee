@@ -69,7 +69,7 @@ pub(crate) fn set_owned(key: &str, own: bool) {
 /// Why a build without the feature can't inspect.
 #[cfg_attr(feature = "inspect", allow(dead_code))]
 pub(crate) fn unavailable() -> String {
-    "this simee was built without HTTPS inspection: build it with `--features inspect` (the macOS desktop has it)".into()
+    "this simee was built without HTTPS inspection (`--no-default-features`): build it with `--features inspect` (on in the default build and the desktop)".into()
 }
 
 /// The body bytes kept per body: `body_limit` (1 KiB to 16 MiB), else 1 MiB.

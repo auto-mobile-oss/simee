@@ -111,7 +111,7 @@ See [form-factors.md](form-factors.md).
 | Check | Runs on | Covers |
 | --- | --- | --- |
 | `cargo clippy` + `cargo test` (CI `linux`) | Linux | the shared core, the API (both backends' dispatch), the CLI, `sim-android` against a fake emulator, emu-avd/ext4/fdt/sdk |
-| `cargo clippy --target aarch64-apple-darwin` | any host | type-checks and lints the macOS-only code without linking |
+| `cargo clippy --target aarch64-apple-darwin --no-default-features` | any host | type-checks and lints the macOS-only code without linking |
 | CI `lint-test` | macOS 26 | everything above plus the iOS backend and the VMM's unit tests (modem, virtio, ...), and links the release `emu` |
 | CI `desktop`, `desktop-linux` | macOS, Linux | the window's headless view tests |
 | `SIMEE_E2E_UDID`, `scripts/parity.sh`, the iOS AutoMobile harness | a Mac with a booted simulator | real iOS devices |

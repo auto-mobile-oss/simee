@@ -218,7 +218,7 @@ reverse):
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
 | `frames`, `frame_stats` | Android, iOS (`frames`: the host-side frame monitor, emu's on Android, the frame callback on iOS; `frame_stats`: Android's `dumpsys gfxinfo`, iOS unavailable until #676) |
-| `network_inspect`, `network_flows`, `network_har` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms; `network_har` writes a HAR 1.2 file, without bodies or credentials unless `bodies: true` or `reveal: true`, either of which confirms) |
+| `network_inspect`, `network_flows`, `network_har` | Android, iOS (HTTPS inspection, in a default build (the `inspect` feature): the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms; `network_har` writes a HAR 1.2 file, without bodies or credentials unless `bodies: true` or `reveal: true`, either of which confirms) |
 | `certs`, `cert_install`, `cert_remove` | Android, iOS (the device's trusted CAs, system and user, and whether it trusts the host's simee inspection CA. Android: the system store apps read and, with root (a google_apis image), the user store; `cert_install` puts a CA in the system store until reboot or in the user store. iOS: the trust store's added roots and the runtime's own; `cert_install` through `simctl keychain add-root-cert` on a booted device. `cert_remove` takes away only what was added; both always confirm, and a read-only client is refused them) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
@@ -492,10 +492,11 @@ This is the Streamable HTTP transport: one endpoint, `/mcp`.
 ### TLS
 
 `simee mcp --http` serves HTTPS itself when asked, so a client on another machine can connect with
-a token and nothing else in between. TLS is a cargo feature that is off by default (it builds
-[rustls](https://github.com/rustls/rustls) and its crypto, ring, with the host's C compiler, and
-nothing else on the system): build with `cargo build -p simee --features tls`. A build without it refuses the
-flags below and says how to build it.
+a token and nothing else in between. TLS is the `tls` cargo feature, on in the default build (#714). It is
+[rustls](https://github.com/rustls/rustls) on the aws-lc-rs provider, the crypto HTTPS inspection
+uses too, built with the host's C compiler (cmake or NASM on some targets), and nothing else on the
+system. A build with `--no-default-features` refuses the flags below and says how to build it
+(`--features tls`).
 
 ```bash
 # A certificate you have: PEM files, the chain leaf first (Let's Encrypt's fullchain.pem works).
@@ -562,7 +563,7 @@ concurrent load, a network between the two ends. These rows are not in
 
 ### Security
 
-- OAuth is not built in (a follow-up issue tracks it), and without `--features tls` neither is
+- OAuth is not built in (a follow-up issue tracks it), and in a `--no-default-features` build neither is
   TLS. Over HTTPS the token is protected from the network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,
   keep it bound to loopback, and keep the token on. A non-loopback bind without TLS serves plain
@@ -636,7 +637,7 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
   API), and an input made through simee's own tools doesn't bring the next read forward.
   A change between a client's last read and its subscription's baseline read isn't announced.
 - Over HTTP: no OAuth (a bearer token from a file is the only authentication; tracked in a
-  follow-up issue), TLS only in a build with `--features tls` and with certificates read at start,
+  follow-up issue), TLS only in a build with the `tls` feature (on by default) and with certificates read at start,
   no resumable streams, and an `Origin` allowlist beyond loopback and the connection limits aren't
   configurable.
 - Tool calls run in the server's process, on its own threads, with a session per thread; they don't

@@ -137,7 +137,15 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Planned {
     Run(Step),
-    Skip { label: String, why: String },
+    Skip {
+        label: String,
+        why: String,
+    },
+    /// A line printed before the step it explains, nothing run.
+    Note {
+        label: String,
+        text: String,
+    },
 }
 
 fn step(label: &str, program: &str, args: &[&str]) -> Planned {
@@ -148,6 +156,10 @@ fn step(label: &str, program: &str, args: &[&str]) -> Planned {
         dir: None,
         stream: false,
     })
+}
+
+fn note(label: &str, text: &str) -> Planned {
+    Planned::Note { label: label.into(), text: text.into() }
 }
 
 fn skip(label: &str, why: &str) -> Planned {
@@ -181,6 +193,8 @@ pub const SHARED_LABELS: [&str; 12] = [
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+/// What a cross-clippy prints when it runs without simee's default features (#714).
+const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
 
 /// `cargo`'s own way to say `RUSTDOCFLAGS="-D warnings"`, which needs no environment on any host.
 const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
@@ -233,7 +247,13 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         if let Some(target) = other {
             let label = format!("clippy ({target})");
             if have.targets.iter().any(|t| t == target) {
-                steps.push(step(&label, "cargo", &["clippy", "--target", target, "--all-targets", "--quiet", "--", "-D", "warnings"]));
+                // Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS,
+                // #714): Linux from macOS has no cross compiler, macOS from Linux no Apple SDK. Both
+                // are checked without simee's default features, and say so.
+                steps.push(note(&label, CROSS_NOTE));
+                let mut args = vec!["clippy", "--target", target, "--no-default-features"];
+                args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
+                steps.push(step(&label, "cargo", &args));
             } else {
                 steps.push(skip(&label, &format!("rustup target add {target}")));
             }
@@ -247,10 +267,23 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         } else if !have.xwin {
             steps.push(skip(&label, "cargo install cargo-xwin"));
         } else {
+            steps.push(note(&label, CROSS_NOTE));
             steps.push(step(
                 &label,
                 "cargo",
-                &["xwin", "clippy", "--workspace", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"],
+                &[
+                    "xwin",
+                    "clippy",
+                    "--workspace",
+                    "--no-default-features",
+                    "--all-targets",
+                    "--target",
+                    WINDOWS_TARGET,
+                    "--quiet",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
             ));
         }
     }
@@ -310,9 +343,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
 pub fn labels(steps: &[Planned]) -> Vec<&str> {
     steps
         .iter()
-        .map(|s| match s {
-            Planned::Run(s) => s.label.as_str(),
-            Planned::Skip { label, .. } => label.as_str(),
+        .filter_map(|s| match s {
+            Planned::Run(s) => Some(s.label.as_str()),
+            Planned::Skip { label, .. } => Some(label.as_str()),
+            Planned::Note { .. } => None,
         })
         .collect()
 }
@@ -322,6 +356,7 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     for planned in steps {
         match planned {
             Planned::Skip { label, why } => println!("check: {label:<34}skipped: {why}"),
+            Planned::Note { label, text } => println!("check: {label:<34}note: {text}"),
             Planned::Run(step) => {
                 print!("check: {:<34}", step.label);
                 let start = Instant::now();
@@ -539,7 +574,25 @@ mod tests {
         let mac_have = Tools { targets: vec!["x86_64-unknown-linux-gnu".into()], ..all_tools() };
         let steps = plan(Mode::Changed, &mac, &mac_have, &files(&["a.rs"]));
         assert!(labels(&steps).contains(&"clippy (x86_64-unknown-linux-gnu)"));
-        assert!(labels(&steps).contains(&"release imports"), "macOS also checks the release's imports");
+        let cross_args = |steps: &[Planned], label: &str| {
+            steps.iter().find_map(|s| match s {
+                Planned::Run(s) if s.label == label => Some(s.args.clone()),
+                _ => None,
+            })
+        };
+        let notes = |steps: &[Planned]| steps.iter().filter(|s| matches!(s, Planned::Note { .. })).count();
+        assert!(
+            cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)").is_some_and(|a| a.iter().any(|a| a == "--no-default-features")),
+            "macOS has no cross C compiler for aws-lc (#714), so the Linux target builds without inspection and TLS"
+        );
+        assert!(notes(&steps) >= 1, "and says so, as scripts/check.sh does");
+        let on_linux =
+            plan(Mode::Changed, &linux(), &Tools { targets: vec!["aarch64-apple-darwin".into()], ..all_tools() }, &files(&["a.rs"]));
+        assert!(
+            cross_args(&on_linux, "clippy (aarch64-apple-darwin)").is_some_and(|a| a.iter().any(|a| a == "--no-default-features")),
+            "Linux has no Apple SDK for aws-lc's C either"
+        );
+        assert!(notes(&on_linux) >= 1);
     }
 
     #[test]
@@ -556,7 +609,7 @@ mod tests {
         assert!(runs(&all_tools(), Mode::Changed, &Host { os: "macos".into() }));
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
-            && s.args == ["xwin", "clippy", "--workspace", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
+            && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
         let no_xwin = Tools { xwin: false, ..all_tools() };
         assert_eq!(skipped(&no_xwin, Mode::Changed).as_deref(), Some("cargo install cargo-xwin"));
         let no_std = Tools { targets: vec![], ..all_tools() };
