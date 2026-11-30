@@ -84,11 +84,19 @@ fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> 
             .as_array()
             .unwrap_or(&empty)
             .iter()
-            .filter(|i| matches!(i["kind"].as_str(), Some("system_image" | "golden" | "orphan_avd_dir")))
+            .filter(|i| matches!(i["kind"].as_str(), Some("system_image" | "orphan_avd_dir")))
+            .filter(|i| i["in_use"] == false)
             .filter(|i| i["referenced_by"].as_array().is_none_or(Vec::is_empty))
             .filter_map(|i| i["bytes"].as_u64())
             .sum();
-        writeln!(out, "total on disk: {}, of which unreferenced {}", size(b), size(unreferenced))?;
+        // Goldens are left out (nothing records what uses one) and so are images of unknown use:
+        // the total is what can be reclaimed for sure, not an upper bound.
+        writeln!(
+            out,
+            "total on disk: {}, of which unreferenced {} (idle images and orphan AVD directories; goldens and images of unknown use aren't counted)",
+            size(b),
+            size(unreferenced)
+        )?;
     }
     Ok(())
 }
@@ -169,6 +177,8 @@ mod tests {
                  "in_use": true, "in_use_by": ["emulator-5554"], "referenced_by": [{"kind": "avd", "id": "pixel"}, {"kind": "golden", "id": "g"}]},
                 {"kind": "system_image", "id": "system-images;android-35;default;arm64-v8a", "revision": "2", "bytes": 2_000_000,
                  "in_use": false, "in_use_by": [], "referenced_by": []},
+                {"kind": "system_image", "id": "system-images;android-34;default;arm64-v8a", "bytes": 1_000_000, "in_use": null, "in_use_by": [], "referenced_by": []},
+                {"kind": "golden", "id": "g", "bytes": 3_000_000, "in_use": false, "in_use_by": [], "referenced_by": []},
                 {"kind": "sdk_emulator", "id": "emulator", "revision": "37.2.13", "in_use": false, "in_use_by": [], "referenced_by": [], "loaded": true},
                 {"kind": "platform_tools", "id": "platform-tools", "revision": "37.0.3", "bytes": 512, "in_use": null, "in_use_by": [], "referenced_by": []},
                 {"kind": "orphan_avd_dir", "id": "gone.avd", "bytes": 4096, "in_use": false, "in_use_by": [], "referenced_by": [], "empty": true}
@@ -181,13 +191,15 @@ mod tests {
             out,
             "system_image  system-images;android-36;google_apis;arm64-v8a  rev 6  4.3 GB  in use (emulator-5554)  2 refs\n\
              system_image  system-images;android-35;default;arm64-v8a  rev 2  2.0 MB  idle  unreferenced\n\
+             system_image  system-images;android-34;default;arm64-v8a  1.0 MB  use unknown  unreferenced\n\
+             golden  g  3.0 MB  idle  unreferenced\n\
              sdk_emulator  emulator  rev 37.2.13  idle  loaded  not managed\n\
              platform_tools  platform-tools  rev 37.0.3  512 B  use unknown\n\
              orphan_avd_dir  gone.avd  4.1 kB  idle  empty\n\
              AVD home /home/.android/avd\n\
              1 AVD home recorded earlier is gone (`simee tooling list --missing` lists them)\n\
              SDK /sdk\n\
-             total on disk: 4.3 GB, of which unreferenced 2.0 MB\n"
+             total on disk: 4.3 GB, of which unreferenced 2.0 MB (idle images and orphan AVD directories; goldens and images of unknown use aren't counted)\n"
         );
     }
 
