@@ -145,14 +145,24 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 `fastboot.forceColdBoot = yes`, which made every stock boot of such an AVD cold: 15 s instead of
 2.8 s. Delete that line from an older AVD's `config.ini` to get quick boots back.)
 
-AVDs the stock emulator runs list as `Booted`. The stock emulator 36.x (macOS) does not write the
-`pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`
-(the stock discovery directory, which macOS or a cache cleaner may empty: `emu` checks every 200 ms
-and writes its file back, #832; a stock emulator run with `-grpc` removes it at its start and exit,
-keeping only entries whose executable path has `emulator` in it or is stock's qemu binary, #984); stock 37.x writes its own `pid_<pid>.ini` there too (#927); it holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
-reads that PID, checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes
-the ports from `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port it
-listens on. The process facts come from the kernel for that one PID, with nothing spawned:
+AVDs the stock emulator runs list as `Booted`. simee's `emu` advertises itself in a
+`pid_<pid>.ini` in `~/Library/Caches/TemporaryItems/avd/running` (the stock discovery directory,
+which macOS or a cache cleaner may empty: `emu` checks every 200 ms and writes its file back, #832;
+a stock emulator run with `-grpc` removes it at its start and exit, keeping only entries whose
+executable path has `emulator` in it or is stock's qemu binary, #984).
+The stock emulator 36.x (macOS) writes none. Stock 37.x (checked on 37.2.13, macOS, #927) writes
+its own `pid_<pid>.ini` to the same directory, but only while its gRPC service runs (`-grpc
+<port>`): a plain `-no-window` run, with or without `-grpc-use-jwt`,
+writes none. Its keys are `port.serial`, `port.adb`, `avd.name`, `avd.id`, `avd.dir`, `cmdline`,
+`emulator.version`, `emulator.build`, `launcher.dir`, `grpc.port` and `grpc.allowlist`, with no
+`emulator=simee`. Setting `ANDROID_EMULATOR_DISCOVERY_DIR` didn't move it (the console's `avd
+discoverypath` still names the default path; the qemu binary lists that variable among those its
+crash reports record), so neither `emu` nor simee reads it. Every stock run holds
+`<avd>/multiinstance.lock` and, unless `-read-only`, writes the qemu PID to
+`<avd>/hardware-qemu.ini.lock`. simee takes a stock advertisement's PID first, else that lock's,
+checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes the ports from
+the advertisement, else `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port
+it listens on. The process facts come from the kernel for that one PID, with nothing spawned:
 `/proc/<pid>` on Linux, libproc on macOS (`sim-android`'s `host.rs`), where a host-wide `ps -axo`
 and `lsof` cost ~60 ms each. A call on one AVD reads only that AVD's lock. A server remembers a
 qemu's command line and ports by (PID, start time), so a PID the kernel hands to another program

@@ -421,8 +421,10 @@ mod tests {
         let probe = |d: &sim_android::Device| Ok(Some(format!("running: {}", d.running.is_some())));
         assert!(screen.console(probe));
         wait_idle(&screen);
-        // The emulator advertises itself (as this process, which is alive).
-        std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), "avd.name=pixel\nport.serial=5554\n").expect("advertise");
+        // simee's emulator advertises itself (as this process, which is alive). A stock advertisement
+        // would need a live qemu for this AVD (#983), which this process isn't.
+        std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), "emulator=simee\navd.name=pixel\nport.serial=5554\n")
+            .expect("advertise");
         assert!(screen.console(probe));
         wait_idle(&screen);
         assert_eq!(outbox.take(), ["running: false", "running: true"]);

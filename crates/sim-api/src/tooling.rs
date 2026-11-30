@@ -14,10 +14,11 @@
 //! A golden's `in_use` is its build lock only. Nothing marks a clone from it in progress: `apply`
 //! holds the target AVD's `simee/instance.lock` (so that AVD reads as in use), not the golden's.
 
-//! A stock emulator 36.x writes no `pid_<pid>.ini`, so one running from a home no scan covers is
+//! A stock emulator 36.x writes no `pid_<pid>.ini` (37.x writes one only while its gRPC service
+//! runs, #927), so one running from a home no scan covers is
 //! invisible here: an image only it uses would read `idle`. When a process named `qemu-system-*` or
 //! `emulator` runs (other than one that advertised itself in a `pid_<pid>.ini`, as simee's own emu
-//! does), or the host's processes can't be listed, every image that would read `idle` reads `in_use: null` with a note instead.
+//! and stock 37.x with gRPC do), or the host's processes can't be listed, every image that would read `idle` reads `in_use: null` with a note instead.
 //! That is a hint, not a proof: **any cleanup built on this inventory (#859's `cleanup`) must
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
