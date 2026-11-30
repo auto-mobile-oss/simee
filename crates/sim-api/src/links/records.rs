@@ -435,6 +435,85 @@ fn establish(
     Ok(added)
 }
 
+/// What a boot, a start or a server's start owes the saved `net-forward` links (`member_booted`,
+/// docs/design/device-links.md): the adb server drops a device's forwards when it shuts down or
+/// restarts, so a forward whose member runs and that the adb server no longer has is made again.
+/// The host port is kept when it is free, else a new one is taken and saved with a higher `rev`.
+/// A link with a member that no longer exists is left to `link_status` to say. What it did or
+/// failed at, one line each; nothing here fails the caller.
+pub(crate) fn reconcile_forwards(host: &mut dyn RecordHost) -> Vec<String> {
+    let mut said = Vec::new();
+    let Ok(records) = every(host) else { return said };
+    for r in records.iter().filter(|r| r.mechanism == link::NET_FORWARD && !r.is_tombstone()) {
+        match reforward(host, r) {
+            Ok(Some(line)) => said.push(line),
+            Ok(None) => {}
+            Err(e) => said.push(format!("forwarding link {}'s ports again failed: {e}", r.id)),
+        }
+    }
+    said
+}
+
+/// Makes `r`'s gone forwards again on its running members, and saves what changed.
+fn reforward(host: &mut dyn RecordHost, r: &Record) -> Result<Option<String>, String> {
+    let devs = existing_members(host, r)?;
+    if !r.params.forwards.iter().any(|f| devs.iter().any(|d| d.running && d.id.eq_ignore_ascii_case(&f.device))) {
+        return Ok(None);
+    }
+    let mut _held = Vec::new();
+    for d in sorted(&devs) {
+        _held.push(host.hold(d)?);
+    }
+    // Under the locks, the record as the members have it now: a `link` or an `unlink` may have run.
+    let mut each = Vec::new();
+    for d in &devs {
+        each.push(host.read(d)?);
+    }
+    let Some(mut r) = link::merge(each.iter().flatten().cloned()).into_iter().find(|m| m.id == r.id && !m.is_tombstone()) else {
+        return Ok(None);
+    };
+    let mut live: Vec<Option<Vec<(u16, u16)>>> = vec![None; devs.len()];
+    let mut added: Vec<(usize, u16)> = Vec::new();
+    let mut said = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for f in &mut r.params.forwards {
+            let Some(i) = devs.iter().position(|d| d.id.eq_ignore_ascii_case(&f.device)).filter(|i| devs[*i].running) else { continue };
+            let dev = &devs[i];
+            if live[i].is_none() {
+                live[i] = Some(host.forwards(dev)?);
+            }
+            if f.host_port.is_some_and(|h| live[i].as_ref().is_some_and(|l| l.contains(&(h, f.port)))) {
+                continue;
+            }
+            let h = host.forward(dev, f.port).map_err(|e| format!("forwarding {}'s port {}: {e}", dev.name, f.port))?;
+            added.push((i, h));
+            said.push(format!("{}:{} is 127.0.0.1:{h} on the host", dev.name, f.port));
+            f.host_port = Some(h);
+        }
+        Ok(())
+    })();
+    let undo = |host: &mut dyn RecordHost, added: Vec<(usize, u16)>| {
+        for (i, h) in added {
+            let _ = host.remove_forward(&devs[i], h);
+        }
+    };
+    if let Err(e) = result {
+        undo(host, added);
+        return Err(e);
+    }
+    if added.is_empty() {
+        return Ok(None);
+    }
+    r.rev += 1;
+    if let Err((any_saved, e)) = save(host, &r, &devs) {
+        if !any_saved {
+            undo(host, added);
+        }
+        return Err(e);
+    }
+    Ok(Some(format!("forwarded link {}'s ports again: {}", r.id, said.join(", "))))
+}
+
 /// Writes `r` into every member's copy, in sorted member order (so two calls take the locks in
 /// the same order), replacing the one there. A failure says whether any copy was written.
 pub(crate) fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Result<(), (bool, String)> {

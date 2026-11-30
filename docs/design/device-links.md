@@ -266,9 +266,18 @@ Implemented (#535, `crates/sim-api/src/links/records.rs`): an iOS pair gets mech
 phone gets `net-forward`, with `ports` naming what each member listens on. Both are records in each
 member's `links.json`. `link_status` probes each forward (`adb forward --list`) and whether its
 port listens in the guest (`/proc/net/tcp`, `tcp6`); a forward the adb server dropped leaves the
-link `pending` until the devices are linked again. A glasses member (`ai-glasses` image) is refused
-naming #435. Not yet: `create {companion}`, `boot {companions}`, and re-adding forwards on a
-member's boot (`member_booted`).
+link `pending` until the reconciler or a new `link` makes it again. A glasses member (`ai-glasses`
+image) is refused naming #435. The reconciler (`records::reconcile_forwards`, run at server start
+and after every `boot` and `boot_many` with the Wear OS one) makes a dropped forward again when its
+member runs: the saved host port if the adb server can give it, else a new one saved with a higher
+`rev` in every member's copy; a copy that can't be written takes the new forwards back down.
+Not yet: `create {companion}` and `boot {companions}` (they wait on #427's API).
+
+Device checks still owed (no device was available to the lanes that built this): a booted visionOS
+and iPhone simulator pair linked, one serving on a port and the other reaching `127.0.0.1:<port>`;
+an Android XR headset and a phone with a forward, the phone dialling `10.0.2.2:<host port>`, then
+a reboot of the headset (and a restart of the adb server) and `link_status` active again with no
+`link` call.
 
 ### A shared virtual network (`network`)
 

@@ -2200,7 +2200,8 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 /// Dispatches one method, past admission. A device that booted owes the saved Wear OS pairs a
-/// rebuilt bridge when its peer already runs (`links::reconcile`).
+/// rebuilt bridge when its peer already runs, and a headset link its dropped forwards
+/// (`links::reconcile`).
 fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let result = dispatch_method(s, method, p)?;
     if matches!(method, "boot" | "boot_many") {
