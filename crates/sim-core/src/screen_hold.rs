@@ -171,10 +171,6 @@ mod tests {
         Inner,
     }
 
-    fn frame(w: usize, h: usize, px: [u8; 4]) -> Vec<u8> {
-        px.repeat(w * h)
-    }
-
     /// #907: a sign of a change that never goes down holds for [`MAX_RUN`], and no longer.
     #[test]
     fn a_call_that_never_returns_holds_only_so_long() {
