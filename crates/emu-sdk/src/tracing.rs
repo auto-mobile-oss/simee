@@ -130,6 +130,7 @@ impl Sdk {
             revision: Revision::default(),
             api_level: None,
             tags: Vec::new(),
+            channel: "stable".into(),
             url: plan.url.clone(),
             size: pin.size,
             sha1: String::new(),

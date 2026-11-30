@@ -1409,7 +1409,7 @@ fn tracing_plan(work: &Path, entries: &[(&str, &[u8])]) -> tracing::Plan {
 
 #[test]
 fn tracing_library_versions_are_pinned_and_resolve_to_googles_maven() {
-    let plan = tracing::resolve("1.0.1", &tracing::maven_base()).expect("pinned");
+    let plan = tracing::resolve("1.0.1", tracing::MAVEN_URL).expect("pinned");
     assert_eq!(
         plan.url,
         "https://dl.google.com/android/maven2/androidx/tracing/tracing-perfetto-binary/1.0.1/tracing-perfetto-binary-1.0.1.aar"
