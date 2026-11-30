@@ -292,7 +292,7 @@ enum Cmd {
         #[arg(long)]
         quality: Option<u64>,
     },
-    /// Tap at a point, in pixels from the top-left of the screen.
+    /// Tap at a point, in pixels from the top-left of the upright screen (as a screenshot shows it).
     Tap {
         device: String,
         x: f64,

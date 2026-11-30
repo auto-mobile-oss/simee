@@ -19,6 +19,7 @@ use sim_core::hid::{Button, KeyEvent, key_events};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
+use sim_core::rotation::Rotation;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::worker::Workers;
 use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
@@ -929,8 +930,9 @@ struct Screens {
     shots: Shots,
 }
 
-/// The screenshot cache's key: which built-in screen (0 main, 1 inner) and the format.
-type ShotKey = (usize, &'static str);
+/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the format, and the turn
+/// that shows it upright (a kept image is of the screen as it faced then).
+type ShotKey = (usize, &'static str, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
 /// A framebuffer size (width, height) and the [`TURNS`] it was read at.
@@ -940,9 +942,36 @@ type SizeAt = (u64, (u32, u32));
 /// is read again.
 static TURNS: AtomicU64 = AtomicU64::new(0);
 
-/// A screen a touch lands on: its size, and the screen ID whose digitizer takes it (`None`: the
-/// main digitizer, as before).
-type Touched = (Size, Option<u32>);
+/// A screen a touch lands on: its framebuffer's size as stored (the panel), the screen ID whose
+/// digitizer takes it (`None`: the main digitizer, as before), and how far the panel turns to show
+/// upright ([`upright_turn`]), the turn a screenshot takes.
+#[derive(Clone, Copy, Debug)]
+struct Touched {
+    raw: (u32, u32),
+    id: Option<u32>,
+    turn: Rotation,
+}
+
+impl Touched {
+    /// The same screen taking the panel's own pixels: `panel: true` on an input method.
+    fn facing(self, panel: bool) -> Self {
+        if panel { Self { turn: Rotation::Deg0, ..self } } else { self }
+    }
+
+    /// The size its points are given in: the upright screen's, as a screenshot is (#943).
+    fn size(&self) -> Size {
+        let (w, h) = self.turn.turned(self.raw);
+        Size::new(f64::from(w), f64::from(h))
+    }
+
+    /// A point of the upright screen, normalized on the panel the digitizer reports in, and the
+    /// panel edge a drag from the upright screen's `edge` starts on (#943).
+    fn on_panel(&self, p: Point, edge: Option<ScreenEdge>) -> (Point, Option<ScreenEdge>) {
+        let (x, y) = self.turn.upright_to_panel((p.x, p.y), self.raw);
+        let raw = Size::new(f64::from(self.raw.0), f64::from(self.raw.1));
+        (raw.normalize(Point::new(x, y)), edge.map(|e| self.turn.panel_edge(e)))
+    }
+}
 
 /// A second built-in screen counts as an iPhone Duo's inner screen only on that device type (as
 /// the desktop decides), so no other device's touches change path.
@@ -956,10 +985,11 @@ impl Screens {
         Ok(Self { main, inner: inner_for(&device.info().device_type_id, inner), sizes: Default::default(), shots: Shots::default() })
     }
 
-    /// The PNG screenshot of `display`, one of these: the kept one while its surface still shows
-    /// it, else the frame to encode, with the cache to store the encoded bytes in.
-    fn shot(&self, display: &Display) -> Result<(Lookup<ShotKey>, Shots), String> {
-        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png");
+    /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
+    /// its surface still shows it, else the frame to encode (as stored, before the turn), with the
+    /// cache to store the encoded bytes in.
+    fn shot(&self, display: &Display, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
+        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png", turn);
         let turns = TURNS.load(Ordering::Acquire);
         let found = self.shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lookup(key, turns, &mut Surfaced(display))?;
         Ok((found, self.shots.clone()))
@@ -1014,15 +1044,17 @@ impl Input {
         self.open = Some(open);
     }
 
-    /// Runs `send` with the device's HID client and, when `screen` is set, its main screen's size.
-    /// Both are reused until the device's state changes (a reboot) and dropped, with the device, on
-    /// any failure; a device whose boots can't be told apart connects on every call, as before.
-    fn run<R>(&mut self, udid: &str, screen: bool, send: impl FnOnce(&Hid, Option<Size>) -> Result<R, String>) -> Result<R, String> {
+    /// Runs `send` with the device's HID client and, when `screen` is set, its main screen
+    /// ([`Touched`]). Both are reused until the device's state changes (a reboot) and dropped, with
+    /// the device, on any failure; a device whose boots can't be told apart connects on every call,
+    /// as before.
+    fn run<R>(&mut self, udid: &str, screen: bool, send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>) -> Result<R, String> {
         let main = screen.then_some(duo::Display::Builtin(duo::Screen::Outer));
-        self.run_on(udid, main, |hid, at| send(hid, at.map(|(size, _)| size)))
+        self.run_on(udid, main, send)
     }
 
-    /// [`Input::run`] on the built-in screen `screen` names: `send` gets its size and digitizer.
+    /// [`Input::run`] on the built-in screen `screen` names: `send` gets its size, digitizer and
+    /// upright turn.
     fn run_on<R>(
         &mut self,
         udid: &str,
@@ -1055,7 +1087,7 @@ impl Input {
         &mut self,
         udid: &str,
         which: duo::Display,
-        with: impl FnOnce(&Screens, &Display) -> Result<R, String>,
+        with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String>,
     ) -> Result<R, String> {
         let result = self.try_display(udid, which, with);
         if result.is_err() {
@@ -1069,11 +1101,11 @@ impl Input {
         &mut self,
         udid: &str,
         which: duo::Display,
-        with: impl FnOnce(&Screens, &Display) -> Result<R, String>,
+        with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String>,
     ) -> Result<R, String> {
         let Self { set, open, ctx, device, changes, watch, screens, .. } = self;
         let (device, key) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
-        screens.with(key, || Screens::open(device), |s| with(s, s.pick(which)?.0))
+        screens.with(key, || Screens::open(device), |s| with(s, s.pick(which)?.0, device))
     }
 
     fn try_run<R>(
@@ -1090,8 +1122,8 @@ impl Input {
                 || Screens::open(device),
                 |s| {
                     let (display, id) = s.pick(which)?;
-                    let (w, h) = s.size(display)?;
-                    Ok((Size::new(f64::from(w), f64::from(h)), id))
+                    let raw = s.size(display)?;
+                    Ok(Touched { raw, id, turn: upright_turn(device, display, raw) })
                 },
             )?),
             None => None,
@@ -1146,7 +1178,7 @@ fn on_display<R: Send + 'static>(
     s: &mut Session,
     p: &Value,
     which: duo::Display,
-    with: impl FnOnce(&Screens, &Display) -> Result<R, String> + Send + 'static,
+    with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
@@ -1170,21 +1202,78 @@ fn as_typed(error: String, p: &Value) -> String {
 
 /// The `display` a method names: its size, or a capture. Built-in displays go through the
 /// device's worker; the CarPlay screen is looked up per call (attaching it isn't a new boot).
+/// `screen`'s size: a built-in screen's upright, as its screenshot is and its touches take it
+/// (#943), or with `panel` the framebuffer's as stored; CarPlay's display never turns.
 fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
+    let panel = opt_panel(p)?;
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
-        which => on_display(s, p, which, |screens, d| screens.size(d)),
+        which => on_display(s, p, which, move |screens, d, device| {
+            let raw = screens.size(d)?;
+            Ok(if panel { raw } else { upright_turn(device, d, raw).turned(raw) })
+        }),
     }
 }
 
+/// The `panel` parameter of `screen`, `swipe` and `touch`: points in the framebuffer's pixels as
+/// stored, unturned (what the desktop window and the display stream send), instead of upright.
+fn opt_panel(p: &Value) -> Result<bool, String> {
+    Ok(opt_bool(p, "panel")?.unwrap_or(false))
+}
+
+/// The screen the `display` parameter names, upright ([`upright_turn`]; CarPlay's display never
+/// turns). The turn is made here, off the device's worker.
 fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.capture()).map_err(err),
-        which => on_display(s, p, which, |_, d| d.capture().map_err(err)),
+        which => {
+            let (frame, turn) = on_display(s, p, which, |_, d, device| {
+                let frame = d.capture().map_err(err)?;
+                let turn = upright_turn(device, d, (frame.width, frame.height));
+                Ok((frame, turn))
+            })?;
+            Ok(sim_core::overlay::upright(frame, turn))
+        }
     }
 }
 
-/// `screenshot`. A built-in screen is looked up in its worker's cache (#114): an unchanged surface
+/// How far `device`'s built-in screen `display`, `raw` pixels as its framebuffer stores them,
+/// turns clockwise to show upright (#913, #899; [`sim_core::rotation::ios_upright`]): by the
+/// screen's own `uiOrientation`, SpringBoard's interface orientation as simctl's screenshot turns
+/// by (whoever turned the device; an iPhone held upside down keeps its interface where it was; an
+/// iPhone Duo's inner screen's stored quarter counted). Where the screen doesn't say, its stored
+/// turn then backboardd's device orientation, else the last one this process sent, else portrait.
+pub(crate) fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+    let info = device.info();
+    let screen = display.ui_orientation();
+    if let Some(ui) = screen {
+        remember_interface(&info.udid, ui);
+    }
+    // backboardd's says where the device is, not where the interface is: an iPhone held upside
+    // down keeps the interface it had ([`sim_core::rotation::ios_interface`]).
+    let oriented = || {
+        let device = device.orientation().ok().flatten().or_else(|| known_orientation(&info.udid)).unwrap_or(Orientation::Portrait);
+        let interface = sim_core::rotation::ios_interface(info.form_factor, device, known_interface(&info.udid));
+        remember_interface(&info.udid, interface);
+        interface
+    };
+    sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, screen, oriented)
+}
+
+/// The interface orientation last known per device (UDID): its screen's own, or the one the
+/// fallback settled on, so an iPhone turned upside down without a screen that says keeps it.
+static INTERFACES: std::sync::Mutex<Option<std::collections::HashMap<String, Orientation>>> = std::sync::Mutex::new(None);
+
+fn known_interface(udid: &str) -> Option<Orientation> {
+    INTERFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(udid).copied()
+}
+
+fn remember_interface(udid: &str, o: Orientation) {
+    let mut guard = INTERFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get_or_insert_with(Default::default).insert(udid.to_owned(), o);
+}
+
+/// `screenshot`, upright ([`upright_turn`]). A built-in screen is looked up in its worker's cache (#114): an unchanged surface
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
 /// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
@@ -1194,11 +1283,25 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() {
         return screenshot_result(&capture(s, p)?, p);
     }
-    let shot = match on_display(s, p, which, |screens, d| screens.shot(d))? {
-        (Lookup::Hit(shot), _) => shot,
-        (Lookup::Miss(frame, ticket), shots) => {
+    let looked = on_display(s, p, which, |screens, d, device| {
+        let turn = upright_turn(device, d, screens.size(d)?);
+        Ok((screens.shot(d, turn)?, turn))
+    })?;
+    let shot = match looked {
+        ((Lookup::Hit(shot), _), _) => shot,
+        ((Lookup::Miss(frame, ticket), shots), turn) => {
+            // Turned here, off the worker, like the encode.
+            let frame = sim_core::overlay::upright(frame, turn);
             let png = encode_png(&frame)?;
-            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store(ticket, frame.width, frame.height, png)
+            // One image per screen and format: the screen at another turn is gone for good.
+            let same_screen = |a: &ShotKey, b: &ShotKey| (a.0, a.1) == (b.0, b.1);
+            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_replacing(
+                ticket,
+                frame.width,
+                frame.height,
+                png,
+                same_screen,
+            )
         }
     };
     png_result(shot.width, shot.height, shot.bytes.as_slice(), p)
@@ -1515,6 +1618,8 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
+        // Points are upright pixels, as a screenshot shows them, or the panel's with `panel`
+        // (`swipe` and `touch`; #943).
         "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
         "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
         "touch" => {
@@ -1525,7 +1630,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let samples = pencil_samples(p)?;
             null(input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
-                paced(&samples, |s| hid.pencil(screen.normalize(s.point), s.phase).map_err(err))
+                paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
             }))
         }
         "pointer" => pointer_on(input, udid, p),
@@ -1572,10 +1677,10 @@ fn carplay_screen() -> Size {
 
 /// Plays samples on a built-in screen: the main digitizer, or the screen `screen_id` names (an
 /// iPhone Duo's inner screen).
-fn play(hid: &Hid, (screen, screen_id): Touched, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<(), String> {
+fn play(hid: &Hid, screen: Touched, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<(), String> {
     paced(samples, |s| {
-        let at = screen.normalize(s.point);
-        match (screen_id, edge) {
+        let (at, edge) = screen.on_panel(s.point, edge);
+        match (screen.id, edge) {
             (Some(id), edge) => hid.screen_touch(id, at, s.phase, edge),
             (None, Some(edge)) => hid.edge_touch(at, s.phase, edge),
             (None, None) => hid.touch(at, s.phase),
@@ -1595,13 +1700,13 @@ fn paced(samples: &[Sample], send: impl FnMut(&Sample) -> Result<(), String>) ->
 /// Duo's inner screen when it is unfolded), an iPhone Duo's `outer` or `inner` one, or the CarPlay
 /// screen; with an `edge`, as a touch that comes in from that edge of the device's screen.
 fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<Value, String> {
-    let which = display(p)?;
+    let (which, panel) = (display(p)?, opt_panel(p)?);
     let carplay = which == duo::Display::CarPlay;
     if carplay && edge.is_some() {
         return Err("`edge` is for the device's own screen, not CarPlay's".into());
     }
     let played = input.run_on(udid, (!carplay).then_some(which), |hid, screen| match screen {
-        Some(screen) => play(hid, screen, samples, edge),
+        Some(screen) => play(hid, screen.facing(panel), samples, edge),
         None => paced(samples, |s| hid.carplay_touch(carplay_screen().normalize(s.point), s.phase).map_err(err)),
     });
     played.map(|()| Value::Null)
@@ -1623,7 +1728,9 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     let turns = TURNS.load(Ordering::Acquire);
     let from = input.pointer.start(boot, turns);
     let result = input.run(udid, true, |hid, screen| {
-        let screen = screen.ok_or("no screen size")?;
+        // The pointer moves in the interface's frame, so its points and the edges it homes
+        // against are the upright screen's (#943).
+        let screen = screen.ok_or("no screen size")?.size();
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -3396,6 +3503,55 @@ mod tests {
             assert_eq!(super::button_hold(Button::Home, f), Duration::from_millis(80), "{f:?}: unmeasured, as before");
         }
         assert!(super::TAP_HOLD <= Duration::from_millis(20) && super::BUTTON_HOLD <= Duration::from_millis(20));
+    }
+
+    /// `screen`, `tap`, `swipe`, `touch` and `stylus` take the upright screen's pixels, the
+    /// screenshot's (#943): a point seen in a turned device's screenshot lands on the panel pixel
+    /// that shows it, an edge on the panel edge shown there; `panel: true` keeps the framebuffer's
+    /// own pixels (the desktop and the display stream).
+    #[test]
+    fn touches_take_the_upright_screens_pixels_as_its_screenshot_shows_them() {
+        use sim_core::geometry::{Point, Size};
+        use sim_core::gesture::ScreenEdge;
+        use sim_core::hid::Orientation;
+        use sim_core::rotation::{Rotation, ios_upright};
+        let iphone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        let raw = (1206, 2622);
+        let phone = Some(FormFactor::Phone);
+        // Each orientation: the upright size, and where the screenshot's top-left area lands on the
+        // panel (normalized), as the frames' turn draws it (the interface's top-left corner).
+        let cases = [
+            (Orientation::Portrait, (1206.0, 2622.0), (0.0, 0.0)),
+            (Orientation::LandscapeRight, (2622.0, 1206.0), (0.0, 1.0)),
+            (Orientation::LandscapeLeft, (2622.0, 1206.0), (1.0, 0.0)),
+            (Orientation::PortraitUpsideDown, (1206.0, 2622.0), (1.0, 1.0)),
+        ];
+        for (o, size, corner) in cases {
+            let turn = ios_upright(iphone, phone, raw, Some(o), || o);
+            let screen = super::Touched { raw, id: None, turn };
+            assert_eq!(screen.size(), Size::new(size.0, size.1), "{o:?}");
+            assert_eq!(screen.on_panel(Point::new(0.0, 0.0), None).0, Point::new(corner.0, corner.1), "{o:?}");
+            // The panel's own pixels, whatever the orientation.
+            let panel = screen.facing(true);
+            assert_eq!(panel.size(), Size::new(1206.0, 2622.0), "{o:?} panel");
+            assert_eq!(
+                panel.on_panel(Point::new(603.0, 1311.0), Some(ScreenEdge::Bottom)),
+                (Point::new(0.5, 0.5), Some(ScreenEdge::Bottom))
+            );
+        }
+        // Settings' search field in a landscape-right screenshot (2622x1206), near its top-left:
+        // on the panel it is near the left edge, low down.
+        let landscape = super::Touched { raw, id: None, turn: Rotation::Deg90 };
+        let (at, edge) = landscape.on_panel(Point::new(262.2, 120.6), Some(ScreenEdge::Bottom));
+        assert!((at.x - 0.1).abs() < 1e-9 && (at.y - 0.9).abs() < 1e-9, "{at:?}");
+        assert_eq!(edge, Some(ScreenEdge::Right), "the upright bottom (home) edge is the panel's right");
+        // An iPhone Duo's inner screen is turned even in portrait: the upright screen is 2853x2007.
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        let inner = sim_core::duo::INNER_PX;
+        let turn = ios_upright(duo, Some(FormFactor::Foldable), inner, None, || Orientation::Portrait);
+        let screen = super::Touched { raw: inner, id: Some(2), turn };
+        assert_eq!(screen.size(), Size::new(2853.0, 2007.0));
+        assert_eq!(screen.on_panel(Point::new(0.0, 2007.0), Some(ScreenEdge::Bottom)), (Point::new(1.0, 1.0), Some(ScreenEdge::Right)));
     }
 
     #[test]

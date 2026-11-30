@@ -81,7 +81,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's defaults). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -289,8 +289,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_baselines", "device?, name?", "List saved baselines (one device's), or one baseline's statistics with `name`"),
     (
         "screen",
-        "device, display?(main|outer|inner|carplay|car); iOS: set?",
-        "Screen size in pixels, the space tap, swipe and touch take; display car is Android Auto's head unit (car_start)",
+        "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
+        "Screen size in pixels, the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned); display car is \
+         Android Auto's head unit (car_start)",
     ),
     (
         "screenshot",
@@ -298,8 +299,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; a resized image adds \
-         image_width and image_height, while width and height stay the screenshot's full size (tap and swipe take `screen`'s units, \
-         which differ on a folded Android foldable)",
+         image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
+         `screen`'s units, which differ on a folded Android foldable)",
     ),
     (
         "wait_idle",
@@ -353,8 +354,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
          two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy \
          background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, \
-         checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} \
-         in pixels; scale is pixels per point (default: the device's, else 1)",
+         checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are \
+         {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1)",
     ),
     (
         "tap",
@@ -363,13 +364,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?",
         "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center",
     ),
     (
         "touch",
-        "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?",
-        "One raw touch sample",
+        "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?",
+        "One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too)",
     ),
     (
         "button",
@@ -470,7 +471,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?",
-        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show. Android: the console's critical lines, then logcat (info and up), at most lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else what emu wrote to the AVD",
+        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, a predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log",
     ),
     (
         "processes",
@@ -828,10 +829,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, SpringBoard is told the orientation with a \
-         sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too: where simee last left the hinge \
-         (about 1.5 s; dropped when the lit screen contradicts it, as after another tool's fold, and replaced by any pose SpringBoard logged since it was kept), else the last pose the running SpringBoard logged in its last hour (about 3.5 s), else, on a SpringBoard up longer than that, its whole life (about 6 s per day of uptime), else the lit screen; refused when none says. \
-         A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once); the 32 most recent are kept",
+        "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, the orientation is sent with a \
+         sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too. That pose is, in order: where simee last left the hinge \
+         (about 1.5 s; dropped when the lit screen contradicts it, or a newer pose was logged), else the last pose SpringBoard logged in the past hour (about 3.5 s), \
+         else its whole log if it has been up longer (about 6 s per day of uptime), else the lit screen; refused when none says. \
+         A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once)",
     ),
     (
         "fold",
@@ -862,7 +864,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "stylus",
         "device, x, y, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser? | x, y, to_x, to_y, duration_ms? (a stroke); iOS: set?",
-        "A stylus on the touch screen at pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
+        "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
          touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil \
          (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, button and eraser are refused (the \
          simulator's touch screen has none)",
@@ -898,7 +900,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "pointer",
         "device, x, y, action?(move|click|down|up), button?(primary|secondary), hold_ms? | x, y, to_x, to_y, button? (a drag), set?",
-        "The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to pixels and hover there, click, \
+        "The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, \
          press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by \
          `down` keeps the pointer's place for the next calls on a server (`simee serve`) until a reboot; `down` without a \
          server, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",

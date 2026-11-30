@@ -176,7 +176,7 @@ fn audit_contrast(a: &Args) -> String {
         Some(s) => format!(
             "Audit the screen \"{s}\" on {d} for WCAG contrast.\n\
              1. `screenshot` {{device}} to see where it is; get to that screen with `tap`, `swipe` and `button` \
-             (device pixels), and `screenshot` again to check you are there.\n"
+             (the screenshot's pixels), and `screenshot` again to check you are there.\n"
         ),
         None => format!("Audit the screen showing on {d} for WCAG contrast.\n1. `screenshot` {{device}} to see it.\n"),
     };
