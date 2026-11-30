@@ -545,8 +545,8 @@ mod tests {
                 .collect()
         };
         // Bash with no linter installed still runs every stub test; no bash skips them all with the reason.
-        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true, true]);
-        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false, false]);
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true, true, true]);
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false, false, false]);
         let steps = plan(Mode::Quick, &linux(), &Tools { linters: vec![], bash: true, ..all_tools() }, &[]);
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "shellcheck not installed"));
     }
