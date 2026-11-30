@@ -102,8 +102,8 @@ pub struct Settings {
     /// The console ports the window's Android boots pick from, `5700-5798` (#658); stock's
     /// 5554-5682 when unset. `SIMEE_EMU_PORTS` wins over it.
     pub emu_ports: Option<String>,
-    /// The resource view's sort and whether the resource panel shows in the sidebar's place
-    /// ([`crate::resources`]); Resources is not a pane (#701), and migration leaves it as it was.
+    /// Whether the device list is in resource mode ([`crate::resources`]); Resources is not a pane
+    /// (#701), and migration leaves it as it was.
     pub resources: crate::resources::Prefs,
     /// The main window's sidebar pane (#662, [`crate::sidebar`]); none in a file from before the
     /// panes, which [`crate::sidebar::migrate`] chooses one for.

@@ -42,8 +42,8 @@
 //! The canvas shows the device alone (#662). Everything about the device that is data is a pane of
 //! the right sidebar ([`sidebar`]): Tools, Logs, Network, Storage, Processes, Preferences,
 //! Database, Certificates and Memory, one at a time under an animated tab bar (⌘⌥1…⌘⌥9; ⌘⌥L
-//! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R shows the resource panel in the
-//! sidebar's place.
+//! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R turns the device list into resource
+//! mode.
 
 mod admission;
 mod android;
@@ -114,6 +114,8 @@ pub enum Action {
     Shutdown,
     /// Stop the stock emulator running this AVD and boot it with simee (asked first).
     RestartWithSimee(String),
+    /// A resource-mode row's Shut down, once confirmed: the device's UDID, platform and name.
+    ShutdownRow(String, String, String),
     Button(Button),
     ToggleAppearance,
     Screenshot,
@@ -282,7 +284,7 @@ pub struct State {
     /// The saved settings ([`settings`]) and the panes' own state ([`panes`]).
     pub prefs: settings::Store,
     pub panes: panes::Panes,
-    /// The resource panel's samples and its line to the API ([`resources`]).
+    /// Resource mode's samples and its line to the API ([`resources`]).
     pub resources: resources::Resources,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
@@ -1423,6 +1425,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 s.sized_for = None;
             }
+            Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
             Action::RestartWithSimee(udid) => {
                 if let Some(backend) = s.android_backend.clone() {
                     s.run_job(&udid.clone(), jobs::BOOTING, move || {
@@ -1733,7 +1736,7 @@ fn toggle_carplay(s: &mut State) {
 /// Window shortcuts the focused control left alone: ⌘3 toggles the 3D view; while it shows, ⌘0,
 /// ⌘1 ⌘2 ⌘4 ⌘5, ⌘F and ⌘[ ⌘] move it ([`scene::Command::for_key`]). ⌘S saves a screenshot
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
-/// ⌘⌥R the resource panel ([`resources`]).
+/// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if new_device::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
@@ -4636,13 +4639,13 @@ mod tests {
         assert!(err.contains("SIMEE_GPU_BACKEND") && err.contains("vulkan"), "{err}");
     }
 
-    /// What the panes show: the list, the panel, and the resource panel in it.
+    /// What the panes show: the list, the panel, and resource mode in the list.
     fn panes_shown(rt: &Runtime<State>) -> (bool, bool, bool) {
         let on = |k: &str| rt.find(k).is_some();
-        (on("device-list"), on("inspector-bar"), on("resources-panel"))
+        (on("device-list"), on("inspector-bar"), on("resources-host"))
     }
 
-    /// #559, #560, #561: with the list hidden and the resource panel open, a selection change, a
+    /// #559, #560, #561: with the panel hidden and the list in resource mode, a selection change, a
     /// boot from here finishing (and the rescan after it), a periodic scan and an admission
     /// check that asks change neither, and log nothing.
     #[test]
@@ -4650,17 +4653,17 @@ mod tests {
         let boots = FakeBoots::default();
         let mut rt = booting_runtime(&boots, hold);
         rt.on_key = Some(on_key);
-        rt.key(KeyEvent { key: Key::Command('s'), mods: rune::Mods { cmd: true, alt: true, ..rune::Mods::default() } });
+        rt.key(KeyEvent { key: Key::Command('i'), mods: rune::Mods { cmd: true, alt: true, ..rune::Mods::default() } });
         rt.key(KeyEvent { key: Key::Command('r'), mods: rune::Mods { cmd: true, alt: true, ..rune::Mods::default() } });
         rt.frame(1.0 / 60.0);
-        assert_eq!(panes_shown(&rt), (false, true, true), "list hidden, resource panel open");
+        assert_eq!(panes_shown(&rt), (true, false, true), "panel hidden, resource mode on");
         let logged = rt.state.panes.changes.clone();
         assert_eq!(logged.len(), 2, "{logged:?}");
         assert!(logged.iter().all(|c| c.cause == panes::Cause::Key));
         // A selection change, to a device with no screen.
         rt.state.actions.push(Action::Select("B2".into()));
         rt.frame(1.0 / 60.0);
-        assert_eq!(panes_shown(&rt), (false, true, true), "a selection");
+        assert_eq!(panes_shown(&rt), (true, false, true), "a selection");
         // A periodic scan that changes the list.
         let mut devices = rt.state.devices.clone();
         devices.push(android_info("lane-x-1", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown));
@@ -4668,12 +4671,12 @@ mod tests {
             s.apply_scan(scan::Scan { devices, ..scan::Scan::default() });
         });
         rt.frame(1.0 / 60.0);
-        assert_eq!(panes_shown(&rt), (false, true, true), "a rescan");
+        assert_eq!(panes_shown(&rt), (true, false, true), "a rescan");
         // An admission check that holds: its sheet asks, and is cancelled.
         rt.state.admission = admission::Gate::with_call(hold);
         rt.state.actions.push(Action::Boot("B2".into()));
         until(&mut rt, "the sheet", |rt| rt.state.admission.sheet.is_some());
-        assert_eq!(panes_shown(&rt), (false, true, true), "the admission sheet");
+        assert_eq!(panes_shown(&rt), (true, false, true), "the admission sheet");
         admission::choose(&mut rt.state, admission::Choice::BootAnyway);
         rt.frame(1.0 / 60.0);
         // A boot from here finishing, and the rescan after it.
@@ -4681,13 +4684,13 @@ mod tests {
         rt.update(|s, _| s.devices.iter_mut().filter(|d| d.udid == "B2").for_each(|d| d.state = DeviceState::Booted));
         boots.release("B2", Ok(()));
         until(&mut rt, "booted", |rt| !rt.state.jobs.any());
-        assert_eq!(panes_shown(&rt), (false, true, true), "a boot finishing");
+        assert_eq!(panes_shown(&rt), (true, false, true), "a boot finishing");
         assert_eq!(rt.state.panes.changes, logged, "nothing but the two keys changed the panes");
-        assert!(!rt.state.prefs.current.sidebar.visible && panes::ViewItem::Resources.on(&rt.state));
+        assert!(!rt.state.prefs.current.inspector.visible && panes::ViewItem::Resources.on(&rt.state));
     }
 
     /// The panel shows whether or not a screen does: selecting a shut-down device keeps it, with
-    /// a note, and the gauge button to the resource panel stays in reach. Its tab bar stays too
+    /// a note, and the Resources toggle stays in reach. Its tab bar stays too
     /// (#662): each pane says why it's empty.
     #[test]
     fn the_panel_stays_with_no_device_on_screen() {

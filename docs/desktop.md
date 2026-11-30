@@ -353,13 +353,13 @@ the device, never the sidebar, and it takes no input.
 **Choosing a pane:** its tab, the … menu, ⌘⌥1 to ⌘⌥9 (the tenth pane, Camera, has no digit), ⌘⌥L and ⌘⌥N, the View menu's Logs and
 Network, an Android tool chip, the Android Tools pane's log button, or the stage toolbar's Logs
 button (pressed again, it goes back to the pane before). Choosing shows the sidebar if it is
-hidden. Resources isn't a pane (#701): its toggle at the bottom of the device list and ⌘⌥R show
-the [resource panel](#resource-panel) in the sidebar's place, and choosing a pane puts the panes
-back.
+hidden. Resources isn't a pane, nor in the right panel at all (#701): its toggle at the bottom of
+the device list and ⌘⌥R turn the list into [resource mode](#resource-mode), and leave the panel's
+pane on screen.
 
 **Loading:** only the pane on screen loads, when it comes on screen. The Network pane lists again
 every 2 seconds while it shows in a visible window, and Preferences asks `prefs_watch` for changes
-as often while an app is picked; another pane, a closed sidebar, Resources in its place or a
+as often while an app is picked; another pane, a closed sidebar or a
 hidden window asks for nothing and schedules no wake. The Camera pane lists on opening and every 5 seconds, and captures its previews only while it is on screen ([Camera](#camera)). A `prefs_watch` that fails backs off (4, 8,
 16 … seconds, at most a minute), says when it tries again, and Reload tries at once. The
 Preferences feed is released (`prefs_watch {stop: true}`) as soon as the pane hides, another app
@@ -416,8 +416,8 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
   change of rate subscribes before it lets go, so a webcam stays open across it. **Capture runs
   only while the pane is visible:** on every poll of a window, with or without a device, the
   previews run only if the Camera is the pane on screen, the window is visible (not hidden or
-  minimised) and a device is running on its stage; another pane, a closed sidebar, the resource
-  panel in its place, a hidden window or no device releases every camera, so a webcam's light is
+  minimised) and a device is running on its stage; another pane, a closed sidebar, a hidden window or no
+  device releases every camera, so a webcam's light is
   on only while it is being looked at. A pop-out has its own pane, model and captures.
 - **Permission:** the previews use the app's own camera permission, which is also what the API's
   links need. When it is not determined the pane has an "Allow camera access" button (the one
@@ -665,7 +665,7 @@ A farm host lists dozens or hundreds of devices, and the list holds up:
   `rename` sets) or its id, never the hardware definition it was made from, so clones of one golden
   image keep their own names. An iOS row shows CoreSimulator's name; one with none, or only its
   UDID as its name, shows its device type ("iPhone 17 Pro"), and the UDID only when nothing else
-  is known. The status lines, the device menu and the Resources panel use the same name
+  is known. The status lines, the device menu and resource mode use the same name
   (`list::name_for`); a simulator in another device set that this window doesn't list has only the
   name the API knows.
 - **A device in use stays listed.** Hiding never removes a device that is selected or running
@@ -684,8 +684,9 @@ Collapsed and hidden groups and devices are in the settings (`collapsed_groups`,
 `runtime:<runtime id>`. The headless scenes `list-many` and `list-many-light` draw 200 devices with
 groups collapsed and hidden.
 
-Sort keys are a table (`list::SORTS`, `SortKey`); resource mode adds its CPU, memory, network and
-energy keys through `list::extra_keys`, and its per-row sparklines through `list::row_extras`.
+Sort keys are a table (`list::SORTS`, `SortKey`); [resource mode](#resource-mode) adds its CPU,
+memory and energy keys through `list::extra_keys`, and its per-row sparklines through
+`list::row_extras`.
 
 One click on a shut-down device, or Return on its row, selects it and boots it. The boot goes
 through [admission](#admission-before-a-boot) as the Boot button's does. ⌥-click selects
@@ -699,8 +700,8 @@ device** button, with simee-wide toggles pinned at the bottom. The list scrolls 
 search field and the button, so the button and the toggles stay in sight however many devices
 there are. The bottom toggles are what isn't about one device:
 
-- **Resources** (⌘⌥R): shows and hides the [resource panel](#resource-panel) in the panel's
-  place (showing the panel if it was hidden), and is pressed while it shows.
+- **Resources** (⌘⌥R): turns the list into [resource mode](#resource-mode) and back (showing
+  the list if it was hidden), and is pressed while the mode is on.
 - **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
   When it couldn't serve (a `SIMEE_SOCKET` too long for a socket's path, #725) the dot is red and
   the tooltip says why and what to set; the status line and the log (stderr) say it too (the
@@ -859,27 +860,42 @@ defaults with one line in the status bar. It is copied aside first
 that session. Headless runs never read or write it. The window names the file it uses on
 stderr as it starts (`simee-desktop: settings: <path>`).
 
-## Resource panel
+## Resource mode
 
-⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list shows the resource
-panel (`desktop/src/resources.rs`, #276) in the sidebar's panes' place, showing the sidebar if it
-was hidden; again while it shows, it swaps the panes back, as choosing a pane does. It is never
-the canvas's (#641), and not one of the sidebar's panes (#701 moves it to the left pane). Nothing
-else changes it. It shows what the
-host has left and what each running device costs. Host gauges come from the API's `host`: busy
-CPU, load per core, memory pressure and free memory, swap, free disk, the thermal state and the
-admit / hold / backoff verdict. The device list comes from `devices_usage`: CPU, memory, disk I/O
-and (where the host reports it) energy per device, sorted by CPU or memory, with a sparkline of the
-last minute. Each device the window lists has quick actions: show it in the window, stop its
-stream (when one runs through the stream API in this window's process), and shut it down. The
-device on screen shuts down as the toolbar's button does; any other device goes through the API's
-`shutdown`, and the gauges and the device list follow at once. A device the window doesn't list
-(a stock emulator started without an AVD) has no actions.
+⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list turns the list
+into resource mode (`desktop/src/resources.rs`, #276, #701), showing the list if it was hidden;
+again while it shows, it turns it back. It is never the canvas's (#641) nor the right panel's
+(#662, #701), whose pane stays as it was. Nothing else changes it. It shows what the host has
+left and what each running device costs, in the same list:
 
-The panel samples at most once a second, on a thread of its own, and only while it shows: closed,
-in a hidden panel, or with the window hidden it asks for nothing and schedules no wake. A sample
-that changes nothing shown draws no frame. Its visibility and sort persist in the settings file
-(`resources`). The headless scenes `resources` and `resources-memory` show it with fixed data.
+- **Host summary**, under the search field: busy CPU, load, memory pressure and free memory,
+  swap, free disk, the thermal state and the admit / hold / backoff verdict, from the API's
+  `host`, each in a fixed slot (details in the tooltips), and an "Other running"
+  group for running devices the list doesn't show (a stock emulator started without an AVD,
+  another device set): each with its name, latest CPU and memory and the same four sparklines. The busiest three (by CPU) show; "N more" expands the rest in a box of its own that scrolls past 160 pt, so a farm host's emulators never squeeze the device list.
+  Under it, the headings of the rows' four columns.
+- **Four sparklines per running device**, on a line under its name: CPU, memory, network and
+  energy over the last minute, from `devices_usage`, one per column and no number in the row, so
+  nothing moves as values change; a slot's tooltip has its value now and its mean over the
+  minute. The sampler doesn't report a device's network traffic yet (the always-on monitors,
+  #666, will), so the network slot is there and empty, and says so; energy is empty where the
+  host reports none. A shut-down device's row stays one line.
+- **Sorts:** the list's sort control adds CPU, memory and energy to the sorts it always has,
+  costliest first by the minute's mean, so a one-second spike doesn't reorder the list. The
+  order is ranked again at most every 5 seconds and never while the pointer is over the list, so
+  two devices with close means don't swap under it (means are compared in steps: 5 % CPU, 64 MiB, 0.25 W, so close devices tie and go by name; a device just booted ranks at once); choosing a sort ranks at once. Most
+  recently focused stays the default; a resource sort chosen and then left by turning the mode
+  off sorts as the default until the mode is back.
+- **Rows** do what they always do: a click shows the device in the canvas. A running device's
+  row adds Stop the stream (while one runs through the stream API in this window's process) and
+  Shut down, which asks first (Cancel focused, as the palette's destructive tools do). The device on screen shuts down as the toolbar's button does; any other goes
+  through the API's `shutdown`, and the gauges follow at once.
+
+The mode samples at most once a second, on a thread of its own, and only while it shows: off,
+in a hidden list, or with the window hidden it asks for nothing and schedules no wake. A sample
+that changes nothing shown draws no frame. Whether it is on persists in the settings file
+(`resources`); the sort is the list's (`device_sort`). The headless scenes `resources` and
+`resources-memory` (sorted by memory) show it with fixed data.
 
 ## Frame rate
 
@@ -918,8 +934,8 @@ the device boots with no UI. On hold or backoff a sheet drops from the top of th
 the numbers ("Booting pixel_tablet would take memory used from 78% to 89%") and every reason
 the API gave, and offers Boot anyway, Boot N (when the host admits some of the devices asked
 for but not all: the first N, from `predicted.admissible`) and Cancel (or Escape). Boot N is
-the default button when offered, otherwise Cancel. "Why? See the resource panel" shows the
-[resource panel](#resource-panel) beside the sheet, with the host's verdict now. "Don't ask
+the default button when offered, otherwise Cancel. "Why? See Resources" turns on
+[resource mode](#resource-mode) beside the sheet, with the host's verdict now. "Don't ask
 again for Android phone devices this session" skips the check for that platform and form
 factor on the next boots, until the window quits; it is remembered only when the sheet boots,
 not when it is cancelled. A check never blocks silently: one that fails or can't start boots
@@ -980,7 +996,7 @@ toggle first and Pop Back In last. A watch's pop-out grows no larger than the si
 its screen 760 points tall (its sidebar can still widen it), and shrinks to the same 320-point
 floor, where the screen is about a real watch's size.
 
-A popped device that stops, shut down from the resource panel, the CLI or a script, or an
+A popped device that stops, shut down from resource mode, the CLI or a script, or an
 emulator that went away, lets go of its connection at once: the pop-out says the device stopped
 and keeps only Pop Back In, and the device comes back to the main window as one that isn't
 running, never with its last frame. A pop-out asked for on a device that isn't connected yet (a

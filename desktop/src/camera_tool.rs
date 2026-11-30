@@ -9,7 +9,7 @@
 //! - **Capture runs only while the pane is visible:** [`Model::set_visible`] is the one thing
 //!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
 //!   it on every poll with whether the pane is the one on screen in a visible window with a
-//!   device running. Another pane, a closed sidebar, the resource panel in its place, a hidden
+//!   device running. Another pane, a closed sidebar, a hidden
 //!   or minimised window or no device releases every camera.
 //! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
 //!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
