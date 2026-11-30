@@ -58,6 +58,18 @@ pub fn fake_old_emulator(android: &Android, avd: &str) -> FakeEmulator {
     fake(android, avd, false, true)
 }
 
+/// A process whose command line reads as a stock qemu for `avd`
+/// (`/bin/sh -c <loop> qemu-system-aarch64-headless -avd <avd>`): it lives until the test process
+/// that started it has gone, checking once a second, so it needs no stopping.
+fn stock_stand_in(avd: &str) -> u32 {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "while kill -0 $PPID 2>/dev/null; do sleep 1; done", "qemu-system-aarch64-headless", "-avd", avd])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .expect("stand-in qemu")
+        .id()
+}
+
 fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulator {
     let console = Arc::new(Mutex::new(Vec::new()));
     let fold_status: Arc<Mutex<Option<String>>> = Arc::default();
@@ -210,8 +222,13 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let running = android.running_dir.clone().expect("running dir");
     std::fs::create_dir_all(&running).expect("running");
     let emulator = if stock { "" } else { "emulator=simee\n" };
-    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{emulator}", port + 1);
-    std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), ad).expect("advertise");
+    // Stock writes `avd.dir`; simee trusts a stock advertisement only for that AVD directory.
+    let dir = if stock { format!("avd.dir={}\n", android.env.content_dir(avd).expect("avd dir").display()) } else { String::new() };
+    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{dir}{emulator}", port + 1);
+    // simee trusts a stock advertisement only once its PID is a qemu started with `-avd <avd>`
+    // (#927), so the stock fake advertises a stand-in whose command line is one.
+    let pid = if stock { stock_stand_in(avd) } else { std::process::id() };
+    std::fs::write(running.join(format!("pid_{pid}.ini")), ad).expect("advertise");
     FakeEmulator {
         console,
         display,

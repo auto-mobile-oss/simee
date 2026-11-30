@@ -458,10 +458,59 @@ struct Cached {
     format: wgpu::TextureFormat,
     /// The kept copy's own frame uniform: the scene's, sampling the whole texture.
     frame_u: wgpu::Buffer,
-    staged: Option<FrameCopy>,
-    kept: Option<FrameCopy>,
+    copies: Copies<FrameCopy>,
+}
+
+/// What a copy knows of the [`Hold`] generation it holds.
+trait Generation {
+    fn generation(&self) -> u64;
+}
+
+impl Generation for FrameCopy {
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// One display's staged, kept and spare copies, and how a [`Hold`]'s generations move them (#907:
+/// apart from the textures, so a test can walk the bookkeeping).
+struct Copies<T> {
+    staged: Option<T>,
+    kept: Option<T>,
     /// The copy the last keep replaced, reused by the next stage of the same size.
-    spare: Option<FrameCopy>,
+    spare: Option<T>,
+}
+
+impl<T> Default for Copies<T> {
+    fn default() -> Self {
+        Copies { staged: None, kept: None, spare: None }
+    }
+}
+
+impl<T: Generation> Copies<T> {
+    /// Keeps the staged copy when the hold says its generation (`keep`) is kept and it isn't yet:
+    /// it becomes the kept copy and the one it replaces the spare. A copy the hold asks to keep
+    /// that was never made keeps nothing.
+    fn keep(&mut self, keep: Option<u64>) {
+        let generation = |c: &Option<T>| c.as_ref().map(Generation::generation);
+        if let Some(keep) = keep
+            && generation(&self.kept) != Some(keep)
+            && generation(&self.staged) == Some(keep)
+        {
+            self.spare = std::mem::replace(&mut self.kept, self.staged.take());
+        }
+    }
+
+    /// Makes room for a new staged copy when the hold names a generation (`stage`) that isn't
+    /// staged: `None` when it is (nothing to copy), else `Some` of a texture to copy into again
+    /// (the staged copy, or the spare, whichever `fits`), if one does. The staged copy is gone
+    /// either way; the caller stores the new one.
+    fn restage(&mut self, stage: u64, fits: impl Fn(&T) -> bool) -> Option<Option<T>> {
+        if self.staged.as_ref().map(Generation::generation) == Some(stage) {
+            return None;
+        }
+        Some(self.staged.take().filter(&fits).or_else(|| self.spare.take().filter(&fits)))
+    }
 }
 
 /// One copy of a display's frame and the [`Hold`] generation it holds.
@@ -783,7 +832,7 @@ impl Gpu {
             .cache
             .iter()
             .filter(|c| c.device == job.device && (c.display != live || held))
-            .filter_map(|c| c.kept.as_ref().map(|k| (c, k)))
+            .filter_map(|c| c.copies.kept.as_ref().map(|k| (c, k)))
             .collect();
         for (c, k) in &cached {
             queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters));
@@ -995,28 +1044,18 @@ impl Gpu {
                 display,
                 format,
                 frame_u: uniform_buffer(device, "simee scene display cache frame", FRAME_BYTES),
-                staged: None,
-                kept: None,
-                spare: None,
+                copies: Copies::default(),
             });
         }
         let Some(c) = self.cache.iter_mut().find(|c| c.display == display) else { return };
         if c.format != format {
-            (c.format, c.staged, c.kept, c.spare) = (format, None, None, None);
+            (c.format, c.copies) = (format, Copies::default());
         }
-        let generation = |copy: &Option<FrameCopy>| copy.as_ref().map(|k| k.generation);
-        if let Some(keep) = job.hold.kept(display)
-            && generation(&c.kept) != Some(keep)
-            && generation(&c.staged) == Some(keep)
-        {
-            c.spare = std::mem::replace(&mut c.kept, c.staged.take());
-        }
+        c.copies.keep(job.hold.kept(display));
         let Some(stage) = job.hold.staged(display) else { return };
-        if generation(&c.staged) == Some(stage) {
-            return;
-        }
         let fits = |k: &FrameCopy| (k.texture.width(), k.texture.height()) == size;
-        let (texture, view) = match c.staged.take().filter(fits).or_else(|| c.spare.take().filter(fits)) {
+        let Some(reuse) = c.copies.restage(stage, fits) else { return };
+        let (texture, view) = match reuse {
             Some(k) => (k.texture, k.view),
             None => {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1071,7 +1110,7 @@ impl Gpu {
                 wgpu::Extent3d { width: crop.extent.0, height: crop.extent.1, depth_or_array_layers: 1 },
             );
         }
-        c.staged = Some(FrameCopy { texture, view, quarters: job.placement.quarters, generation: stage });
+        c.copies.staged = Some(FrameCopy { texture, view, quarters: job.placement.quarters, generation: stage });
     }
 }
 
@@ -1225,6 +1264,49 @@ mod tests {
         assert!(f.foot[2] < 36.0 && f.foot[3] < 4.0 && f.foot[..2] == [10.0, -2.0]);
         // A body with no height still has a shadow of some width.
         assert!(Floor::under([0.0; 3], [1.0, 0.0, 1.0]).blur >= 1.0);
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Copy(u64, u32);
+
+    impl Generation for Copy {
+        fn generation(&self) -> u64 {
+            self.0
+        }
+    }
+
+    /// #907: a staged copy is kept only when the hold says its own generation is, the copy it
+    /// replaces is reused for the next stage of the same size, and a stage already made isn't
+    /// made again.
+    #[test]
+    fn the_copies_follow_the_holds_generations() {
+        let mut c = Copies::<Copy>::default();
+        // Nothing staged yet: a kept generation asks for a copy that was never made.
+        c.keep(Some(1));
+        assert!(c.kept.is_none(), "nothing to keep");
+        assert_eq!(c.restage(1, |_| true), Some(None), "a copy to make, nothing to reuse");
+        c.staged = Some(Copy(1, 100));
+        assert_eq!(c.restage(1, |_| true), None, "already staged");
+        // Staged is not kept until the hold says so.
+        c.keep(None);
+        c.keep(Some(7));
+        assert!(c.kept.is_none() && c.staged.is_some(), "another generation");
+        c.keep(Some(1));
+        assert_eq!((c.kept.as_ref(), c.staged.as_ref()), (Some(&Copy(1, 100)), None));
+        assert!(c.spare.is_none());
+        // A second stage and keep: the first kept copy becomes the spare.
+        assert_eq!(c.restage(2, |_| true), Some(None));
+        c.staged = Some(Copy(2, 200));
+        c.keep(Some(2));
+        assert_eq!((c.kept.as_ref(), c.spare.as_ref()), (Some(&Copy(2, 200)), Some(&Copy(1, 100))));
+        // The next stage reuses the spare when it fits, and drops it when it doesn't.
+        assert_eq!(c.restage(3, |k| k.1 == 100), Some(Some(Copy(1, 100))));
+        assert!(c.spare.is_none());
+        c.keep(Some(2));
+        assert_eq!(c.kept.as_ref(), Some(&Copy(2, 200)), "kept again: no change");
+        c.staged = Some(Copy(3, 300));
+        assert_eq!(c.restage(4, |k| k.1 == 999), Some(None), "nothing fits: made afresh");
+        assert!(c.staged.is_none() && c.spare.is_none());
     }
 
     /// An iPhone 17 showing its frame upright, with `camera` and `turn`.

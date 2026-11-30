@@ -393,6 +393,14 @@ fn the_docs_list_every_destructive_tool() {
         .filter(|name| !listed.contains(&format!("`{name}`")))
         .collect();
     assert!(missing.is_empty(), "docs/mcp.md's destructive list doesn't name {missing:?} (destructiveHint is true): add them");
+    // And the other way: a tool the list names must still be destructive.
+    let stale: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["destructiveHint"] != json!(true))
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| listed.contains(&format!("`{name}`")))
+        .collect();
+    assert!(stale.is_empty(), "docs/mcp.md's destructive list names {stale:?}, whose destructiveHint isn't true: drop them");
 }
 
 #[test]

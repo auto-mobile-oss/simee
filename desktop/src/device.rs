@@ -115,6 +115,21 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// The capture thread's verdict on the frame it presents: while the window asks
+    /// ([`Shared::watch_blank`]) `lit` is read at the first look after the ask and for each
+    /// fresh frame (`new_frame`), and [`Shared::blank`] says what it found; once the window stops
+    /// asking the verdict is cleared and `lit` is not read. `was_watching` is the thread's memory
+    /// of whether the last look was asked for.
+    pub fn note_blank(&self, was_watching: &mut bool, new_frame: bool, lit: impl FnOnce() -> bool) {
+        let watching = self.watch_blank.load(Ordering::Relaxed);
+        if !watching {
+            self.blank.store(false, Ordering::Relaxed);
+        } else if new_frame || !*was_watching {
+            self.blank.store(!lit(), Ordering::Relaxed);
+        }
+        *was_watching = watching;
+    }
+
     /// The window [`Shared::wake`] wakes from now on: the one the device moved to (a pop-out,
     /// or the main window again).
     pub fn set_waker(&self, waker: rune::Waker) {
@@ -397,6 +412,24 @@ impl Drop for Rotator {
 }
 
 #[cfg(any(target_os = "macos", test))]
+/// What the rotate thread leaves behind whenever it ends, by a panic or not: its queue closed (a
+/// later press is refused, not held for an answer that can't come) and the press still waiting
+/// for one let go.
+struct RotatorEnded<'a> {
+    queue: &'a RotateQueue,
+    shared: &'a Shared,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for RotatorEnded<'_> {
+    fn drop(&mut self) {
+        self.queue.close();
+        self.shared.release_unanswered();
+        self.shared.wake();
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 /// A thread that sends an iPhone Duo's Rotates through `call` (the API's `rotate`, made on the
 /// thread by `make`, so its service connection stays there): the zero-movement sweep that leaves
 /// its hinge where it is (#897), one at a time, the latest press only ([`RotateQueue`]). Each
@@ -404,7 +437,8 @@ impl Drop for Rotator {
 /// the device's own turn show again (`Shared::abandon_turn`); an earlier press's answer leaves
 /// a later one's hold alone. It ends when the queue closes (the [`Rotator`] drops, with the
 /// window's device connection) or `shared.stop` is set, sending nothing more, and lets go of a
-/// press still waiting for its answer (`Shared::release_unanswered`). `None` if no thread could
+/// press still waiting for its answer (`Shared::release_unanswered`), also when `call` panics, and
+/// then refuses later presses. `None` if no thread could
 /// start.
 pub fn spawn_rotator<M, F>(shared: Arc<Shared>, make: M) -> Option<Rotator>
 where
@@ -414,6 +448,9 @@ where
     let queue = Arc::new(RotateQueue::default());
     let rx = queue.clone();
     let spawned = std::thread::Builder::new().name("simee-rotate".into()).spawn(move || {
+        // Runs on every way out, a panic in `call` included: later presses must not queue
+        // behind a thread that is gone, held for good.
+        let _ended = RotatorEnded { queue: &rx, shared: &shared };
         let mut call = make();
         while let Some((press, next)) = rx.take(&shared.stop) {
             match call(next) {
@@ -425,8 +462,6 @@ where
             }
             shared.wake();
         }
-        shared.release_unanswered();
-        shared.wake();
     });
     match spawned {
         Ok(thread) => Some(Rotator { queue, thread: Some(thread) }),
@@ -554,6 +589,37 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Shared;
+
+    /// #907: the capture thread reads a frame's verdict only while the window asks: at the first
+    /// look after the ask and for each fresh frame; once the ask stops, the verdict is cleared and
+    /// the screen isn't read.
+    #[test]
+    fn the_blank_verdict_is_read_only_while_the_window_asks() {
+        let shared = Shared::default();
+        let (mut was, reads) = (false, std::cell::Cell::new(0));
+        let lit = |lit: bool| {
+            let reads = &reads;
+            move || {
+                reads.set(reads.get() + 1);
+                lit
+            }
+        };
+        shared.note_blank(&mut was, true, lit(false));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (0, false), "not asked: not read");
+        shared.watch_blank.store(true, Ordering::Relaxed);
+        shared.note_blank(&mut was, false, lit(false));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (1, true), "read once at the ask");
+        shared.note_blank(&mut was, false, lit(true));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (1, true), "no fresh frame: the verdict stands");
+        shared.note_blank(&mut was, true, lit(true));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (2, false), "a fresh frame is read again");
+        // 3D goes off mid-change: the window clears its ask, the verdict goes, and nothing is read.
+        shared.note_blank(&mut was, true, lit(false));
+        assert!(shared.blank.load(Ordering::Relaxed));
+        shared.watch_blank.store(false, Ordering::Relaxed);
+        shared.note_blank(&mut was, true, lit(false));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (3, false), "cleared, not read");
+    }
 
     /// #800: the window follows the device's orientation, whoever turned it: the shown size
     /// turns, touches land on the panel pixel shown under them, and an unreadable read (or a
@@ -872,6 +938,30 @@ mod tests {
         let thread = rotator.thread.take().expect("its thread");
         thread.join().expect("the thread ends");
         assert!(started.try_recv().is_err(), "a stopped device sends nothing");
+    }
+
+    /// #976: a rotate call that panics ends the thread without an answer. Its press is let go
+    /// (the device's own turn shows again) and its queue closes, so a later press is refused
+    /// rather than held for good.
+    #[test]
+    fn a_panicking_rotate_releases_its_press_and_closes_the_queue() {
+        use sim_core::form_factor::FormFactor;
+        use sim_core::rotation::Rotation;
+        use std::time::Instant;
+
+        let inner = sim_core::duo::INNER_PX;
+        let shared = Arc::new(Shared::default());
+        shared.set_panel_size(inner);
+        shared.follow(Some(Rotation::Deg90), false);
+        let mut rotator = super::spawn_rotator(shared.clone(), || |_| -> Result<(), String> { panic!("the API call panicked") })
+            .expect("a rotate thread");
+        let (press, target, _) = super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, Instant::now());
+        assert!(!shared.follow(Some(Rotation::Deg90), false), "held for the press");
+        assert!(rotator.queue.push(press, target));
+        let thread = rotator.thread.take().expect("its thread");
+        assert!(thread.join().is_err(), "the thread panicked");
+        assert!(shared.follow(Some(Rotation::Deg90), false), "the device's own turn once the thread is gone");
+        assert!(!rotator.queue.push(press + 1, target), "closed: a later press is refused, not held");
     }
 
     /// Review of #912, finding 3: an iPhone Duo unfolding swaps the cover for the inner screen.

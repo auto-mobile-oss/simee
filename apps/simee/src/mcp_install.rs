@@ -592,7 +592,8 @@ fn read_existing(path: &Path) -> Result<Option<String>> {
     }
 }
 
-pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write) -> Result<()> {
+/// `out` gets what the command prints; `err` gets its warnings.
+pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match action {
         McpAction::Config { entry: a } => {
             let entry = Entry::from_args(a)?;
@@ -607,7 +608,7 @@ pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write) -> Result<()> {
             for old in a.client.legacy_paths(a.scope, host).into_iter().filter(|p| p.is_file()) {
                 // The file the client reads now is written; an older one failing is a warning.
                 if let Err(e) = install_into(a, &old, &entry, *dry_run, *force, out, &mut || {}) {
-                    writeln!(out, "{}: warning: left the legacy file {} unchanged: {e:#}", a.client.label(), old.display())?;
+                    writeln!(err, "{}: warning: left the legacy file {} unchanged: {e:#}", a.client.label(), old.display())?;
                 }
             }
         }
@@ -706,11 +707,11 @@ mod tests {
         let old = Client::Windsurf.legacy_paths(Scope::User, &host).remove(0);
         let new = Client::Windsurf.config_path(Scope::User, &host).expect("ok");
         let mut out = Vec::new();
-        run(&args("windsurf", &[]), &host, &mut out).expect("ok");
+        run(&args("windsurf", &[]), &host, &mut out, &mut Vec::new()).expect("ok");
         assert!(new.is_file() && !old.exists(), "no legacy file is created");
         std::fs::create_dir_all(old.parent().expect("dir")).expect("ok");
         std::fs::write(&old, "{}").expect("ok");
-        run(&args("windsurf", &[]), &host, &mut out).expect("ok");
+        run(&args("windsurf", &[]), &host, &mut out, &mut Vec::new()).expect("ok");
         assert!(std::fs::read_to_string(&old).expect("ok").contains("simee"), "an existing legacy file is updated");
     }
 
@@ -722,12 +723,13 @@ mod tests {
         let new = Client::Windsurf.config_path(Scope::User, &host).expect("ok");
         std::fs::create_dir_all(old.parent().expect("dir")).expect("ok");
         std::fs::write(&old, "not json").expect("ok");
-        let mut out = Vec::new();
-        run(&args("windsurf", &[]), &host, &mut out).expect("legacy failure does not fail the command");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(&args("windsurf", &[]), &host, &mut out, &mut err).expect("legacy failure does not fail the command");
         assert!(new.is_file(), "the new file was written");
         assert_eq!(std::fs::read_to_string(&old).expect("ok"), "not json");
-        let text = String::from_utf8(out).expect("utf8");
+        let text = String::from_utf8(err).expect("utf8");
         assert!(text.contains("warning") && text.contains(&old.display().to_string()), "{text}");
+        assert!(!String::from_utf8(out).expect("utf8").contains("warning"), "stdout stays the command's output");
     }
 
     /// A Windows host as `Host::current` builds it: home is `%USERPROFILE%`, app config `%APPDATA%`.
@@ -920,12 +922,12 @@ mod tests {
         let host = host_in(&dir);
         let path = Client::Cursor.config_path(Scope::User, &host).expect("ok");
         let mut out = Vec::new();
-        run(&args("cursor", &["--dry-run"]), &host, &mut out).expect("ok");
+        run(&args("cursor", &["--dry-run"]), &host, &mut out, &mut Vec::new()).expect("ok");
         let shown = String::from_utf8(out).expect("ok");
         assert!(shown.starts_with("would create") && shown.contains(&serde_json::to_string(&command).expect("ok")), "{shown}");
         assert!(!path.exists() && !path.parent().expect("ok").exists(), "dry run wrote nothing");
 
-        run(&args("cursor", &[]), &host, &mut Vec::new()).expect("ok");
+        run(&args("cursor", &[]), &host, &mut Vec::new(), &mut Vec::new()).expect("ok");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("ok")).expect("ok");
         assert_eq!(v["mcpServers"]["simee"]["command"], command.as_str());
         let leftovers: Vec<_> = std::fs::read_dir(path.parent().expect("ok")).expect("ok").collect();
@@ -933,7 +935,7 @@ mod tests {
 
         // A dry run over an existing file leaves it byte for byte.
         let before = std::fs::read(&path).expect("ok");
-        run(&args("cursor", &["--dry-run", "--force", "--toolsets", "all"]), &host, &mut Vec::new()).expect("ok");
+        run(&args("cursor", &["--dry-run", "--force", "--toolsets", "all"]), &host, &mut Vec::new(), &mut Vec::new()).expect("ok");
         assert_eq!(std::fs::read(&path).expect("ok"), before);
     }
 
@@ -949,11 +951,11 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).expect("ok");
 
         let before = std::fs::read(&path).expect("ok");
-        let e = run(&args("claude-code", &[]), &host, &mut Vec::new()).expect_err("must fail");
+        let e = run(&args("claude-code", &[]), &host, &mut Vec::new(), &mut Vec::new()).expect_err("must fail");
         assert!(format!("{e:#}").contains("--force"), "{e:#}");
         assert_eq!(std::fs::read(&path).expect("ok"), before, "a refusal leaves the file alone");
 
-        run(&args("claude-code", &["--force"]), &host, &mut Vec::new()).expect("ok");
+        run(&args("claude-code", &["--force"]), &host, &mut Vec::new(), &mut Vec::new()).expect("ok");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("ok")).expect("ok");
         assert_eq!(v["numStartups"], 7);
         assert_eq!(v["mcpServers"]["simee"]["command"], "/bin/simee");
@@ -1117,7 +1119,7 @@ mod tests {
         let host = host_in(&dir);
         let McpAction::Install { entry: a, .. } = args("vscode", &["--scope", "project"]) else { panic!() };
         let mut out = Vec::new();
-        run(&McpAction::Config { entry: a }, &host, &mut out).expect("ok");
+        run(&McpAction::Config { entry: a }, &host, &mut out, &mut Vec::new()).expect("ok");
         let s = String::from_utf8(out).expect("ok");
         assert!(s.starts_with("# VS Code: ") && s.contains(".vscode/mcp.json"), "{s}");
         assert!(s.contains("\"servers\"") && s.contains("\"type\": \"stdio\""), "{s}");

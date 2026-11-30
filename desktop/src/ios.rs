@@ -408,18 +408,11 @@ fn spawn_capture(
                     }
                     // While the window asks (a foldable's posture change in 3D), each frame's verdict
                     // goes before it does, and once at the ask: blank or lit (sim_core::screen_hold).
-                    let watching = shared.watch_blank.load(Ordering::Relaxed);
-                    if !watching {
-                        shared.blank.store(false, Ordering::Relaxed);
-                    } else if first || fresh || !watched_blank {
-                        let lit = match (&carplay, &inner) {
-                            (Some(_), _) => true,
-                            (None, Some(inner)) if shown == Screen::Inner => sim_coresim::autoreleasepool(|| inner.lit()),
-                            _ => sim_coresim::autoreleasepool(|| main.lit()),
-                        };
-                        shared.blank.store(!lit, Ordering::Relaxed);
-                    }
-                    watched_blank = watching;
+                    shared.note_blank(&mut watched_blank, first || fresh, || match (&carplay, &inner) {
+                        (Some(_), _) => true,
+                        (None, Some(inner)) if shown == Screen::Inner => sim_coresim::autoreleasepool(|| inner.lit()),
+                        _ => sim_coresim::autoreleasepool(|| main.lit()),
+                    });
                     if first || fresh {
                         changed = fresh;
                         frame_id += 1;

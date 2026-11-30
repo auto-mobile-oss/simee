@@ -259,7 +259,7 @@ pub struct State {
     /// coalesced; see [`stylus::Pen`]).
     pen: Option<stylus::Pen>,
     /// The screen element's size in points (pointer moves come in its own points).
-    pub screen_view: (f32, f32),
+    pub screen_points: (f32, f32),
     /// Where the screen and its bezel are, and the edge touch in progress.
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
@@ -643,7 +643,7 @@ fn init() -> State {
         focused: true,
         stylus: false,
         pen: None,
-        screen_view: (0.0, 0.0),
+        screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
         view3d,
         hinge: scene::Hinge::default(),
