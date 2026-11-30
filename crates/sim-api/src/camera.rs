@@ -963,6 +963,16 @@ impl LiveFeed for sim_camera::feed::Feed {
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const DESKTOP_SERVES: &str = "the simee desktop serves this device's camera: change it there, or quit it";
 
+/// The same, in the desktop: the other server is `simee serve`.
+#[cfg_attr(not(unix), allow(dead_code))]
+const SERVER_SERVES: &str = "a `simee serve` process serves this device's camera: change it there, or stop it";
+
+/// Who a process that finds a feed served by another process says serves it.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn other_serves() -> &'static str {
+    if crate::forward::is_desktop() { SERVER_SERVES } else { DESKTOP_SERVES }
+}
+
 /// Starts a feed: the key it is kept under (a simulator's UDID, or an Android camera's
 /// `android:<avd>:<facing>`), its socket and its source.
 type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
@@ -1068,7 +1078,7 @@ fn serve_host_feed(key: &str, socket: &Path, source: SourceSpec) -> Result<Box<d
     let feed = sim_camera::feed::Feed::serve_with(hub, socket, source, spec, surfaces).map_err(|e| match e {
         // This process holds no feed on the socket (`Feeds::link` relinks its own): another does.
         sim_camera::Error::Busy(_) if sim_camera::feed::is_served(socket) => {
-            format!("{DESKTOP_SERVES} (a feed is already served on {} by another simee process)", socket.display())
+            format!("{} (a feed is already served on {} by another simee process)", other_serves(), socket.display())
         }
         e => e.to_string(),
     })?;
@@ -1108,10 +1118,11 @@ pub(crate) struct Env {
     serving: bool,
     /// Calls a running server of this build (`None`: none answers).
     server: Box<Server>,
-    /// Calls the simee desktop's API, whose feed this process can't stop itself (`None`: it
-    /// doesn't answer).
+    /// Calls the other simee server of this build (the desktop's API from `simee serve`, `simee
+    /// serve`'s from the desktop), whose feed this process can't stop itself (`None`: none
+    /// answers). Never this process's own.
     #[cfg_attr(not(unix), allow(dead_code))]
-    desktop: Box<Server>,
+    peer: Box<Server>,
 }
 
 impl Env {
@@ -1124,9 +1135,9 @@ impl Env {
             // The desktop serves the API too, so a call outside a server is handed to it when
             // no `simee serve` answers: it holds the feed it serves.
             server: Box::new(|method, params| {
-                call_socket(&crate::default_socket(), method, params).or_else(|| call_socket(&crate::desktop_socket(), method, params))
+                call_socket(&crate::default_socket(), method, params, false).or_else(|| call_peer(&peer_sockets(), method, params))
             }),
-            desktop: Box::new(|method, params| call_socket(&crate::desktop_socket(), method, params)),
+            peer: Box::new(|method, params| call_peer(&peer_sockets(), method, params)),
         }
     }
 
@@ -1137,13 +1148,13 @@ impl Env {
         serving: bool,
         server: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static,
     ) -> Env {
-        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server), desktop: Box::new(|_, _| None) }
+        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server), peer: Box::new(|_, _| None) }
     }
 
-    /// This environment with the desktop's API answered by `desktop`.
+    /// This environment with the other server answered by `peer`.
     #[cfg(all(test, unix))]
-    pub(crate) fn with_desktop(mut self, desktop: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static) -> Env {
-        self.desktop = Box::new(desktop);
+    pub(crate) fn with_peer(mut self, peer: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static) -> Env {
+        self.peer = Box::new(peer);
         self
     }
 
@@ -1153,10 +1164,29 @@ impl Env {
     }
 }
 
-/// Calls `method` on the server at `socket`; `None` when none answers.
-fn call_socket(socket: &Path, method: &str, params: &Value) -> Option<Result<Value, String>> {
-    let mut client = crate::Client::handshake(socket, crate::HANDSHAKE_TIMEOUT).ok()?;
+/// Calls `method` on the server at `socket` (`peer`: another simee program of this build, like the
+/// desktop, whose executable differs); `None` when none answers.
+fn call_socket(socket: &Path, method: &str, params: &Value, peer: bool) -> Option<Result<Value, String>> {
+    let mut client = if peer {
+        crate::Client::handshake_peer(socket, crate::HANDSHAKE_TIMEOUT)
+    } else {
+        crate::Client::handshake(socket, crate::HANDSHAKE_TIMEOUT)
+    }
+    .ok()?;
     Some(client.call(method, params))
+}
+
+/// The sockets another simee server of this build may serve on: `simee serve`'s and the desktop's.
+fn peer_sockets() -> Vec<PathBuf> {
+    let mut sockets = vec![crate::default_socket(), crate::desktop_socket()];
+    sockets.dedup();
+    sockets
+}
+
+/// Calls `method` on the first of `sockets` that a peer answers on, skipping those this process
+/// serves on itself: a call to its own socket would wait for the very call that made it.
+fn call_peer(sockets: &[PathBuf], method: &str, params: &Value) -> Option<Result<Value, String>> {
+    sockets.iter().filter(|s| !crate::forward::serves_on(s)).find_map(|s| call_socket(s, method, params, true))
 }
 
 /// Runs `f` with the camera host, the simulators (the iOS backend's, or the session's fake) and
@@ -1484,20 +1514,28 @@ fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p
     Ok(out)
 }
 
-/// `t`'s feed isn't this process's: when another process serves it (the desktop), asks the desktop
-/// to unlink the device (stopping its feed), or refuses saying whose feed it is. A socket nobody
+/// `t`'s feed isn't this process's: when another process serves it (the desktop, from `simee
+/// serve`; `simee serve`, from the desktop), asks it to unlink the device (stopping its feed), or
+/// refuses saying whose feed it is. A socket nobody
 /// serves is left alone.
 #[cfg(unix)]
 fn stop_foreign_feed(env: &Env, t: &IosTarget, p: &Value) -> Result<(), String> {
     if !socket_path(&t.data_dir).is_ok_and(|s| sim_camera::feed::is_served(&s)) {
         return Ok(());
     }
+    let who = other_serves();
+    // A call another server forwarded here goes no further: two servers each handing the call to
+    // the other would wait on each other for ever.
+    if p["forwarded"] == json!(true) {
+        return Err(format!("{who} (nothing was unlinked)"));
+    }
     let mut p = p.clone();
     p["device"] = json!(t.udid);
-    match (env.desktop)("camera_unlink", &p) {
+    p["forwarded"] = json!(true);
+    match (env.peer)("camera_unlink", &p) {
         Some(Ok(_)) => Ok(()),
-        Some(Err(e)) => Err(format!("{DESKTOP_SERVES}; asking it to unlink failed: {e} (nothing was unlinked)")),
-        None => Err(format!("{DESKTOP_SERVES} (nothing was unlinked)")),
+        Some(Err(e)) => Err(format!("{who}; asking it to unlink failed: {e} (nothing was unlinked)")),
+        None => Err(format!("{who} (nothing was unlinked)")),
     }
 }
 
@@ -2523,7 +2561,7 @@ mod tests {
         let _desktop = desktop_feed(&ios);
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let log = asked.clone();
-        let env = ios.env(true, false, true).with_desktop(move |method, p| {
+        let env = ios.env(true, false, true).with_peer(move |method, p| {
             log.lock().expect("asked").push(format!("{method} {}", p["device"]));
             Some(Ok(json!({})))
         });
@@ -2541,10 +2579,95 @@ mod tests {
         assert!(ios.take_calls().is_empty(), "the shim stays injected: nothing was unlinked");
     }
 
+    /// A stand-in for the desktop: another executable's API server on `path`, answering
+    /// `identity` as a different build of the same methods would, and every other call with `ok`.
+    /// Returns the methods it was asked.
+    fn stand_in_desktop(path: &Path, own_build: bool) -> Arc<Mutex<Vec<String>>> {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("bind");
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        let build = if own_build { crate::forward::build() } else { "0.0.0+other".to_owned() };
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut out = stream.try_clone().expect("clone");
+                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                    let req: Value = serde_json::from_str(&line).expect("request");
+                    let method = req["method"].as_str().expect("method").to_owned();
+                    log.lock().expect("log").push(format!("{method} {}", req["params"]["forwarded"]));
+                    let result = match method.as_str() {
+                        "identity" => json!({"build": build, "exe": "another-executable", "env": "x", "app": "simee-desktop"}),
+                        _ => json!({"stopped": true}),
+                    };
+                    writeln!(out, "{}", json!({"id": req["id"], "ok": true, "result": result})).expect("reply");
+                }
+            }
+        });
+        asked
+    }
+
+    fn short_socket(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("simee-{name}-{}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn a_peer_handshake_reaches_another_executable_of_this_build_that_a_strict_one_refuses() {
+        let path = short_socket("peer-hs");
+        let asked = stand_in_desktop(&path, true);
+        let t = std::time::Duration::from_secs(5);
+        let e = crate::Client::handshake(&path, t).err().expect("another executable");
+        assert!(e.contains("another build or environment"), "{e}");
+        let mut client = crate::Client::handshake_peer(&path, t).expect("a peer of this build");
+        client.call("camera_unlink", &json!({"device": UDID})).expect("call");
+        assert!(asked.lock().expect("asked").iter().any(|m| m.starts_with("camera_unlink")));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_peer_of_another_build_is_refused() {
+        let path = short_socket("peer-build");
+        stand_in_desktop(&path, false);
+        let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another build");
+        assert!(e.contains("another build or environment"), "{e}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_call_reaches_the_peer_over_the_real_handshake_and_is_marked_forwarded() {
+        let path = short_socket("peer-call");
+        let asked = stand_in_desktop(&path, true);
+        let none = short_socket("peer-none");
+        let r = super::call_peer(&[none, path.clone()], "camera_unlink", &json!({"forwarded": true}));
+        assert_eq!(r.expect("answered").expect("ok"), json!({"stopped": true}));
+        assert_eq!(*asked.lock().expect("asked"), ["identity null", "camera_unlink true"]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_process_never_calls_the_socket_it_serves_on() {
+        // The desktop unlinking a feed `simee serve` holds must not call its own API, which
+        // would wait on the per-device lock the call in progress holds.
+        let own = short_socket("peer-own");
+        let asked = stand_in_desktop(&own, true);
+        crate::forward::note_own_socket(&own);
+        assert!(super::call_peer(std::slice::from_ref(&own), "camera_unlink", &Value::Null).is_none());
+        assert!(asked.lock().expect("asked").is_empty(), "nothing connected to our own socket");
+        std::fs::remove_file(&own).ok();
+    }
+
+    #[test]
+    fn a_forwarded_unlink_is_not_forwarded_again() {
+        let ios = Ios::new("desk-loop", true);
+        let _other = desktop_feed(&ios);
+        let env = ios.env(true, false, true).with_peer(|_, _| panic!("a forwarded call goes no further"));
+        let e = super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &json!({"forwarded": true})).expect_err("refused");
+        assert!(e.contains("serves this device's camera"), "{e}");
+    }
+
     #[test]
     fn an_unlink_with_no_feed_anywhere_asks_nobody() {
         let ios = Ios::new("desk-none", true);
-        let env = ios.env(true, false, true).with_desktop(|_, _| panic!("no feed is served: nobody is asked"));
+        let env = ios.env(true, false, true).with_peer(|_, _| panic!("no feed is served: nobody is asked"));
         super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &Value::Null).expect("unlink");
     }
 

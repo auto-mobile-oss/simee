@@ -325,8 +325,11 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   a server hands its call to `simee serve`, else to the desktop. A `simee serve` that finds the
   device's `cam.sock` served by another process fails with "the simee desktop serves this device's
   camera: change it there, or quit it"; its `camera unlink` asks the desktop to unlink (stopping
-  its feed) or fails with the same words and changes nothing. Quitting the window stops its feeds
-  and removes their `cam.sock`.
+  its feed) or fails with the same words and changes nothing. The desktop and `simee serve` are
+  different executables, so they reach each other by a peer handshake (the same build, a server
+  on a socket this user owns) rather than the CLI's same-executable one; a forwarded call is
+  never forwarded again, and a process never calls the socket it serves on itself. Quitting the
+  window stops its feeds and removes their `cam.sock`.
 - **Injection** is device-wide: `launchctl setenv DYLD_INSERT_LIBRARIES <shim> SIMEE_CAMERA_SOCKET
   <socket>` in the device's launchd, joined with `:` to a library already inserted (the network
   shaper's), and taken out again on unlink. Apps started afterwards get the camera; apps that were
