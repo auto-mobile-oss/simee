@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! camera-bench fanout [--readers 1,2,4,8] [--secs 5] [--size 640x480@30] [--mixed] [--source fake-webcam|<source id>]
+//! camera-bench hal [--secs 5] [--size 640x480@30]
 //! camera-bench latency --socket <path> --shot-cmd '<command writing a PNG to {}>' [--shots 30] [--size 640x480@30]
 //!                      [--point 50,50] [--go-file <path>]
 //! ```
@@ -16,6 +17,16 @@
 //! `fake-webcam` is a camera-like source (1280x720 frames, fitted to each reader's size, as a
 //! webcam's are); `webcam:<id>` is a real one. `--mixed` gives the readers different sizes
 //! (640x480, 1280x720, 352x288, 320x240).
+//!
+//! `hal` is host-only: an NV12 webcam (1280x720 frames from a V4L2-style buffer, a bar moving on
+//! grey) linked to an Android camera, as emu's camera HAL reads it: subscribed at `--size` and each
+//! frame written as NV21, the guest's default. Two arms: `planar` (the frame stays NV12 through the
+//! hub, is scaled as planes, and the HAL repacks the planes) and `bgra round trip` (the webcam's
+//! frame converted to BGRA at capture, scaled, and converted back to NV21 by the HAL: the path
+//! before frames could be planar). Prints each arm's CPU (this process: capture, hub, HAL work) as
+//! a share of one core, and the frames written per second. The `bgra round trip` arm copies the
+//! planes out of the buffer before converting (as the planar arm does), which the old path didn't:
+//! one 1.4 MB copy per frame, against two conversions.
 //!
 //! `latency` serves a feed on `--socket` whose frames encode the frame number in flat colours
 //! (two bits per channel, levels 0, 85, 170, 255, which survive scaling, YUV round trips and a
@@ -60,18 +71,20 @@ mod bench {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use simee_camera::feed::{Feed, FeedReader, Hello};
-    use simee_camera::{CameraFrame, FrameSpec, HostOpener, Hub, Opener, Result, Source, SourceSpec, Tick};
+    use simee_camera::yuv::{Chroma, Matrix, Range};
+    use simee_camera::{CameraFrame, FrameSpec, HostOpener, Hub, Opener, Pixels, Result, Source, SourceSpec, Tick, Yuv420};
 
     type Res<T> = std::result::Result<T, String>;
 
     pub fn run(args: Vec<String>) -> Res<()> {
-        let (mode, rest) = args.split_first().ok_or("usage: camera-bench fanout|latency [options] (see the source's header)")?;
+        let (mode, rest) = args.split_first().ok_or("usage: camera-bench fanout|hal|latency [options] (see the source's header)")?;
         let opts = Opts::parse(rest)?;
         match mode.as_str() {
             "fanout" => fanout(&opts),
             "latency" => latency(&opts),
             "read" => read(&opts),
-            other => Err(format!("unknown mode {other}: fanout or latency")),
+            "hal" => hal(&opts),
+            other => Err(format!("unknown mode {other}: fanout, hal or latency")),
         }
     }
 
@@ -224,7 +237,7 @@ mod bench {
             for row in bgra.chunks_exact_mut(w as usize * 4) {
                 row[x * 4..(x + 20) * 4].fill(255);
             }
-            Ok(CameraFrame { width: w, height: h, bgra: bgra.into(), tick })
+            Ok(CameraFrame::new(w, h, bgra, tick))
         }
     }
 
@@ -289,7 +302,7 @@ mod bench {
         for row in px.chunks_exact_mut(w * 4).take(4 * h / 5).skip(h / 5) {
             row[w / 5 * 4..4 * w / 5 * 4].copy_from_slice(&inner.repeat(4 * w / 5 - w / 5));
         }
-        CameraFrame { width: w as u32, height: h as u32, bgra: px.into(), tick }
+        CameraFrame::new(w as u32, h as u32, px, tick)
     }
 
     /// The bench's opener: `text:fake-webcam` and `text:counter` are the sources above; anything
@@ -449,6 +462,91 @@ mod bench {
     /// `--secs`, prints `stopped`, then each reader's frame count (`FRAMES`), each frame's number
     /// and arrival time (`GOT`) and this process's CPU over the measurement (`CPU`, ns of CPU and
     /// of wall time).
+    /// An NV12 webcam's frames as V4L2 hands them over: 1280x720 with 1280-byte rows, a bar moving
+    /// on grey. `planar` keeps them NV12 (as `simee-camera`'s V4L2 stream does); otherwise each is
+    /// converted to BGRA at capture.
+    struct Nv12Webcam {
+        raw: Vec<u8>,
+        planar: bool,
+    }
+
+    impl Nv12Webcam {
+        const SIZE: (u32, u32) = (1280, 720);
+
+        fn new(planar: bool) -> Nv12Webcam {
+            let (w, h) = (Self::SIZE.0 as usize, Self::SIZE.1 as usize);
+            let mut raw = vec![110u8; w * h];
+            raw.extend(std::iter::repeat_n([128u8, 128], w / 2 * h / 2).flatten());
+            Nv12Webcam { raw, planar }
+        }
+    }
+
+    impl Source for Nv12Webcam {
+        fn frame(&mut self, _spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
+            let (w, h) = Self::SIZE;
+            let x = (tick.seq % 64) as usize * (w as usize / 64);
+            for row in self.raw[..w as usize * h as usize].chunks_exact_mut(w as usize) {
+                row.fill(110);
+                row[x..x + 20].fill(235);
+            }
+            let yuv = Yuv420::from_strided(&self.raw, w, h, w as usize, Chroma::Interleaved, Matrix::Bt601, Range::Limited)
+                .ok_or_else(|| simee_camera::Error::Capture("short NV12 frame".into()))?;
+            Ok(if self.planar { CameraFrame::yuv(yuv, tick) } else { CameraFrame::new(w, h, yuv.bgra(), tick) })
+        }
+    }
+
+    struct Nv12Opener(bool);
+
+    impl Opener for Nv12Opener {
+        fn open(&self, _source: &SourceSpec, _spec: FrameSpec) -> Result<Box<dyn Source>> {
+            Ok(Box::new(Nv12Webcam::new(self.0)))
+        }
+    }
+
+    /// One frame into the guest's NV21 as emu's HAL writes it (`emu-vmm`'s `pipe/camera.rs`).
+    fn hal_write(frame: &CameraFrame, out: &mut [u8]) -> bool {
+        use sim_core::yuv::{self, CameraFormat};
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        match &frame.pixels {
+            Pixels::Yuv(p) if (p.matrix(), p.range()) == (Matrix::Bt601, Range::Limited) => {
+                yuv::from_planes(p.planes(), w, h, CameraFormat::Nv21, out)
+            }
+            _ => yuv::from_bgra(&frame.bgra(), w, h, CameraFormat::Nv21, out),
+        }
+    }
+
+    fn hal(o: &Opts) -> Res<()> {
+        let spec = o.spec;
+        for (arm, planar) in [("planar", true), ("bgra round trip", false)] {
+            let hub = Hub::new(Nv12Opener(planar));
+            let sub = hub.subscribe(&SourceSpec::Webcam("nv12".into()), spec).map_err(|e| e.to_string())?;
+            let mut out = vec![0u8; sim_core::yuv::CameraFormat::Nv21.frame_size(spec.width as usize, spec.height as usize)];
+            // Settle: the first frames, before measuring.
+            for _ in 0..spec.fps {
+                let _ = sub.recv_timeout(Duration::from_secs(2));
+            }
+            let (cpu0, t0) = (cpu_time()?, Instant::now());
+            let mut frames = 0u64;
+            while t0.elapsed().as_secs_f64() < o.secs {
+                if let Some(f) = sub.recv_timeout(Duration::from_millis(500)).map_err(|e| e.to_string())? {
+                    if !hal_write(&f, &mut out) {
+                        return Err(format!("{arm}: a {}x{} frame didn't convert", f.width, f.height));
+                    }
+                    frames += 1;
+                }
+            }
+            let (cpu, wall) = (cpu_time()? - cpu0, t0.elapsed());
+            result(arm, "CPU, % of one core", cpu.as_secs_f64() / wall.as_secs_f64() * 100.0);
+            result(arm, "frames/s", frames as f64 / wall.as_secs_f64());
+            eprintln!(
+                "{arm}: {frames} frames in {:.1} s, {:.1} ms of CPU each",
+                wall.as_secs_f64(),
+                cpu.as_secs_f64() * 1e3 / frames.max(1) as f64
+            );
+        }
+        Ok(())
+    }
+
     fn read(o: &Opts) -> Res<()> {
         if o.sockets.is_empty() || o.sockets.len() != o.sizes.len() {
             return Err("read needs --sockets and as many --sizes".into());

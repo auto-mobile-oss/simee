@@ -1,5 +1,6 @@
 //! BGRA camera frames to the layouts a camera HAL asks for, named by V4L2 fourcc as the goldfish
-//! camera protocol names them: NV21, NV12, YV12, YU12 (I420) and RGB32.
+//! camera protocol names them: NV21, NV12, YV12, YU12 (I420) and RGB32; and 4:2:0 planes already in
+//! the HAL's colour repacked into those layouts with no arithmetic ([`from_planes`]).
 //!
 //! YUV is BT.601 limited range (Y 16..=235, chroma 16..=240), as the stock emulator's converters
 //! produce it. Chroma is the average of each 2x2 block (odd edges repeat the last row or column).
@@ -123,9 +124,89 @@ pub fn convert(bgra: &[u8], width: usize, height: usize, format: CameraFormat) -
     from_bgra(bgra, width, height, format, &mut out).then_some(out)
 }
 
+/// A tight 4:2:0 picture's planes (chroma rows `(width + 1) / 2` samples): NV12's Y and
+/// interleaved U,V, or I420's Y, U and V.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Planes<'a> {
+    Nv12 { y: &'a [u8], uv: &'a [u8] },
+    I420 { y: &'a [u8], u: &'a [u8], v: &'a [u8] },
+}
+
+/// Repacks a BT.601 limited-range 4:2:0 picture into `out` as `format` (any but
+/// [`CameraFormat::Rgb32`]), copying planes and reordering chroma: no colour arithmetic. False
+/// (and `out` untouched) when a plane or `out` isn't the size `width` x `height` needs, or for
+/// RGB32, which only [`from_bgra`] makes.
+pub fn from_planes(planes: Planes<'_>, width: usize, height: usize, format: CameraFormat, out: &mut [u8]) -> bool {
+    let (luma, plane) = (width * height, width.div_ceil(2) * height.div_ceil(2));
+    let ok = match planes {
+        Planes::Nv12 { y, uv } => y.len() == luma && uv.len() == 2 * plane,
+        Planes::I420 { y, u, v } => y.len() == luma && u.len() == plane && v.len() == plane,
+    };
+    if !ok || width == 0 || height == 0 || format == CameraFormat::Rgb32 || out.len() != format.frame_size(width, height) {
+        return false;
+    }
+    let (y_out, c_out) = out.split_at_mut(luma);
+    let y = match planes {
+        Planes::Nv12 { y, .. } | Planes::I420 { y, .. } => y,
+    };
+    y_out.copy_from_slice(y);
+    match (format, planes) {
+        (CameraFormat::Nv12, Planes::Nv12 { uv, .. }) => c_out.copy_from_slice(uv),
+        (CameraFormat::Yu12, Planes::I420 { u, v, .. }) => {
+            c_out[..plane].copy_from_slice(u);
+            c_out[plane..].copy_from_slice(v);
+        }
+        (CameraFormat::Yv12, Planes::I420 { u, v, .. }) => {
+            c_out[..plane].copy_from_slice(v);
+            c_out[plane..].copy_from_slice(u);
+        }
+        _ => {
+            for i in 0..plane {
+                // The source's (U, V) of chroma sample `i`.
+                let (u, v) = match planes {
+                    Planes::Nv12 { uv, .. } => (uv[2 * i], uv[2 * i + 1]),
+                    Planes::I420 { u, v, .. } => (u[i], v[i]),
+                };
+                match format {
+                    CameraFormat::Nv21 => (c_out[2 * i], c_out[2 * i + 1]) = (v, u),
+                    CameraFormat::Nv12 => (c_out[2 * i], c_out[2 * i + 1]) = (u, v),
+                    CameraFormat::Yv12 => (c_out[i], c_out[plane + i]) = (v, u),
+                    CameraFormat::Yu12 => (c_out[i], c_out[plane + i]) = (u, v),
+                    CameraFormat::Rgb32 => unreachable!("refused above"),
+                }
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planes_repack_into_every_yuv_layout_as_the_bgra_path_would() {
+        // A 3x3 picture (odd sides: two chroma samples each way), from BGRA through NV12 and I420.
+        let bgra: Vec<u8> = (0..9u8).flat_map(|i| [20 * i, 255 - 20 * i, 10 * i, 255]).collect();
+        let (nv12, i420) =
+            (convert(&bgra, 3, 3, CameraFormat::Nv12).unwrap_or_default(), convert(&bgra, 3, 3, CameraFormat::Yu12).unwrap_or_default());
+        let (y, uv) = nv12.split_at(9);
+        let (_, uv420) = i420.split_at(9);
+        let (u, v) = uv420.split_at(4);
+        for planes in [Planes::Nv12 { y, uv }, Planes::I420 { y, u, v }] {
+            for format in [CameraFormat::Nv21, CameraFormat::Nv12, CameraFormat::Yv12, CameraFormat::Yu12] {
+                let mut out = vec![0; format.frame_size(3, 3)];
+                assert!(from_planes(planes, 3, 3, format, &mut out), "{planes:?} to {format:?}");
+                assert_eq!(Some(out), convert(&bgra, 3, 3, format), "{planes:?} to {format:?}");
+            }
+            let mut rgb = vec![0; CameraFormat::Rgb32.frame_size(3, 3)];
+            assert!(!from_planes(planes, 3, 3, CameraFormat::Rgb32, &mut rgb), "RGB32 needs the colour conversion");
+            let mut short = vec![0; CameraFormat::Nv21.frame_size(3, 3) - 1];
+            assert!(!from_planes(planes, 3, 3, CameraFormat::Nv21, &mut short));
+            let mut out = vec![0; CameraFormat::Nv21.frame_size(4, 3)];
+            assert!(!from_planes(planes, 4, 3, CameraFormat::Nv21, &mut out), "planes of another size");
+        }
+    }
 
     fn solid(width: usize, height: usize, [r, g, b]: [u8; 3]) -> Vec<u8> {
         [b, g, r, 255].repeat(width * height)

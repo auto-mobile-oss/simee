@@ -97,7 +97,7 @@ impl Source for Still {
                 bgra
             }
         };
-        Ok(CameraFrame { width: spec.width, height: spec.height, bgra, tick })
+        Ok(CameraFrame::new(spec.width, spec.height, bgra, tick))
     }
 
     fn synthetic(&self) -> bool {
@@ -311,7 +311,7 @@ impl Source for Testcard {
             let lw = line.len() as u32 * GLYPH * scale;
             c.text(w.saturating_sub(lw) / 2, y, scale, line, Colour::WHITE);
         }
-        Ok(CameraFrame { width: w, height: h, bgra: c.bgra.into(), tick })
+        Ok(CameraFrame::new(w, h, c.bgra, tick))
     }
 
     fn synthetic(&self) -> bool {
@@ -365,8 +365,8 @@ mod tests {
 
     fn assert_frame_shape(f: &CameraFrame, spec: FrameSpec) {
         assert_eq!((f.width, f.height), (spec.width, spec.height));
-        assert_eq!(f.bgra.len(), spec.width as usize * spec.height as usize * 4);
-        assert!(f.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 0xff), "opaque");
+        assert_eq!(f.bgra().len(), spec.width as usize * spec.height as usize * 4);
+        assert!(f.bgra().as_chunks::<4>().0.iter().all(|p| p[3] == 0xff), "opaque");
     }
 
     #[test]
@@ -374,7 +374,7 @@ mod tests {
         let s = spec(64, 48);
         let f = frame_of("solid:#336699", s, Tick::start());
         assert_frame_shape(&f, s);
-        assert!(f.bgra.as_chunks::<4>().0.iter().all(|p| *p == [0x99, 0x66, 0x33, 0xff]));
+        assert!(f.bgra().as_chunks::<4>().0.iter().all(|p| *p == [0x99, 0x66, 0x33, 0xff]));
         let named = frame_of("solid:orange", s, Tick::start());
         assert_eq!(named.pixel(10, 10), [0, 165, 255, 255]);
     }
@@ -392,7 +392,7 @@ mod tests {
             assert_eq!(testcard_seq(&f), Some(seq as u32), "seq {seq}");
             frames.push(f);
         }
-        assert_ne!(frames[0].bgra, frames[1].bgra, "each frame differs");
+        assert_ne!(frames[0].bgra(), frames[1].bgra(), "each frame differs");
         // The bars: sample the middle of each one below the strip.
         let y = 480 / 3;
         for (i, colour) in BARS.iter().enumerate() {
@@ -403,7 +403,7 @@ mod tests {
         let small = frames[3].fit(320, 240);
         assert_eq!(testcard_seq(&small), Some(0xdead_beef));
         // The text band has lit pixels (the counter and clock).
-        let text_rows = &frames[4].bgra[(480 * 3 / 4 * 640 * 4) as usize..];
+        let text_rows = &frames[4].bgra()[(480 * 3 / 4 * 640 * 4) as usize..];
         assert!(text_rows.as_chunks::<4>().0.contains(&[255, 255, 255, 255]));
         assert_eq!(clock(UNIX_EPOCH + Duration::from_millis(3_723_004)), "01:02:03.004");
     }
@@ -441,7 +441,7 @@ mod tests {
         assert!(qr.get_module(0, 0) && qr.get_module(last, 0) && qr.get_module(0, last));
         assert_eq!(f.pixel(x0, y0), black);
         // A different text gives a different code.
-        assert_ne!(frame_of("qr:other", s, Tick::start()).bgra, f.bgra);
+        assert_ne!(frame_of("qr:other", s, Tick::start()).bgra(), f.bgra());
     }
 
     #[test]
@@ -465,7 +465,7 @@ mod tests {
         let (cx, cy) = ((min_x + max_x) / 2, (min_y + max_y) / 2);
         assert!(cx.abs_diff(160) < 20 && cy.abs_diff(120) < 20, "centre {cx},{cy}");
         assert_eq!(f.pixel(0, 0), [16, 16, 16, 255]);
-        assert_ne!(frame_of("text:World", s, Tick::start()).bgra, f.bgra);
+        assert_ne!(frame_of("text:World", s, Tick::start()).bgra(), f.bgra());
     }
 
     #[test]
@@ -473,10 +473,10 @@ mod tests {
         let mut s = open(&SourceSpec::Text("hi".into())).unwrap_or_else(|e| panic!("{e}"));
         let a = s.frame(spec(64, 64), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
         let b = s.frame(spec(64, 64), Tick { seq: 1, ..Tick::start() }).unwrap_or_else(|e| panic!("{e}"));
-        assert!(Arc::ptr_eq(&a.bgra, &b.bgra));
+        assert!(Arc::ptr_eq(&a.bgra(), &b.bgra()));
         assert_eq!(b.tick.seq, 1);
         let c = s.frame(spec(128, 64), Tick::start()).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(c.bgra.len(), 128 * 64 * 4);
+        assert_eq!(c.bgra().len(), 128 * 64 * 4);
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {

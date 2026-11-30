@@ -19,6 +19,10 @@
 //! session resubscribes at the size it is open at, so a relink never changes what the guest sees
 //! but the pixels. Captures go through one [`Hub`], so two cameras on one source share it.
 //!
+//! A source that delivers planar 4:2:0 in the HAL's own colour (an NV12 or I420 webcam: BT.601
+//! limited range) reaches the guest as its planes copied and reordered (`sim_core::yuv::from_planes`),
+//! never through BGRA; the RGB32 preview, or a source in another colour, converts through BGRA.
+//!
 //! Another device's screen comes as `feed:<socket>` (`sim_camera::feed`): the simee server
 //! captures that device and serves it on the socket, at the size and rate this camera subscribes
 //! at; emu only reads it, and links neither the Android nor the iOS stack (a `device:` link here
@@ -554,7 +558,10 @@ impl Session {
             return ko("unsupported frame size");
         }
         let frame = self.next_frame(facing, width, height);
-        let Some(bytes) = yuv::convert(&frame, width as usize, height as usize, format) else { return ko("conversion failed") };
+        let mut bytes = vec![0; format.frame_size(width as usize, height as usize)];
+        if !write_frame(&frame, width as usize, height as usize, format, &mut bytes) {
+            return ko("conversion failed");
+        }
         let addr = if offset >= area.base() { offset } else { area.base() + offset };
         match area.write(addr, &bytes) {
             Ok(()) => ok(),
@@ -582,11 +589,11 @@ impl Session {
         }
     }
 
-    /// The newest frame of the linked source as BGRA at `width` x `height`: resubscribing when the
+    /// The newest frame of the linked source at `width` x `height`: resubscribing when the
     /// size or the link changed, black when there's no source or it has delivered nothing yet. A
     /// source that fails to open or dies mid-stream is shown as the test card ("source missing")
     /// and retried with a growing delay.
-    fn next_frame(&mut self, facing: Facing, width: u32, height: u32) -> Arc<[u8]> {
+    fn next_frame(&mut self, facing: Facing, width: u32, height: u32) -> CameraFrame {
         let link = self.cameras.current(facing);
         let now = Instant::now();
         let stale = self.feed.as_ref().is_none_or(|f| {
@@ -639,27 +646,42 @@ impl Session {
             }
         }
         match &feed.last {
-            Some(f) if (f.width, f.height) == (width, height) => f.bgra.clone(),
-            Some(f) => f.fit(width, height).bgra,
-            None => vec![0; width as usize * height as usize * 4].into(),
+            Some(f) => f.fit(width, height),
+            None => CameraFrame::new(width, height, vec![0; width as usize * height as usize * 4], sim_camera::Tick::start()),
         }
     }
 }
 
-/// `ok:` and each part of a frame, converted from BGRA; None when the frame isn't `w` x `h`.
-fn pack(frame: &[u8], w: usize, h: usize, parts: &[(usize, CameraFormat)]) -> Option<Vec<u8>> {
+/// `ok:` and each part of a frame; None when the frame isn't `w` x `h`.
+fn pack(frame: &CameraFrame, w: usize, h: usize, parts: &[(usize, CameraFormat)]) -> Option<Vec<u8>> {
     let mut payload = Vec::with_capacity(3 + parts.iter().map(|p| p.0).sum::<usize>());
     payload.extend_from_slice(b"ok:");
     for &(len, fmt) in parts {
         if len > 0 {
             let at = payload.len();
             payload.resize(at + len, 0);
-            if !yuv::from_bgra(frame, w, h, fmt, &mut payload[at..]) {
+            if !write_frame(frame, w, h, fmt, &mut payload[at..]) {
                 return None;
             }
         }
     }
     Some(payload)
+}
+
+/// One frame into `out` as `format`. A planar frame in the HAL's own colour (BT.601 limited
+/// range, as UVC webcams send NV12 and I420) is repacked plane by plane, with no conversion; any
+/// other frame goes through BGRA (converted once per frame, shared with every other reader).
+fn write_frame(frame: &CameraFrame, w: usize, h: usize, format: CameraFormat, out: &mut [u8]) -> bool {
+    if (frame.width as usize, frame.height as usize) != (w, h) {
+        return false;
+    }
+    if let Some(planes) = frame.planar()
+        && (planes.matrix(), planes.range()) == (sim_camera::yuv::Matrix::Bt601, sim_camera::yuv::Range::Limited)
+        && format != CameraFormat::Rgb32
+    {
+        return yuv::from_planes(planes.planes(), w, h, format, out);
+    }
+    yuv::from_bgra(&frame.bgra(), w, h, format, out)
 }
 
 /// A fourcc as its four characters, for logs.
@@ -670,6 +692,8 @@ fn fourcc_text(code: u32) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
+
+    use sim_camera::Yuv420;
 
     use super::*;
     use crate::pipe::WorkerEvent;
@@ -1190,8 +1214,78 @@ mod tests {
 
     #[test]
     fn a_frame_of_the_wrong_size_is_ko_not_zeros() {
-        assert_eq!(pack(&[0u8; 4], 320, 240, &[(115_200, CameraFormat::Nv21)]), None);
-        let frame = vec![0u8; 32 * 32 * 4];
+        let tiny = CameraFrame::new(1, 1, vec![0u8; 4], sim_camera::Tick::start());
+        assert_eq!(pack(&tiny, 320, 240, &[(115_200, CameraFormat::Nv21)]), None);
+        let frame = CameraFrame::new(32, 32, vec![0u8; 32 * 32 * 4], sim_camera::Tick::start());
         assert_eq!(pack(&frame, 32, 32, &[(1536, CameraFormat::Nv21)]).map(|p| p.len()), Some(3 + 1536));
+    }
+
+    /// A 176x144 NV12 picture: luma from the column, chroma from the block.
+    fn nv12_picture(range: sim_camera::yuv::Range) -> Arc<Yuv420> {
+        let (w, h) = (176usize, 144usize);
+        let mut data: Vec<u8> = (0..w * h).map(|i| 16 + (i % w) as u8).collect();
+        data.extend((0..w / 2 * h / 2).flat_map(|i| [(60 + i % 88) as u8, (100 + i % 50) as u8]));
+        let (chroma, matrix) = (sim_camera::yuv::Chroma::Interleaved, sim_camera::yuv::Matrix::Bt601);
+        Arc::new(Yuv420::new(176, 144, chroma, matrix, range, data).expect("a picture"))
+    }
+
+    /// A webcam that sends one NV12 picture over and over.
+    struct Nv12Webcam(Arc<Yuv420>);
+
+    impl sim_camera::Source for Nv12Webcam {
+        fn frame(&mut self, _spec: FrameSpec, tick: sim_camera::Tick) -> sim_camera::Result<CameraFrame> {
+            Ok(CameraFrame::yuv(self.0.clone(), tick))
+        }
+    }
+
+    impl sim_camera::Opener for Nv12Webcam {
+        fn open(&self, _source: &SourceSpec, _spec: FrameSpec) -> sim_camera::Result<Box<dyn sim_camera::Source>> {
+            Ok(Box::new(Nv12Webcam(self.0.clone())))
+        }
+    }
+
+    #[test]
+    fn an_nv12_webcam_reaches_the_guest_as_copied_planes_without_a_bgra_round_trip() {
+        let picture = nv12_picture(sim_camera::yuv::Range::Limited);
+        let c = Arc::new(Cameras::with_opener(Nv12Webcam(picture.clone()), Duration::from_millis(40)));
+        c.link(Facing::Back, Some(SourceSpec::Webcam("nv12".into())));
+        let (y, uv) = picture.data().split_at(176 * 144);
+        let swapped: Vec<u8> = uv.chunks(2).flat_map(|p| [p[1], p[0]]).collect();
+        let (u, v): (Vec<u8>, Vec<u8>) = uv.chunks(2).map(|p| (p[0], p[1])).unzip();
+        let size = CameraFormat::Nv21.frame_size(176, 144);
+        for (format, chroma) in [
+            (CameraFormat::Nv12, uv.to_vec()),
+            (CameraFormat::Nv21, swapped),
+            (CameraFormat::Yu12, [&u[..], &v[..]].concat()),
+            (CameraFormat::Yv12, [&v[..], &u[..]].concat()),
+        ] {
+            let mut s = Session::new(Some(Facing::Back), c.clone(), None);
+            assert_eq!(payload(&s.handle(&format!("start dim=176x144 pix={}", format.fourcc()))), b"ok\0");
+            let r = s.handle(&format!("frame video={size} preview=0"));
+            let p = payload(&r);
+            assert_eq!(&p[..3], b"ok:", "{format:?}");
+            assert_eq!(&p[3..3 + 176 * 144], y, "{format:?}: the Y plane as the camera sent it");
+            assert_eq!(&p[3 + 176 * 144..3 + size], &chroma[..], "{format:?}: the chroma reordered, not recomputed");
+            assert!(!picture.converted(), "{format:?}: no BGRA was made");
+        }
+        // An RGB32 preview needs BGRA: converted then, once.
+        let mut s = Session::new(Some(Facing::Back), c, None);
+        assert_eq!(payload(&s.handle(&format!("start dim=176x144 pix={}", nv21()))), b"ok\0");
+        let preview = CameraFormat::Rgb32.frame_size(176, 144);
+        assert_eq!(&payload(&s.handle(&format!("frame video={size} preview={preview}")))[..3], b"ok:");
+        assert!(picture.converted());
+    }
+
+    #[test]
+    fn a_planar_frame_in_another_colour_goes_through_bgra() {
+        // Full range: repacking the planes would show the wrong levels, so the HAL converts.
+        let full = CameraFrame::yuv(nv12_picture(sim_camera::yuv::Range::Full), sim_camera::Tick::start());
+        let mut out = vec![0; CameraFormat::Nv21.frame_size(176, 144)];
+        assert!(write_frame(&full, 176, 144, CameraFormat::Nv21, &mut out));
+        assert_eq!(out[0], yuv::convert(&full.bgra(), 176, 144, CameraFormat::Nv21).unwrap_or_default()[0]);
+        assert_ne!(out[0], 16, "full-range 16 is not limited-range black");
+        assert!(full.planar().is_some_and(|p| p.converted()));
+        // A planar frame of the wrong size is refused like a BGRA one.
+        assert!(!write_frame(&full, 352, 288, CameraFormat::Nv21, &mut vec![0; CameraFormat::Nv21.frame_size(352, 288)]));
     }
 }
