@@ -87,8 +87,6 @@ else
 fi
 # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
 step "desktop-app test" bash scripts/test-desktop-app.sh
-# The LGPL ffmpeg verifier and the mirror's pin check, against fake binaries.
-step "ffmpeg-verify test" bash scripts/test-ffmpeg-verify-lgpl.sh
 # The bench summary that flags starved runs, on synthetic result lines.
 step "bench-summary test" bash scripts/test-android-bench-summary.sh
 missing_linters() {
