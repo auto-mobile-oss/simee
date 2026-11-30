@@ -455,6 +455,12 @@ fn gsm(info: &ConsoleInfo, words: &[&str]) -> String {
     }
 }
 
+/// How long `xr pointer ... click` holds the button. The XR compositor reads the dual-mode mouse
+/// once a frame: a release that follows the press within microseconds (one console command) was
+/// lost and the click selected nothing, while a press and a release sent as separate commands
+/// opened the app under the pointer (google-xr API 34, #1137).
+const XR_CLICK_HOLD: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// `xr ...` (simee extension, Android XR images): what the stock emulator's XR controls send the
 /// guest over `qemud:xr_service` (stock reaches them only through gRPC), the dual-mode mouse as a
 /// pointer at device pixels, and `xr status`. Syntax: [`sim_core::xr::USAGE`].
@@ -474,10 +480,12 @@ fn xr(info: &ConsoleInfo, words: &[&str]) -> String {
         Err(e) => return format!("KO: {e}"),
     };
     if let XrCommand::Pointer { x, y, phase } = command {
-        let guard = info.inputs.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(inputs) = guard.as_ref() else { return "KO: no input devices".into() };
-        let Some(mouse) = &inputs.mouse else { return "KO: no dual-mode mouse".into() };
-        let (width, height) = inputs.screen;
+        let (mouse, (width, height)) = {
+            let guard = info.inputs.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(inputs) = guard.as_ref() else { return "KO: no input devices".into() };
+            let Some(mouse) = &inputs.mouse else { return "KO: no dual-mode mouse".into() };
+            (mouse.clone(), inputs.screen)
+        };
         let (ax, ay) = (pointer_abs(x, width), pointer_abs(y, height));
         match phase {
             XrPointer::Move => mouse.pointer(ax, ay, None),
@@ -485,6 +493,7 @@ fn xr(info: &ConsoleInfo, words: &[&str]) -> String {
             XrPointer::Up => mouse.pointer(ax, ay, Some(false)),
             XrPointer::Click => {
                 mouse.pointer(ax, ay, Some(true));
+                std::thread::sleep(XR_CLICK_HOLD);
                 mouse.pointer(ax, ay, Some(false));
             }
         }
@@ -1782,7 +1791,9 @@ mod tests {
         let _no_mouse = attach_inputs(&info, false);
         assert_eq!(run(&info, "xr pointer 10 10"), "KO: no dual-mode mouse");
         let devices = attach_inputs(&info, true);
+        let started = std::time::Instant::now();
         assert_eq!(run(&info, "xr pointer 360 640 click"), "OK");
+        assert!(started.elapsed() >= XR_CLICK_HOLD, "the release waits a frame or more after the press (#1137)");
         let (x, y) = (sim_core::xr::pointer_abs(360, 720), sim_core::xr::pointer_abs(640, 1280));
         let mouse = devices.mouse.expect("mouse").take_queued();
         let left = |down| InputEvent::new(EV_KEY, emu_vmm::virtio::input::BTN_LEFT, down);

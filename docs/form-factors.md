@@ -125,6 +125,17 @@ sends the guest what the stock emulator's XR controls send over the `qemud:xr_se
 to XR images. `adb emu xr status` says whether the guest's XR service is connected and what it
 last answered. The desktop gives XR devices look-left, recenter and look-right buttons.
 
+Checked against the stock emulator on the same `google-xr` API 34 r8 AVD (#1137): the guest logs
+every `xr` message as it logs stock's. Neither emulator shows a change for `rotate`'s roll or
+for `options` (the guest logs the new environment and passthrough, and the desert home
+environment stays the same). This image's XR service predates message types 12 and 13. It
+answers `xr hand` and `xr eye`, and stock's `xr_hand_event` and `xr_eye_event`, with "Received
+unexpected message type". On this image, select with the pointer instead: `xr pointer X Y click`
+in mouse or eye mode opens the app under the pointer. In hand mode the guest takes the click as a
+pinch, but it selected nothing in our check. Pan and zoom drags move and scale the home panel. The
+Meta key toggles the home panel (clock, buttons, apps), on stock too:
+`adb shell input keyevent KEYCODE_META_LEFT`.
+
 `--form-factor` on iOS only checks the device type; on Android it also shapes the new AVD (screen
 size, a foldable's hinge sensor). An image can't boot another family's form factor:
 

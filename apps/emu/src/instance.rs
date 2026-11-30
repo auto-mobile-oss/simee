@@ -865,6 +865,14 @@ impl BootPlan {
             bc.set("androidboot.qemu.virtiowifi", "1");
             plan.boot_props.push((WIFI_MAC_PREFIX.to_string(), opts.port.unwrap_or(5554).to_string()));
         }
+        if plan.dual_mode_mouse {
+            // Stock 37.2.13 gives an XR headset both (`getprop` on a stock-booted google-xr
+            // API 34 AVD). Without the driver flag the guest's compositor takes the mouse's
+            // absolute moves as relative motion: the cursor travels about a quarter of the way to
+            // each `xr pointer` target, and clicks land near the middle of the view (#1137).
+            bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
+            bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
+        }
         if takes_bootconfig(avd) {
             plan.bootconfig = bc;
         } else {
@@ -1833,6 +1841,17 @@ mod tests {
         assert!(glasses.contains("virtio-input: touchpad") && !glasses.contains("dual-mode mouse"), "{glasses}");
         assert!(plan(&s, "car").devices().contains(&"qemud:car (vehicle HAL)"));
         assert!(plan(&s, "headset").devices().contains(&"qemud:xr_service"));
+
+        // Stock's bootconfig for the dual-mode mouse: the guest positions its cursor absolutely
+        // only with the driver flag (#1137). Devices without the mouse don't get it.
+        let mouse = |n: &str| {
+            let p = plan(&s, n);
+            ["androidboot.qemu.dual_mode_mouse_driver", "androidboot.qemu.dual_mode_mouse_hide_guest_cursor"]
+                .map(|k| p.bootconfig.get(k).map(str::to_owned))
+        };
+        assert_eq!(mouse("headset"), [Some("1".to_owned()), Some("1".to_owned())]);
+        assert_eq!(mouse("glasses"), [None, None], "a touchpad, no mouse");
+        assert_eq!(mouse("phone"), [None, None]);
     }
 
     #[test]
