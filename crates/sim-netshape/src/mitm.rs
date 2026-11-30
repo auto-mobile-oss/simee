@@ -468,6 +468,10 @@ fn pump(
             break;
         }
     }
+    // What the mocker queued for the device goes out before the device hears this side is done.
+    if let Some((m, _, _)) = mocked.filter(|_| !up) {
+        m.settle();
+    }
     // This side is done: the other end hears so, as a TLS close and then a TCP one.
     if let Ok(mut t) = to.conn.lock() {
         t.send_close_notify();

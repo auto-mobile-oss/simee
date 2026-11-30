@@ -987,16 +987,28 @@ impl Mocking {
         if let Some(w) = watch {
             w.feed(s, false, &out.device, Instant::now());
         }
-        if let Ok(mut o) = self.outbox.lock() {
-            o.bytes += out.device.len();
-            o.queue.push_back(out.device.clone());
-        }
+        let mut o = self.outbox();
+        o.bytes += out.device.len();
+        o.queue.push_back(out.device.clone());
+    }
+
+    /// The outbox. A thread that panicked holding it may have lost bytes: the device side is
+    /// then failed, so the relay ends rather than going on with a gap in the stream.
+    fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
+        self.outbox.lock().unwrap_or_else(|poisoned| {
+            let mut g = poisoned.into_inner();
+            g.failed = true;
+            g.queue.clear();
+            g.bytes = 0;
+            g.flushing = false;
+            g
+        })
     }
 
     /// Writes the queue to the device unless another thread is already doing so (it takes what
     /// was just queued too). False once a write has failed. Holds no lock while it writes.
     fn flush(&self, device: Sink<'_>) -> bool {
-        let Ok(mut o) = self.outbox.lock() else { return false };
+        let mut o = self.outbox();
         if o.flushing {
             return !o.failed;
         }
@@ -1011,7 +1023,7 @@ impl Mocking {
             drop(o);
             self.drained.notify_all();
             let ok = device(&b);
-            let Ok(mut g) = self.outbox.lock() else { return false };
+            let mut g = self.outbox();
             if !ok {
                 g.failed = true;
                 g.queue.clear();
@@ -1024,11 +1036,22 @@ impl Mocking {
     /// Waits while a lot is queued for the device and being written: the origin can't be read
     /// further than the device takes.
     fn wait_for_room(&self) {
-        let Ok(mut o) = self.outbox.lock() else { return };
+        let mut o = self.outbox();
         while o.bytes > OUTBOX_ROOM && o.flushing && !o.failed {
-            let Ok(g) = self.drained.wait(o) else { return };
-            o = g;
+            o = self.drained.wait(o).unwrap_or_else(|p| p.into_inner());
         }
+    }
+
+    /// Waits until everything queued for the device has been written (or a write failed). Called
+    /// before the device side is closed: `flush` returns at once when another thread is writing
+    /// (it takes what was queued too), so without this a close could overtake that thread's
+    /// bytes. Takes no lock while it waits, so the other direction goes on reading the upload.
+    pub fn settle(&self) -> bool {
+        let mut o = self.outbox();
+        while (o.flushing || !o.queue.is_empty()) && !o.failed {
+            o = self.drained.wait(o).unwrap_or_else(|p| p.into_inner());
+        }
+        !o.failed
     }
 
     /// Bytes the device sent (the watcher has seen them). `later` is told of answers due after a
@@ -1155,6 +1178,9 @@ pub(crate) fn tunnel_mocked(
             total += n as u64;
             go = mocking.down(s, host, Some(watch), &buf[..n], &to_dev, &to_org);
         }
+        if go {
+            mocking.settle();
+        }
         end(&dev, if go { Shutdown::Write } else { Shutdown::Both });
         (up.join().unwrap_or(0), total)
     })
@@ -1242,6 +1268,77 @@ mod tests {
         });
         assert_eq!(&*wrote.lock().expect("wrote"), b"onetwo", "in the order the mocker made them");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A close doesn't overtake bytes another thread is still writing: `down` returns at once when
+    /// a flusher is busy (it takes the queue too), so the relay settles the outbox before it ends
+    /// the device side, or the tail of an answer is lost (the origin's last DATA and its EOF while
+    /// a timer thread writes a large delayed answer).
+    #[test]
+    fn settling_waits_for_the_thread_that_is_writing() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join(format!("sim-netshape-settle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let s = &*proxy.shared;
+        let mocking = Mocking::new(Box::new(Echo));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let wrote = Mutex::new(Vec::<u8>::new());
+        let device = |b: &[u8]| {
+            let first = wrote.lock().expect("wrote").is_empty();
+            if first {
+                entered_tx.send(()).ok();
+                go_rx.lock().expect("go").recv().ok();
+            }
+            wrote.lock().expect("wrote").extend_from_slice(b);
+            true
+        };
+        let origin = |_: &[u8]| true;
+        std::thread::scope(|scope| {
+            let timer = scope.spawn(|| mocking.down(s, "a.test", None, b"delayed answer", &device, &origin));
+            entered_rx.recv_timeout(Duration::from_secs(10)).expect("the first write is blocked");
+            let (done_tx, done_rx) = mpsc::channel();
+            let (mocking, device, origin, wrote) = (&mocking, &device, &origin, &wrote);
+            let last = scope.spawn(move || {
+                // The origin's last bytes return at once, as the writer is busy; then it closes.
+                let more = mocking.down(s, "a.test", None, b" last", device, origin);
+                let settled = mocking.settle();
+                done_tx.send((more, settled, wrote.lock().expect("wrote").clone())).ok();
+            });
+            assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err(), "settled while bytes were still queued");
+            go_tx.send(()).expect("go");
+            let (more, settled, at_close) = done_rx.recv_timeout(Duration::from_secs(10)).expect("settled");
+            assert!(more && settled);
+            assert_eq!(at_close, b"delayed answer last", "everything was written before the close");
+            assert!(timer.join().expect("timer"));
+            last.join().expect("last");
+        });
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A panic holding the outbox may have lost bytes: the device side then fails, loudly.
+    #[test]
+    fn a_poisoned_outbox_fails_the_device_side() {
+        let proxy_dir = std::env::temp_dir().join(format!("sim-netshape-poison-{}", std::process::id()));
+        std::fs::create_dir_all(&proxy_dir).expect("dir");
+        let proxy = Proxy::start(proxy_dir.join("p.conf")).expect("proxy");
+        let s = &*proxy.shared;
+        let mocking = Mocking::new(Box::new(Echo));
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _held = mocking.outbox.lock().expect("outbox");
+                    panic!("poison the outbox");
+                })
+                .join()
+        });
+        let device = |_: &[u8]| true;
+        let origin = |_: &[u8]| true;
+        assert!(!mocking.down(s, "a.test", None, b"x", &device, &origin), "the relay ends");
+        assert!(!mocking.settle());
+        std::fs::remove_dir_all(proxy_dir).ok();
     }
 
     #[test]

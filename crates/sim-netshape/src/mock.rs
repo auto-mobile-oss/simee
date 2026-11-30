@@ -452,11 +452,9 @@ impl Rewrite {
 pub(crate) fn read_regular(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    // Checked before opening: opening a FIFO would wait for a writer.
-    if !std::fs::metadata(path).map_err(|e| at(&e))?.is_file() {
-        return Err(at(&"not a regular file"));
-    }
-    let file = std::fs::File::open(path).map_err(|e| at(&e))?;
+    // Opened without waiting for a writer (a FIFO swapped in after any earlier look would
+    // block `open`), then judged by the open handle, which can't be swapped.
+    let file = open_nonblocking(path).map_err(|e| at(&e))?;
     let meta = file.metadata().map_err(|e| at(&e))?;
     if !meta.is_file() {
         return Err(at(&"not a regular file"));
@@ -470,6 +468,20 @@ pub(crate) fn read_regular(path: &Path, max: usize) -> Result<Vec<u8>, String> {
         return Err(format!("{} is more than {max} bytes; at most {max} are read", path.display()));
     }
     Ok(bytes)
+}
+
+/// Opens `path` for reading without blocking on a FIFO's missing writer.
+#[cfg(unix)]
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // O_NONBLOCK: 0x4 on macOS, 0o4000 on Linux (the std has no name for it).
+    const NONBLOCK: i32 = if cfg!(target_os = "macos") { 0x4 } else { 0o4000 };
+    std::fs::OpenOptions::new().read(true).custom_flags(NONBLOCK).open(path)
+}
+
+#[cfg(not(unix))]
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// What a connection's mocker made of bytes one side sent: what goes on to each side, and how
@@ -717,6 +729,15 @@ mod tests {
             assert!(err.contains("not a regular file"), "{err}");
             let f = File::default();
             assert!(f.set(Some(zero.to_path_buf())).expect_err("a rules file").contains("not a regular file"));
+            // A FIFO with no writer is refused at once; opening it for reading blocking would wait.
+            let fifo = dir.join("pipe");
+            if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let path = fifo.clone();
+                std::thread::spawn(move || tx.send(read_regular(&path, 100)).ok());
+                let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the read of a FIFO didn't block");
+                assert!(got.expect_err("a FIFO").contains("not a regular file"));
+            }
         }
         std::fs::remove_dir_all(&dir).ok();
     }
