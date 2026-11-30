@@ -339,26 +339,36 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
         if size > MAX_SAMPLE_BYTES {
             return Err(invalid(format!("frame {i} is {size} bytes")));
         }
-        let pts = dts + composition.as_ref().map_or(0, |c| i64::from(c[i]));
+        let too_long = || invalid(format!("frame {i}'s time overflows"));
+        let pts = dts.checked_add(composition.as_ref().map_or(0, |c| i64::from(c[i]))).ok_or_else(too_long)?;
+        let frame_end = pts.checked_add(i64::from(durations[i])).ok_or_else(too_long)?;
         earliest = earliest.min(pts);
-        latest = latest.max(pts + i64::from(durations[i]));
+        latest = latest.max(frame_end);
         let sync = syncs.as_ref().is_none_or(|s| s.binary_search(&(i as u32)).is_ok());
         frames.push(Entry { offset, size, pts, sync });
-        dts += i64::from(durations[i]);
+        dts = dts.checked_add(i64::from(durations[i])).ok_or_else(too_long)?;
     }
     // The edit's start is time 0, or with no edit list the earliest frame.
     let (start, length) = edit.unwrap_or((earliest, None));
-    let end = length.map_or(latest - start, |l| l.min(latest - start));
+    let past = |start: i64| {
+        invalid(format!(
+            "its edit list plays from {} s, after the last frame",
+            Duration::from_nanos(u64::try_from(i128::from(start) * 1_000_000_000 / i128::from(timescale)).unwrap_or(0)).as_secs_f64()
+        ))
+    };
+    // Refuse a start past the last frame before any subtraction from it.
+    if start >= latest {
+        return Err(past(start));
+    }
+    let available = latest - start;
+    let end = length.map_or(available, |l| l.min(available));
     for f in &mut frames {
-        f.pts -= start;
+        f.pts = f.pts.checked_sub(start).ok_or_else(|| invalid("its edit list starts too far from its frames"))?;
     }
     // The frame showing when the edit starts: the last to start at or before it, else the first after.
     let shown_from = frames.iter().map(|f| f.pts).filter(|&p| p <= 0).max().unwrap_or(0);
     if end <= 0 || !frames.iter().any(|f| f.pts >= shown_from && f.pts < end) {
-        return Err(invalid(format!(
-            "its edit list plays from {} s, after the last frame",
-            Duration::from_nanos(u64::try_from(i128::from(start) * 1_000_000_000 / i128::from(timescale)).unwrap_or(0)).as_secs_f64()
-        )));
+        return Err(past(start));
     }
     let reorders = frames.windows(2).any(|w| w[1].pts < w[0].pts);
     Ok(Track { timescale, width, height, codec, quarter_turns, mirror, frames, end, shown_from, reorders })
@@ -945,5 +955,58 @@ mod tests {
         assert_eq!(boxes(&[0, 0, 0, 0]).map(|b| b.len()), Ok(0), "QuickTime's zero terminator");
         assert_eq!(boxes(&[&small[..], &[0; 4]].concat()).map(|b| b.len()), Ok(1), "after a box too");
         assert_eq!(boxes(&[&small[..], &[0; 20]].concat()).map(|b| b.len()), Ok(1), "and padding of any length");
+    }
+
+    fn wide(edits: Vec<Edit>, composition: Option<Vec<i32>>) -> Build {
+        let mut b = edited(edits);
+        b.edits_v1 = true;
+        b.composition = composition;
+        b
+    }
+
+    #[test]
+    fn crafted_edit_lists_and_offsets_fail_instead_of_overflowing() {
+        // media_time near i64::MAX with a negative ctts offset: refused before the subtraction.
+        for media_time in [i64::MAX, i64::MAX - 1, i64::MAX / 2, 1 << 62] {
+            let b = wide(vec![Edit::new(100, media_time)], Some(vec![-5; 5]));
+            let err = open(&b, "huge-media-time").err();
+            assert!(matches!(&err, Some(Error::Invalid(m)) if m.contains("after the last frame")), "{media_time}: {err:?}");
+        }
+        // A negative ctts offset alone shifts every frame; the edit still plays.
+        let m = ok(open(&wide(vec![Edit::new(0, 0)], Some(vec![-5; 5])), "negative-ctts"));
+        assert_eq!(pts(&m), vec![-5, 95, 195, 295, 395]);
+        // A huge segment_duration runs to the media's end, and doesn't overflow the join of segments.
+        let m = ok(open(&wide(vec![Edit::new(u64::MAX, 0)], None), "huge-duration"));
+        assert_eq!(m.track.end, 500);
+        let b = wide(vec![Edit::new(u64::MAX, 0), Edit::new(u64::MAX, i64::MAX)], None);
+        // The segments join (0 + i64::MAX) and the saturated length is cut to the media.
+        assert_eq!(ok(open(&b, "huge-join")).track.end, 500);
+        let b = wide(vec![Edit::new(u64::MAX, 100), Edit::new(u64::MAX, i64::MAX)], Some(vec![i32::MIN; 5]));
+        assert!(open(&b, "huge-both").is_err());
+    }
+
+    #[test]
+    fn random_edit_lists_and_offsets_never_panic() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let pick = |r: u64| match r % 5 {
+            0 => i64::MAX,
+            1 => i64::MIN,
+            2 => (r >> 8) as i64,
+            3 => ((r >> 8) % 1000) as i64,
+            _ => -(((r >> 8) % 1000) as i64),
+        };
+        for _ in 0..200 {
+            let edits = (0..=next() % 3).map(|_| Edit::new(next() >> (next() % 64), pick(next()))).collect();
+            let composition = (0..5).map(|_| pick(next()) as i32).collect();
+            let mut b = wide(edits, Some(composition));
+            b.edits_v1 = next() % 4 != 0;
+            let _ = open(&b, "fuzz");
+        }
     }
 }
