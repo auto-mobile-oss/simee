@@ -380,6 +380,11 @@ impl RotateQueue {
         self.ready.notify_all();
     }
 
+    /// Whether the queue is closed: its thread has ended (or is about to), by a panic or not.
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+
     /// The next press to send, waiting for one; `None` once closed or `stop` is set.
     fn take(&self, stop: &AtomicBool) -> Option<(u64, Orientation)> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -409,6 +414,17 @@ impl Drop for Rotator {
     fn drop(&mut self) {
         self.queue.close();
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+/// Sends press `press` (asking for `target`) to the rotate thread in `slot`, starting one with
+/// `spawn` when there is none or the last one has ended (a panic closes its queue, #998), so
+/// Rotate works again without the device reconnecting. False if no thread took the press.
+pub fn push_press(slot: &mut Option<Rotator>, spawn: impl FnOnce() -> Option<Rotator>, press: u64, target: Orientation) -> bool {
+    if slot.as_ref().is_none_or(|r| r.queue.is_closed()) {
+        *slot = spawn();
+    }
+    slot.as_ref().is_some_and(|r| r.queue.push(press, target))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -962,6 +978,50 @@ mod tests {
         assert!(thread.join().is_err(), "the thread panicked");
         assert!(shared.follow(Some(Rotation::Deg90), false), "the device's own turn once the thread is gone");
         assert!(!rotator.queue.push(press + 1, target), "closed: a later press is refused, not held");
+    }
+
+    /// #998: after the rotate thread panicked, the next press starts a fresh thread and is sent.
+    #[test]
+    fn a_press_after_a_panicked_rotate_thread_starts_a_new_one() {
+        use sim_core::form_factor::FormFactor;
+        use sim_core::rotation::Rotation;
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Instant;
+
+        let inner = sim_core::duo::INNER_PX;
+        let shared = Arc::new(Shared::default());
+        shared.set_panel_size(inner);
+        shared.follow(Some(Rotation::Deg90), false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let spawn = |panic: bool| {
+            let (shared, calls) = (shared.clone(), calls.clone());
+            move || {
+                super::spawn_rotator(shared, move || {
+                    move |_| -> Result<(), String> {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        if panic {
+                            panic!("the API call panicked");
+                        }
+                        Ok(())
+                    }
+                })
+            }
+        };
+        let mut slot = None;
+        let (press, target, _) = super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, Instant::now());
+        assert!(super::push_press(&mut slot, spawn(true), press, target));
+        slot.as_mut().and_then(|r| r.thread.take()).expect("its thread").join().expect_err("panicked");
+        assert!(slot.as_ref().is_some_and(|r| r.queue.is_closed()), "the dead thread's queue is closed");
+        let (press, target, _) = super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, Instant::now());
+        assert!(super::push_press(&mut slot, spawn(false), press, target), "a fresh thread takes the press");
+        slot.as_mut().and_then(|r| r.thread.take()).expect("its thread");
+        let started = Instant::now();
+        while calls.load(Ordering::SeqCst) < 2 && started.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the second press was sent");
+        // A live thread is kept, not replaced.
+        assert!(super::push_press(&mut slot, || panic!("no respawn"), press + 1, target));
     }
 
     /// Review of #912, finding 3: an iPhone Duo unfolding swaps the cover for the inner screen.

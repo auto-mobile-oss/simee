@@ -145,10 +145,8 @@ impl Live {
             if changed {
                 self.shared.wake();
             }
-            if self.rotator.is_none() {
-                self.rotator = api_rotator(self.udid.clone(), self.shared.clone());
-            }
-            if !self.rotator.as_ref().is_some_and(|r| r.queue.push(press, next)) {
+            let (udid, shared) = (self.udid.clone(), self.shared.clone());
+            if !crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next) {
                 self.shared.abandon_turn(press);
                 eprintln!("rotate: no rotate thread");
             }
