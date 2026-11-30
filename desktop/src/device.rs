@@ -1039,19 +1039,24 @@ mod tests {
         let shared = Arc::new(Shared::default());
         assert!(shared.follow_screen(Some(Rotation::Deg0), Some(outer), false));
         assert_eq!(shared.view(), (Rotation::Deg0, Some(outer)));
-        let done = Arc::new(AtomicBool::new(false));
+        let (done, reading) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let reader = {
-            let (shared, done) = (shared.clone(), done.clone());
+            let (shared, done, reading) = (shared.clone(), done.clone(), reading.clone());
             std::thread::spawn(move || {
                 let mut seen = 0u32;
                 while !done.load(Ordering::Relaxed) {
                     let view = shared.view();
                     assert!(view == (Rotation::Deg0, Some(outer)) || view == (Rotation::Deg90, Some(inner)), "torn: {view:?}");
                     seen += 1;
+                    reading.store(true, Ordering::Release);
                 }
                 seen
             })
         };
+        // On a loaded host the reader may not have run by the time the writes are over: start them once it has read.
+        while !reading.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         for _ in 0..20_000 {
             assert!(shared.follow_screen(Some(Rotation::Deg90), Some(inner), false), "unfolded");
             assert!(shared.follow_screen(Some(Rotation::Deg0), Some(outer), false), "folded");
