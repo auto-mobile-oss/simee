@@ -4075,6 +4075,17 @@ pub(crate) mod tests {
         Unprobed(String),
     }
 
+    /// Parameters that keep a probe from waiting: with none, `settle` polls the fake guest for its
+    /// whole default timeout (it never quiets) and `shake` plays its full second. The probe is about which parameters a method
+    /// requires, not what they do.
+    fn quick(method: &str) -> Vec<(&'static str, Value)> {
+        match method {
+            "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
+            "shake" => vec![("duration_ms", json!(0))],
+            _ => Vec::new(),
+        }
+    }
+
     /// Drives `method` on the Android dispatcher, on the running fake device `device`, from the
     /// schema's required fields.
     fn probe_android(s: &mut Session, method: &str, device: &str) -> Probe {
@@ -4088,6 +4099,10 @@ pub(crate) mod tests {
         }
         for name in required.iter().filter(|n| *n != "device") {
             params[name] = dummy(&schema["properties"][name]);
+        }
+        for (name, value) in quick(method) {
+            assert!(schema["properties"].get(name).is_some(), "`{method}` has no `{name}` to keep its probe quick");
+            params[name] = value;
         }
         // Give the parameters the dispatcher asks for beyond the required ones: each must be a member of
         // a group of alternatives, or the schema leaves out something every call needs.
@@ -4241,6 +4256,20 @@ pub(crate) mod tests {
         android.create("car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
         // The app methods run adb: the fake one, so the probe never reaches a host's.
         sim_android::testing::fake_adb(&android);
+        // The tooling methods read the SDK's repository manifests: fresh ones in the download cache
+        // keep them off the network (curl would run for each method otherwise).
+        let sdk_handle = emu_sdk::Sdk::new(root.join("sdk")).expect("sdk");
+        for (url, body) in [
+            (emu_sdk::repository_url(), include_str!("../../emu-sdk/testdata/repository2-3.xml")),
+            (
+                emu_sdk::sites_url(),
+                r#"<common:site-list xmlns:sdk="http://schemas.android.com/sdk/android/addons-list/5" xmlns:common="http://schemas.android.com/repository/android/sites-common/1"></common:site-list>"#,
+            ),
+        ] {
+            let cache = sdk_handle.cache_path(&url);
+            std::fs::create_dir_all(cache.parent().expect("downloads")).expect("downloads dir");
+            std::fs::write(cache, body).expect("manifest");
+        }
         // One fake emulator is advertised at a time (its advertisement is named for this process).
         let mut fakes = vec![fake_emulator(&android, "fold")];
         let mut advertised = "fold";
