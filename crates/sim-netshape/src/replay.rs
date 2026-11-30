@@ -337,7 +337,7 @@ pub fn tls_client(extra: &[&[u8]]) -> Result<std::sync::Arc<rustls::ClientConfig
     for der in extra {
         roots.add(rustls::pki_types::CertificateDer::from(der.to_vec())).map_err(|e| format!("a root for replays: {e}"))?;
     }
-    let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+    let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| e.to_string())?
         .with_root_certificates(roots)
