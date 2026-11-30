@@ -39,7 +39,7 @@ flat, are byte-identical on the two backends. Under live Rust editing (the `hot`
 compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
 screenshots are byte-identical to the build without it on both backends.
 
-The [demos page](https://simee.fly.dev/demos/) shows every body in the 3D view, open, half-open
+The [demos page](https://simee.dev/demos/) shows every body in the 3D view, open, half-open
 and folded for the foldables; `scripts/media/demos.sh` renders those figures from headless scenes.
 
 ### What a body looks like

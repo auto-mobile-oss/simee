@@ -443,3 +443,15 @@ fn the_head_carries_a_link_preview_image() {
     assert!(png.len() < 1_000_000, "the preview is {} bytes", png.len());
     assert!(!crate::TITLE.contains('&') && !crate::home::SUBTITLE.contains('&'), "write 'and', not '&', in the titles");
 }
+
+/// The canonical origin is simee.dev in the build's default and in the deploy's, and the build
+/// escapes only what an attribute needs: an apostrophe stays an apostrophe.
+#[test]
+fn the_canonical_origin_is_simee_dev_and_apostrophes_stay_plain() {
+    let build = include_str!("../scripts/build.sh");
+    assert!(build.contains("origin=${SIMEE_WEB_ORIGIN:-https://simee.dev}"));
+    assert!(!build.contains("simee.fly.dev"), "the build names no other origin");
+    let workflow = include_str!("../../.github/workflows/website.yml");
+    assert!(workflow.contains("vars.SIMEE_WEB_ORIGIN || 'https://simee.dev'"));
+    assert!(build.contains("quote=False"), "html.escape(value) alone turns ' into &#x27;");
+}

@@ -4,9 +4,9 @@
 # robots.txt, sitemap.xml and llms.txt. Serve dist/ with any static host; the Dockerfile serves
 # it on Fly.
 #
-#   website/scripts/build.sh                 # production: https://simee.fly.dev
+#   website/scripts/build.sh                 # production: https://simee.dev
 #   website/scripts/build.sh --dev           # quicker, larger wasm; noindex everywhere
-#   SIMEE_WEB_ORIGIN=https://simee.dev website/scripts/build.sh
+#   SIMEE_WEB_ORIGIN=http://localhost:8765 website/scripts/build.sh
 #
 # Needs the wasm32-unknown-unknown target, the wasm-bindgen CLI at the version in Cargo.lock and
 # python3. binaryen's wasm-opt, when installed, makes the wasm smaller.
@@ -14,7 +14,7 @@ set -euo pipefail
 site=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$site/.." && pwd)
 out=${OUT:-$site/dist}
-origin=${SIMEE_WEB_ORIGIN:-https://simee.fly.dev}
+origin=${SIMEE_WEB_ORIGIN:-https://simee.dev}
 # The live demo's relay (website/media), which /demos/ plays from.
 media=${SIMEE_WEB_MEDIA_ORIGIN:-https://simee-media.fly.dev}
 dev=false
@@ -70,9 +70,9 @@ template, file, origin, path, title, description, canonical, dev, media = sys.ar
 url = origin + path
 page = open(template).read()
 page = page.replace("<!--robots-->", '<meta name="robots" content="noindex, nofollow" />' if dev == "true" else "")
-page = page.replace("<!--canonical-->", f'<link rel="canonical" href="{html.escape(url)}" />' if canonical == "1" else "")
+page = page.replace("<!--canonical-->", f'<link rel="canonical" href="{html.escape(url, quote=True)}" />' if canonical == "1" else "")
 for key, value in (("__TITLE__", title), ("__DESCRIPTION__", description), ("__URL__", url), ("__ORIGIN__", origin), ("__MEDIA__", media)):
-    page = page.replace(key, html.escape(value))
+    page = page.replace(key, html.escape(value, quote=False).replace('"', "&quot;"))
 open(file, "w").write(page)
 PY
   (cd "$out" && SIMEE_WEB_ROUTE=$path "$bin" --html "$file" --html-widths "$widths" --html-template "$file" --theme light)
