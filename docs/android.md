@@ -1323,9 +1323,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     device: inflating the balloon by 1 GiB released 520 MB (`released_bytes`). `footprint`'s
     total fell 403 MB, while `phys_footprint` fell 800 MB and RSS 838 MB. Stock's QEMU is
     counted the same way. So the RSS comparisons in `docs/benchmarks.md` are like for like, but
-    both emulators' figures include their resident guest RAM twice. Not checked: whether the
-    host's free memory moved by the single amount (other lanes' noise on this host was larger
-    than the change).
+    both emulators' figures include their resident guest RAM twice. The second count is
+    bookkeeping, not memory the host holds: in a VM in a test, 1 GiB of guest RAM the host
+    wrote raised RSS, `phys_footprint` and the host's anonymous pages (`vm_stat`) by 1 GiB each;
+    the guest then writing a word in every 4 KiB page raised RSS and `phys_footprint` by another
+    1 GiB, and the host's anonymous pages moved by −56, −146 and +116 MiB in three runs (other
+    processes' noise, no growth; M3 Max, macOS 26.6, 2026-11-30, host load above 200;
+    `cargo test --release -p simee-emu-hvf --test discard_probe -- --ignored --nocapture --exact
+    probe_double_count_host_and_guest_touched`).
   - The stock emulator gives an API 36 guest 2560 MB whatever `-memory` says ("Increasing RAM
     size to 2560MB"; `MemTotal` 2,531,868 kB against emu's 2,022,008 kB), so its guest RAM row
     is larger by design. Without a window, stock picks software rendering (lavapipe and
@@ -1353,6 +1358,42 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     Android guest keeps its RAM in page cache: `MemFree` was 134 MB at idle, under that line,
     and lower still while the balloon held memory. Deflating 1 GiB brought free memory to
     971 MB, and `reported_bytes` rose to 172 MB within 30 s.
+  - So loading the driver (`sim_core::memory::LOAD_DRIVER`) now also sets the reporting order
+    to the host's 16 KiB page (`page_reporting_order` 2 on a 4 KiB-page guest, 0 on a 16 KiB
+    one; the knob is read at each reporting pass). The margin above the low watermark falls from
+    128 MiB to 512 KiB, so a settled guest's free memory goes back to the host. Measured on a
+    throwaway API 36 `google_apis` phone (1080x2424, 2048 MB, `-balloon -no-window -no-audio`),
+    the release emu at 292575ed, M3 Max, macOS 26.6, 2026-11-30, one boot, host load 50 to 110
+    with other lanes' devices and CI (`scripts/bench/quiet.sh check` failed, so not in
+    `docs/benchmarks.md`). In MB; `footprint` is its dirty total (each page once), guest RAM is
+    `guest_ram_resident`, graphics is `IOAccelerator` plus unmapped graphics:
+
+    | When | `ps` RSS | `footprint` | Guest RAM | Graphics | Heap | `reported` | Guest `MemFree` / `Cached` / swap used |
+    |---|---|---|---|---|---|---|---|
+    | 2 min after boot, driver loaded by `memory` | 4050 | 2228 | 2048 | 284 | 61 | 0 | 145 / 758 / 585 |
+    | 6 apps open (Settings, Chrome, Maps, YouTube, Photos, Calendar) | 4093 | 2438 | 2048 | 462 | 80 | 0 | 135 / 655 / 821 |
+    | Those apps force-stopped, 20 s later | 4092 | 2352 | 2048 | 375 | 81 | 0 | 153 / 744 / 646 |
+    | 2.5 min later, order 10 (the default) | 4093 | 2346 | 2048 | 367 | 82 | 0 | 152 / 769 / 696 |
+    | 45 s after setting order 2 | 3911 | 2259 | 1953 | 367 | 82 | 109 | 213 / 770 / 736 |
+    | 2 min later, order 2 | 3967 | 2308 | 1981 | 390 | 83 | 143 | 169 / 798 / 725 |
+    | 2 min after setting order 10 again | 3864 | 2244 | 1942 | 390 | 83 | 240 | 167 / 812 / 724 |
+
+    - Every page of guest RAM was resident 2 minutes after boot: the guest was already swapping
+      to zram (a 1080x2424 phone in 2 GB), so free memory sat near the watermark. Order 2 gave
+      back about 100 MB of it (about 4% of the single-counted figure), and the guest takes
+      pages back as it needs them (1953 to 1981 MB in 2 minutes). The 97 MB reported after
+      returning to order 10 came in the first minute; it then held at 240 MB for 80 s, so a pass
+      already running probably finished at order 2.
+    - With the new load command, on a second boot of the same AVD: the knob read 2 after
+      `memory` loaded the driver, and 396 MB had been reported and given back 90 s later, while
+      the AutoMobile harness drove the device.
+    - Idle emu CPU was the same either way: 7.6 s of CPU in 2 minutes at order 2, 7.4 s at
+      order 10 (`ps -o time`, a loaded host).
+    - RSS counts guest RAM twice and leaves out the renderer's unmapped graphics memory: RSS
+      minus guest RAM was 226 to 393 MB under `footprint`, which is the unmapped graphics (150 to
+      315 MB) plus 73 to 78 MB in every row. No other host buffer holds the gap. Graphics is what moves
+      with apps: 284 MB idle, 462 MB with six apps open, 367 to 390 MB once they closed. At this
+      screen size it is larger than at 720x1280 (214 MB above).
   - For farm density, an idle emu device here takes about 2.0 GB, and stock takes 2.4 to
     2.9 GB. Admission seeds Android at 2.8 GB and then moves toward the `footprint_bytes` of
     the idle devices it sees, about 4 GB here, so it would admit fewer devices than the host
