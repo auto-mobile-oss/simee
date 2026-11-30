@@ -53,10 +53,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
         "tooling_inventory",
-        "platform?(android|ios), kind?(system_image|renderer|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
+        "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
          sim_runtime|sim_device), sizes?(true)",
         "What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator \
-         package (never managed), platform-tools, .downloads, and in every known AVD home its AVDs, orphan .avd directories and \
+         package (never managed), platform-tools, .downloads, the host's ffmpeg (found or missing, its path, version and the encoders the recording transcode needs; simee never installs it), and in every known AVD home its AVDs, orphan .avd directories and \
          goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device \
          set, and `mismatches`, SDKs paired with a runtime build that isn't installed. Each item has its revision, allocated \
          bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the \

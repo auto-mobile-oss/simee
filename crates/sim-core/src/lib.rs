@@ -26,6 +26,7 @@ pub mod dyld;
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
 pub mod exe;
+pub mod ffmpeg;
 pub mod fmp4;
 pub mod fold;
 pub mod form_factor;

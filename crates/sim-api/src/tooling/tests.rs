@@ -92,6 +92,7 @@ impl Fixture {
             processes: Some(vec![(1, "launchd".into())]),
             args: |_| None,
             exe: |_| None,
+            ffmpeg: sim_core::ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() },
         }
     }
 }
@@ -169,6 +170,35 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     let v = inventory(&f.scan(false), None).expect("inventory");
     assert!(items(&v, "sdk_emulator").is_empty());
     assert_eq!(item(&v, "renderer", "emulator;37.3.10")["loaded"], true);
+}
+
+#[test]
+fn ffmpeg_is_reported_found_or_missing_and_never_managed() {
+    use sim_core::ffmpeg::{Origin, Report, Status};
+    let f = Fixture::new("ffmpeg");
+    let v = inventory(&f.scan(false), Some("ffmpeg")).expect("inventory");
+    assert_eq!(items(&v, "ffmpeg").len(), 1);
+    assert_eq!(items(&v, "renderer").len(), 0, "the kind filter holds");
+    let i = item(&v, "ffmpeg", "ffmpeg");
+    assert_eq!((i["found"].clone(), i["usable"].clone(), i["managed"].clone()), (false.into(), false.into(), false.into()));
+    let note = i["note"].as_str().expect("note");
+    assert!(note.contains("isn't installed") && note.contains("SIMEE_FFMPEG") && note.contains("kept as H.264"), "{note}");
+
+    let report = |audio| Report { path: "/usr/bin/ffmpeg".into(), origin: Origin::Path, version: "7.1.1".into(), video: true, audio };
+    let found = Scan { ffmpeg: Status::Found(report(Some("libopus"))), ..f.scan(false) };
+    let i = item(&inventory(&found, Some("ffmpeg")).expect("inventory"), "ffmpeg", "ffmpeg").clone();
+    assert_eq!(i["found"], true);
+    assert_eq!(i["usable"], true);
+    assert_eq!(i["revision"], "7.1.1");
+    assert_eq!(i["path"], "/usr/bin/ffmpeg");
+    assert_eq!(i["origin"], "path");
+    assert_eq!(i["encoders"], serde_json::json!({"libvpx-vp9": true, "audio": "libopus"}));
+    assert!(i.get("note").is_none());
+
+    let lacking = Scan { ffmpeg: Status::Found(report(None)), ..f.scan(false) };
+    let i = item(&inventory(&lacking, Some("ffmpeg")).expect("inventory"), "ffmpeg", "ffmpeg").clone();
+    assert_eq!((i["found"].clone(), i["usable"].clone()), (true.into(), false.into()));
+    assert!(i["note"].as_str().expect("note").contains("lacks libopus or opus"));
 }
 
 #[test]
@@ -529,6 +559,7 @@ mod check_tests {
                 processes: None,
                 args: emu_avd::process_args,
                 exe: |_| None,
+                ffmpeg: sim_core::ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() },
             };
             let inv = inventory(&scan, None).expect("inventory");
             check::run(Some(&self.sdk), &inv, opts, Some(&self.state)).expect("check")

@@ -46,7 +46,8 @@ pub const METHODS: &[&str] =
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
 /// of Apple's (`sim_core::apple_tooling::KINDS`).
-pub const KINDS: &[&str] = &["system_image", "renderer", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
+pub const KINDS: &[&str] =
+    &["system_image", "renderer", "ffmpeg", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
 
 pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -206,6 +207,7 @@ fn scan_for(env: &Env, sizes: bool) -> (Scan, Option<String>) {
         processes: host_processes(),
         args: emu_avd::process_args,
         exe: process_exe,
+        ffmpeg: sim_core::ffmpeg::status(),
     };
     (scan, registry_note(reg_err, &kept))
 }
@@ -340,6 +342,8 @@ pub struct Scan {
     pub args: fn(i32) -> Option<String>,
     /// A process's executable path ([`process_exe`]), `None` once it has gone or the host can't say.
     pub exe: fn(i32) -> Option<String>,
+    /// The host's ffmpeg, which recordings are transcoded with ([`sim_core::ffmpeg::status`]).
+    pub ffmpeg: sim_core::ffmpeg::Status,
 }
 
 /// The path of the executable process `pid` runs: `proc_pidpath` on macOS, `/proc/<pid>/exe` on
@@ -548,6 +552,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         items.extend(platform_tools(sdk, scan, &size));
         items.extend(downloads(sdk, &size));
     }
+    items.extend(ffmpeg(&scan.ffmpeg));
     items.extend(avds.into_iter().map(|a| a.item));
     items.extend(orphans);
     items.extend(goldens.into_iter().map(|(g, _)| g));
@@ -756,6 +761,34 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running], size: &dyn 
             item
         })
         .collect()
+}
+
+/// The host's ffmpeg: always one item, found or missing. It is the user's own install, so never
+/// managed; `found`, `version`, `origin` (`env` or `path`) and the encoders the transcode needs say
+/// what it can do, and a missing one or one that lacks an encoder says how to install it.
+fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
+    use sim_core::ffmpeg::{AUDIO_ENCODERS, Status, VIDEO_ENCODER};
+    let mut item = Item { kind: "ffmpeg", id: "ffmpeg".into(), managed: false, ..Item::default() };
+    match status {
+        Status::Found(r) => {
+            item.path = r.path.clone();
+            item.revision = Some(r.version.clone());
+            item.extra.insert("found".into(), json!(true));
+            item.extra.insert("origin".into(), json!(r.origin.as_str()));
+            item.extra.insert("encoders".into(), json!({VIDEO_ENCODER: r.video, "audio": r.audio}));
+            item.extra.insert("usable".into(), json!(r.usable()));
+            if !r.usable() {
+                let need = format!("{VIDEO_ENCODER} and {}", AUDIO_ENCODERS.join(" or "));
+                item.note = Some(format!("lacks {} (the transcode needs {need}); recordings stay H.264", r.missing().join(", ")));
+            }
+        }
+        Status::Missing { why } => {
+            item.extra.insert("found".into(), json!(false));
+            item.extra.insert("usable".into(), json!(false));
+            item.note = status.require().err().or_else(|| Some(why.clone()));
+        }
+    }
+    Some(item)
 }
 
 /// The SDK's own `emulator` package: listed, never managed (sdkmanager owns it). In use while a

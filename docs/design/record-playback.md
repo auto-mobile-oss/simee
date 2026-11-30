@@ -484,21 +484,29 @@ On `record_stop` and on `record_save`, the recording is a directory of H.264 seg
 plays. A **transcode worker** (one job at a time per host, enforced by a lock file, see [Ownership](#one-transcode-queue-per-host)) turns `video/` (+ `audio/`)
 into `video.webm` and removes them.
 
-**Tool: a provisioned `ffmpeg`, as a subprocess.** The alternatives:
+**Tool: the host's `ffmpeg`, as a subprocess.** The alternatives:
 
 | Option | Verdict |
 | --- | --- |
 | libvpx linked into simee (`vpx` FFI crate) | Needs a C build and a new `unsafe` crate in AGENTS.md's allowlist (an owner call), for an encoder that is only used offline. Process isolation, cancel by kill and `nice` all come free with a subprocess. Not chosen. |
-| `ffmpeg` provisioned by `emu-sdk` (pinned size and SHA-256, verified download, like `tracing.rs`' `libtracing_perfetto.so` and the renderer) | **Chosen.** One tool does the H.264 demux, the VP9 and Opus encode and the WebM mux, and progress is machine-readable (`-progress pipe:1`). |
-| `ffmpeg` already on `PATH` | Used if it reports `libvpx-vp9` and `libopus` and no `--enable-gpl` / `--enable-nonfree`; otherwise the provisioned one. Never required to be installed. |
+| the host's own `ffmpeg` (`SIMEE_FFMPEG`, else `PATH`; `sim_core::ffmpeg`) | **Chosen** (owner decision, 2026-11-30). One tool does the H.264 demux, the VP9 and Opus encode and the WebM mux, and progress is machine-readable (`-progress pipe:1`). simee neither ships nor downloads one. |
+| `ffmpeg` pinned and provisioned by `emu-sdk` (verified download, like `tracing.rs`) | Built and dropped: hosting and licence-checking a build per host is a burden the user's own install avoids (#1047, #1076). Not chosen. |
 | Browser MediaRecorder or WebCodecs in the desktop | No VP9 two-pass; a headless host (CLI, MCP, a farm) has no window. Not chosen. |
 
-**Licence.** The pinned build must be LGPL-only: libvpx and libopus are BSD-licensed, and the
-H.264 *decode* is the only codec of ffmpeg's own that runs. The pin names an exact build and its
-`-version` / `-buildconf` shows no GPL or nonfree flag; an issue picks the source per host
-(macOS arm64, macOS x86_64, Linux x86_64, Linux arm64) and **checks the licence of each**. A host
-with no acceptable build (the spike, [#1063](https://github.com/kaeawc/simee/issues/1063), checks each host first and files an issue to build and host a pinned LGPL-only ffmpeg in CI for any with none) answers `unsupported` with how to install one, and the recording stays as
-playable H.264 segments (`video.state: "segments"`), which is a correct, if larger, recording.
+**Finding it.** An explicit path (`SIMEE_FFMPEG`) wins and is the only one tried; else the first
+`ffmpeg` on `PATH` by `sim_core::exe`'s rules (`ffmpeg.exe` on Windows). It is probed once per path
+and the answer cached: the version from `-version` and, from `-hide_banner -encoders`, whether
+`libvpx-vp9` and an Opus encoder (`libopus`, else `opus`) exist. `tooling_inventory`'s `kind:
+"ffmpeg"` item reports found or missing, the path, the version and those encoders.
+
+**Optional.** Nothing in recording needs ffmpeg: segments are H.264 and play as they are
+(`video.state: "segments"`, `transcode_off`). Only the transcode and save steps need it, and when it
+is missing or lacks an encoder they say so with the host's install command (`brew install ffmpeg`,
+`apt install ffmpeg`, `winget install ffmpeg`) and leave the recording as playable H.264, a correct if
+larger recording.
+
+**Licence.** simee doesn't distribute ffmpeg, so whichever build the user installed is their choice
+and simee doesn't check its licence (owner decision, 2026-11-30: no LGPL enforcement).
 
 **Settings** (`transcode.preset`, default `size`):
 
@@ -573,7 +581,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
   rules; the hook is in `perf/record.rs`' commit.
 - **Frame at time.** `recording_frame` finds the video's covering segment (the `index.jsonl`, or
   the WebM's Cues), decodes from the preceding IDR and returns the last frame at or before `t_ns`.
-  For agents and the CLI it is a one-shot decode (the provisioned ffmpeg:
+  For agents and the CLI it is a one-shot decode (the host's ffmpeg:
   `-ss <t> -i video.webm -frames:v 1`; `sim_encode`'s `Decoder` for H.264 segments). The desktop's
   player does not call it per frame: it holds a persistent decoder ([section 7](#7-the-desktop)).
 - **Paging.** `recordings` and `recording_events` use the existing `limit` / `cursor` paging
@@ -641,7 +649,7 @@ canvas into **playback mode**:
   boundary. VP9 for the WebM; H.264 (`Decoder`) for segments not yet transcoded. Whether VideoToolbox
   decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
   software path) is the first thing the decoder issue checks; its fallback is a persistent ffmpeg
-  decode pipe (the same provisioned tool), and a libvpx FFI crate only with the owner's approval of
+  decode pipe (the same host tool), and a libvpx FFI crate only with the owner's approval of
   a new `unsafe` crate. Linux: the ffmpeg pipe. The spike ([#1063](https://github.com/kaeawc/simee/issues/1063)) judges each decode path by its p95 click-to-frame at 1280 px: 100 ms or less passes, up to 250 ms passes with the nearest-earlier-frame rule, above that fails (one-shot `recording_frame`: 1 s). The decoder keeps the decoded GOP, so scrubbing
   within it is a copy, and steps forward decode only the next frame.
 - **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
@@ -773,7 +781,7 @@ merge in; an issue lists what it needs.
 | 12 | [#1044](https://github.com/kaeawc/simee/issues/1044) record: network flows track with monotonic stamps (serialized) | cloud-ready | #1036, #1034, #1040, #1064 |
 | 13 | [#1045](https://github.com/kaeawc/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) (serialized) | cloud-ready | #1040, #1034 |
 | 14 | [#1046](https://github.com/kaeawc/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
-| 15 | [#1047](https://github.com/kaeawc/simee/issues/1047) record: provision a pinned, LGPL-only ffmpeg through emu-sdk | cloud-ready | #1063 |
+| 15 | [#1047](https://github.com/kaeawc/simee/issues/1047) record: find and probe the host's ffmpeg, optional (was: provision a pinned one) | cloud-ready | #1063 |
 | 16 | [#1048](https://github.com/kaeawc/simee/issues/1048) record: background VP9 + Opus WebM transcode, low priority, atomic (serialized) | cloud-ready | #1047, #1046, #1040 |
 | 17 | [#1049](https://github.com/kaeawc/simee/issues/1049) record: the always-on ring: record_ring, record_save, memory budget, admission (serialized) | cloud-ready | #1040, #1041, #1042, #1044, #1045, #1036, #1064 |
 | 18 | [#1050](https://github.com/kaeawc/simee/issues/1050) record: recording_events and recording_frame (serialized) | cloud-ready | #1036, #1040, #1046, #1047, #1038 |
