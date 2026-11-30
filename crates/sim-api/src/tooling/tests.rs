@@ -487,7 +487,14 @@ mod check_tests {
         }
 
         fn check(&self, opts: &check::Options) -> Value {
-            let scan = Scan { sdk_root: Some(self.sdk.clone()), homes: vec![], running_dir: None, sizes: false, processes: None };
+            let scan = Scan {
+                sdk_root: Some(self.sdk.clone()),
+                homes: vec![],
+                running_dir: None,
+                sizes: false,
+                processes: None,
+                args: emu_avd::process_args,
+            };
             let inv = inventory(&scan, None).expect("inventory");
             check::run(Some(&self.sdk), &inv, opts, Some(&self.state)).expect("check")
         }
