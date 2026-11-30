@@ -3925,6 +3925,11 @@ mod tests {
         "perf_baselines",
         "stream_status",
         "stream_stop",
+        // Recordings named by their id, and the listing of what is on disk (#1040).
+        "record_stop",
+        "recordings",
+        "recording",
+        "recording_delete",
         "audio_capture_stop",
         "camera_sources",
     ];
@@ -3977,6 +3982,7 @@ mod tests {
             ("scope", "output"),
             ("address", "0x1"),
             ("size", "large"),
+            ("label", "mark"),
         ];
         let numbers: &[(&str, i64)] = &[
             ("x", 1),

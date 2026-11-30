@@ -40,6 +40,7 @@ The tasks, from #296 and one per prompt in [mcp.md](mcp.md#prompts):
 | `read-resources-find-heavy-process` | `core,debug` | Read `simee://devices` and the iPhone's `processes` resource, no tool, and name the process using the most CPU |
 | `prompt-boot-and-install` | `core,lifecycle` | The prompt with no tablet to hand: create one, boot it, install and launch |
 | `prompt-reproduce-bug` | `core,debug` | The prompt's steps with logs and screenshots, ending in the crash line and report |
+| `prompt-capture-bug` | `core,record` | The prompt's steps on an Android phone, recorded: a marker on each step, the lease renewed with its token, then the recording stopped and its manifest read |
 | `prompt-audit-contrast` | `core,observe` | The prompt from the home screen: open the app, then check it in both appearances |
 | `prompt-find-slowness` | `core,host,debug` | The prompt down to the heavy process's memory and leaks |
 | `prompt-across-form-factors` | `core,lifecycle` | The prompt for phone, tablet and auto on iOS: skip auto, create the tablet, boot both, install, launch, screenshot, shut down |

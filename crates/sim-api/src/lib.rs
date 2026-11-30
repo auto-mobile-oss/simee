@@ -60,6 +60,7 @@ mod park;
 mod perf;
 pub mod prefs;
 mod progress;
+mod record;
 mod schema;
 pub mod settle;
 mod shrink;
@@ -418,9 +419,11 @@ impl Threads {
     }
 }
 
-/// Stops every running stream, each sending its WHIP DELETE: call it before the process exits.
+/// Stops every running stream, each sending its WHIP DELETE, and every recording, finishing its
+/// files: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
+    record::stop_all();
 }
 
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it
@@ -513,6 +516,7 @@ fn shut_down(drain: Duration) {
         shutdown::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
     }
     stream::stop_all();
+    record::stop_all();
     shutdown::remove_sockets();
 }
 

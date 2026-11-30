@@ -571,6 +571,39 @@ fn a_stream_is_judged_by_the_device_it_shows() {
     assert_eq!(rig.fake.called("stream_stop"), [json!({"stream_id": "stream-2"}), json!({"stream_id": "stream-9"})]);
 }
 
+#[test]
+fn a_recording_is_judged_by_the_device_it_records() {
+    let rig = rig(devices_only(&["ci-*"]));
+    let id = "rec-20261130T121500-a3f9";
+    let manifest = |udid: &str, name: &str| Ok(json!({"id": id, "device": {"id": udid, "name": name}}));
+    rig.fake.answer("recording", manifest(PROD, "prod-1"));
+    for (tool, args) in [
+        ("record_status", json!({"id": id})),
+        ("record_stop", json!({"id": id})),
+        ("record_mark", json!({"id": id, "label": "x"})),
+        ("recording_delete", json!({"id": id, "confirm": true})),
+    ] {
+        let refused = call(&rig, tool, args);
+        assert!(is_error(&refused) && text(&refused).contains("may not touch"), "{tool}: {refused}");
+        assert!(rig.fake.called(tool).is_empty(), "{tool} never reached the API");
+    }
+    rig.fake.answer("recording", manifest(CI_2, "ci-2"));
+    for (tool, args) in
+        [("record_status", json!({"id": id})), ("record_stop", json!({"id": id})), ("record_mark", json!({"id": id, "label": "x"}))]
+    {
+        assert!(!is_error(&call(&rig, tool, args)), "{tool}");
+    }
+    // A listing shows only the recordings of devices the client may touch.
+    rig.fake.answer(
+        "recordings",
+        Ok(json!({"recordings": [{"id": "a", "device": PROD, "name": "prod-1"}, {"id": "b", "device": CI_2, "name": "ci-2"}], "next_cursor": null})),
+    );
+    let listed = call(&rig, "recordings", json!({}));
+    let ids: Vec<&str> =
+        listed["structuredContent"]["recordings"].as_array().expect("rows").iter().filter_map(|r| r["id"].as_str()).collect();
+    assert_eq!(ids, ["b"]);
+}
+
 /// Two watch pairs as `links` returns them: `PAIR-CI` of ci-1 and ci-2, and `PAIR-PROD` of ci-2 and
 /// prod-1.
 fn answer_links(rig: &Rig) {

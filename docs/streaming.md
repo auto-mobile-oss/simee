@@ -646,6 +646,14 @@ never holding the others back. The merge:
   estimate allows, and `own_encoder: true` keeps a private, individually adapted encode for it.
 - Sharing is within a process (a stream in another process runs its own encoder; streams live in
   the `simee serve` or MCP process, so that is the normal case).
+- **Recordings share it too (#1040).** `record_start` (docs/api.md, "Recordings") subscribes to the
+  same hub: beside a stream it adds no encode (one loop and one source connection serve both), and
+  it asks for a 1 s GOP and a bitrate floor of 1 Mbit/s while it records. It takes the running
+  encoder's fps and `max_size` and is refused with them when it asks for others, the reverse of a
+  stream, which gets its own encoder: a recording must not change what a stream shows, and a stream
+  must not silently shrink a recording. The tests (`sim-api`'s `record`) count the encode loops and
+  encodes with a stream and a recording attached, and, in a Linux build with `openh264`, read the
+  synthetic display's connections.
 
 With one stream the loop, pacing and IDR cadence are the old ones, so no benchmark row changes
 (`docs/benchmarks.md` has none to move for this). The unit tests count one encode per frame

@@ -224,6 +224,13 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
+| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?; iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
+| `record_stop` | Android, iOS | id | Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again) |
+| `record_status` | Android, iOS | id \| device, lease_token?; iOS: set? | A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest |
+| `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`); returns its t_ns |
+| `recordings` | Android, iOS | device?, limit?, cursor? | The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, span, video and markers each. device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page |
+| `recording` | Android, iOS | id, keep? | A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false) |
+| `recording_delete` | Android, iOS | id | Delete a recording and its files; one that is still running is refused (stop it first) |
 | `perf_series` | Android, iOS | device, metrics, from?, to?, last_s?, step_s? | A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. See "Performance store" |
 | `perf_metrics` | Android, iOS | device? | Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention |
 | `perf_records` | Android, iOS | device?, kind?, app?, from?, to? | Performance records, oldest first: each manifest with its `dir` and `artifact` paths; `from`/`to` keep records overlapping that window |
@@ -1289,6 +1296,74 @@ encoded and the WHIP session is connected (the shape below; the values are place
 - **Input.** `input: true` offers the `simee-input` data channel; its events reach the device's
   `touch`, `key`, `type`, `button`, `rotate`, `fold` and `swipe`, mapped from the stream frame to
   device pixels. docs/streaming.md, "Streams from the API", has the mapping and the limits.
+
+## Recordings (`record_*`, `recordings`, `recording`, `recording_delete`)
+
+`record_start` records a device's screen (#1040, epic #1031; the design is
+[design/record-playback.md](design/record-playback.md)). A recording is one directory,
+`recordings/<device>/<id>/`, under the performance store's directory (`$SIMEE_PERF_DIR`, else
+`~/.simee/perf`), `<id>` being `rec-<UTC yyyymmddThhmmss>-<4 hex>`:
+
+```text
+manifest.json       versioned; `state` recording, finalizing, complete or partial; rewritten after every segment
+events.jsonl        markers (`record_mark`), one JSON object per line, `t` in ns from the recording's origin; events.idx seeks in it
+video/init.mp4      ftyp + moov with the avcC, written at the first IDR
+video/seg-000000.m4s ...   one moof + mdat per segment: about two 1 s GOPs, cut at an IDR
+video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sealed segment, written after its segment
+```
+
+```json
+→ {"method": "record_start", "params": {"device": "Pixel_9"}}
+← {"ok": true, "result": {"id": "rec-20261130T121500-a3f9", "lease_token": "…", "state": "recording", "shared_encoder": false, "device": "emulator-5554", "lease_s": 120, "fps": 30, "max_size": 1280}}
+→ {"method": "record_status", "params": {"id": "rec-20261130T121500-a3f9", "lease_token": "…"}}
+→ {"method": "record_stop", "params": {"id": "rec-20261130T121500-a3f9"}}
+```
+
+- **One encode.** A recording subscribes to the device's shared encoder (docs/streaming.md, "One
+  encoder per device"): beside a stream or another recording in this process it adds no encode. It
+  takes the encoder's `fps` and `max_size`; `video` asking for others than the running encoder's is
+  refused with what is in force (a recording must not silently change a stream's size). The GOP is
+  1 s, and `shared_encoder` says whether another consumer's encoder fed it.
+- **Times.** Every `t` in a recording is nanoseconds from `clock.origin_mono_ns` in the manifest
+  (the host's monotonic clock: `CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` elsewhere), so each is
+  non-negative and readable without the clock section. A sample's time is its capture time: the
+  first unit's arrival, less its encode time, and the encoder's own presentation times after it.
+  `video.offset_ns` is the first sample's time, and a segment's `tfdt` (90 kHz ticks) is its first
+  sample on this clock (`video.tfdt_base_ns` is 0).
+- **Leases.** `record_start` answers with a random `lease_token`. Only `record_status {id,
+  lease_token}` renews the lease (`lease_s`, default 120, at most 86400; 0 is no lease): a status by
+  `device`, or by `id` without the token, only reads, so a poller can't keep an abandoned recording
+  alive, and a wrong token is an error. A lapsed lease stops the recording (`lease_lapsed` in its
+  `warnings`), finishing its files. The token is never echoed by any other call.
+- **Where it lives.** In the process that started it (`simee serve`, the desktop, `simee mcp` or
+  the CLI: `simee record start` records in the foreground until Ctrl-C); it ends at `record_stop`,
+  its lease or the process's exit. Another process's recording is read, not controlled (the
+  recorder owner is #1064): `record_status` answers from its manifest with `elsewhere: true`,
+  `record_stop` and `record_mark` refuse it, and `recording_delete` refuses any recording whose
+  manifest is still `recording` or `finalizing`. A client reaches a take through the server that
+  holds it (`simee serve` forwards these methods; `simee record start --detach` asks it).
+- **Reading.** `recordings` lists manifests' summaries newest first (`device` filters, `limit` and
+  `cursor` page: pass `next_cursor` back); `recording {id}` is the whole manifest, readable while
+  the recording is written (every file is append-only: a torn last line is skipped by readers);
+  `recording {id, keep}` pins (`true`, the default for a take) or unpins it against pruning.
+  `recording_delete` removes the directory and refuses a recording that is recording or
+  finalizing. A take holds an exclusive lock on `live.lock` in its directory while its process
+  runs, which the kernel releases when the process dies: a recording that says `recording` but
+  whose lock is free is marked `partial` (warning `crashed`) the next time any call reads it
+  (`record_status`, `record_stop`, `recording_delete`) or a recording starts on its device, and
+  then stops and deletes like any other. One whose lock is held is another process's, live. A take
+  that cannot write its manifest (a full disk) finishes as `partial` with its error in
+  `warnings`, sealing the segment it holds.
+- **Markers.** `record_mark {id | device, label}` appends `{"track": "marker", "type": "marker",
+  "args": {"label": …}}` to `events.jsonl` at the recording clock's now and returns `t_ns`; with
+  `device` every recording of this process on the device gets it.
+- **Not yet.** Audio, logs, network, perf and input tracks, the always-on ring, the transcode to
+  WebM, quotas and cross-process ownership are the epic's later issues; today a recording is its
+  video, its markers and its manifest.
+- **Errors.** A device that isn't booted, an iOS device on a host with no simulators, a build with
+  no H.264 encoder (a Linux `simee` without `--features openh264`), another `fps` or `max_size`
+  than the running encoder's, and an encoder that produces no IDR within 40 s fail `record_start`
+  and leave no directory behind.
 
 ## Performance store (`perf_*`)
 

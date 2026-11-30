@@ -62,9 +62,12 @@ fn which_tools_name_which_devices() {
     assert_eq!(device_queries("create", &json!({"device": "pixel_fold", "name": "n"})), Vec::<String>::new());
     assert_eq!(device_queries("tap", &json!({"device": 7})), Vec::<String>::new(), "the method's own error says so");
     // Every tool that confirms takes the device it confirms about, but `unlink`, which names its
-    // links by id or by a device and whose members `linked_members` finds, and the performance
-    // store's and the tooling's, which are the host's and not a device's.
-    for tool in CONFIRM.iter().filter(|t| **t != "unlink" && !t.starts_with("perf_") && !t.starts_with("tooling_")) {
+    // links by id or by a device and whose members `linked_members` finds, the performance
+    // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
+    // which names a recording by its id (the guard reads the device from its manifest).
+    for tool in
+        CONFIRM.iter().filter(|t| **t != "unlink" && **t != "recording_delete" && !t.starts_with("perf_") && !t.starts_with("tooling_"))
+    {
         assert_eq!(device_param(tool), Some(true), "{tool}");
     }
     assert_eq!(device_param("unlink"), Some(false));
