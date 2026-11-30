@@ -413,7 +413,7 @@
         "readOnlyHint": true,
         "title": "screen"
       },
-      "description": "Screen size in pixels, the space tap, swipe and touch take; display car is Android Auto's head unit (car_start). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
+      "description": "Screen size in pixels, the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned); display car is Android Auto's head unit (car_start). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -429,6 +429,10 @@
               "car"
             ],
             "type": "string"
+          },
+          "panel": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -542,7 +546,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -603,7 +607,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -632,6 +636,10 @@
               "left",
               "right"
             ]
+          },
+          "panel": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",

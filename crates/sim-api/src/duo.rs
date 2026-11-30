@@ -155,7 +155,9 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         ));
     }
     let shown = if screen == Screen::Inner { &inner } else { &outer };
-    let (width, height) = shown.size().map_err(err)?;
+    // Upright, as `screen` reports it and touches take it (#943).
+    let raw = shown.size().map_err(err)?;
+    let (width, height) = crate::ios::upright_turn(device, shown, raw).turned(raw);
     let hand = fold.motion == duo::Motion::Hand;
     Ok(json!({
         "angle": angle,

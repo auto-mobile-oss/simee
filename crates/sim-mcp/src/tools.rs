@@ -254,7 +254,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         .flatten()
         .any(|(_, p)| p["description"].as_str().is_some_and(|d| d.contains("device pixels")));
     if pixels {
-        text.push_str(" Coordinates are device pixels, the space `screen` reports (not points).");
+        text.push_str(" Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).");
     }
     if LONG_RUNNING.contains(&method) {
         text.push_str(" Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.");
