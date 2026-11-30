@@ -33,7 +33,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -62,6 +62,9 @@ pub trait TrackSink {
     fn flush(&mut self);
     /// Note a boundary at `t_ns` (a keyframe, a marker): the next line gets an index entry.
     fn mark(&mut self, t_ns: i64);
+    /// Recording time has reached `now_ns` with no new line: flush what has sat buffered for a
+    /// second, so a quiet track's last lines reach the file. Callers tick from their loop.
+    fn tick(&mut self, _now_ns: i64) {}
 }
 
 /// Append a typed line to a sink.
@@ -245,6 +248,17 @@ fn parse_entries(idx: &[u8], data_len: u64) -> Vec<Entry> {
     out
 }
 
+/// The index file's bytes, at most what `data_len` bytes of lines can need: a line is at least
+/// 8 bytes (`{"t":0}\n`) and an entry covers at least one line, so a longer file is damaged or
+/// hostile and its tail is never read.
+fn read_index(path: &Path, data_len: u64) -> Vec<u8> {
+    let cap = (data_len / 8 + 1) * ENTRY_LEN as u64;
+    let Ok(f) = File::open(path) else { return Vec::new() };
+    let mut out = Vec::new();
+    let _ = f.take(cap).read_to_end(&mut out);
+    out
+}
+
 /// Extend `entries` over the lines after the last one by scanning them, as the writer would have.
 /// Returns the builder's state at the end of the data.
 fn catch_up(data: &File, data_len: u64, entries: &mut Vec<Entry>) -> io::Result<Builder> {
@@ -350,6 +364,15 @@ impl TrackWriter {
         self.builder.force = true;
     }
 
+    /// Flush if lines have sat buffered for [`FLUSH_NS`] of recording time up to `now_ns`.
+    pub fn flush_due(&mut self, now_ns: i64) -> io::Result<()> {
+        if !self.buf.is_empty() && self.flush_t.is_some_and(|t| now_ns.saturating_sub(t) >= FLUSH_NS) {
+            self.flush()?;
+            self.flush_t = Some(now_ns);
+        }
+        Ok(())
+    }
+
     /// Write the buffered lines, then their index entries (so an entry never points past the data).
     pub fn flush(&mut self) -> io::Result<()> {
         if !self.buf.is_empty() {
@@ -434,6 +457,13 @@ impl TrackSink for DiskSink {
 
     fn mark(&mut self, _t_ns: i64) {
         self.writer.mark();
+    }
+
+    fn tick(&mut self, now_ns: i64) {
+        if self.error.is_none() {
+            let r = self.writer.flush_due(now_ns);
+            self.keep(r);
+        }
     }
 }
 
@@ -568,7 +598,7 @@ impl TrackReader {
             return Ok(());
         }
         self.len = whole_lines_len(&self.data, raw_len)?;
-        let idx = std::fs::read(&self.idx_path).unwrap_or_default();
+        let idx = read_index(&self.idx_path, self.len);
         self.entries = parse_entries(&idx, self.len);
         catch_up(&self.data, self.len, &mut self.entries)?;
         self.seen = Some((raw_len, idx_len));
@@ -637,13 +667,13 @@ impl TrackReader {
                 if t >= from_ns && t < to_ns && cursor.is_none_or(|k| c < k) {
                     rows.push(Row { t_ns: t, cursor: c, line: line.to_vec() });
                     // Only the last `limit + 1` can matter.
-                    if rows.len() > 2 * (limit + 1) {
-                        rows.drain(..rows.len() - (limit + 1));
+                    if rows.len() > limit.saturating_add(1).saturating_mul(2) {
+                        rows.drain(..rows.len() - limit.saturating_add(1));
                     }
                 }
                 true
             })?;
-            let need = limit + 1;
+            let need = limit.saturating_add(1);
             let exact = j == 0 || start_t < from_ns || (rows.len() >= need && rows[rows.len() - need].t_ns > start_t);
             if exact {
                 let more = rows.len() > limit;
@@ -1128,5 +1158,51 @@ mod tests {
         assert_eq!(r.range(0, 10, 10, None).unwrap(), Page::default());
         assert_eq!(r.range_rev(0, 10, 10, None).unwrap(), Page::default());
         assert_eq!(r.row_at(5).unwrap(), None);
+    }
+
+    #[test]
+    fn range_rev_takes_a_limit_of_usize_max() {
+        let tmp = Tmp::new("maxlimit");
+        let rows = model(1_000);
+        write(&tmp.track(), &rows);
+        let mut r = TrackReader::open(&tmp.track()).unwrap();
+        let page = r.range_rev(0, i64::MAX, usize::MAX, None).unwrap();
+        assert_eq!(page.rows.len(), 1_000);
+        assert_eq!(page.next, None);
+        assert_eq!(r.range(0, i64::MAX, usize::MAX, None).unwrap().rows.len(), 1_000);
+    }
+
+    #[test]
+    fn the_index_read_is_bounded_by_the_data() {
+        let tmp = Tmp::new("idxcap");
+        write(&tmp.track(), &model(1_000));
+        let idx = index_path(&tmp.track());
+        let clean = std::fs::read(&idx).unwrap();
+        let data_len = std::fs::metadata(tmp.track()).unwrap().len();
+        let mut padded = clean.clone();
+        padded.resize(clean.len() + 4 * 1024 * 1024, 0xAB);
+        std::fs::write(&idx, &padded).unwrap();
+        let got = read_index(&idx, data_len);
+        assert!(got.len() as u64 <= (data_len / 8 + 1) * ENTRY_LEN as u64);
+        assert!(got.len() < padded.len());
+        assert!(got.starts_with(&clean));
+        let mut r = TrackReader::open(&tmp.track()).unwrap();
+        assert_eq!(all(&mut r, 0, i64::MAX, 100).len(), 1_000);
+    }
+
+    #[test]
+    fn a_quiet_track_flushes_on_a_tick() {
+        let tmp = Tmp::new("tick");
+        let mut sink = DiskSink::open(&tmp.track()).unwrap();
+        sink.append(0, &line(0, 0));
+        sink.append(10, &line(10, 1));
+        let mut r = TrackReader::open(&tmp.track()).unwrap();
+        assert_eq!(r.count().unwrap(), 0, "buffered, not yet written");
+        sink.tick(FLUSH_NS / 2);
+        assert_eq!(r.count().unwrap(), 0, "not a second yet");
+        sink.tick(FLUSH_NS);
+        assert!(sink.error().is_none());
+        assert_eq!(r.count().unwrap(), 2);
+        assert_eq!(r.row_at(10).unwrap().unwrap().t_ns, 10);
     }
 }
