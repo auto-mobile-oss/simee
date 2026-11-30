@@ -137,11 +137,13 @@ pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<V
     };
     let (flows, stats) = with_proxies(|m| m.get(key).map(|px| px.export(opts.bodies))).ok_or_else(|| missing.to_owned())?;
     let har = sim_netshape::har::build(&flows, &stats, device, env!("CARGO_PKG_VERSION"), opts);
-    let text = serde_json::to_vec_pretty(&har).map_err(|e| e.to_string())?;
-    write_owner_only(std::path::Path::new(path), &text)?;
+    // The bodies are held once more by the proxy's export and by the HAR: free the export, and
+    // serialise into the file instead of a third copy in memory.
+    drop(flows);
+    let bytes = write_owner_only(std::path::Path::new(path), &har)?;
     let s = &har.log.simee;
     let mut out = json!({
-        "path": path, "bytes": text.len(), "entries": s.entries, "tunnels_skipped": s.tunnels_skipped,
+        "path": path, "bytes": bytes, "entries": s.entries, "tunnels_skipped": s.tunnels_skipped,
         "flows_dropped": s.flows_dropped, "bodies_dropped": s.bodies_dropped, "headers_dropped": s.headers_dropped,
         "bodies_truncated": s.bodies_truncated, "bodies": opts.bodies, "reveal": opts.reveal,
     });
@@ -153,8 +155,10 @@ pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<V
 
 /// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
 /// a file already at `path` is replaced, never written through with its own (wider) mode, and
-/// a reader never sees half a file.
-fn write_owner_only(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+/// a reader never sees half a file. `value` is serialised straight into the file; the result is
+/// the file's size. Windows has no creation modes ([`sim_core::hostfs`]): there the file has the
+/// access its directory gives new files.
+fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {
     use sim_core::hostfs::OpenOptionsExt as _;
     use std::io::Write as _;
     if path.is_dir() {
@@ -169,8 +173,15 @@ fn write_owner_only(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, path));
+        .and_then(|f| {
+            let mut w = std::io::BufWriter::new(f);
+            serde_json::to_writer_pretty(&mut w, value).map_err(std::io::Error::from)?;
+            w.flush()?;
+            let f = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+            f.sync_all()?;
+            f.metadata().map(|m| m.len())
+        })
+        .and_then(|len| std::fs::rename(&tmp, path).map(|()| len));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
