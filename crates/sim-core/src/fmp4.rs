@@ -11,6 +11,8 @@
 //! `pts`; the last sample of a segment repeats the one before it. The SPS and PPS come from the
 //! segment's first IDR; when they differ from the ones the init segment carries, the output holds
 //! a new init segment ([`SegmentOut::new_init`]) and the muxer carries on with the new pair.
+//! A bare first IDR counts as the current pair, so a later IDR in the segment with a new pair is
+//! an error: the caller cuts the segment there.
 
 use std::fmt;
 
@@ -142,6 +144,10 @@ impl Fmp4Muxer {
             }
             if index == 0 && !idr {
                 return Err(Error::NotAtIdr);
+            }
+            if index == 0 && sps.is_none() && pps.is_none() {
+                // A bare first IDR decodes with the init segment's pair: later IDRs must match it.
+                sets_in_segment = self.sets.clone();
             }
             if let (true, Some(sps), Some(pps)) = (idr, sps, pps) {
                 match &sets_in_segment {
@@ -537,6 +543,22 @@ mod tests {
             .segment(&[Sample { annexb: &a, pts_ns: 0, keyframe: true }, Sample { annexb: &b, pts_ns: MS, keyframe: true }], 1)
             .unwrap_err();
         assert_eq!(err, Error::ParameterSetsChangedMidSegment { index: 1 });
+    }
+
+    #[test]
+    fn a_bare_idr_then_new_sets_is_cut_not_mismatched() {
+        let bare = annexb(&[&[0x65, 0x88, 1]]);
+        let sps2 = [0x67, 0x42, 0xc0, 0x28, 0xda, 0x05];
+        let b = annexb(&[&sps2, &PPS, &[0x65, 0x88, 9]]);
+        let mut m = muxer();
+        let err = m
+            .segment(&[Sample { annexb: &bare, pts_ns: 0, keyframe: true }, Sample { annexb: &b, pts_ns: MS, keyframe: true }], 1)
+            .unwrap_err();
+        assert_eq!(err, Error::ParameterSetsChangedMidSegment { index: 1 });
+        // Cut at the second IDR, it gets its own init and the first still decodes with the old one.
+        assert_eq!(m.segment(&[Sample { annexb: &bare, pts_ns: 0, keyframe: true }], 1).unwrap().new_init, None);
+        let init = m.segment(&[Sample { annexb: &b, pts_ns: MS, keyframe: true }], 2).unwrap().new_init;
+        assert_eq!(init, Some(build_init(96, 64, TIMESCALE, &sps2, &PPS).unwrap()));
     }
 
     #[test]

@@ -61,6 +61,11 @@ const TRACK_TYPE_AUDIO: u64 = 2;
 const DEFAULT_TIMECODE_SCALE: u64 = 1_000_000;
 /// The largest header element (Info, Tracks, Cues, the EBML header) read into memory.
 const MAX_META_BYTES: u64 = 16 << 20;
+/// The most children one header element may hold: a 16 MiB element of two-byte children would
+/// otherwise build a vector twelve times its size.
+const MAX_CHILDREN: usize = 1 << 18;
+/// The most cue entries one file yields (a Cues element keeps one per track position).
+const MAX_CUES: usize = 1 << 20;
 /// How far the Info duration may be from the span: the design's two-second segment.
 pub const DURATION_SLACK_NS: u64 = 2_000_000_000;
 /// How far the first frame may be from presentation time 0.
@@ -345,6 +350,9 @@ fn children(data: &[u8]) -> Result<Vec<(u32, &[u8])>> {
         let start = cur.position();
         let end = start.checked_add(size).filter(|&e| e <= data.len() as u64);
         let end = end.ok_or(Error::Truncated)?;
+        if out.len() >= MAX_CHILDREN {
+            return Err(Error::Malformed("too many children in a header element"));
+        }
         out.push((h.id, &data[start as usize..end as usize]));
         cur.set_position(end);
     }
@@ -533,6 +541,8 @@ impl<R: Read + Seek> Parser<R> {
 
     fn read_cues(&mut self, data: &[u8]) -> Result<()> {
         let scale = self.info.timecode_scale_ns;
+        // A repeated Cues element replaces the one before it, so they can't add up.
+        self.info.cues.clear();
         for (id, point) in children(data)? {
             if id != ID_CUE_POINT {
                 continue;
@@ -559,6 +569,9 @@ impl<R: Read + Seek> Parser<R> {
                 }
             }
             for (track, cluster_offset) in positions {
+                if self.info.cues.len() >= MAX_CUES {
+                    return Err(Error::Malformed("too many cue entries"));
+                }
                 self.info.cues.push(Cue { time_ns: ticks_to_ns(time, scale), track, cluster_offset });
             }
         }
@@ -829,6 +842,50 @@ mod tests {
         assert_eq!(info.last_pts_ns, Some(1_750_000_000));
         assert_eq!(info.clusters.len(), 2);
         assert_eq!(info.cues.len(), 2);
+    }
+
+    #[test]
+    fn a_header_element_with_too_many_children_is_refused() {
+        // Two-byte children: an Info of 300k Voids is under the size limit but over the child cap.
+        let void = [0xec, 0x80];
+        let kids = void.repeat(MAX_CHILDREN + 1);
+        assert!(matches!(children(&kids), Err(Error::Malformed(_))));
+        assert_eq!(children(&void.repeat(MAX_CHILDREN)).unwrap().len(), MAX_CHILDREN);
+    }
+
+    #[test]
+    fn repeated_cues_keep_only_the_last() {
+        let cl = clusters();
+        let mut seg = cat(&[info_el(2000.0), tracks()]);
+        let mut offsets = Vec::new();
+        for c in &cl {
+            offsets.push(seg.len() as u64);
+            seg.extend_from_slice(c);
+        }
+        let cues = |upto: usize| {
+            el(
+                ID_CUES,
+                &cat(&offsets[..upto]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &o)| {
+                        el(
+                            ID_CUE_POINT,
+                            &cat(&[
+                                uint_el(ID_CUE_TIME, i as u64 * 1000),
+                                el(ID_CUE_TRACK_POSITIONS, &cat(&[uint_el(ID_CUE_TRACK, 1), uint_el(ID_CUE_CLUSTER_POSITION, o)])),
+                            ]),
+                        )
+                    })
+                    .collect::<Vec<_>>()),
+            )
+        };
+        for _ in 0..5 {
+            seg.extend_from_slice(&cues(2));
+        }
+        seg.extend_from_slice(&cues(1));
+        let info = parse_bytes(&cat(&[header(), el(ID_SEGMENT, &seg)])).unwrap();
+        assert_eq!(info.cues.len(), 1);
     }
 
     #[test]
