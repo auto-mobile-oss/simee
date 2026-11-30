@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn policy_json_defaults_and_rejects_misspellings() {
         assert_eq!(serde_json::from_str::<Policy>("{}").expect("empty"), Policy::default());
-        assert!(serde_json::from_str::<Policy>(r#"{"dowload": "auto"}"#).is_err());
+        assert!(serde_json::from_str::<Policy>(r#"{"cadence": "auto"}"#).is_err());
         assert!(serde_json::from_str::<Policy>(r#"{"apply": "sometimes"}"#).is_err());
     }
 
