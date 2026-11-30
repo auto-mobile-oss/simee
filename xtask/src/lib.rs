@@ -473,6 +473,7 @@ mod tests {
                 "actionlint",
                 "yamllint",
                 "xcode-env test",
+                "mac pool test",
                 "desktop-app test",
                 "bench-summary test",
                 "build",
