@@ -260,15 +260,7 @@ impl VirtioDevice for Balloon {
             if s.snap.reporting { "on" } else { "off" },
             if act.features & F_STATS_VQ != 0 { "on" } else { "off" }
         );
-        let n = roles.len() as u16; // at most four
         s.active = Some(Active { mem: act.mem, irq: act.irq, queues, stats_head: None, partial: HashMap::new() });
-        drop(s);
-        // Linux queues its first statistics and kicks the stats queue in probe, before DRIVER_OK,
-        // and the transport ignores notifies until then: serve what each queue holds already, or
-        // the device never holds a stats buffer to return and the guest never sends stats (#914).
-        for q in 0..n {
-            self.notify(q);
-        }
         Ok(())
     }
 
@@ -447,6 +439,10 @@ mod tests {
         before(&mem, &mut drivers);
         let queues: Vec<Option<QueueConfig>> = drivers.iter().map(|d| Some(d.cfg)).collect();
         dev.activate(Activation { mem: mem.clone(), irq: Arc::new(Interrupt::new(line.clone())), queues, features }).expect("activate");
+        // The transport serves what each queue holds already once the device is active.
+        for q in 0..drivers.len() as u16 {
+            dev.notify(q);
+        }
         Rig { mem, line, control, fake, dev, drivers }
     }
 
@@ -638,7 +634,7 @@ mod tests {
         assert_eq!((snap.stats_updates, snap.stat(stat::MEMFREE)), (2, Some(100 << 20)));
     }
 
-    /// Activation drains what every queue already holds, not only the stats queue: a report
+    /// The transport's activation kick reaches every queue, not only the stats queue: a report
     /// queued before DRIVER_OK is served (and returned) too.
     #[test]
     fn a_report_queued_before_driver_ok_is_served_at_activation() {

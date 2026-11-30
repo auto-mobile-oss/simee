@@ -91,6 +91,13 @@ impl DriverLoad {
             DriverLoad::Bound | DriverLoad::Booting | DriverLoad::Loaded => Balloon::Waiting,
         }
     }
+
+    /// Whether to poll for the device to start: only right after this call loaded the module
+    /// (its probe takes milliseconds). A driver that was already there and still hasn't started
+    /// the device failed its probe; polling would only add a stall to every call.
+    pub fn should_poll(self) -> bool {
+        self == DriverLoad::Loaded
+    }
 }
 
 /// What emu's console `memory` reports. Byte counts throughout; `None` is unknown (the host
@@ -389,6 +396,10 @@ mod tests {
         assert_eq!(DriverLoad::Failed.waiting_balloon(), Balloon::NoDriver);
         assert_eq!(DriverLoad::Booting.waiting_balloon(), Balloon::Waiting);
         assert_eq!(DriverLoad::Loaded.waiting_balloon(), Balloon::Waiting);
+        assert!(DriverLoad::Loaded.should_poll());
+        for load in [DriverLoad::Bound, DriverLoad::Booting, DriverLoad::NoRoot, DriverLoad::NoModule, DriverLoad::Failed] {
+            assert!(!load.should_poll(), "{load:?}");
+        }
     }
 
     /// The command is one line for `adb shell`, looks in system_dlkm first (where API 36 keeps
