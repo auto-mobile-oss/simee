@@ -393,14 +393,16 @@ fn an_orphan_directory_a_running_emulator_may_use_is_not_idle() {
     let v = inventory(&f.scan(false), None).expect("inventory");
     assert_eq!(state(&v).0, false, "nothing runs it");
 
-    // An advertisement for it (pid 1 stands in for its emu).
+    // An advertisement for it (this process's parent stands in for its emu: alive, and the same
+    // user's, which pid 1 isn't on a CI host).
+    let ppid = std::os::unix::process::parent_id();
     write(
-        &f.running.join("pid_1.ini"),
+        &f.running.join(format!("pid_{ppid}.ini")),
         &format!("avd.name=gone\navd.dir={}\nport.serial=5556\nport.adb=5557\nemulator=simee\n", orphan.display()),
     );
     let v = inventory(&f.scan(false), None).expect("inventory");
     assert_eq!(state(&v), (serde_json::json!(true), serde_json::json!(["emulator-5556"])));
-    fs::remove_file(f.running.join("pid_1.ini")).expect("rm");
+    fs::remove_file(f.running.join(format!("pid_{ppid}.ini"))).expect("rm");
 
     // A stock emulator running, which writes no pid file: unknown, never idle.
     let mut scan = f.scan(false);
