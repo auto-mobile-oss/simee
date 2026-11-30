@@ -1396,3 +1396,108 @@ fn renderer_install_survives_a_failed_previous_record() {
     assert_eq!(sdk.history_entries().last().and_then(|h| h.to.clone()).as_deref(), Some("37.3.11"));
     let _ = std::fs::remove_dir_all(work);
 }
+
+#[cfg(unix)]
+/// A plan for a local AAR whose size and SHA-256 are its own, as `file://`.
+fn tracing_plan(work: &Path, entries: &[(&str, &[u8])]) -> tracing::Plan {
+    let aar = work.join("tracing-perfetto-binary-1.0.1.aar");
+    std::fs::write(&aar, testing::stored_zip(entries)).expect("write");
+    let sha256: &'static str = Box::leak(tracing::sha256_file(&aar).expect("hash").into_boxed_str());
+    let size = std::fs::metadata(&aar).expect("stat").len();
+    tracing::Plan { pin: tracing::Pinned { version: "1.0.1", size, sha256 }, url: format!("file://{}", aar.display()) }
+}
+
+#[test]
+fn tracing_library_versions_are_pinned_and_resolve_to_googles_maven() {
+    let plan = tracing::resolve("1.0.1", tracing::MAVEN_URL).expect("pinned");
+    assert_eq!(
+        plan.url,
+        "https://dl.google.com/android/maven2/androidx/tracing/tracing-perfetto-binary/1.0.1/tracing-perfetto-binary-1.0.1.aar"
+    );
+    assert_eq!(plan.pin.sha256.len(), 64);
+    assert!(plan.pin.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    // Every pin is a distinct archive.
+    let hashes: std::collections::HashSet<_> = tracing::PINNED.iter().map(|p| p.sha256).collect();
+    assert_eq!(hashes.len(), tracing::PINNED.len());
+    // An unpinned version, or one that would climb out of the directory, is refused naming the pinned ones.
+    for v in ["9.9.9", "../../x", ""] {
+        let e = tracing::resolve(v, "https://m/").expect_err("unpinned").to_string();
+        assert!(e.contains("isn't one simee fetches") && e.contains("1.0.0, 1.0.1"), "{e}");
+    }
+    let sdk = Path::new("/sdk");
+    assert_eq!(tracing::dir(sdk, "1.0.1"), Path::new("/sdk/simee/tracing-perfetto/1.0.1"));
+}
+
+#[test]
+fn sha256_of_a_file_is_streamed_and_lowercase() {
+    let work = scratch("sha256");
+    let f = work.join("abc");
+    std::fs::write(&f, b"abc").expect("write");
+    assert_eq!(tracing::sha256_file(&f).expect("hash"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+/// An archive that isn't the pinned one is deleted and never unpacked.
+#[cfg(unix)]
+#[test]
+fn a_tracing_archive_that_differs_from_its_pin_is_refused_and_deleted() {
+    if !have_tools("a_tracing_archive_that_differs_from_its_pin_is_refused_and_deleted", &["curl"]) {
+        return;
+    }
+    let work = scratch("tracing-bad");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    let mut plan = tracing_plan(&work, &[("jni/arm64-v8a/libtracing_perfetto.so", b"\x7fELF")]);
+    plan.pin.sha256 = &"0".repeat(64).leak()[..];
+    let e = sdk.install_tracing_perfetto(&plan).expect_err("refused");
+    assert!(matches!(e, Error::Verify { what: "sha256", .. }), "{e}");
+    assert!(!sdk.downloads().join("tracing-perfetto-binary-1.0.1.aar.part").exists());
+    assert!(!tracing::dir(sdk.root(), "1.0.1").exists());
+    // A wrong size is caught before the hash is read.
+    let mut plan = tracing_plan(&work, &[("jni/arm64-v8a/libtracing_perfetto.so", b"\x7fELF")]);
+    plan.pin.size += 1;
+    let e = sdk.install_tracing_perfetto(&plan).expect_err("refused");
+    assert!(matches!(e, Error::Verify { what: "size", .. }), "{e}");
+}
+
+/// A verified archive unpacks to one library per ABI and a marker; installing again replaces it;
+/// an archive without a required ABI installs nothing. Unix only: it unpacks with `unzip`.
+#[cfg(unix)]
+#[test]
+fn installs_the_tracing_library_per_abi_from_a_local_archive() {
+    if !have_tools("installs_the_tracing_library_per_abi_from_a_local_archive", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("tracing-ok");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    let plan = tracing_plan(
+        &work,
+        &[
+            ("AndroidManifest.xml", b"<manifest/>"),
+            ("jni/arm64-v8a/libtracing_perfetto.so", b"arm64"),
+            ("jni/x86_64/libtracing_perfetto.so", b"x86_64"),
+            ("jni/x86/libtracing_perfetto.so", b"x86"),
+        ],
+    );
+    let dest = sdk.install_tracing_perfetto(&plan).expect("install");
+    assert_eq!(dest, sdk.root().join("simee/tracing-perfetto/1.0.1"));
+    assert_eq!(
+        tree(&dest),
+        [".simee-tracing", "arm64-v8a/libtracing_perfetto.so", "x86/libtracing_perfetto.so", "x86_64/libtracing_perfetto.so"]
+    );
+    assert_eq!(std::fs::read(tracing::library(sdk.root(), "1.0.1", "arm64-v8a").expect("arm64")).expect("read"), b"arm64");
+    assert!(tracing::installed(sdk.root(), "1.0.1") && !tracing::installed(sdk.root(), "1.0.0"));
+    let marker = std::fs::read_to_string(dest.join(".simee-tracing")).expect("marker");
+    assert!(marker.contains(&format!("sha256={}", plan.pin.sha256)), "{marker}");
+    assert!(!sdk.downloads().join("tracing-perfetto-binary-1.0.1.aar.part").exists());
+
+    // Installing again replaces the directory whole.
+    sdk.install_tracing_perfetto(&plan).expect("again");
+    assert!(tracing::installed(sdk.root(), "1.0.1"));
+
+    // An archive that lacks an ABI the emulators use is not the pinned one.
+    let work2 = scratch("tracing-short");
+    let short = tracing_plan(&work2, &[("jni/arm64-v8a/libtracing_perfetto.so", b"arm64")]);
+    let e = sdk.install_tracing_perfetto(&short).expect_err("short").to_string();
+    assert!(e.contains("jni/x86_64/libtracing_perfetto.so"), "{e}");
+}

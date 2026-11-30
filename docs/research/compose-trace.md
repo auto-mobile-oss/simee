@@ -177,7 +177,13 @@ Without the bundled library it still works: push `libtracing_perfetto.so` (from
 `/sdcard/Android/media/<package>/` and send the broadcast again with `--es path <that file>`. The
 app copies and loads it. Measured on `legacynobin`, debug and release on API 36 and release on
 API 30: exit code 1, names in the capture. simee does this when `SIMEE_TRACING_PERFETTO` names the
-library or its `jni` directory; it doesn't download or ship it (#730).
+library or its `jni` directory, else with the copy `emu -provision-tracing <version>` fetched
+(#730). simee never ships the library and never fetches it unasked: the command downloads the
+AAR from Google's Maven (`androidx.tracing:tracing-perfetto-binary`, Apache-2.0), checks its size
+and SHA-256 against the version's pin in `emu-sdk`'s `tracing.rs` (the `.aar.sha256` Maven
+publishes agrees; 1.0.0 and 1.0.1 are pinned) and unpacks `jni/<abi>/` into
+`$ANDROID_HOME/simee/tracing-perfetto/<version>/<abi>/`. `ui_updates` picks the directory of the
+version the app asks for and the device's ABI.
 
 **Compose 1.13** (runtime-tracing depends on `androidx.tracing:tracing-wire`, androidx.tracing 2).
 The Perfetto SDK is gone. The app writes a Perfetto trace of its own, in-process, and three

@@ -912,8 +912,9 @@ Both sources are for Compose:
   with nothing added to the app: passes, frames, per-frame work and update time from any Compose
   app, and per-composable counts, times and causes when the app bundles `runtime-tracing`. No
   skips. The window opens when `perfetto` starts, after the app's own tracer is turned on.
-  `SIMEE_TRACING_PERFETTO` names a `libtracing_perfetto.so` to push to an app that bundles
-  Compose up to 1.12's tracer without it. [research/compose-trace.md](research/compose-trace.md).
+  An app that bundles Compose up to 1.12's tracer without `libtracing_perfetto.so` gets it pushed:
+  `SIMEE_TRACING_PERFETTO` names a copy, else the one `emu -provision-tracing <version>` fetched
+  (the app's answer names the version; the result's limits say how to fetch it). [research/compose-trace.md](research/compose-trace.md).
 
 ### UI updates on iOS
 

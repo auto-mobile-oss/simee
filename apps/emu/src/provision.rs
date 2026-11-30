@@ -1,4 +1,4 @@
-//! `-provision`, `-provision-renderer`, `-provision-dhu` and `-list-images`: install what simee needs
+//! `-provision`, `-provision-renderer`, `-provision-dhu`, `-provision-tracing` and `-list-images`: install what simee needs
 //! (platform-tools, a system image and the gfxstream renderer) straight from Google's
 //! repository, with no Java, sdkmanager or avdmanager.
 
@@ -232,6 +232,32 @@ pub fn provision_dhu(env: &Env, opts: &Opts) -> Result<()> {
     install_dhu(&sdk, &plan, opts)
 }
 
+/// `-provision-tracing VERSION`: fetch `libtracing_perfetto.so` on request, from Google's Maven,
+/// checked against the version's pinned size and SHA-256. `-dry-run` prints what would be fetched.
+pub fn provision_tracing(env: &Env, version: &str, opts: &Opts) -> Result<()> {
+    use emu_sdk::tracing;
+    let plan = tracing::resolve(version, &tracing::maven_base())?;
+    let sdk = sdk(env)?;
+    println!("SDK: {}", sdk.root().display());
+    let into = tracing::dir(sdk.root(), version);
+    if opts.dry_run {
+        println!("libtracing_perfetto.so {version}");
+        println!("  url    {}", plan.url);
+        println!("  size   {} ({})", plan.pin.size, emu_sdk::format_size(plan.pin.size));
+        println!("  sha256 {}", plan.pin.sha256);
+        println!("  into   {}", into.display());
+        return Ok(());
+    }
+    if tracing::installed(sdk.root(), version) {
+        println!("have libtracing_perfetto.so {version} ({})", into.display());
+        return Ok(());
+    }
+    println!("installing libtracing_perfetto.so {version} ({})", emu_sdk::format_size(plan.pin.size));
+    let dest = sdk.install_tracing_perfetto(&plan)?;
+    println!("installed libtracing_perfetto.so {version} at {}", dest.display());
+    Ok(())
+}
+
 /// The license ids the user accepted on the command line: `-accept-licenses` accepts the Android
 /// SDK license, which is what the refusal message names.
 fn accepted_licenses(opts: &Opts) -> Vec<&'static str> {
@@ -291,6 +317,17 @@ mod tests {
 
     fn opts(line: &str) -> Opts {
         crate::args::parse(line.split(' ').map(String::from)).expect("parse")
+    }
+
+    #[test]
+    fn provision_tracing_names_a_pinned_version_and_never_fetches_on_a_dry_run() {
+        let root = std::env::temp_dir().join(format!("emu-provision-tracing-{}", std::process::id()));
+        let env = Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        provision_tracing(&env, "1.0.1", &opts("-provision-tracing 1.0.1 -dry-run")).expect("dry run");
+        assert!(!root.join("sdk/simee/tracing-perfetto").exists());
+        let e = provision_tracing(&env, "9.9.9", &opts("-provision-tracing 9.9.9")).expect_err("unpinned").to_string();
+        assert!(e.contains("isn't one simee fetches") && e.contains("1.0.0, 1.0.1"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

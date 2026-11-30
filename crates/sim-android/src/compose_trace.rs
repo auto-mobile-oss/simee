@@ -40,6 +40,9 @@ pub struct Request<'a> {
     /// as in `androidx.tracing:tracing-perfetto-binary`'s `jni/`): pushed when the app bundles
     /// runtime-tracing (Compose up to 1.12) without it.
     pub tracing_lib: Option<&'a Path>,
+    /// Where `emu -provision-tracing` keeps the library, one `<version>/<abi>/` directory each:
+    /// the version the app asks for is looked up here when `tracing_lib` is not given.
+    pub tracing_root: Option<&'a Path>,
 }
 
 /// A measured window.
@@ -75,7 +78,7 @@ impl Adb {
         let package = package_name(request.package)?;
         let pid = self.pid(package)?.ok_or_else(|| format!("{package} isn't running: launch it, then measure"))?;
         let duration_ms = u64::try_from(request.duration.as_millis()).map_err(|_| "the window is too long")?.max(1);
-        let names = self.start_names(package, request.tracing_lib);
+        let names = self.start_names(package, request.tracing_lib, request.tracing_root);
         let config = sections::config(package, duration_ms, names == Names::Sdk);
         let started_ms = wall_ms();
         let trace = self.perfetto(&config, request.duration);
@@ -137,7 +140,7 @@ impl Adb {
     }
 
     /// Turns on whichever per-composable tracer the app has.
-    fn start_names(&self, package: &str, tracing_lib: Option<&Path>) -> Names {
+    fn start_names(&self, package: &str, tracing_lib: Option<&Path>, tracing_root: Option<&Path>) -> Names {
         // A copy an earlier run left would be read as this run's.
         let _ = self.shell(&format!("rm -rf {}", in_process_dir(package)), self.deadlines.query);
         match self.tracer_broadcast(sections::WIRE_START, package, sections::WIRE_RECEIVER, "").map(|out| sections::parse_broadcast(&out)) {
@@ -170,7 +173,7 @@ impl Adb {
                  recomposed compositions)"
                     .into(),
             ),
-            SdkHandshake::BinaryMissing { version } => match self.push_tracing_lib(package, tracing_lib) {
+            SdkHandshake::BinaryMissing { version } => match self.push_tracing_lib(package, tracing_lib, tracing_root, &version) {
                 Ok(path) => match handshake(&format!(" --es path {}", shell_quote(&path))) {
                     SdkHandshake::Enabled => Names::Sdk,
                     other => Names::None(format!(
@@ -178,8 +181,9 @@ impl Adb {
                     )),
                 },
                 Err(why) => Names::None(format!(
-                    "no per-composable names: the app bundles runtime-tracing without its native library, and {why}. Give \
-                     libtracing_perfetto.so {version} (androidx.tracing:tracing-perfetto-binary's jni/<abi>/) in SIMEE_TRACING_PERFETTO"
+                    "no per-composable names: the app bundles runtime-tracing without its native library, and {why}. Fetch \
+                     libtracing_perfetto.so {version} with `emu -provision-tracing {version}`, or give it \
+                     (androidx.tracing:tracing-perfetto-binary's jni/<abi>/) in SIMEE_TRACING_PERFETTO"
                 )),
             },
             SdkHandshake::Failed(why) => Names::None(format!("no per-composable names: the app's tracing handshake failed ({why})")),
@@ -187,8 +191,16 @@ impl Adb {
     }
 
     /// Pushes the tracing library for the device's ABI where the app may read it; its device path.
-    fn push_tracing_lib(&self, package: &str, tracing_lib: Option<&Path>) -> Result<String, String> {
-        let given = tracing_lib.ok_or("none was given")?;
+    fn push_tracing_lib(
+        &self,
+        package: &str,
+        tracing_lib: Option<&Path>,
+        tracing_root: Option<&Path>,
+        version: &str,
+    ) -> Result<String, String> {
+        // The version is the app's answer: it names a directory only when it is a plain version.
+        let kept = tracing_root.filter(|_| is_version(version)).map(|root| root.join(version)).filter(|dir| dir.is_dir());
+        let given = tracing_lib.or(kept.as_deref()).ok_or("none was given and none was fetched")?;
         let file: PathBuf = if given.is_dir() {
             let abi = self
                 .shell("getprop ro.product.cpu.abi", self.deadlines.query)
@@ -315,3 +327,12 @@ fn in_process_dir(package: &str) -> String {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// Whether `version` is a plain library version (`1.0.1`, `1.0.0-rc01`) and so safe to use as a
+/// directory name.
+fn is_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 32
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
