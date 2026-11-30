@@ -10,7 +10,7 @@
 //! reads those, and SpringBoard's device pose (and its continuous fold) follows them.
 //!
 //! This module writes those payloads; an in-device program (`sim-coresim`'s `native/hingerelay.m`)
-//! posts them from a virtual HID service, one per line of hex on its stdin ([`line`]).
+//! posts them from a virtual HID service, one per line of hex on its stdin ([`line()`]).
 
 /// The vendor-defined usage page and usage the relay listens on.
 pub const USAGE_PAGE: u32 = 0xff61;
