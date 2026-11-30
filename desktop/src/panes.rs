@@ -953,6 +953,7 @@ pub fn set_test_placement(points: Option<(f32, f32)>, display: (u32, u32)) {
         full_screen: false,
         restore: None,
         display: Some(((0, 0), display)),
+        work_area: None,
     });
     TEST_PLACEMENT.with(|cell| *cell.borrow_mut() = p);
 }
