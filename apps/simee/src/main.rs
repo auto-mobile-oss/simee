@@ -52,6 +52,14 @@ enum SettleCpu {
     Foreground,
 }
 
+/// `simee vision`'s arguments, a struct of their own for the reason `UiUpdatesArgs` gives.
+#[derive(clap::Args)]
+struct VisionArgs {
+    device: String,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+    command: Vec<String>,
+}
+
 /// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: clap
 /// builds every variant's arguments in one generated function, and in a debug build each one
 /// grows that function's stack frame, which a rejected argument's error walks through (the
@@ -495,11 +503,7 @@ enum Cmd {
     /// Apple Vision Pro: gaze X Y, pinch X Y \[click|down|move|up\] (the screenshot's pixels),
     /// look YAW PITCH (degrees: positive turns left and looks up), move DX DY DZ (metres: right,
     /// up, back), recenter. Prints the head: yaw, pitch and position.
-    Vision {
-        device: String,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
-        command: Vec<String>,
-    },
+    Vision(VisionArgs),
     /// Touch the touchpad beside the screen (Android XR display glasses), in touchpad units: X Y
     /// [down|move|up|tap], or swipe with --to X2 Y2.
     Touchpad {
@@ -1542,7 +1546,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,
-        Cmd::Vision { device, command } => {
+        Cmd::Vision(VisionArgs { device, command }) => {
             let head = call("vision", vision_params(&device, &command)?)?;
             writeln!(out, "{}", vision_line(&head))?;
             input = true;

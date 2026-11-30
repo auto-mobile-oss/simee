@@ -1084,17 +1084,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, x, y, action?(move|click|down|up), button?(primary|secondary), hold_ms? | x, y, to_x, to_y, button? (a drag), set?",
         "The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, \
          press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by \
-         `down` keeps the pointer's place for the next calls on a server (`simee serve`) until a reboot; `down` without a \
-         server, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
+         `down` keeps the pointer's place for the next calls on a server (`simee serve`, or `simee mcp`) until a reboot; `down` \
+         without one, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
     ),
     (
         "vision",
         "device, action(gaze|pinch: x, y, phase?(click|down|move|up) | look: yaw, pitch | move: dx, dy, dz | recenter), set?",
         "Apple Vision Pro only (visionOS 26.5 and 27.2): rest the gaze on the screenshot's pixels (gaze), look and pinch there \
-         (pinch: a click, or down, move and up for a drag, which holds the pinch on a server, `simee serve`), turn the head by \
+         (pinch: a click, or down, move and up for a drag, which holds the pinch on a server, `simee serve` or `simee mcp`), turn the head by \
          yaw (positive turns left) and pitch (positive looks up) degrees (look; pitch stops at ±89), move it by metres in its \
          level frame, x right, y up, z back (move), or put it back (recenter). The head is held per device and boot in the \
-         process that runs the call, so on a server turns and moves add up; without one each call starts recentered. Returns \
+         process that runs the call, so on a server or `simee mcp` turns and moves add up; a CLI call without a server starts \
+         from recentered. Returns \
          the head: yaw, pitch, position [x, y, z] and pinching",
     ),
     (

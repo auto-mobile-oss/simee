@@ -283,7 +283,8 @@ impl VisionCommand {
     }
 
     /// Refuses a value that isn't a finite number (a JSON number too big for an `f32`) or a point
-    /// left of or above the screen.
+    /// left of or above the screen. One right of or below it is refused by [`VisionState::plan`],
+    /// which knows the screen's size.
     pub fn check(&self) -> Result<(), String> {
         let finite = match *self {
             VisionCommand::Gaze { x, y } | VisionCommand::Pinch { x, y, .. } => {
@@ -333,6 +334,11 @@ impl VisionState {
     /// `serving` says whether the state outlives this call (a server), which a held pinch needs.
     pub fn plan(self, command: VisionCommand, screen: Size, serving: bool) -> Result<(Vec<Send>, VisionState), String> {
         command.check()?;
+        if let VisionCommand::Gaze { x, y } | VisionCommand::Pinch { x, y, .. } = command
+            && (x > screen.width || y > screen.height)
+        {
+            return Err(format!("({x}, {y}) is off the {}x{} screen: points are the screenshot's pixels", screen.width, screen.height));
+        }
         let camera = self.head.pose();
         let hands = |gaze: Ray, right: Hand| Send::Manipulator { gaze, left: Hand::at_rest(camera, LEFT_HAND_OFFSET, false), right };
         let at_rest = |pinching: bool| Hand::at_rest(camera, RIGHT_HAND_OFFSET, pinching);
@@ -364,7 +370,7 @@ impl VisionState {
                         return Err("a pinch is already held: `pinch up` lets go first".into());
                     }
                     (PinchPhase::Down, None) if !serving => {
-                        return Err("`pinch down` needs a server (`simee serve`) to hold the pinch for the next call: \
+                        return Err("`pinch down` needs a server (`simee serve`, or `simee mcp`) to hold the pinch for the next call: \
                                     use `pinch` (a click), or run the drag on a server"
                             .into());
                     }
@@ -714,6 +720,17 @@ mod tests {
         let (sends, state) = state.plan(VisionCommand::Recenter, SCREEN, false).expect("recenter");
         assert_eq!(sends, [Send::Camera(Pose::IDENTITY)]);
         assert_eq!(state.head, Head::default());
+    }
+
+    #[test]
+    fn a_point_off_any_side_of_the_screen_is_refused() {
+        let plan = |x, y| VisionState::default().plan(VisionCommand::Gaze { x, y }, SCREEN, true).map(|_| ());
+        for (x, y) in [(-1.0, 10.0), (10.0, -1.0), (3841.0, 10.0), (10.0, 2161.0)] {
+            assert!(plan(x, y).expect_err("off the screen").contains("off the"), "({x}, {y})");
+        }
+        assert!(plan(3840.0, 2160.0).is_ok(), "the far edge is on the screen");
+        let pinch = VisionState::default().plan(VisionCommand::Pinch { x: 5000.0, y: 0.0, phase: PinchPhase::Click }, SCREEN, true);
+        assert!(pinch.is_err(), "a pinch off the screen is refused too");
     }
 
     #[test]
