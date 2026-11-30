@@ -1,19 +1,22 @@
 //! Whether an adb running on the host comes from a given `platform-tools` directory (#859): the
-//! pure half of `tooling_inventory`'s `platform_tools.in_use`, over process facts the caller read
-//! (`ps`'s name column, a command line), so it tests on any host.
+//! pure half of `tooling_inventory`'s `platform_tools.in_use`, over process facts the caller read,
+//! so it tests on any host.
 //!
-//! macOS's `ps` names a process by its full path, Linux's by its bare name; the command line's
-//! first word is the path an adb server was started by (it re-runs itself by absolute path), unless
-//! it was typed relative. A process whose path can't be told is "can't tell", never "elsewhere".
+//! An adb server's `argv[0]` is the bare word `adb` (`ps` shows `adb -L tcp:5037 fork-server
+//! server ...` even from the SDK), so the command line says nothing. The executable's path does:
+//! `proc_pidpath` on macOS, `/proc/<pid>/exe` on Linux. `ps`'s name column is the fallback where it
+//! is a path (macOS). Both sides are canonicalized, so an adb started through a symlink
+//! (`/opt/homebrew/bin/adb`) is compared by what it points at. A process whose path can't be told
+//! is "can't tell", never "elsewhere".
 
 /// One adb process's place relative to a `platform-tools` directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Started from the directory.
+    /// Runs the directory's adb.
     Here,
-    /// Started from somewhere else.
+    /// Runs another adb.
     Elsewhere,
-    /// Its path isn't known (a bare name and no command line, or a relative one).
+    /// Its path isn't known.
     Unknown,
 }
 
@@ -26,44 +29,43 @@ fn base_name(path: &str) -> &str {
     path.trim().rsplit(is_sep).next().unwrap_or("")
 }
 
-/// Whether `comm` (a `ps` name column) is an adb binary.
+/// Whether `comm` (a `ps` name column or a path) is an adb binary.
 pub fn is_adb(comm: &str) -> bool {
     matches!(base_name(comm), "adb" | "adb.exe")
 }
 
-/// Whether `path` is `dir`'s `adb` exactly: the string ends there or a space follows (arguments).
+/// Whether `path` is `dir`'s `adb`.
 fn is_in(path: &str, dir: &str) -> bool {
     let dir = dir.trim_end_matches(is_sep);
     let Some(rest) = path.strip_prefix(dir) else { return false };
-    let Some(rest) = rest.strip_prefix(is_sep) else { return false };
-    let Some(rest) = rest.strip_prefix("adb") else { return false };
-    let rest = rest.strip_prefix(".exe").unwrap_or(rest);
-    rest.is_empty() || rest.starts_with(char::is_whitespace)
+    matches!(rest.strip_prefix(is_sep), Some("adb" | "adb.exe"))
 }
 
-fn is_absolute(path: &str) -> bool {
-    path.starts_with(is_sep) || path.as_bytes().get(1) == Some(&b':')
-}
-
-/// Where the adb process named `comm` runs from relative to `dir`. `args` is its command line,
-/// asked only when the name carries no path.
-pub fn source(comm: &str, args: impl FnOnce() -> Option<String>, dir: &str) -> Source {
+/// Where the adb process named `comm` runs from relative to `dir`. `exe` is its executable's path
+/// (asked first: it is the truth); `canon` resolves symlinks in a path (returning it unchanged when
+/// it can't).
+pub fn source(comm: &str, exe: impl FnOnce() -> Option<String>, dir: &str, canon: &dyn Fn(&str) -> String) -> Source {
     let comm = comm.trim();
-    let named = if comm.contains(is_sep) { Some(comm.to_owned()) } else { args().map(|a| a.trim().to_owned()).filter(|a| is_absolute(a)) };
-    match named {
-        Some(p) if is_in(&p, dir) => Source::Here,
-        Some(_) => Source::Elsewhere,
-        None => Source::Unknown,
-    }
+    let path = exe().or_else(|| comm.contains(is_sep).then(|| comm.to_owned()));
+    let Some(path) = path else { return Source::Unknown };
+    // A running binary replaced on disk reads `<path> (deleted)` on Linux.
+    let path = path.trim().strip_suffix(" (deleted)").unwrap_or(path.trim());
+    let (dir_real, path_real) = (canon(dir), canon(path));
+    if is_in(path, dir) || is_in(&path_real, &dir_real) || is_in(path, &dir_real) { Source::Here } else { Source::Elsewhere }
 }
 
 /// Whether an adb from `dir` runs among `processes` (`pid`, name). `None` when the processes
 /// aren't known or an adb among them has no path to compare; `Some(true)` as soon as one runs from
 /// `dir`, a server or a client alike (either makes replacing the directory break it).
-pub fn running_from(processes: Option<&[(i32, String)]>, args: impl Fn(i32) -> Option<String>, dir: &str) -> Option<bool> {
+pub fn running_from(
+    processes: Option<&[(i32, String)]>,
+    exe: impl Fn(i32) -> Option<String>,
+    dir: &str,
+    canon: &dyn Fn(&str) -> String,
+) -> Option<bool> {
     let mut unknown = false;
     for (pid, comm) in processes?.iter().filter(|(_, c)| is_adb(c)) {
-        match source(comm, || args(*pid), dir) {
+        match source(comm, || exe(*pid), dir, canon) {
             Source::Here => return Some(true),
             Source::Unknown => unknown = true,
             Source::Elsewhere => {}
@@ -77,62 +79,93 @@ mod tests {
     use super::*;
 
     const DIR: &str = "/sdk/platform-tools";
+    /// `ps -axo pid=,comm=` on Linux, and the adb server's real argv[0].
+    const SERVER_ARGS: &str = "adb -L tcp:5037 fork-server server --reply-fd 4";
 
     fn ps(rows: &[(i32, &str)]) -> Option<Vec<(i32, String)>> {
         Some(rows.iter().map(|(p, c)| (*p, (*c).to_owned())).collect())
     }
 
-    #[test]
-    fn a_macos_name_is_the_path() {
-        let p = ps(&[(1, "/sbin/launchd"), (7, "/sdk/platform-tools/adb")]);
-        assert_eq!(running_from(p.as_deref(), |_| None, DIR), Some(true));
-        let other = ps(&[(7, "/opt/homebrew/bin/adb")]);
-        assert_eq!(running_from(other.as_deref(), |_| None, DIR), Some(false));
+    fn same(p: &str) -> String {
+        p.to_owned()
+    }
+
+    /// A host where `/opt/homebrew/bin/adb` is a link to the SDK's, and the SDK is itself reached
+    /// through `/Users/me/Android`.
+    fn links(p: &str) -> String {
+        match p {
+            "/opt/homebrew/bin/adb" => "/real/sdk/platform-tools/adb".into(),
+            "/Users/me/Android/platform-tools" | "/sdk/linked/platform-tools" => "/real/sdk/platform-tools".into(),
+            p => p.to_owned(),
+        }
     }
 
     #[test]
-    fn a_bare_name_is_told_by_its_command_line() {
-        let p = ps(&[(7, "adb")]);
-        let args = |_| Some("/sdk/platform-tools/adb -L tcp:5037 fork-server server --reply-fd 4".to_owned());
-        assert_eq!(running_from(p.as_deref(), args, DIR), Some(true));
-        let args = |_| Some("/usr/bin/adb -L tcp:5037 fork-server server".to_owned());
-        assert_eq!(running_from(p.as_deref(), args, DIR), Some(false));
+    fn the_real_server_argv_says_nothing_so_the_exe_path_decides() {
+        assert!(SERVER_ARGS.starts_with("adb "), "argv[0] is the bare word");
+        let p = ps(&[(1, "systemd"), (7, "adb")]);
+        let exe = |pid| (pid == 7).then(|| "/sdk/platform-tools/adb".to_owned());
+        assert_eq!(running_from(p.as_deref(), exe, DIR, &same), Some(true));
+        let exe = |_| Some("/usr/bin/adb".to_owned());
+        assert_eq!(running_from(p.as_deref(), exe, DIR, &same), Some(false));
     }
 
     #[test]
-    fn a_path_with_spaces_and_a_trailing_slash_still_match() {
-        let dir = "/Users/a b/sdk/platform-tools/";
+    fn a_macos_name_is_the_path_when_the_exe_is_unreadable() {
+        let p = ps(&[(7, "/sdk/platform-tools/adb")]);
+        assert_eq!(running_from(p.as_deref(), |_| None, DIR, &same), Some(true));
+        let other = ps(&[(7, "/opt/other/adb")]);
+        assert_eq!(running_from(other.as_deref(), |_| None, DIR, &same), Some(false));
+    }
+
+    #[test]
+    fn a_symlinked_adb_is_compared_by_its_target() {
         let p = ps(&[(7, "adb")]);
-        assert_eq!(running_from(p.as_deref(), |_| Some("/Users/a b/sdk/platform-tools/adb server".into()), dir), Some(true));
+        let exe = |_| Some("/opt/homebrew/bin/adb".to_owned());
+        assert_eq!(running_from(p.as_deref(), exe, "/real/sdk/platform-tools", &links), Some(true), "a link to the SDK's adb");
+        assert_eq!(running_from(p.as_deref(), exe, DIR, &links), Some(false), "not the other SDK's");
+        let exe = |_| Some("/real/sdk/platform-tools/adb".to_owned());
+        assert_eq!(running_from(p.as_deref(), exe, "/Users/me/Android/platform-tools", &links), Some(true), "a linked SDK directory");
+        assert_eq!(running_from(p.as_deref(), exe, "/sdk/linked/platform-tools", &links), Some(true), "another link to it");
+        let exe = |_| Some("/sdk/platform-tools/adb".to_owned());
+        assert_eq!(running_from(p.as_deref(), exe, "/sdk/platform-tools/", &same), Some(true), "a trailing slash");
     }
 
     #[test]
     fn a_neighbouring_directory_or_binary_does_not_match() {
         let p = ps(&[(7, "adb")]);
-        for a in ["/sdk/platform-tools-old/adb server", "/sdk/platform-tools/adbd", "/sdk/platform-tools/adb2 x", "/sdk/platform-tools"] {
-            assert_eq!(running_from(p.as_deref(), |_| Some(a.into()), DIR), Some(false), "{a}");
+        for a in ["/sdk/platform-tools-old/adb", "/sdk/platform-tools/adbd", "/sdk/platform-tools/sub/adb", "/sdk/platform-tools"] {
+            assert_eq!(running_from(p.as_deref(), |_| Some(a.into()), DIR, &same), Some(false), "{a}");
         }
+    }
+
+    #[test]
+    fn a_replaced_binary_still_names_its_directory() {
+        let p = ps(&[(7, "adb")]);
+        let exe = |_| Some("/sdk/platform-tools/adb (deleted)".to_owned());
+        assert_eq!(running_from(p.as_deref(), exe, DIR, &same), Some(true));
     }
 
     #[test]
     fn a_path_that_cant_be_told_is_not_idle() {
         let p = ps(&[(7, "adb")]);
-        assert_eq!(running_from(p.as_deref(), |_| None, DIR), None, "gone before its command line was read");
-        assert_eq!(running_from(p.as_deref(), |_| Some("adb server".into()), DIR), None, "typed relative");
-        let both = ps(&[(7, "adb"), (8, "/sdk/platform-tools/adb.exe")]);
-        assert_eq!(running_from(both.as_deref(), |_| None, DIR), Some(true), "a sure yes wins");
+        assert_eq!(running_from(p.as_deref(), |_| None, DIR, &same), None, "no exe and a bare name");
+        let both = ps(&[(7, "adb"), (8, "adb")]);
+        let exe = |pid| (pid == 8).then(|| "/sdk/platform-tools/adb".to_owned());
+        assert_eq!(running_from(both.as_deref(), exe, DIR, &same), Some(true), "a sure yes wins");
     }
 
     #[test]
     fn no_adb_means_idle_and_no_listing_means_unknown() {
         let p = ps(&[(1, "launchd"), (2, "adbd-like")]);
-        assert_eq!(running_from(p.as_deref(), |_| None, DIR), Some(false));
-        assert_eq!(running_from(None, |_| None, DIR), None);
+        assert_eq!(running_from(p.as_deref(), |_| None, DIR, &same), Some(false));
+        assert_eq!(running_from(None, |_| None, DIR, &same), None);
     }
 
     #[test]
     fn windows_paths_match() {
-        assert_eq!(source(r"C:\sdk\platform-tools\adb.exe", || None, r"C:\sdk\platform-tools"), Source::Here);
-        assert_eq!(source("adb.exe", || Some(r"D:\x\adb.exe".into()), r"C:\sdk\platform-tools"), Source::Elsewhere);
+        let dir = r"C:\sdk\platform-tools";
+        assert_eq!(source("adb.exe", || Some(r"C:\sdk\platform-tools\adb.exe".into()), dir, &same), Source::Here);
+        assert_eq!(source("adb.exe", || Some(r"D:\x\adb.exe".into()), dir, &same), Source::Elsewhere);
     }
 }

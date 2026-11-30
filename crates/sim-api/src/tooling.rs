@@ -109,6 +109,7 @@ fn scan_now(s: &mut crate::methods::Session, sizes: bool) -> (Scan, Option<Strin
         sizes,
         processes: host_processes(),
         args: emu_avd::process_args,
+        exe: process_exe,
     };
     (scan, registry_note(reg_err, &kept))
 }
@@ -219,6 +220,31 @@ pub struct Scan {
     /// A process's command line (`emu_avd::process_args`), `None` once it has gone: a stock
     /// advertisement counts only while its PID is a qemu for its AVD (#985).
     pub args: fn(i32) -> Option<String>,
+    /// A process's executable path ([`process_exe`]), `None` once it has gone or the host can't say.
+    pub exe: fn(i32) -> Option<String>,
+}
+
+/// The path of the executable process `pid` runs: `proc_pidpath` on macOS, `/proc/<pid>/exe` on
+/// Linux; `None` elsewhere, when it has gone, or when the host won't say (another user's process).
+pub fn process_exe(pid: i32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        sim_coresim::procs::path(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// `path` with its symlinks resolved, itself when that fails.
+fn real_path(path: &str) -> String {
+    std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Whether `comm` (a process name or path) is a stock emulator: `qemu-system-*` or `emulator*`.
@@ -645,14 +671,16 @@ fn platform_tools(sdk: &Path, scan: &Scan, size: &dyn Fn(&Path) -> Option<u64>) 
     let dir = sdk.join("platform-tools");
     let local = emu_sdk::local::package(&dir)?;
     let dir_text = dir.to_string_lossy();
-    let in_use = sim_core::adb_server::running_from(scan.processes.as_deref(), scan.args, &dir_text);
+    let in_use = sim_core::adb_server::running_from(scan.processes.as_deref(), scan.exe, &dir_text, &real_path);
     let pids: Vec<String> = match in_use {
         Some(true) => scan
             .processes
             .iter()
             .flatten()
             .filter(|(_, c)| sim_core::adb_server::is_adb(c))
-            .filter(|(pid, c)| sim_core::adb_server::source(c, || (scan.args)(*pid), &dir_text) == sim_core::adb_server::Source::Here)
+            .filter(|(pid, c)| {
+                sim_core::adb_server::source(c, || (scan.exe)(*pid), &dir_text, &real_path) == sim_core::adb_server::Source::Here
+            })
             .map(|(pid, _)| format!("adb pid {pid}"))
             .collect(),
         _ => Vec::new(),
