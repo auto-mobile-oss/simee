@@ -457,7 +457,8 @@ enum Cmd {
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
-    /// Rotate a device 90° clockwise, or (iOS) to an orientation.
+    /// Rotate a device 90° clockwise, or (iOS) to an orientation. Without one, iOS turns one step from
+    /// the orientation the device reports now, so a turn made elsewhere counts.
     Rotate {
         device: String,
         /// portrait, landscape-right, portrait-upside-down or landscape-left (iOS).
