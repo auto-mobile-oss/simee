@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::catalog::{self, HostCamera};
 use crate::error::{Error, Result};
-use crate::frame::{CameraFrame, Fitted, FrameSpec, Tick};
+use crate::frame::{CameraFrame, FrameSpec, Pixels, Tick};
 use crate::hotplug::{Debounce, Event, HostHotPlug, HotPlug, MAX_DELAY, QUIET, Signals};
 use crate::id::SourceSpec;
 use crate::source::{Opener, Source};
@@ -467,10 +467,11 @@ fn take_due(subscribers: &mut [Subscriber], now: Instant) -> Vec<(u64, (u32, u32
 #[derive(Default)]
 struct Fits {
     /// The source pixels the fits are of; held, so a new frame can't reuse their address.
-    source: Option<Arc<[u8]>>,
+    source: Option<Pixels>,
     /// The source frame's size: the same pixels at another size are another picture.
     size: (u32, u32),
-    sizes: Fitted,
+    /// The fits, by size: BGRA for a BGRA source, planes for a planar one.
+    sizes: Vec<((u32, u32), Pixels)>,
 }
 
 impl Fits {
@@ -479,19 +480,19 @@ impl Fits {
             return frame.clone();
         }
         let size = (frame.width, frame.height);
-        if !self.source.as_ref().is_some_and(|s| Arc::ptr_eq(s, &frame.bgra)) || self.size != size {
-            (self.source, self.size) = (Some(frame.bgra.clone()), size);
+        if !self.source.as_ref().is_some_and(|s| s.ptr_eq(&frame.pixels)) || self.size != size {
+            (self.source, self.size) = (Some(frame.pixels.clone()), size);
             self.sizes.clear();
         }
-        let bgra = match self.sizes.iter().find(|(size, _)| *size == (width, height)) {
-            Some((_, bgra)) => bgra.clone(),
+        let pixels = match self.sizes.iter().find(|(size, _)| *size == (width, height)) {
+            Some((_, pixels)) => pixels.clone(),
             None => {
-                let bgra = frame.fit(width, height).bgra;
-                self.sizes.push(((width, height), bgra.clone()));
-                bgra
+                let pixels = frame.fit(width, height).pixels;
+                self.sizes.push(((width, height), pixels.clone()));
+                pixels
             }
         };
-        CameraFrame { width, height, bgra, tick: frame.tick }
+        CameraFrame { width, height, pixels, tick: frame.tick }
     }
 }
 
@@ -664,7 +665,7 @@ mod tests {
         assert_eq!(counts.opened.load(Ordering::SeqCst), 1);
         assert_eq!(hub.active(), vec![Active { source: "solid:red".into(), subscribers: 2 }]);
         let (fa, fb) = (next(&a), next(&b));
-        assert!(Arc::ptr_eq(&fa.bgra, &fb.bgra), "one frame, shared");
+        assert!(Arc::ptr_eq(&fa.bgra(), &fb.bgra()), "one frame, shared");
         assert_eq!(fa.pixel(0, 0), [0, 0, 255, 255]);
     }
 
@@ -726,7 +727,7 @@ mod tests {
     impl Source for Same {
         fn frame(&mut self, _spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
             let (width, height) = self.1;
-            Ok(CameraFrame { width, height, bgra: self.0.clone(), tick })
+            Ok(CameraFrame::new(width, height, self.0.clone(), tick))
         }
     }
 
@@ -740,9 +741,9 @@ mod tests {
         let a = render(&mut same, false, spec(4, 4, 30), tick, &due, &wanted, &mut fits).unwrap_or_else(|e| panic!("{e}"));
         tick.seq += 1;
         let b = render(&mut same, false, spec(4, 4, 30), tick, &due, &wanted, &mut fits).unwrap_or_else(|e| panic!("{e}"));
-        assert!(Arc::ptr_eq(&a[0].bgra, &same.0) && Arc::ptr_eq(&b[0].bgra, &same.0), "the capture size is the source's own pixels");
+        assert!(Arc::ptr_eq(&a[0].bgra(), &same.0) && Arc::ptr_eq(&b[0].bgra(), &same.0), "the capture size is the source's own pixels");
         assert_eq!((b[1].width, b[1].height, b[1].tick.seq), (2, 2, 1));
-        assert!(Arc::ptr_eq(&a[1].bgra, &b[1].bgra), "the smaller subscriber's fit is reused, not redone");
+        assert!(Arc::ptr_eq(&a[1].bgra(), &b[1].bgra()), "the smaller subscriber's fit is reused, not redone");
         same.0 = vec![7u8; 4 * 4 * 4].into();
         let c = render(&mut same, false, spec(4, 4, 30), tick, &due, &wanted, &mut fits).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(c[1].pixel(0, 0)[0], 7, "a new source frame is fitted afresh");
@@ -764,7 +765,7 @@ mod tests {
         let kept: Vec<(u32, u32)> = fits.sizes.iter().map(|(size, _)| *size).collect();
         assert_eq!(kept, [(4, 4)], "only the fit a subscriber still wants is kept");
         let c = render(&mut same, false, spec(8, 8, 30), tick, &all[1..2], &still, &mut fits).unwrap_or_else(|e| panic!("{e}"));
-        assert!(Arc::ptr_eq(&a[1].bgra, &c[0].bgra), "and it is reused, not redone");
+        assert!(Arc::ptr_eq(&a[1].bgra(), &c[0].bgra()), "and it is reused, not redone");
     }
 
     #[test]
@@ -777,9 +778,71 @@ mod tests {
         let square = render(&mut same, false, spec(4, 4, 30), tick, &[(1, (2, 2))], &[(2, 2)], &mut fits).unwrap_or_else(|e| panic!("{e}"));
         same.1 = (8, 2);
         let wide = render(&mut same, false, spec(8, 2, 30), tick, &[(1, (2, 2))], &[(2, 2)], &mut fits).unwrap_or_else(|e| panic!("{e}"));
-        let want = CameraFrame { width: 8, height: 2, bgra, tick }.fit(2, 2).bgra;
-        assert_ne!(&*square[0].bgra, &*want, "the two sizes fit differently");
-        assert_eq!(&*wide[0].bgra, &*want, "the 8x2 frame is fitted as itself, not as the 4x4 one");
+        let want = CameraFrame::new(8, 2, bgra, tick).fit(2, 2).bgra();
+        assert_ne!(&*square[0].bgra(), &*want, "the two sizes fit differently");
+        assert_eq!(&*wide[0].bgra(), &*want, "the 8x2 frame is fitted as itself, not as the 4x4 one");
+    }
+
+    /// A webcam that sends NV12: one planar picture, at its own size, repeated.
+    struct Nv12Cam(Arc<crate::yuv::Yuv420>);
+
+    impl Nv12Cam {
+        fn new(width: u32, height: u32) -> Nv12Cam {
+            use crate::yuv::{Chroma, tests::tight};
+            Nv12Cam(Arc::new(tight(Chroma::Interleaved, width, height, |x, _| (81 + x % 4) as u8, |_, _| (90, 240))))
+        }
+    }
+
+    impl Source for Nv12Cam {
+        fn frame(&mut self, _spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
+            Ok(CameraFrame::yuv(self.0.clone(), tick))
+        }
+    }
+
+    struct Nv12Opener;
+
+    impl Opener for Nv12Opener {
+        fn open(&self, _source: &SourceSpec, _spec: FrameSpec) -> Result<Box<dyn Source>> {
+            Ok(Box::new(Nv12Cam::new(640, 480)))
+        }
+    }
+
+    #[test]
+    fn planar_frames_reach_every_subscriber_planar_and_convert_once_for_all() {
+        let hub = Hub::new(Nv12Opener);
+        let cam = parse("webcam:nv12");
+        let a = hub.subscribe(&cam, spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}"));
+        let b = hub.subscribe(&cam, spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}"));
+        let small = hub.subscribe(&cam, spec(320, 240, 30)).unwrap_or_else(|e| panic!("{e}"));
+        let (fa, fb, fs) = (next(&a), next(&b), next(&small));
+        assert!(fa.pixels.ptr_eq(&fb.pixels), "one picture, shared");
+        let planes = fs.planar().unwrap_or_else(|| panic!("the smaller subscriber's frame is still planar"));
+        assert_eq!((planes.width(), planes.height(), planes.converted()), (320, 240, false), "scaled as planes");
+        assert!(!fa.planar().is_some_and(|p| p.converted()), "nobody asked for BGRA yet");
+        // The first subscriber to ask for BGRA converts; the other shares the result.
+        let bgra = fa.bgra();
+        assert!(Arc::ptr_eq(&bgra, &fb.bgra()));
+        let [blue, green, red, _] = fa.pixel(200, 100);
+        assert!(red > 200 && green < 40 && blue < 40, "BT.601 red: {red},{green},{blue}");
+        assert_eq!(fs.pixel(0, 0), fa.pixel(0, 0), "the 4:3 to 4:3 fit keeps the corner");
+    }
+
+    #[test]
+    fn a_repeated_planar_frame_is_fitted_once_per_subscriber_size() {
+        let mut cam = Nv12Cam::new(8, 8);
+        let mut fits = Fits::default();
+        let due = [(1, (8, 8)), (2, (4, 4))];
+        let wanted = [(8, 8), (4, 4)];
+        let mut tick = Tick::start();
+        let a = render(&mut cam, false, spec(8, 8, 30), tick, &due, &wanted, &mut fits).unwrap_or_else(|e| panic!("{e}"));
+        tick.seq += 1;
+        let b = render(&mut cam, false, spec(8, 8, 30), tick, &due, &wanted, &mut fits).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(&a[0].pixels, Pixels::Yuv(p) if Arc::ptr_eq(p, &cam.0)), "the capture size is the source's own planes");
+        assert!(a[1].pixels.ptr_eq(&b[1].pixels), "the 4x4 fit is reused, not redone");
+        assert_eq!(b[1].planar().map(|p| (p.width(), p.height())), Some((4, 4)));
+        cam = Nv12Cam::new(8, 8);
+        let c = render(&mut cam, false, spec(8, 8, 30), tick, &due, &wanted, &mut fits).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!c[1].pixels.ptr_eq(&b[1].pixels), "a new picture is fitted afresh");
     }
 
     /// What a QR frame at `w`x`h` must be: the source drawn at exactly that size.
@@ -805,7 +868,7 @@ mod tests {
                 assert_eq!(f.pixel(px, py), black, "finder corner {mx},{my} at {w}x{h}");
             }
             assert_eq!(f.pixel(x0 - module / 2, y0 + module / 2), white, "quiet zone at {w}x{h}");
-            assert_eq!(f.bgra, drawn("qr:hello", w, h, f.tick).bgra, "the code as drawn at {w}x{h}");
+            assert_eq!(f.bgra(), drawn("qr:hello", w, h, f.tick).bgra(), "the code as drawn at {w}x{h}");
         }
     }
 

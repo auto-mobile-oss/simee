@@ -17,7 +17,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::convert::{self, Chroma, Matrix};
+use crate::convert::{self, Chroma, Matrix, Range};
 use crate::error::{Error, Result};
 use crate::frame::turn;
 use crate::mp4::{AvcConfig, Codec, Movie};
@@ -323,6 +323,7 @@ impl Decode for MovieDecoder {
                 yuv.width as usize,
                 Chroma::Planar,
                 Matrix::for_size(width, height),
+                Range::Limited,
             )
             .ok_or_else(|| Error::Capture("a decoded H.264 picture is shorter than its size".into()))?,
             Frame::Encoded(bytes) if track.codec == Codec::Jpeg => {

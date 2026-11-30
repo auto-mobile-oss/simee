@@ -295,7 +295,7 @@ impl<D: Decode> Source for Player<D> {
             }
         }
         let bgra = self.fitted((spec.width, spec.height));
-        Ok(CameraFrame { width: spec.width, height: spec.height, bgra, tick })
+        Ok(CameraFrame::new(spec.width, spec.height, bgra, tick))
     }
 }
 
@@ -486,10 +486,10 @@ pub(crate) mod tests {
         let mut p = Player::new("video:clip".into(), clip()).unwrap_or_else(|e| panic!("{e}"));
         let a = p.frame(spec(), at(10)).unwrap_or_else(|e| panic!("{e}"));
         let b = p.frame(spec(), at(40)).unwrap_or_else(|e| panic!("{e}"));
-        assert!(Arc::ptr_eq(&a.bgra, &b.bgra));
+        assert!(Arc::ptr_eq(&a.bgra(), &b.bgra()));
         assert_eq!(b.tick.seq, 40, "the frame carries the capture's tick");
         let big = p.frame(FrameSpec { width: 8, height: 4, fps: 30 }, at(50)).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((big.width, big.height, big.bgra.len()), (8, 4, 8 * 4 * 4), "scaled to the request");
+        assert_eq!((big.width, big.height, big.bgra().len()), (8, 4, 8 * 4 * 4), "scaled to the request");
     }
 
     #[test]
@@ -524,7 +524,7 @@ pub(crate) mod tests {
         let a = p.frame(big, at(10)).unwrap_or_else(|e| panic!("{e}"));
         let b = p.frame(big, at(40)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((b.width, b.height), (8, 4));
-        assert!(Arc::ptr_eq(&a.bgra, &b.bgra), "the same frame at the same size is fitted once");
+        assert!(Arc::ptr_eq(&a.bgra(), &b.bgra()), "the same frame at the same size is fitted once");
         let c = p.frame(big, at(150)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(c.pixel(0, 0)[0], 20, "a new frame is fitted afresh");
     }

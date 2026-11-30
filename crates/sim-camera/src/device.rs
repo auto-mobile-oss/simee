@@ -379,7 +379,7 @@ impl Source for DeviceSource {
                 bgra
             }
         };
-        Ok(CameraFrame { width: spec.width, height: spec.height, bgra, tick })
+        Ok(CameraFrame::new(spec.width, spec.height, bgra, tick))
     }
 
     /// Each subscriber size is drawn from the device frame (one pass: crop, scale, swizzle)
@@ -591,7 +591,7 @@ mod tests {
         let started = Instant::now();
         let again = take(&mut source, s, 1);
         assert!(started.elapsed() >= s.interval() - Duration::from_millis(5), "{:?}", started.elapsed());
-        assert!(Arc::ptr_eq(&again.bgra, &first.bgra));
+        assert!(Arc::ptr_eq(&again.bgra(), &first.bgra()));
 
         // A frame the device presents during the wait is taken when it comes, not a tick later.
         let poster = screen.clone();
@@ -656,10 +656,10 @@ mod tests {
         // Rotated: no error (an error would end the capture, and every reader would reconnect).
         screen.post(128, 64, (128, 64), vec![10; 128 * 64 * 4]);
         let f = take(&mut source, fps(32, 32, 30), 1);
-        assert!(f.bgra.chunks(4).all(|p| p == [0, 0, 0, 255]), "black while off the screen");
+        assert!(f.bgra().chunks(4).all(|p| p == [0, 0, 0, 255]), "black while off the screen");
         assert!(source.off_screen, "said once");
         let again = take(&mut source, fps(32, 32, 30), 2);
-        assert!(Arc::ptr_eq(&again.bgra, &f.bgra) || again.bgra.chunks(4).all(|p| p == [0, 0, 0, 255]));
+        assert!(Arc::ptr_eq(&again.bgra(), &f.bgra()) || again.bgra().chunks(4).all(|p| p == [0, 0, 0, 255]));
         // Back to portrait: the region again.
         portrait(&screen);
         assert_eq!(take(&mut source, fps(32, 32, 30), 3).pixel(0, 0), [200, 200, 200, 255]);
