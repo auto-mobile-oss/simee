@@ -310,50 +310,6 @@ vulkan_mode_selected:lavapipe gles_mode_selected:swangle` in its log). `cold` in
 formatting its own userdata. The runner is a shared cloud
 VM, so absolute times move between runs; the comparison is within one run.
 
-## Android: Linux with KVM (GitHub runner)
-
-emu on KVM (`-accel on`, QEMU 11.1 software mode) on a GitHub-hosted `ubuntu-latest` runner: a VM
-with 4 vCPUs of an AMD EPYC 7763 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-11-30,
-simee 20818e3, `Bench Linux KVM` workflow, scheduled run
-[46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445). API 36 `default` x86_64
-image, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round (`-no-golden`), medians of 5 rounds
-(the samples in parentheses), 1-minute load 1.9 to 2.2. A hosted runner is never quiet, so the run
-used `--no-quiet-gate` and `summarize.py check` calls it not publishable under the quiet-host
-protocol ([bench-protocol.md](research/bench-protocol.md)): these rows are labelled "GitHub runner",
-are compared only with other runs of this workflow on the same CPU model, and are not comparable
-with the Mac's or with a quiet-host row. The CPU model varies between runs of GitHub's pool.
-
-```bash
-scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate
-```
-
-| Measure | emu |
-| --- | --- |
-| cold boot: launch until sys.boot_completed, s | 34.6 (35.7, 35.2, 34.0, 34.5, 34.6) |
-| cold boot: launch until adb lists the device, s | 22.2 (22.2, 22.2, 22.3, 21.6, 22.0) |
-| cold boot: peak RSS of the process tree, MB | 2274 |
-| warm boot: launch until sys.boot_completed, s | 18.1 (18.8, 18.4, 18.1, 18.0, 17.9) |
-| warm boot: launch until adb lists the device, s | 8.5 (8.5, 8.5, 8.0, 8.2, 8.5) |
-| warm boot: peak RSS of the process tree, MB | 1858 |
-| memory: RSS of the process tree, MB | 2271 |
-| memory: PSS of the process tree, MB | 2204 |
-| idle host CPU over 60 s, % of one core | 5.8 (6.0, 5.6, 6.0, 5.8, 5.7) |
-| screenshot via simee: p50, ms | 20 |
-| screenshot via simee: p95, ms | 22 |
-| screenshot via adb: p50, ms | 811 |
-| screenshot via adb: p95, ms | 854 |
-| janky frames during launcher swipes, % | 81.5 |
-| frame time p50 / p90 / p99, ms | 93 / 150 / 250 |
-
-An earlier run of the same workflow
-([46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669), 2026-11-28, same CPU
-model) gave 33.9 s cold and 17.9 s warm to `sys.boot_completed`, 2207 MB PSS, 20 ms and 810 ms
-screenshots: within 2% of this one. Frame pacing is the guest's own, software-rendered on a runner
-with no GPU (`docs/research/linux-kvm-bench.md`), so the high janky share is not a display-path number.
-The stock emulator on this runner is the "Android: software mode on KVM" table above; the workflow's
-own stock arm and the nightly history (`bench-data` branch) have no run yet, and their rows are
-added when they have.
-
 ## Android: software mode (Linux without KVM)
 
 The CPU decision for hosts with no hardware virtualization

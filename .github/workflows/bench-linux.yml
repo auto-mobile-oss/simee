@@ -222,7 +222,17 @@ jobs:
           done
           [ -n "$result" ] || { echo "no linux-kvm result in the artifact"; exit 1; }
           py=src/scripts/bench/linux-history.py
-          python3 -I "$py" record "$result" --run "$RUN_URL" --sha "$GITHUB_SHA" > record.json
+          # Exit 4: the run may not enter the history (fewer than 3 rounds, or a runner that was
+          # loaded when measuring began); it stays in the artifact and changes nothing else.
+          rstatus=0
+          python3 -I "$py" record "$result" --run "$RUN_URL" --sha "$GITHUB_SHA" > record.json 2> why.txt || rstatus=$?
+          if [ "$rstatus" = 4 ]; then
+            { echo "Not entered in the Linux KVM history ([run]($RUN_URL)): $(cat why.txt)"; } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "entered=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$rstatus" = 0 ] || { cat why.txt; exit "$rstatus"; }
+          echo "entered=true" >> "$GITHUB_OUTPUT"
           mkdir -p data/history
           touch data/history/linux-kvm.jsonl
           status=0
@@ -233,6 +243,7 @@ jobs:
           echo "regressed=$([ "$status" = 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           [ "$status" = 0 ] || [ "$status" = 3 ]
       - name: Commit the history
+        if: steps.compare.outputs.entered == 'true'
         working-directory: data
         run: |
           git config user.name "github-actions[bot]"
@@ -240,7 +251,11 @@ jobs:
           git add history
           git commit -qm "bench: Linux KVM run $GITHUB_RUN_ID"
           git push origin HEAD:bench-data
-      - name: Open or update the regression issue
+      # One issue tracks a regression. It gets a comment when the state changes or the numbers do
+      # (still regressed, new table), and is closed with a comment when a run recovers; a clean
+      # night with no open issue, or a run that didn't enter the history, writes nothing.
+      - name: Open, update or close the regression issue
+        if: steps.compare.outputs.entered == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REGRESSED: ${{ steps.compare.outputs.regressed }}
@@ -262,6 +277,7 @@ jobs:
             else
               gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label bench-regression --body-file issue.md
             fi
-          elif [ -n "$number" ]; then
-            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file report.md
+          elif [ -n "$number" ] && grep -q "^No measure is worse" report.md; then
+            { echo "Recovered: no measure is worse than its baseline in this run."; echo; cat report.md; } > issue.md
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "$(cat issue.md)"
           fi

@@ -4,7 +4,9 @@
   linux-history.py record RESULT.json --run URL --sha SHA [--date ISO]
       one history line (JSON) for a scripts/bench/linux-kvm.sh result: when, which run and commit,
       the runner's CPU model, the rounds, the median of every measure per arm, and the measures
-      that were over their noise budget.
+      that were over their noise budget. A run that may not enter the history (fewer than
+      MIN_ROUNDS rounds, or a runner that was not quiet when measuring began) prints why on stderr
+      and exits 4, with nothing on stdout.
   linux-history.py compare HISTORY.jsonl RECORD.json [--window N] [--min-prior N] [--tolerance F]
       compares the record with the median of the last N earlier records on the same CPU model
       (GitHub's pool mixes CPU generations, so another model is not a baseline). A measure
@@ -27,6 +29,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import summarize  # noqa: E402
 
 COUNTS = ('frames rendered',)
+MIN_ROUNDS = 3  # the protocol's floor for a median (docs/research/bench-protocol.md)
+QUIET_LOAD = 0.5  # of the CPUs: quiet.sh's default 1-minute load limit, read at the start of the run
 MIN_STEP = 0.5  # units: a change smaller than this is never a regression (0.1 s, 0.3 ms, 0 % janky)
 
 
@@ -35,7 +39,10 @@ def record(result_path, run, sha, date=None):
         r = json.load(f)
     runner = r.get('runner', {})
     noisy = [n.split(' (')[0] for n in r.get('record', {}).get('noisy', [])]
+    rec = r.get('record', {})
     return {
+        'load1_start': rec.get('load1_start'),
+        'cpus': rec.get('cores'),
         'date': date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'run': run,
         'sha': sha,
@@ -44,6 +51,21 @@ def record(result_path, run, sha, date=None):
         'medians': r.get('medians', {}),
         'noisy': noisy,
     }
+
+
+def ineligible(rec):
+    """Why `rec` may not enter the history or serve as a baseline, or None. The runner can't pass
+    quiet.sh's gate (a hosted VM is never idle, so the workflow passes --no-quiet-gate); the load
+    the run recorded before measuring, after the workflow let it settle, is held to the gate's
+    limit instead. A record with no load is not trusted."""
+    if (rec.get('rounds') or 0) < MIN_ROUNDS:
+        return f"{rec.get('rounds') or 0} round(s); at least {MIN_ROUNDS} are needed"
+    load, cpus = rec.get('load1_start'), rec.get('cpus')
+    if not isinstance(load, (int, float)) or not cpus:
+        return 'no load or CPU count recorded before measuring'
+    if load >= QUIET_LOAD * cpus:
+        return f'1-minute load {load} at the start, not below {QUIET_LOAD * cpus:g} ({QUIET_LOAD} x {cpus} CPUs)'
+    return None
 
 
 def load_history(path):
@@ -66,7 +88,8 @@ def tolerance_for(metric, floor):
 
 def compare(history, new, window=5, min_prior=3, tolerance=0.20):
     """(regressions, notes): regressions are dicts of arm, metric, baseline, value, change."""
-    prior = [h for h in history if h.get('cpu_model') == new['cpu_model'] and h.get('run') != new['run']]
+    prior = [h for h in history if h.get('cpu_model') == new['cpu_model'] and h.get('run') != new['run']
+             and not ineligible(h)]
     prior = prior[-window:]
     if len(prior) < min_prior:
         return [], [f"{len(prior)} earlier run(s) on {new['cpu_model']}; {min_prior} are needed for a baseline"]
@@ -96,6 +119,8 @@ def report(regressions, notes, new):
         for r in regressions:
             ch = f"+{r['change'] * 100:.0f}%" if r['change'] is not None else 'new'
             lines.append(f"| {r['arm']} | {r['metric']} | {r['baseline']:.2f} | {r['value']:.2f} | {ch} |")
+    elif any('are needed' in n for n in notes):
+        lines.append('Not compared.')
     else:
         lines.append('No measure is worse than its baseline by more than its tolerance.')
     return '\n'.join(lines)
@@ -117,7 +142,12 @@ def main(argv):
     cmp_.add_argument('--tolerance', type=float, default=0.20)
     a = p.parse_args(argv)
     if a.cmd == 'record':
-        print(json.dumps(record(a.result, a.run, a.sha, a.date), sort_keys=True))
+        rec = record(a.result, a.run, a.sha, a.date)
+        why = ineligible(rec)
+        if why:
+            print(f'not entered in the history: {why}', file=sys.stderr)
+            return 4
+        print(json.dumps(rec, sort_keys=True))
         return 0
     with open(a.record) as f:
         new = json.loads(f.readline())

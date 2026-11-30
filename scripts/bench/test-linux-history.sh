@@ -19,7 +19,7 @@ ok() { "$@" >/dev/null 2>&1 && echo ok || echo no; }
 result() { # file, cpu, cold boot, cold boot samples noisy (0/1)
   cat >"$1" <<JSON
 {"runner": {"cpu_model": "$2"},
- "record": {"rounds": 5, "noisy": $([ "$4" = 1 ] && echo '["cold boot: launch until sys.boot_completed, s (emu) IQR/p50 0.30 over its budget 0.20"]' || echo '[]')},
+ "record": {"rounds": ${ROUNDS:-5}, "cores": 4, "load1_start": ${LOAD:-1.0}, "noisy": $([ "$4" = 1 ] && echo '["cold boot: launch until sys.boot_completed, s (emu) IQR/p50 0.30 over its budget 0.20"]' || echo '[]')},
  "medians": {"emu": {"cold boot: launch until sys.boot_completed, s": $3, "memory: PSS of the process tree, MB": 1500, "frames rendered": 90}}}
 JSON
 }
@@ -53,6 +53,20 @@ rec new_cpu "Xeon C" 90 0 13 >"$work/new_cpu.json"
 python3 -I "$py" compare "$hist" "$work/new_cpu.json" >"$work/out_cpu.txt"
 rc=$?
 check "a CPU model with no history has no baseline and passes" "$([ "$rc" = 0 ] && grep -q 'are needed' "$work/out_cpu.txt" && echo ok || echo no)"
+
+ROUNDS=1 rec few "Xeon A" 99 0 14 >"$work/few.out" 2>"$work/few.err"
+rc=$?
+check "a 1-round run is not entered (exit 4, nothing on stdout)" "$([ "$rc" = 4 ] && [ ! -s "$work/few.out" ] && grep -q 'at least 3' "$work/few.err" && echo ok || echo no)"
+LOAD=3.5 rec busy "Xeon A" 99 0 15 >"$work/busy.out" 2>"$work/busy.err"
+rc=$?
+check "a run that started on a loaded runner is not entered" "$([ "$rc" = 4 ] && grep -q 'not below 2' "$work/busy.err" && echo ok || echo no)"
+{
+  cat "$hist"
+  ROUNDS=1 rec bad_h "Xeon A" 300 0 16 2>/dev/null
+  LOAD=3.9 rec bad_l "Xeon A" 300 0 17 2>/dev/null
+} >"$work/hist2.jsonl"
+python3 -I "$py" compare "$work/hist2.jsonl" "$work/new_ok.json" >"$work/out_h2.txt"
+check "history lines from ineligible runs are not baselines" "$([ $? = 0 ] && echo ok || echo no)"
 
 check "a missing history file is an empty one" "$(ok python3 -I "$py" compare "$work/none.jsonl" "$work/new_slow.json")"
 cat >"$work/count.py" <<'PY'
