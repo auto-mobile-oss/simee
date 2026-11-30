@@ -12,6 +12,7 @@
 pub mod dhu;
 mod manifest;
 pub mod renderer;
+pub mod stage;
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -84,6 +85,12 @@ pub enum Error {
     License(String),
     #[error("{0}: no emulator/lib64/{1} in the archive")]
     NoRenderer(PathBuf, &'static str),
+    #[error("no rollback copy of '{0}' (one is kept for {days} days after an apply replaces it)", days = stage::RETENTION_DAYS)]
+    NoPrevious(String),
+    #[error("'{0}' is not a package name (expected segments of letters, digits, '.', '_' and '-' joined by ';')")]
+    BadPackage(String),
+    #[error("{0} is not staged (its directory is gone): stage it again")]
+    NotStaged(PathBuf),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -161,6 +168,14 @@ fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 /// A directory removed on drop.
 struct TempDir(PathBuf);
 
+impl TempDir {
+    /// Keeps the directory: it is no longer removed on drop.
+    fn keep(self) -> PathBuf {
+        let mut me = std::mem::ManuallyDrop::new(self);
+        std::mem::take(&mut me.0)
+    }
+}
+
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -183,6 +198,10 @@ pub struct Sdk {
     pub quiet: bool,
     pub curl: PathBuf,
     pub unzip: PathBuf,
+    /// Where applies and rollbacks are recorded, one JSON object per line
+    /// ([`stage::HistoryEntry`]). `<sdk>/simee/tooling/history.jsonl` unless the caller (the API,
+    /// with its own state directory) points it elsewhere.
+    pub history: PathBuf,
 }
 
 impl Sdk {
@@ -190,7 +209,15 @@ impl Sdk {
     pub fn new(root: impl Into<PathBuf>) -> Result<Sdk> {
         let root = root.into();
         std::fs::create_dir_all(&root).map_err(io(&root))?;
-        Ok(Sdk { root, manifest_max_age: Duration::from_secs(24 * 3600), quiet: false, curl: host_tool("curl"), unzip: host_tool("unzip") })
+        let history = root.join("simee/tooling/history.jsonl");
+        Ok(Sdk {
+            root,
+            manifest_max_age: Duration::from_secs(24 * 3600),
+            quiet: false,
+            curl: host_tool("curl"),
+            unzip: host_tool("unzip"),
+            history,
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -304,16 +331,33 @@ impl Sdk {
     }
 
     /// Downloads `d` (resuming a partial download), verifies its size and sha1, and unpacks it
-    /// into `d.install_dir()`. Returns the installed directory. Replaces any incomplete install
-    /// already there; callers skip installed packages with [`Sdk::is_installed`].
+    /// into `d.install_dir()`. Returns the installed directory. It is [`Sdk::stage`] then
+    /// [`Sdk::apply`]: a complete install it replaces is kept as the package's rollback copy, an
+    /// incomplete one is discarded. Callers skip installed packages with [`Sdk::is_installed`].
     pub fn install(&self, d: &Download) -> Result<PathBuf> {
         self.install_with(d, false, |_| Ok(()))
     }
 
-    /// [`Sdk::install`], calling `prepare` on the unpacked package before it moves into place
-    /// (a failure there leaves the existing install alone). With `allow_flat`, an archive whose
-    /// files sit at the top, not under one directory, is the package itself.
+    /// [`Sdk::install`], calling `prepare` on the unpacked package before it is staged (a failure
+    /// there leaves the existing install alone). With `allow_flat`, an archive whose files sit at
+    /// the top, not under one directory, is the package itself.
     pub(crate) fn install_with(&self, d: &Download, allow_flat: bool, prepare: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+        // One lock across both steps: another install of the package can't remove or replace the
+        // stage between them.
+        let _lock = self.lock_package(&d.path)?;
+        let staged = self.stage_locked(d, allow_flat, prepare)?;
+        Ok(self.apply_locked(&staged, "install")?.dest)
+    }
+
+    /// Downloads and verifies `d`, then unpacks it into a temporary directory under the download
+    /// cache and runs `prepare` on the package directory. Returns the temporary directory (removed
+    /// on drop), the package directory inside it and the verified archive.
+    fn unpack_package(
+        &self,
+        d: &Download,
+        allow_flat: bool,
+        prepare: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<(TempDir, PathBuf, PathBuf)> {
         let part = self.fetch_verified(d)?;
         // Disk images stream out of the archive into sparse files: most of a system image is
         // zeros (8.1 of TV 34's 8.6 GB), which unzip would write out in full. Everything else
@@ -348,17 +392,16 @@ impl Sdk {
         if !top.join("source.properties").is_file() {
             self.say(&format!("warning: {} has no source.properties", d.file_name()));
         }
-        let dest = self.root.join(d.install_dir());
-        replace_dir(&top, &dest, &self.downloads())?;
-        // The unpacked package is the cache; a system image archive is close to 2 GB.
-        let _ = std::fs::remove_file(&part);
-        Ok(dest)
+        Ok((tmp, top, part))
     }
 
     /// Downloads the `emulator` package `d` and unpacks only the renderer
     /// ([`renderer::INCLUDE`] minus [`renderer::EXCLUDE`]) into
-    /// `<sdk>/simee/renderer/<revision>` with a [`renderer::MARKER`], points
-    /// [`renderer::CURRENT`] at it and removes older revisions. The archive is deleted.
+    /// `<sdk>/simee/renderer/<revision>` with a [`renderer::MARKER`] and points
+    /// [`renderer::CURRENT`] at it. The archive is deleted. Older revisions are kept: a running
+    /// emu may still load libraries from the one it started with (an ICD, a `gles_*` backend),
+    /// and the revision `current` named before is recorded as the rollback copy
+    /// ([`renderer::PREVIOUS`]). [`Sdk::prune`] removes the rest once they are past retention.
     pub fn install_renderer(&self, d: &Download) -> Result<renderer::Installed> {
         let part = self.fetch_verified(d)?;
         // LICENSE or NOTICE.txt may be missing from some revision; the backend may not.
@@ -376,10 +419,11 @@ impl Sdk {
         replace_dir(&top, &dest, &self.downloads())?;
         let _ = std::fs::remove_file(&part);
 
-        // Repoint `current` atomically, then drop superseded revisions (a running emu keeps the
-        // libraries it has already mapped).
+        // Repoint `current` atomically. Superseded revisions stay: a running emu may not have
+        // opened every library it will load yet.
         let root = renderer::root(&self.root);
         let current = root.join(renderer::CURRENT);
+        let replaced = renderer::current_revision(&self.root).filter(|r| *r != d.revision);
         let link = root.join(format!(".{}.tmp", renderer::CURRENT));
         let _ = std::fs::remove_file(&link);
         symlink_dir(Path::new(&d.revision.to_string()), &link).map_err(io(&link))?;
@@ -387,10 +431,23 @@ impl Sdk {
         #[cfg(windows)]
         let _ = std::fs::remove_dir(&current);
         std::fs::rename(&link, &current).map_err(io(&current))?;
-        for old in renderer::installed(&self.root).into_iter().filter(|i| i.dir != dest) {
-            self.say(&format!("removing renderer r{}", old.marker.revision));
-            let _ = std::fs::remove_dir_all(&old.dir);
+        let now = SystemTime::now();
+        if let Some(old) = replaced {
+            // The switch has happened: a missing record costs the rollback copy its retention
+            // window (prune may take it early), not the install.
+            let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
+            if let Err(e) = renderer::write_previous(&self.root, &meta) {
+                eprintln!("warning: renderer r{} is installed, but r{old} was not recorded as its rollback copy ({e})", d.revision);
+            }
         }
+        self.record(&stage::HistoryEntry {
+            action: stage::Action::Apply,
+            package: renderer::HISTORY_PACKAGE.to_owned(),
+            from: replaced.map(|r| r.to_string()),
+            to: Some(d.revision.to_string()),
+            at: stage::unix_secs(now),
+            who: "install".to_owned(),
+        });
         Ok(renderer::Installed { dir: dest, marker })
     }
 
@@ -458,8 +515,7 @@ impl Sdk {
     /// accepted when `allow_unmatched`; the caller then checks for the files it needs.
     fn unpack(&self, d: &Download, allow_unmatched: bool, args: impl FnOnce(&Path) -> Vec<OsString>) -> Result<TempDir> {
         self.say(&format!("unpacking {}", d.file_name()));
-        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|t| t.subsec_nanos()).unwrap_or(0);
-        let tmp = TempDir(self.downloads().join(format!("unpack-{}-{nanos}", std::process::id())));
+        let tmp = TempDir(self.downloads().join(format!("unpack-{}", stage::unique())));
         std::fs::create_dir_all(&tmp.0).map_err(io(&tmp.0))?;
         let status = self.run(Command::new(&self.unzip).args(args(&tmp.0)))?;
         if !status.success() && !(allow_unmatched && status.code() == Some(11)) {
@@ -520,7 +576,7 @@ pub fn write_sparse(mut src: impl std::io::Read, dst: &std::fs::File) -> std::io
     // ranges as holes by themselves, and each punch is a journal transaction there, so only APFS.
     let punch = |start: u64, end: u64| {
         if cfg!(target_os = "macos") {
-            let _ = emu_hvf::host::punch_hole(dst, start, end - start);
+            let _ = emu_sparse::punch_hole(dst, start, end - start);
         }
     };
     loop {
