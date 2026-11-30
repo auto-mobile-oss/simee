@@ -7,6 +7,8 @@
 //!   re-encodes the last frame on a static screen, and strictly increasing timestamps.
 //! - [`stream`]: the loop that ties a [`stream::Source`] to an [`stream::Encoder`], with the
 //!   keyframe and bitrate [`stream::Controls`] a publisher's feedback drives.
+//! - [`hub`]: one encoder per device, shared by every consumer of its video (WHIP streams, recorders):
+//!   subscribers over bounded queues, an IDR for each late joiner, merged keyframe and bitrate requests.
 //! - [`EncoderConfig`]: profile (Constrained Baseline or Main), hardware policy, fps, bitrate and
 //!   its ceiling, keyframe interval, the largest output size.
 //! - `vt` (macOS): `VtEncoder`, a real-time `VTCompressionSession` (no frame reordering), and
@@ -27,6 +29,7 @@
 mod android_frames;
 pub mod annexb;
 mod config;
+pub mod hub;
 pub mod i420;
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod linux;

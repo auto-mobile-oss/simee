@@ -404,3 +404,85 @@ fn a_scrolling_screen_round_trips_at_30_and_60_fps_above_the_psnr_floor() {
         assert!(worst > 35.0, "{fps} fps: the worst picture has {worst:.1} dB of luma PSNR");
     }
 }
+
+/// A screen that changes every `period`: the drawer, one frame per wait.
+struct LiveSource {
+    pictures: Vec<Picture>,
+    next: Instant,
+    period: Duration,
+    current: Option<usize>,
+    n: usize,
+}
+
+impl Source for LiveSource {
+    type Picture = Picture;
+
+    fn wait(&mut self, deadline: Instant) -> simee_encode::Result<Option<Instant>> {
+        if self.next > deadline {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            return Ok(None);
+        }
+        std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
+        let at = self.next;
+        self.next += self.period;
+        self.current = Some(self.n % self.pictures.len());
+        self.n += 1;
+        Ok(Some(at))
+    }
+
+    fn picture(&mut self) -> simee_encode::Result<Option<&Picture>> {
+        Ok(self.current.map(|i| &self.pictures[i]))
+    }
+}
+
+#[test]
+fn a_stream_and_a_recorder_share_one_real_encoder_and_both_decode_from_an_idr() {
+    use simee_encode::hub::{Hub, SubscriberConfig};
+    let size = (192, 384);
+    let hub_config = EncoderConfig { fps: 30, ..config() };
+    let hub = Hub::open(
+        "device",
+        hub_config.clone(),
+        Some(ms(200)),
+        move |_| {
+            let pictures = (0..30).map(|i| drawer(size.0, size.1, i, PixelOrder::Rgba)).collect();
+            Ok(LiveSource { pictures, next: Instant::now(), period: ms(20), current: None, n: 0 })
+        },
+        |c| OpenH264Encoder::new(c.clone()),
+    );
+    let stream = hub.subscribe(SubscriberConfig::default()).expect("stream");
+    let first = stream.recv_timeout(Duration::from_secs(10)).expect("the first unit");
+    assert!(first.keyframe);
+    for _ in 0..5 {
+        stream.recv_timeout(Duration::from_secs(10)).expect("units");
+    }
+    // The recorder joins a running encoder, with a 1 s GOP and a floor, and starts at an IDR.
+    let recorder = hub
+        .subscribe(SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: 1_000_000, ..SubscriberConfig::default() })
+        .expect("recorder");
+    assert!(recorder.shared() && !stream.shared());
+    let (mut seen_by_stream, mut seen_by_recorder) = (Vec::new(), Vec::new());
+    let end = Instant::now() + Duration::from_millis(2600);
+    while Instant::now() < end {
+        if let Ok(u) = stream.recv_timeout(ms(20)) {
+            seen_by_stream.push(u);
+        }
+        while let Ok(u) = recorder.try_recv() {
+            seen_by_recorder.push(u);
+        }
+    }
+    let head = &seen_by_recorder[0];
+    assert!(head.keyframe, "a joiner starts at an IDR");
+    assert_eq!(&types(head)[..3], &[NAL_SPS, NAL_PPS, NAL_IDR]);
+    let keys = seen_by_recorder.iter().filter(|u| u.keyframe).count();
+    assert!(keys >= 3, "an IDR about every second for the recorder's 1 s GOP in 2.6 s, got {keys}");
+    // Both decode from where they began, and the recorder's units are the stream's, not copies.
+    for units in [&seen_by_stream, &seen_by_recorder] {
+        let mut decoder = Decoder::new().expect("decoder");
+        for (i, unit) in units.iter().enumerate().skip_while(|(_, u)| !u.keyframe) {
+            assert_eq!(decoder.decode(&unit.data).unwrap_or_else(|e| panic!("unit {i}: {e}")), size, "unit {i}");
+        }
+    }
+    let shared = seen_by_recorder.iter().filter(|r| seen_by_stream.iter().any(|s| std::sync::Arc::ptr_eq(r, s))).count();
+    assert!(shared >= seen_by_recorder.len() / 2, "{shared} of {} units are the stream's own", seen_by_recorder.len());
+}
