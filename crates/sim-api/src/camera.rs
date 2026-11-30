@@ -1137,7 +1137,14 @@ impl Env {
             server: Box::new(|method, params| {
                 call_socket(&crate::default_socket(), method, params, false).or_else(|| call_peer(&peer_sockets(), method, params))
             }),
-            peer: Box::new(|method, params| call_peer(&peer_sockets(), method, params)),
+            // `simee serve` only on the exact-executable handshake (the CLI's own), the desktop
+            // as a peer: a peer handshake doesn't check the executable, so it never reaches a
+            // stale `simee serve` of the same build and environment.
+            peer: Box::new(|method, params| {
+                let default = crate::default_socket();
+                let serve = (!crate::forward::serves_on(&default)).then(|| call_socket(&default, method, params, false)).flatten();
+                serve.or_else(|| call_peer(&peer_sockets(), method, params))
+            }),
         }
     }
 
@@ -1176,11 +1183,10 @@ fn call_socket(socket: &Path, method: &str, params: &Value, peer: bool) -> Optio
     Some(client.call(method, params))
 }
 
-/// The sockets another simee server of this build may serve on: `simee serve`'s and the desktop's.
+/// The sockets a program of another executable may serve on, peered without an executable check:
+/// the desktop's alone. `simee serve`'s socket is reached only by the exact handshake.
 fn peer_sockets() -> Vec<PathBuf> {
-    let mut sockets = vec![crate::default_socket(), crate::desktop_socket()];
-    sockets.dedup();
-    sockets
+    vec![crate::desktop_socket()]
 }
 
 /// Calls `method` on the first of `sockets` that a peer answers on, skipping those this process
@@ -2660,6 +2666,13 @@ mod tests {
         assert_eq!(r.expect("answered").expect("ok"), json!({"stopped": true}));
         assert_eq!(*asked.lock().expect("asked"), ["identity null", "camera_unlink true"]);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_peer_is_only_ever_the_desktop_never_simee_serve() {
+        // A peer handshake checks no executable: a stale `simee serve` of the same build and
+        // environment would take the call.
+        assert_eq!(super::peer_sockets(), [crate::desktop_socket()]);
     }
 
     #[test]

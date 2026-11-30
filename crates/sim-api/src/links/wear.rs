@@ -338,9 +338,10 @@ pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, Str
     Ok(out)
 }
 
-/// Rebuilds `r`'s bridge when both devices run and it is gone, with the saved port when it is
-/// still free: what it did, `None` when there was nothing to do.
-pub(crate) fn reconcile(host: &mut dyn RecordHost, r: &Record) -> Result<Option<String>, String> {
+/// `r`'s members when both devices run and its bridge is gone: what a rebuild is owed.
+type Members = Vec<(RecordMember, Option<Dev>)>;
+
+fn rebuild_owed(host: &mut dyn RecordHost, r: &Record) -> Result<Option<Members>, String> {
     if r.mechanism != link::ADB_FORWARD || r.is_tombstone() {
         return Ok(None);
     }
@@ -355,7 +356,20 @@ pub(crate) fn reconcile(host: &mut dyn RecordHost, r: &Record) -> Result<Option<
             return Ok(None);
         }
     }
-    let _held = [host.hold(phone)?, host.hold(watch)?];
+    Ok(Some(members))
+}
+
+/// Rebuilds `r`'s bridge when both devices run and it is gone, with the saved port when it is
+/// still free: what it did, `None` when there was nothing to do. The record is read again under
+/// the members' link locks, so an `unlink` (which holds them too) that got there first is not
+/// undone, and a port that moved meanwhile is the one kept.
+pub(crate) fn reconcile(host: &mut dyn RecordHost, r: &Record) -> Result<Option<String>, String> {
+    let Some(members) = rebuild_owed(host, r)? else { return Ok(None) };
+    let devs: Vec<Dev> = members.iter().filter_map(|(_, d)| d.clone()).collect();
+    let _held: Vec<_> = records::sorted(&devs).into_iter().map(|d| host.hold(d)).collect::<Result<_, _>>()?;
+    let Some(r) = records::every(host)?.into_iter().find(|c| c.id == r.id) else { return Ok(None) };
+    let Some(members) = rebuild_owed(host, &r)? else { return Ok(None) };
+    let (Some(phone), Some(watch)) = sides(&members) else { return Ok(None) };
     let all = records::all_records(host)?;
     let taken = link::bridge_ports(&all, &r.id);
     // Another record naming this record's port (a copy edited by hand, a clone) moves this pair on.

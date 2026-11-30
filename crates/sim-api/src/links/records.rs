@@ -475,6 +475,19 @@ pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(V
     let (mut unlinked, mut teardown) = (Vec::new(), Vec::new());
     for r in targets {
         let members = members_of(host, r)?;
+        // A reconcile rebuilding this record's bridge holds these locks too: hold them from here
+        // to the last copy removed, and read the record again, so an unlink after the reconcile
+        // takes down the bridge it made, on the port it kept.
+        let devs: Vec<Dev> = members.iter().filter_map(|(_, d)| d.clone()).collect();
+        let _held: Vec<_> = sorted(&devs).into_iter().map(|d| host.hold(d)).collect::<Result<_, _>>()?;
+        let Some(r) = every(host)?.into_iter().find(|c| c.id == r.id) else {
+            // Another unlink removed it first.
+            unlinked.push(json!(r.id));
+            teardown.push(json!({"id": r.id}));
+            continue;
+        };
+        let r = &r;
+        let members = members_of(host, r)?;
         if r.mechanism == link::ADB_FORWARD {
             let (done, errors) = wear::unlink(host, r, &members);
             if done {
