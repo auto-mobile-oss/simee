@@ -614,10 +614,47 @@ A client that keeps its connection pays the handshake once. Not measured: macOS,
 concurrent load, a network between the two ends. These rows are not in
 [benchmarks.md](benchmarks.md) yet.
 
+### OAuth
+
+A client that signs in through an authorization server (the MCP authorization spec's flow) can use
+this server as its resource server. `--oauth-resource` turns it on (the `tls` cargo feature's
+crypto does the signature checks, so it is in the default build and not in a `--no-default-features`
+one):
+
+```bash
+simee mcp --http 0.0.0.0:8377 --tls-cert cert.pem --tls-key key.pem \
+  --oauth-resource https://box.lan:8377/mcp --oauth-issuer https://auth.example.com \
+  --oauth-jwks ~/.config/simee/jwks.json --oauth-scope mcp
+```
+
+- `GET /.well-known/oauth-protected-resource/mcp` (RFC 9728: the well-known segment goes between
+  the resource's host and path) answers without a token with the resource, its authorization
+  servers (`--oauth-authorization-server`, default the issuer), `bearer_methods_supported:
+  ["header"]` and the scopes. A client that gets a 401 reads `WWW-Authenticate: Bearer
+  resource_metadata="…"` (RFC 6750 §3), finds the authorization server there and runs the flow with
+  it.
+- The access token is a JWT (RFC 9068), checked on every request without any call to the
+  authorization server: the signature (RS256 or ES256; `none`, the HMAC algorithms and `crit` are
+  refused) against the key set in `--oauth-jwks` (a JWK Set file: RSA and P-256 keys, picked by
+  `kid`), `iss` equal to `--oauth-issuer`, `aud` naming `--oauth-resource` exactly (RFC 8707: a token
+  minted for another server is refused), `exp` (30 s of clock skew forgiven), `nbf`, a `sub`, and
+  each `--oauth-scope` in `scope` or `scp`. A bad token is 401 with `error="invalid_token"`; a
+  good one lacking a scope is 403 with `error="insufficient_scope"`.
+- The key file is re-read when it changes, so a key rotation is rewriting it; a half-written file
+  keeps the last good keys. A session belongs to its token's `iss` and `sub`, as it belongs to a
+  static token.
+- Without `--token-file`, OAuth tokens are the only credentials and no token file is made. With
+  one, either works. `--no-auth` and `--oauth-resource` contradict each other. A non-loopback bind
+  still needs TLS or `--insecure-remote`, and a non-loopback `--oauth-resource` must be `https`.
+
+Not built: the authorization server itself, token introspection (RFC 7662), dynamic client
+registration, and fetching the key set by URL (the server makes no outbound request). Keep the
+JWKS file in step with the issuer's by hand or with a cron job; fetching it is a follow-up.
+
 ### Security
 
-- OAuth is not built in (a follow-up issue tracks it), and in a `--no-default-features` build neither is
-  TLS. Over HTTPS the token is protected from the network. Without TLS, for access from another
+- A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
+  network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,
   keep it bound to loopback, and keep the token on. A non-loopback bind without TLS serves plain
   HTTP, where the token crosses the network in the clear, so it is refused unless
@@ -689,8 +726,8 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
   costs a screenshot a read even when it doesn't change (no cheaper change probe exists in the
   API), and an input made through simee's own tools doesn't bring the next read forward.
   A change between a client's last read and its subscription's baseline read isn't announced.
-- Over HTTP: no OAuth (a bearer token from a file is the only authentication; tracked in a
-  follow-up issue), TLS only in a build with the `tls` feature (on by default) and with certificates read at start,
+- Over HTTP: OAuth checks JWT access tokens against a key file (no introspection, no key fetch by
+  URL: [OAuth](#oauth)), TLS only in a build with the `tls` feature (on by default) and with certificates read at start,
   no resumable streams, and an `Origin` allowlist beyond loopback and the connection limits aren't
   configurable.
 - Tool calls run in the server's process, on its own threads, with a session per thread; they don't
@@ -716,6 +753,13 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
   [Inspector](https://github.com/modelcontextprotocol/inspector) (its README and
   `docs/cli-smoke-testing.md`) and the [conformance suite](https://github.com/modelcontextprotocol/conformance)
   (README, `--help`, `requirements/`).
+- Authorization: the MCP [authorization spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization)
+  (a server is an OAuth resource server; protected resource metadata; audience binding),
+  [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) (protected resource metadata),
+  [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) (bearer challenges),
+  [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) (resource indicators),
+  [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) (JWT access tokens) and
+  [RFC 8725](https://www.rfc-editor.org/rfc/rfc8725) (JWT best practice: fixed algorithms, no `none`).
 - [Tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`io.modelcontextprotocol/tasks`).
 - [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (`io.modelcontextprotocol/ui`,
   specification 2026-01-26): `ui://` resources, `_meta.ui.resourceUri`, the postMessage protocol.

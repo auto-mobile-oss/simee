@@ -46,9 +46,11 @@ use crate::tasks::Sink;
 use crate::tools::Toolsets;
 
 mod conn;
+mod oauth;
 mod tls;
 
 use conn::Conn;
+pub use oauth::{METADATA_PREFIX, OAuth};
 
 /// The one path the transport serves.
 pub const ENDPOINT: &str = "/mcp";
@@ -130,6 +132,10 @@ pub struct Config {
     /// Serve HTTPS (TLS 1.3) instead of HTTP. Needs the `tls` cargo feature: without it
     /// [`start`] fails and says so.
     pub tls: Option<Tls>,
+    /// Accept OAuth access tokens (JWTs from an authorization server) too, and publish where to
+    /// get one. Without a [`Config::token_file`] these are the only credentials; with one, either
+    /// works. Needs the `tls` cargo feature's crypto.
+    pub oauth: Option<OAuth>,
     pub toolsets: Toolsets,
     pub limits: Limits,
     pub timing: Timing,
@@ -161,6 +167,7 @@ impl Config {
             no_auth: false,
             insecure_remote: false,
             tls: None,
+            oauth: None,
             toolsets: Toolsets::default(),
             limits: Limits::default(),
             timing: Timing::default(),
@@ -209,7 +216,11 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
     }
     match running.token_file() {
         Some(path) => eprintln!("simee mcp: bearer tokens from {} (send `Authorization: Bearer <token>`)", path.display()),
+        None if running.oauth_metadata_url().is_some() => {}
         None => eprintln!("simee mcp: no authentication (--no-auth): any local user or process can drive the devices"),
+    }
+    if let Some(url) = running.oauth_metadata_url() {
+        eprintln!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}");
     }
     running.wait();
     Ok(())
@@ -218,6 +229,7 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
 /// Binds and starts serving on a thread of its own.
 pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let tokens = prepare_auth(&config, default_token_file)?;
+    let oauth = config.oauth.as_ref().map(oauth::Validator::new).transpose()?;
     let tls = config.tls.as_ref().map(|tls| tls::Server::new(tls, config.addr.ip())).transpose()?;
     let listener = TcpListener::bind(config.addr)?;
     let addr = listener.local_addr()?;
@@ -228,6 +240,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
         loopback: addr.ip().is_loopback(),
         config,
         tokens,
+        oauth,
         tls,
         router,
         stateless,
@@ -275,6 +288,11 @@ impl Running {
     /// the one named, or, for a self-signed certificate, a copy without its key.
     pub fn tls_certificate(&self) -> Option<&Path> {
         self.shared.tls.as_ref().map(tls::Server::certificate)
+    }
+
+    /// Where the OAuth protected resource metadata is published (`None` without [`Config::oauth`]).
+    pub fn oauth_metadata_url(&self) -> Option<&str> {
+        self.shared.oauth.as_ref().map(oauth::Validator::metadata_url)
     }
 
     /// The token file requests are checked against (`None` with [`Config::no_auth`]).
@@ -356,6 +374,13 @@ fn prepare_auth(config: &Config, default: impl FnOnce() -> io::Result<PathBuf>) 
         if config.token_file.is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "--no-auth and --token-file contradict each other"));
         }
+        if config.oauth.is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "--no-auth and --oauth-resource contradict each other"));
+        }
+        return Ok(None);
+    }
+    if config.oauth.is_some() && config.token_file.is_none() {
+        // OAuth alone: no token file is made.
         return Ok(None);
     }
     let path = match &config.token_file {
@@ -934,6 +959,8 @@ struct Shared {
     /// Whether the bind is loopback, so `Host` must be too.
     loopback: bool,
     tokens: Option<Tokens>,
+    /// OAuth access tokens, when configured.
+    oauth: Option<oauth::Validator>,
     /// The TLS configuration, when the server speaks TLS.
     tls: Option<tls::Server>,
     router: Arc<Router>,
@@ -1054,7 +1081,7 @@ impl Slot {
             .map_err(|_| "too many connections; retry shortly")?;
         peers.insert(peer, open + 1);
         let mut slot = Slot(shared.clone(), Some(peer));
-        if shared.tokens.is_none() {
+        if shared.tokens.is_none() && shared.oauth.is_none() {
             // No authentication (loopback only): nothing to wait for.
             drop(peers);
             slot.release_peer();
@@ -1537,7 +1564,8 @@ impl Exchange<'_> {
             // A body no method here reads: never let it be taken for the next request.
             return self.fail(400, INVALID_REQUEST, &format!("a {} request carries no body here", head.method), &[]);
         }
-        if head.path != ENDPOINT {
+        let metadata = self.shared.oauth.as_ref().filter(|o| head.path == o.metadata_path());
+        if head.path != ENDPOINT && metadata.is_none() {
             return self.fail(404, INVALID_REQUEST, &format!("the MCP endpoint is {ENDPOINT}"), &[]);
         }
         if self.shared.loopback && head.header("host").is_some_and(|h| !loopback_host(host_of(h))) {
@@ -1546,15 +1574,36 @@ impl Exchange<'_> {
         if head.header("origin").is_some_and(|o| !origin_allowed(o)) {
             return self.fail(403, INVALID_REQUEST, "requests from this origin are refused (only loopback origins are served)", &[]);
         }
-        if let Some(tokens) = &self.shared.tokens {
-            match tokens.check(head.header("authorization")) {
-                Some(token) => {
-                    self.principal = Some(token);
+        if let Some(oauth) = metadata {
+            // Protected resource metadata (RFC 9728): public, so a client can find where to sign in.
+            if head.method != "GET" {
+                return self.fail(405, INVALID_REQUEST, "the metadata takes GET", &[("Allow", "GET".into())]);
+            }
+            return write_response(self.stream(), 200, &[("Cache-Control", "no-store".into())], oauth.metadata().as_bytes(), false).is_ok();
+        }
+        if self.shared.tokens.is_some() || self.shared.oauth.is_some() {
+            let authorization = head.header("authorization");
+            let by_token = self.shared.tokens.as_ref().and_then(|t| t.check(authorization));
+            let verdict = match (by_token, &self.shared.oauth) {
+                (Some(token), _) => Ok(token),
+                (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
+                (None, None) => Err(oauth::Refusal::Missing),
+            };
+            match verdict {
+                Ok(principal) => {
+                    self.principal = Some(principal);
                     self.slot.release_peer();
                 }
-                None => {
-                    let challenge = [("WWW-Authenticate", "Bearer realm=\"simee\"".to_owned())];
-                    return self.fail(401, INVALID_REQUEST, "a valid bearer token is required", &challenge);
+                Err(refusal) => {
+                    let challenge = match &self.shared.oauth {
+                        Some(oauth) => refusal.challenge(oauth.metadata_url()),
+                        None => "Bearer realm=\"simee\"".to_owned(),
+                    };
+                    let message = match &self.shared.oauth {
+                        Some(_) => refusal.message(),
+                        None => "a valid bearer token is required".to_owned(),
+                    };
+                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &[("WWW-Authenticate", challenge)]);
                 }
             }
         }
