@@ -209,6 +209,30 @@ fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
     assert!(confirm_sentence("farm_ceiling").contains("limited to some devices"));
 }
 
+/// The tooling approval policy (#863): only loosening a class to `auto` asks; tightening, reading and
+/// pinning don't, and a read-only client sets none of them.
+#[test]
+fn loosening_the_tooling_policy_is_confirmed_and_tightening_is_not() {
+    let open = Safety::default();
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_policy", &json!({"download": "auto", "delete": "never"})) else {
+        panic!("setting a class to auto must be confirmed")
+    };
+    assert!(c.message.contains("download") && !c.message.contains("delete") && c.message.contains("`auto`"), "{}", c.message);
+    assert!(matches!(open.check(&TwoSets, "agent", "tooling_policy", &json!({"apply": "auto", "confirm": true})), Verdict::Confirm(..)));
+    for args in [json!({}), json!({"download": "ask", "apply": "never"}), json!({"window": "02:00-04:00"})] {
+        assert!(matches!(open.check(&TwoSets, "agent", "tooling_policy", &args), Verdict::Go(..)), "{args}");
+    }
+    assert!(matches!(open.check(&TwoSets, "agent", "tooling_pin", &json!({"item": "platform-tools"})), Verdict::Go(..)));
+    let read_only = Safety::new(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"), None);
+    for (tool, args) in [("tooling_policy", json!({"download": "never"})), ("tooling_pin", json!({"item": "platform-tools"}))] {
+        assert!(matches!(read_only.check(&TwoSets, "agent", tool, &args), Verdict::Refuse(_)), "{tool}");
+    }
+    for (tool, args) in [("tooling_policy", json!({})), ("tooling_pin", json!({}))] {
+        assert!(matches!(read_only.check(&TwoSets, "agent", tool, &args), Verdict::Go(..)), "{tool} reads");
+    }
+    assert!(may_confirm("tooling_policy") && !may_confirm("tooling_pin"));
+}
+
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
 /// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
 #[test]

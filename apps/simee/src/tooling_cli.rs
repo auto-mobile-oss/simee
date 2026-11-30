@@ -15,7 +15,54 @@ pub enum ToolingCmd {
     /// home its AVDs, orphan .avd directories and goldens, each with its size, what references it
     /// and whether a running device uses it. Changes nothing.
     List(ListArgs),
+    /// The approval policy for tooling updates and cleanup: per class (download, apply, delete)
+    /// `ask` (a person says yes), `auto` (no prompt, and only with a lock file naming the exact
+    /// revisions: without one it still asks) or `never`. With no flags it prints the policy, what
+    /// each class does now, the lock's drift from what is installed, and the pins.
+    Policy(PolicyArgs),
+    /// Hold an installed package back from updates and cleanup (a system image's id,
+    /// `platform-tools`, `simee-renderer`); `--unpin` releases it; with no item, lists the pins.
+    Pin(PinArgs),
 }
+
+/// `simee tooling policy`'s arguments.
+#[derive(clap::Args)]
+pub struct PolicyArgs {
+    /// ask, auto or never.
+    #[arg(long)]
+    pub download: Option<String>,
+    #[arg(long)]
+    pub apply: Option<String>,
+    #[arg(long)]
+    pub delete: Option<String>,
+    /// The maintenance window for an automatic apply, HH:MM-HH:MM local time; `none` clears it.
+    #[arg(long)]
+    pub window: Option<String>,
+    /// Use this lock file instead of the default one in the state directory.
+    #[arg(long)]
+    pub lock: Option<String>,
+    /// Write the lock file from what is installed now (never over an existing one).
+    #[arg(long)]
+    pub snapshot_lock: bool,
+    /// Don't ask before setting a class to `auto`.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling pin`'s arguments.
+#[derive(clap::Args)]
+pub struct PinArgs {
+    pub item: Option<String>,
+    #[arg(long)]
+    pub unpin: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Asks a person a yes/no question; `None` when nobody can be asked (stdin isn't a terminal).
+pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
 
 /// `simee tooling list`'s arguments.
 #[derive(clap::Args)]
@@ -34,8 +81,22 @@ pub struct ListArgs {
     pub json: bool,
 }
 
-pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
+        ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
+        ToolingCmd::Pin(PinArgs { item, unpin, json }) => {
+            let r = call("tooling_pin", json!({"item": item, "unpin": unpin}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                match (item, r["changed"].as_bool()) {
+                    (Some(i), Some(true)) => writeln!(out, "{} {i}", if unpin { "unpinned" } else { "pinned" })?,
+                    (Some(i), _) => writeln!(out, "{i} was already {}", if unpin { "not pinned" } else { "pinned" })?,
+                    (None, _) => {}
+                }
+                print_pins(&r["pins"], out)?;
+            }
+        }
         ToolingCmd::List(ListArgs { kind, no_sizes, json, missing }) => {
             let r = call("tooling_inventory", json!({"kind": kind, "sizes": !no_sizes}))?;
             if json {
@@ -44,6 +105,78 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             }
             print_inventory(&r, missing, out)?;
         }
+    }
+    Ok(())
+}
+
+fn policy(a: PolicyArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
+    let PolicyArgs { download, apply, delete, window, lock, snapshot_lock, yes, json } = a;
+    let loosening: Vec<&str> = [("download", &download), ("apply", &apply), ("delete", &delete)]
+        .iter()
+        .filter(|(_, v)| v.as_deref() == Some("auto"))
+        .map(|(k, _)| *k)
+        .collect();
+    if !loosening.is_empty() && !yes {
+        let q = format!(
+            "Set {} to `auto`? With a lock file naming exact revisions, those actions then run without asking anyone.",
+            loosening.join(", ")
+        );
+        match ask(&q)? {
+            Some(true) => {}
+            Some(false) => anyhow::bail!("not changed"),
+            None => anyhow::bail!("setting a class to `auto` needs a person's yes: run it in a terminal, or pass --yes"),
+        }
+    }
+    let r = call(
+        "tooling_policy",
+        json!({"download": download, "apply": apply, "delete": delete, "window": window, "lock": lock, "snapshot_lock": snapshot_lock}),
+    )?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        return Ok(());
+    }
+    print_policy(&r, out)
+}
+
+fn print_policy(r: &Value, out: &mut dyn Write) -> Result<()> {
+    for n in r["notes"].as_array().into_iter().flatten() {
+        writeln!(out, "{}", text(n))?;
+    }
+    for class in ["download", "apply", "delete"] {
+        let (set, now) = (text(&r["policy"][class]), text(&r["effective"][class]));
+        if set == now {
+            writeln!(out, "{class:<9}{set}")?;
+        } else {
+            writeln!(out, "{class:<9}{set} (asks: no usable lock file)")?;
+        }
+    }
+    writeln!(out, "{:<9}{}", "window", r["policy"]["window"].as_str().unwrap_or("none"))?;
+    let lock = &r["lock"];
+    match (lock["packages"].as_u64(), lock["error"].as_str()) {
+        (Some(n), _) => writeln!(out, "{:<9}{} ({n} packages)", "lock", text(&lock["path"]))?,
+        (None, Some(e)) => writeln!(out, "{:<9}{e}", "lock")?,
+        (None, None) => writeln!(out, "{:<9}none at {} (`simee tooling policy --snapshot-lock` writes one)", "lock", text(&lock["path"]))?,
+    }
+    for d in lock["drift"].as_array().into_iter().flatten() {
+        let have = d["installed"].as_str().map_or_else(|| "not installed".to_owned(), |v| format!("installed {v}"));
+        writeln!(out, "drift    {}  locked {}  {have}", text(&d["id"]), text(&d["locked"]))?;
+    }
+    print_pins(&r["pins"], out)?;
+    for k in ["state_error", "window_error", "note"] {
+        if let Some(n) = r[k].as_str() {
+            writeln!(out, "{k}: {n}")?;
+        }
+    }
+    Ok(())
+}
+
+fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
+    let pins: Vec<String> = pins.as_array().into_iter().flatten().map(text).collect();
+    if pins.is_empty() {
+        writeln!(out, "no pins")?;
+    }
+    for p in pins {
+        writeln!(out, "pinned   {p}")?;
     }
     Ok(())
 }
@@ -162,9 +295,97 @@ mod tests {
                 Ok(reply.clone())
             },
             &mut out,
+            &mut |_| panic!("nothing here asks"),
         )
         .expect("run");
         (String::from_utf8(out).expect("utf8"), calls)
+    }
+
+    fn policy_args() -> PolicyArgs {
+        PolicyArgs { download: None, apply: None, delete: None, window: None, lock: None, snapshot_lock: false, yes: false, json: false }
+    }
+
+    fn try_policy(a: PolicyArgs, answer: Option<bool>) -> (Result<()>, Vec<String>, Vec<String>) {
+        let (mut asked, mut calls, mut out) = (Vec::new(), Vec::new(), Vec::new());
+        let r = run(
+            ToolingCmd::Policy(a),
+            &mut |m, p| {
+                calls.push(format!("{m} {p}"));
+                Ok(json!({"policy": {"download": "auto", "apply": "ask", "delete": "never", "window": null},
+                    "effective": {"download": "ask", "apply": "ask", "delete": "never"},
+                    "lock": {"path": "/s/tooling/simee-tooling.lock", "exists": false, "packages": null}, "pins": []}))
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(answer)
+            },
+        );
+        (r, asked, calls)
+    }
+
+    #[test]
+    fn policy_asks_before_setting_auto_and_not_before_tightening() {
+        let a = PolicyArgs { download: Some("auto".into()), delete: Some("never".into()), ..policy_args() };
+        let (r, asked, calls) = try_policy(a, Some(true));
+        r.expect("agreed");
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("download") && !asked[0].contains("delete"), "{asked:?}");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].starts_with("tooling_policy ") && calls[0].contains(r#""download":"auto""#), "{calls:?}");
+
+        let (r, asked, calls) = try_policy(PolicyArgs { download: Some("auto".into()), ..policy_args() }, Some(false));
+        assert!(r.expect_err("declined").to_string().contains("not changed"));
+        assert_eq!((asked.len(), calls.len()), (1, 0), "a no changes nothing");
+
+        let (r, _, calls) = try_policy(PolicyArgs { download: Some("auto".into()), ..policy_args() }, None);
+        assert!(r.expect_err("no terminal").to_string().contains("--yes"));
+        assert!(calls.is_empty(), "a script without --yes sets nothing");
+
+        let (r, asked, calls) = try_policy(PolicyArgs { download: Some("auto".into()), yes: true, ..policy_args() }, None);
+        r.expect("--yes");
+        assert_eq!((asked.len(), calls.len()), (0, 1));
+
+        let (r, asked, calls) = try_policy(PolicyArgs { apply: Some("never".into()), delete: Some("ask".into()), ..policy_args() }, None);
+        r.expect("tightening");
+        assert_eq!((asked.len(), calls.len()), (0, 1));
+        let (r, asked, calls) = try_policy(policy_args(), None);
+        r.expect("read");
+        assert_eq!((asked.len(), calls.len()), (0, 1));
+    }
+
+    #[test]
+    fn policy_prints_what_each_class_does_now() {
+        let (mut out, mut ask) = (Vec::new(), |_: &str| Ok(None));
+        let r = json!({"policy": {"download": "auto", "apply": "ask", "delete": "never", "window": "02:00-04:00"},
+            "effective": {"download": "ask", "apply": "ask", "delete": "never"},
+            "lock": {"path": "/s/l.lock", "exists": true, "packages": 2, "drift": [
+                {"id": "platform-tools", "locked": "37.0.3", "installed": null, "kind": "missing"},
+                {"id": "system-images;android-36;google_apis;arm64-v8a", "locked": "6", "installed": "7", "kind": "different"}]},
+            "pins": ["platform-tools"], "note": "auto needs a lock"});
+        run(ToolingCmd::Policy(policy_args()), &mut |_, _| Ok(r.clone()), &mut out, &mut ask).expect("run");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "download auto (asks: no usable lock file)\n\
+             apply    ask\n\
+             delete   never\n\
+             window   02:00-04:00\n\
+             lock     /s/l.lock (2 packages)\n\
+             drift    platform-tools  locked 37.0.3  not installed\n\
+             drift    system-images;android-36;google_apis;arm64-v8a  locked 6  installed 7\n\
+             pinned   platform-tools\n\
+             note: auto needs a lock\n"
+        );
+    }
+
+    #[test]
+    fn pin_names_what_changed() {
+        let reply = json!({"item": "platform-tools", "pinned": true, "changed": true, "pins": ["platform-tools"]});
+        let (out, calls) = printed(ToolingCmd::Pin(PinArgs { item: Some("platform-tools".into()), unpin: false, json: false }), reply);
+        assert_eq!(out, "pinned platform-tools\npinned   platform-tools\n");
+        assert_eq!(calls, [("tooling_pin".to_owned(), json!({"item": "platform-tools", "unpin": false}))]);
+        let (out, _) = printed(ToolingCmd::Pin(PinArgs { item: None, unpin: false, json: false }), json!({"pins": []}));
+        assert_eq!(out, "no pins\n");
     }
 
     #[test]
