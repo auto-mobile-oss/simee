@@ -641,12 +641,14 @@ simee mcp --http 0.0.0.0:8377 --tls-cert cert.pem --tls-key key.pem \
 - The access token is a JWT (RFC 9068), checked on every request without any call to the
   authorization server: the signature (RS256 or ES256; `none`, the HMAC algorithms and `crit` are
   refused) against the key set in `--oauth-jwks` (a JWK Set file: RSA and P-256 keys, picked by
-  `kid`), `iss` equal to `--oauth-issuer`, `aud` naming `--oauth-resource` exactly (RFC 8707: a token
+  `kid`), `typ` `at+jwt` or `application/at+jwt` (RFC 9068: an ID token signed with the same key is refused), `iss` equal to `--oauth-issuer`, `aud` naming `--oauth-resource` exactly (RFC 8707: a token
   minted for another server is refused), `exp` (30 s of clock skew forgiven), `nbf`, a `sub`, and
   each `--oauth-scope` in `scope` or `scp`. A bad token is 401 with `error="invalid_token"`; a
   good one lacking a scope is 403 with `error="insufficient_scope"`.
-- The key file is re-read when it changes, so a key rotation is rewriting it; a half-written file
-  keeps the last good keys. A session belongs to its token's `iss` and `sub`, as it belongs to a
+- The key file is re-read when it changes and replaces the whole key set, so a rotation is
+  rewriting it and revoking a key is leaving it out. A file that is deleted, empty, unreadable or
+  holds no usable key trusts no key (every token is refused, and the server logs why) until it is
+  good again; a half-written file costs a few 401s, not a restart. A session belongs to its token's `iss` and `sub`, as it belongs to a
   static token.
 - Without `--token-file`, OAuth tokens are the only credentials and no token file is made. With
   one, either works. `--no-auth` and `--oauth-resource` contradict each other. A non-loopback bind

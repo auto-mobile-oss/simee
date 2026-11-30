@@ -8,7 +8,7 @@
 //! - Access tokens are JWTs (RFC 9068, RFC 8725) checked offline: signature (RS256 or ES256) against
 //!   a JWKS file the operator keeps (no call to the authorization server: nothing here makes an
 //!   outbound request), `iss`, an `aud` naming this resource (RFC 8707: a token minted for another
-//!   server is refused), `exp`, `nbf`, and the scopes the operator requires (403 `insufficient_scope`).
+//!   server is refused), `typ` `at+jwt` (RFC 9068), `exp`, `nbf`, and the scopes the operator requires (403 `insufficient_scope`).
 //!   `alg: none` and the HMAC algorithms are refused, so a token can't be forged with the public key.
 //!
 //! Not here: introspection (RFC 7662), dynamic client registration and the authorization server
@@ -47,7 +47,7 @@ pub struct OAuth {
     /// The authorization servers the metadata names for clients (default: the issuer).
     pub authorization_servers: Vec<String>,
     /// The issuer's public keys, a JWK Set in a file (re-read when it changes: a rotated key is a
-    /// rewritten file).
+    /// rewritten file; a deleted, empty or unusable file trusts no key).
     pub jwks: PathBuf,
     /// Scopes every token needs (also advertised in the metadata).
     pub scopes: Vec<String>,
@@ -376,16 +376,21 @@ impl Validator {
             Ok(keys) => {
                 file.keys = keys;
                 file.error = None;
+                file.stamp = stamp;
             }
             Err(e) => {
-                // Keep the last good keys: a half-written rotation must not lock everyone out.
+                // Fail closed: a reload replaces the key set whatever the file now holds, so a
+                // deleted file, an empty set or one of key types we can't use revokes every key
+                // (the old ones must not stay trusted). The file is read again on the next request
+                // until it is good, so a rewrite in progress costs a few 401s, not a restart.
                 if file.error.as_ref() != Some(&e) {
-                    eprintln!("simee mcp: {}: {e}", self.config.jwks.display());
+                    eprintln!("simee mcp: {}: {e}; trusting no OAuth token until it is fixed", self.config.jwks.display());
                     file.error = Some(e);
                 }
+                file.keys.clear();
+                file.stamp = None;
             }
         }
-        file.stamp = stamp;
     }
 
     /// The path the metadata document is served at.
@@ -414,6 +419,12 @@ impl Validator {
         let alg = parts.header.get("alg").and_then(Value::as_str).unwrap_or("");
         if alg != "RS256" && alg != "ES256" {
             return Err(Refusal::Invalid(format!("the signature algorithm `{}` is not accepted (RS256 and ES256 are)", quoted(alg))));
+        }
+        // RFC 9068 §4: an access token's `typ` is `at+jwt` (or `application/at+jwt`), which keeps an
+        // ID token or another JWT the issuer signs with the same key from passing as one.
+        let typ = parts.header.get("typ").and_then(Value::as_str).unwrap_or("");
+        if !(typ.eq_ignore_ascii_case("at+jwt") || typ.eq_ignore_ascii_case("application/at+jwt")) {
+            return Err(Refusal::Invalid(format!("the token type `{}` is not an access token (typ: at+jwt)", quoted(typ))));
         }
         if parts.header.get("crit").is_some() {
             return Err(invalid("a critical header is not understood"));

@@ -191,7 +191,7 @@ fn an_es256_and_an_rs256_token_from_the_issuer_are_accepted() {
         assert_eq!(grant.principal, format!("oauth:{ISSUER}:user-1"));
     }
     // Without a `kid` in the header any key of the algorithm is tried.
-    let token = ec.token_with(&json!({"alg": "ES256"}), &claims(&json!({})));
+    let token = ec.token_with(&json!({"alg": "ES256", "typ": "at+jwt"}), &claims(&json!({})));
     rig.check(&token).expect("no kid");
 }
 
@@ -216,9 +216,9 @@ fn none_hmac_and_critical_headers_are_refused() {
     let unsigned = format!("{}.{}.", B64.encode(json!({"alg": "none"}).to_string()), B64.encode(claims(&json!({})).to_string()));
     assert!(invalid(rig.check(&unsigned)).contains("`none`"));
     // HS256 keyed with the public point: the classic confusion.
-    let hs = ec.token_with(&json!({"alg": "HS256", "kid": "k"}), &claims(&json!({})));
+    let hs = ec.token_with(&json!({"alg": "HS256", "typ": "at+jwt", "kid": "k"}), &claims(&json!({})));
     assert!(invalid(rig.check(&hs)).contains("HS256"));
-    let crit = ec.token_with(&json!({"alg": "ES256", "kid": "k", "crit": ["x"], "x": 1}), &claims(&json!({})));
+    let crit = ec.token_with(&json!({"alg": "ES256", "typ": "at+jwt", "kid": "k", "crit": ["x"], "x": 1}), &claims(&json!({})));
     assert!(invalid(rig.check(&crit)).contains("critical"));
 }
 
@@ -276,8 +276,58 @@ fn a_rotated_key_file_is_picked_up_and_a_broken_one_keeps_the_last_good_keys() {
     // A different length makes the change visible whatever the file system's timestamp grain.
     std::fs::write(&rig.path, format!("{}  ", jwks(&[&new, &old]))).expect("rewrite");
     rig.check(&token(&new)).expect("new key");
-    std::fs::write(&rig.path, "{ not json").expect("break");
-    rig.check(&token(&new)).expect("the last good keys stay");
+}
+
+#[test]
+fn a_reload_replaces_the_key_set_so_a_revoked_key_stops_working() {
+    let (old, new) = (Issuer::ec("old"), Issuer::ec("new"));
+    let token = |i: &Issuer| i.token(&claims(&json!({})));
+    let unusable = [
+        ("deleted", None),
+        ("an empty set", Some(r#"{"keys":[]}"#.to_owned())),
+        ("only keys it can't use", Some(r#"{"keys":[{"kty":"oct","k":"AAAA"},{"kty":"EC","crv":"P-384","x":"AA","y":"AA"}]}"#.to_owned())),
+        ("not JSON", Some("{ not json".to_owned())),
+        ("no keys member", Some("{}".to_owned())),
+    ];
+    for (what, content) in unusable {
+        let rig = Rig::new("revoke", &[&old, &new]);
+        rig.check(&token(&old)).expect("trusted before");
+        match content {
+            None => std::fs::remove_file(&rig.path).expect("delete"),
+            Some(text) => std::fs::write(&rig.path, text).expect("rewrite"),
+        }
+        assert!(rig.check(&token(&old)).is_err(), "{what}: the old key is still trusted");
+        assert!(rig.check(&token(&new)).is_err(), "{what}: no key is trusted");
+        // A good file brings trust back (the same length as before is the awkward case for a stamp).
+        std::fs::write(&rig.path, jwks(&[&new])).expect("restore");
+        rig.check(&token(&new)).unwrap_or_else(|e| panic!("{what}: a good file is read again: {e:?}"));
+        assert!(rig.check(&token(&old)).is_err(), "{what}: the key left out stays revoked");
+    }
+    // Dropping one key from a set that stays good revokes just that key.
+    let rig = Rig::new("drop", &[&old, &new]);
+    std::fs::write(&rig.path, jwks(&[&new])).expect("rewrite");
+    assert!(rig.check(&token(&old)).is_err());
+    rig.check(&token(&new)).expect("the other");
+}
+
+#[test]
+fn the_token_type_must_be_an_access_token() {
+    let ec = Issuer::ec("k");
+    let rig = Rig::new("typ", &[&ec]);
+    let with = |typ: Option<&str>| {
+        let mut header = json!({"alg": "ES256", "kid": "k"});
+        if let Some(typ) = typ {
+            header["typ"] = json!(typ);
+        }
+        rig.check(&ec.token_with(&header, &claims(&json!({}))))
+    };
+    for ok in ["at+jwt", "AT+JWT", "application/at+jwt", "Application/AT+JWT"] {
+        with(Some(ok)).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+    }
+    for bad in [Some("JWT"), Some("id+jwt"), Some("application/jwt"), Some(""), None] {
+        let why = invalid(with(bad));
+        assert!(why.contains("access token"), "{bad:?}: {why}");
+    }
 }
 
 #[test]
