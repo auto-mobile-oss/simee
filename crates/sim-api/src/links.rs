@@ -7,10 +7,11 @@
 //! state from it and from whether each member runs, so a server restart loses nothing.
 //!
 //! `headset-phone` links, on both platforms, are records simee keeps in each member's
-//! `links.json` (`records.rs`, #535). Wear OS, Android Automotive and network links (#445, #439,
-//! #427) come later and are refused with the reason.
+//! `links.json` (`records.rs`, #535). Wear OS `watch-phone` links between Android devices (`wear.rs`, #445) are records too. Android
+//! Automotive and network links (#439, #427) come later and are refused with the reason.
 
 pub(crate) mod records;
+pub(crate) mod wear;
 
 use serde_json::{Value, json};
 use sim_core::form_factor::FormFactor;
@@ -260,11 +261,59 @@ impl RecordHost for Hosts<'_> {
     fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String> {
         self.adb(dev)?.listening()
     }
+    fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
+        let adb = self.adb(dev)?;
+        let play_store = adb.package_version("com.android.vending")?.installed();
+        Ok(wear::WearFacts { api: adb.api_level()?, play_store, gms: adb.play_services_version()? })
+    }
+    fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
+        let (phone, watch) = (self.adb(phone)?, self.adb(watch)?);
+        sim_android::wear::bridge_with(&phone, &watch, saved, taken)
+    }
+    fn wear_handshake(&mut self, phone: &Dev, watch: &Dev, wait: std::time::Duration) -> Result<sim_android::wear::Handshake, String> {
+        let (name, phone, watch_adb) = (watch.name.clone(), self.adb(phone)?, self.adb(watch)?);
+        sim_android::wear::handshake(&phone, &watch_adb, &name, wait, |_| {})
+    }
+    fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
+        let (phone, watch) = (self.adb(phone)?, self.adb(watch)?);
+        let forward = phone.forwards()?.contains(&(port, sim_core::wear::COMPANION_PORT));
+        let reverse = watch.reverse_tunnels()?.iter().any(|t| t.listen == sim_core::wear::COMPANION_PORT && t.target == port);
+        let companion_installed = watch.companion().and_then(|c| phone.package_version(&c.package)).ok().map(|v| v.installed());
+        let watch_status = watch.pairing_status().ok();
+        Ok(wear::WearSeen {
+            forward,
+            reverse,
+            companion_installed,
+            watch_node: watch_status.and_then(|s| s.local),
+            status: phone.pairing_status().ok(),
+        })
+    }
+    fn wear_unbridge(
+        &mut self,
+        phone: Option<&Dev>,
+        watch: Option<&Dev>,
+        port: u16,
+        companion: &str,
+        others: &[u16],
+    ) -> Result<sim_android::wear::Unbridged, String> {
+        let phone = phone.map(|d| self.adb(d)).transpose()?;
+        let watch = watch.map(|d| self.adb(d)).transpose()?;
+        sim_android::wear::unbridge(phone.as_ref(), watch.as_ref(), port, companion, others)
+    }
     fn new_id(&mut self) -> Result<String, String> {
         sim_core::entropy::hex(4).map(|h| format!("lnk-{h}")).map_err(|e| e.to_string())
     }
     fn now(&mut self) -> String {
         crate::prefs::Date::from_unix(crate::prefs::Date::now().unix_secs(), 0).to_iso8601()
+    }
+}
+
+/// What a boot, a start or a server's start owes the saved Wear OS pairs (`wear::reconcile_all`):
+/// rebuilds a gone bridge and takes down what a removed pair left on a device that was shut down.
+/// Best effort: what it did or failed at goes to stderr, never to the caller.
+pub(crate) fn reconcile(s: &mut Session) {
+    for line in wear::reconcile_all(&mut Hosts(s)) {
+        eprintln!("simee: {line}");
     }
 }
 
@@ -315,11 +364,12 @@ fn link_devs<H: PairHost + RecordHost>(h: &mut H, kind: Option<LinkKind>, devs: 
     let (kind, roles) = link::plan(kind, &candidates)?;
     match (kind, devs[0].platform) {
         (LinkKind::HeadsetPhone, _) => records::link(h, kind, devs, &roles, p),
+        (LinkKind::WatchPhone, Platform::Android) => wear::link(h, devs, &roles, p),
         // CoreSimulator's pairs, and the refusals of the kinds iOS doesn't have yet.
         (_, Platform::Ios) => run(h, "link", p),
         (kind, Platform::Android) => Err(format!(
             "{} links between Android devices aren't implemented yet: only headset-phone (an Android XR headset and a phone, \
-             net-forward); Wear OS links are #445, Android Automotive #439, network links #427",
+             net-forward) and watch-phone (Wear OS) are; Android Automotive is #439, network links #427",
             kind.as_str()
         )),
     }
@@ -1015,6 +1065,28 @@ mod tests {
         fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String> {
             self.rec.listening(dev)
         }
+        fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
+            self.rec.wear_facts(dev)
+        }
+        fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
+            self.rec.wear_bridge(phone, watch, saved, taken)
+        }
+        fn wear_handshake(&mut self, phone: &Dev, watch: &Dev, wait: std::time::Duration) -> Result<sim_android::wear::Handshake, String> {
+            self.rec.wear_handshake(phone, watch, wait)
+        }
+        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
+            self.rec.wear_observe(phone, watch, port)
+        }
+        fn wear_unbridge(
+            &mut self,
+            phone: Option<&Dev>,
+            watch: Option<&Dev>,
+            port: u16,
+            companion: &str,
+            others: &[u16],
+        ) -> Result<sim_android::wear::Unbridged, String> {
+            self.rec.wear_unbridge(phone, watch, port, companion, others)
+        }
         fn new_id(&mut self) -> Result<String, String> {
             self.rec.new_id()
         }
@@ -1178,6 +1250,22 @@ mod tests {
     }
 
     #[test]
+    fn a_wear_os_pair_is_linked_listed_reported_and_unlinked_through_the_methods() {
+        let mut h = both();
+        let made = on(&mut h, "link", json!({"devices": ["wear", "pixel"]})).expect("pair")["link"].clone();
+        assert_eq!((made["kind"].as_str(), made["state"].as_str()), (Some("watch-phone"), Some("active")), "{made}");
+        let id = made["id"].as_str().expect("id").to_owned();
+        let listed = on(&mut h, "links", json!({"device": "wear"})).expect("links");
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+        let status = on(&mut h, "link_status", json!({"device": "pixel"})).expect("status");
+        assert_eq!(status["link"]["id"], json!(id));
+        let gone = on(&mut h, "unlink", json!({"device": "wear"})).expect("unlink");
+        assert_eq!(gone["unlinked"], json!([id]));
+        assert_eq!(on(&mut h, "links", json!({})).expect("links"), json!([]));
+        assert!(h.rec.files.is_empty());
+    }
+
+    #[test]
     fn glasses_are_refused_until_the_bluetooth_bridge() {
         let mut h = both();
         let e = on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect_err("glasses");
@@ -1190,8 +1278,6 @@ mod tests {
     #[test]
     fn other_android_kinds_and_wrong_members_are_refused_before_anything_changes() {
         let mut h = both();
-        let e = on(&mut h, "link", json!({"devices": ["wear", "pixel"]})).expect_err("wear os");
-        assert!(e.starts_with("watch-phone links between Android devices aren't implemented yet") && e.contains("#445"), "{e}");
         let e = on(&mut h, "link", json!({"devices": ["xr", "wear"], "kind": "headset-phone"})).expect_err("a watch");
         assert_eq!(e, "a headset-phone link pairs one headset with one phone: xr is a vision and wear is a watch");
         let e = on(&mut h, "link", json!({"devices": ["xr", PHONE]})).expect_err("cross-platform");

@@ -97,6 +97,10 @@ simee camera link Pixel --back qr:hello      # live on a running device, else at
 simee camera link Pixel --front obs          # part of a camera's name: "OBS Virtual Camera"
 simee camera links                           # every link and its state (source missing, ...)
 simee camera unlink Pixel                    # both cameras back to the AVD's own (--back, --front)
+simee link Pixel Wear                        # pair a Wear OS watch with its phone (both running, phone first)
+simee links                                  # every link, its state and what a person has to do (`needs`)
+simee link-status Wear                       # probe the pair; a lost bridge is rebuilt first
+simee unlink Wear                            # take the bridge down and remove the pair from both AVDs
 simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
 ```

@@ -80,6 +80,61 @@ struct UiUpdatesArgs {
     json: bool,
 }
 
+/// `simee link`'s arguments (boxed in [`Cmd`]: a debug build's parser frames are large).
+#[derive(clap::Args)]
+struct LinkArgs {
+    /// The devices to link (two or more); none with --link.
+    #[arg(num_args = 1.., required_unless_present = "link")]
+    devices: Vec<String>,
+    /// Name the link kind: watch-phone, car-phone, headset-phone or network.
+    #[arg(long)]
+    kind: Option<String>,
+    /// A link that exists already, by id, to set up again.
+    #[arg(long)]
+    link: Option<String>,
+    /// iOS watch-phone: make the watch the phone's active one.
+    #[arg(long)]
+    active: bool,
+    /// headset-phone on Android: a port a device listens on, `<device>=<port>` (repeat for more).
+    #[arg(long = "port", value_name = "DEVICE=PORT")]
+    ports: Vec<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct UnlinkArgs {
+    link: Option<String>,
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long)]
+    kind: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct LinksArgs {
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long)]
+    kind: Option<String>,
+    /// pending, active or broken.
+    #[arg(long)]
+    state: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct LinkStatusArgs {
+    link: Option<String>,
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// List devices.
@@ -491,6 +546,16 @@ enum Cmd {
     },
     /// An Apple Watch hand gesture: double-tap or wrist-flick.
     WatchGesture { device: String, gesture: String },
+    /// Link devices that work together: a watch and its phone (Wear OS or Apple Watch), an Android
+    /// XR headset and a phone. The kind comes from the form factors. A Wear OS pair needs both
+    /// devices running (the phone first) and may stay pending on a consent screen on the phone.
+    Link(Box<LinkArgs>),
+    /// Remove a link by id, or every link of a device (of a kind).
+    Unlink(Box<UnlinkArgs>),
+    /// List links, with their state derived now.
+    Links(Box<LinksArgs>),
+    /// One link, probed now, with each check; a Wear OS pair whose bridge is gone is rebuilt first.
+    LinkStatus(Box<LinkStatusArgs>),
     /// Swipe on the Siri Remote's touch surface (Apple TV): up, down, left or right.
     RemoteSwipe { device: String, direction: String },
     /// The iPad's pointer: move it to a point in pixels and hover, or click, press (down) or
@@ -1444,6 +1509,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("rotary", json!({"device": device, "ticks": ticks, "delta": delta}))?;
             input = true;
         }
+        c @ (Cmd::Link(_) | Cmd::Unlink(_) | Cmd::Links(_) | Cmd::LinkStatus(_)) => links_cmd(c, &mut call, out, err)?,
         Cmd::WatchGesture { device, gesture } => {
             call("watch_gesture", json!({"device": device, "gesture": gesture}))?;
             input = true;
@@ -1661,6 +1727,110 @@ fn camera(command: CameraCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
 
 /// One line per camera link: `device facing: source [name] (state)`, the live source when it
 /// differs, and the fix when there is one.
+/// `link`, `unlink`, `links` and `link-status`: calls into the API's link methods. A function of
+/// its own, not arms of `run`: that function's debug frame is already large.
+fn links_cmd(command: Cmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+    match command {
+        Cmd::Link(args) => {
+            let LinkArgs { devices, kind, link, active, ports, json } = *args;
+            let mut params = json!({"devices": devices});
+            for (key, value) in [("kind", kind), ("link", link)] {
+                if let Some(v) = value {
+                    params[key] = json!(v);
+                }
+            }
+            if active {
+                params["active"] = json!(true);
+            }
+            if !ports.is_empty() {
+                params["ports"] = link_ports(&ports)?;
+            }
+            let r = call("link", params)?;
+            if json {
+                writeln!(out, "{r}")?;
+                return Ok(());
+            }
+            link_row(out, &r["link"])?;
+        }
+        Cmd::Unlink(args) => {
+            let UnlinkArgs { link, device, kind, json } = *args;
+            let mut params = json!({"link": link, "device": device});
+            if let Some(k) = kind {
+                params["kind"] = json!(k);
+            }
+            let r = call("unlink", params)?;
+            if json {
+                writeln!(out, "{r}")?;
+                return Ok(());
+            }
+            for t in items(&r["teardown"]) {
+                match t["error"].as_str() {
+                    Some(e) => writeln!(err, "simee: {}: {e}", text(&t["id"]))?,
+                    None => writeln!(out, "{} unlinked", text(&t["id"]))?,
+                }
+            }
+        }
+        Cmd::Links(args) => {
+            let LinksArgs { device, kind, state, json } = *args;
+            let r = call("links", json!({"device": device, "kind": kind, "state": state}))?;
+            if json {
+                writeln!(out, "{r}")?;
+                return Ok(());
+            }
+            for l in items(&r) {
+                link_row(out, l)?;
+            }
+        }
+        Cmd::LinkStatus(args) => {
+            let LinkStatusArgs { link, device, json } = *args;
+            let r = call("link_status", json!({"link": link, "device": device}))?;
+            if json {
+                writeln!(out, "{r}")?;
+                return Ok(());
+            }
+            link_row(out, &r["link"])?;
+            if let Some(note) = r["rebuilt"].as_str() {
+                writeln!(out, "  {note}")?;
+            }
+            for c in items(&r["checks"]) {
+                writeln!(out, "  {} {}: {}", if c["ok"] == json!(true) { "ok " } else { "bad" }, text(&c["name"]), text(&c["detail"]))?;
+            }
+        }
+        _ => unreachable!("only the link commands are passed here"),
+    }
+    Ok(())
+}
+
+/// `--port DEVICE=PORT` words as the API's `ports`: `{"<device>": [port, ...]}`.
+fn link_ports(words: &[String]) -> Result<Value> {
+    let mut ports = serde_json::Map::new();
+    for w in words {
+        let (device, port) =
+            w.rsplit_once('=').filter(|(d, _)| !d.is_empty()).ok_or_else(|| anyhow::anyhow!("--port takes DEVICE=PORT, not `{w}`"))?;
+        let port: u16 = port.parse().map_err(|_| anyhow::anyhow!("`{port}` isn't a port in --port {w}"))?;
+        ports.entry(device).or_insert_with(|| json!([])).as_array_mut().expect("a list").push(json!(port));
+    }
+    Ok(Value::Object(ports))
+}
+
+/// A link as one line: its id, kind, state and members (phone first), then why it isn't active
+/// and what a person has to do.
+fn link_row(out: &mut dyn Write, l: &Value) -> Result<()> {
+    let members: Vec<String> = items(&l["members"])
+        .iter()
+        .map(|m| format!("{} {}", text(&m["role"]), m["name"].as_str().map_or_else(|| text(&m["device"]), str::to_owned)))
+        .collect();
+    let mut line = format!("{} {} {} ({})", text(&l["id"]), text(&l["kind"]), text(&l["state"]), members.join(", "));
+    if let Some(reason) = l["reason"].as_str().filter(|r| !r.is_empty() && l["state"] != json!("active")) {
+        line.push_str(&format!(": {reason}"));
+    }
+    if let Some(needs) = l["needs"].as_str() {
+        line.push_str(&format!(" [needs: {needs}]"));
+    }
+    writeln!(out, "{line}")?;
+    Ok(())
+}
+
 fn link_lines(out: &mut dyn Write, rows: &Value) -> Result<()> {
     for l in items(rows) {
         let mut line = format!("{} {}: {}", text(&l["device"]), text(&l["facing"]), text(&l["source"]));
@@ -2067,6 +2237,45 @@ mod tests {
     }
 
     #[test]
+    fn link_commands_parse() {
+        // One test per few parses: a `Cmd` is large and a debug build keeps each temporary.
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["link", "Wear", "Pixel"]), Ok(Cmd::Link(ref a)) if a.devices == ["Wear", "Pixel"]));
+        assert!(matches!(parse(&["link", "--link", "lnk-0123abcd"]), Ok(Cmd::Link(ref a)) if a.link.is_some()), "an id needs no devices");
+        assert!(parse(&["link"]).is_err(), "devices or an id");
+    }
+
+    #[test]
+    fn the_other_link_commands_parse() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["unlink", "--device", "Wear"]), Ok(Cmd::Unlink(ref a)) if a.device.is_some()));
+        assert!(matches!(parse(&["links", "--state", "broken", "--json"]), Ok(Cmd::Links(ref a)) if a.json));
+        assert!(matches!(parse(&["link-status", "lnk-0123abcd"]), Ok(Cmd::LinkStatus(ref a)) if a.link.is_some()));
+    }
+
+    #[test]
+    fn a_link_prints_on_one_line() {
+        assert_eq!(
+            link_ports(&["xr=8080".into(), "xr=9000".into(), "pixel=5000".into()]).expect("ports"),
+            json!({"xr": [8080, 9000], "pixel": [5000]})
+        );
+        assert!(link_ports(&["xr".into()]).is_err() && link_ports(&["xr=70000".into()]).is_err());
+
+        let pending = json!({"id": "lnk-0123abcd", "kind": "watch-phone", "state": "pending", "reason": "waiting for consent",
+            "needs": "consent on Pixel", "members": [{"role": "phone", "name": "Pixel", "device": "Pixel"}, {"role": "watch", "name": null, "device": "Wear"}]});
+        let mut out = Vec::new();
+        link_row(&mut out, &pending).expect("row");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            "lnk-0123abcd watch-phone pending (phone Pixel, watch Wear): waiting for consent [needs: consent on Pixel]\n"
+        );
+        let mut out = Vec::new();
+        link_row(&mut out, &json!({"id": "x", "kind": "network", "state": "active", "reason": "both run", "needs": null, "members": []}))
+            .expect("row");
+        assert_eq!(String::from_utf8(out).expect("text"), "x network active ()\n");
+    }
+
+    #[test]
     fn numbers_print_like_f64() {
         assert_eq!(format!("{}x{} @{}x", number(&json!(1206.0)), number(&json!(2622)), number(&json!(3.0))), "1206x2622 @3x");
     }
@@ -2106,6 +2315,10 @@ mod tests {
             "certs",
             "cert_install",
             "cert_remove",
+            "link",
+            "unlink",
+            "links",
+            "link_status",
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
