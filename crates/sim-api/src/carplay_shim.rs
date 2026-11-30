@@ -5,7 +5,7 @@
 //! adds the method (returning 0) where the class lacks it. `carplay on` builds it with the
 //! simulator SDK (cached by source hash, as the network shaper is), copies it to a stable path in
 //! the device's data directory, puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (keeping any
-//! other inserted library) before the car display attaches, so CarPlayApp starts with it; `carplay off` takes it out again. Every process
+//! other inserted library) before the car display attaches, so CarPlayApp starts with it; `carplay off` stops CarPlayApp and takes it out again. Every process
 //! started while it is in launchd's environment loads it, and it returns at once outside CarPlayApp.
 
 use std::path::{Path, PathBuf};
@@ -67,14 +67,28 @@ pub(crate) fn prune(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path)
 /// stays: [`crate::launchd_env::insert`]). `carplay on` calls this before it attaches the car
 /// display, so the CarPlayApp the attach launches loads the shim: attaching first let that launch
 /// crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already running
-/// without the shim is restarted (`-k`); one not running is left alone (the attach launches it,
-/// with the shim). The caller holds the device's [`crate::launchd_env::hold`].
+/// without the shim is stopped ([`stop_app`]) and the attach launches it again, with the shim (a
+/// `kickstart` right after the kill blocked past launchctl's timeout); one not running is left
+/// alone. The caller holds the device's [`crate::launchd_env::hold`].
 pub(crate) fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), String> {
     let changed = crate::launchd_env::insert(launchctl, LIBRARY, &shim.display().to_string(), &[])?;
-    if changed && carplay_app_running(launchctl)? {
-        launchctl(&strings(&["kickstart", "-k", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    if changed {
+        stop_app(launchctl)?;
     }
     Ok(())
+}
+
+/// Stops a running CarPlayApp with SIGKILL; returns whether one was running. iOS 27.2's CarPlayApp
+/// ignores SIGTERM (still running 30 s after one, its display detached and CarPlay disabled), so
+/// launchd's own stop (`kickstart -k`, or the device shutting down) kills it after the job's 3 s
+/// exit timeout and the host writes a CarPlay crash report (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`,
+/// #1084). A SIGKILL sent directly writes none.
+fn stop_app(launchctl: &mut Launchctl<'_>) -> Result<bool, String> {
+    if !carplay_app_running(launchctl)? {
+        return Ok(false);
+    }
+    launchctl(&strings(&["kill", "SIGKILL", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    Ok(true)
 }
 
 /// Whether the device's CarPlayApp job has a running process (`launchctl print` says
@@ -90,6 +104,17 @@ pub(crate) fn uninject(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
     crate::launchd_env::remove(launchctl, LIBRARY, &[]).map(|_| ())
 }
 
+/// `carplay off`'s last step, once the display is detached: stops the CarPlayApp that still runs
+/// (disabling CarPlay doesn't end it), so neither the next `carplay on` nor the device's shutdown
+/// stops it through launchd and leaves a crash report ([`stop_app`]), then takes the shim out
+/// ([`uninject`]). Both run; the first error is returned. The caller holds the device's
+/// [`crate::launchd_env::hold`].
+pub(crate) fn detached(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
+    let stopped = stop_app(launchctl).map(|_| ());
+    let removed = uninject(launchctl);
+    stopped.and(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,8 +124,8 @@ mod tests {
     const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
 
     #[test]
-    fn inject_keeps_other_libraries_and_restarts_only_a_running_carplayapp() {
-        let kicked = |d: &Launchd| d.calls.iter().any(|c| c[0] == "kickstart");
+    fn inject_keeps_other_libraries_and_stops_only_a_running_carplayapp() {
+        let kicked = |d: &Launchd| d.calls.iter().any(|c| c[0] == "kickstart" || c[0] == "kill");
         // Not running (the attach that follows launches it): set, no restart, so no crash.
         let mut d = Launchd::with_dyld("/data/simee/camera-1/libsimee-camera.dylib");
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("inject");
@@ -111,10 +136,16 @@ mod tests {
         d.app_running = true;
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("again");
         assert!(!d.calls.iter().any(|c| c[0] == "setenv") && !kicked(&d), "{:?}", d.calls);
-        // A CarPlayApp running from before the shim went in is restarted with it.
+        // Taking it out keeps the camera's library.
+        uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
+        assert_eq!(d.dyld(), "/data/simee/camera-1/libsimee-camera.dylib");
+        // A CarPlayApp running from before the shim went in is stopped, for the attach to launch
+        // with it. SIGKILL: CarPlayApp ignores SIGTERM, and launchd's `kickstart -k` would kill it
+        // on its exit timeout and leave a crash report (#1084).
         let mut d = Launchd { app_running: true, ..Default::default() };
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("running");
-        assert_eq!(d.calls.last().expect("kickstart"), &strings(&["kickstart", "-k", "system/com.apple.CarPlayApp"]));
+        assert_eq!(d.calls.last().expect("kill"), &strings(&["kill", "SIGKILL", "system/com.apple.CarPlayApp"]));
+        assert!(!d.app_running && !d.calls.iter().any(|c| c[0] == "kickstart"), "{:?}", d.calls);
         uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
         assert_eq!(d.dyld(), "");
     }
@@ -128,6 +159,26 @@ mod tests {
         d.calls.clear();
         uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("nothing to do");
         assert_eq!(d.calls, vec![strings(&["getenv", "DYLD_INSERT_LIBRARIES"])]);
+    }
+
+    #[test]
+    fn detached_kills_a_running_carplayapp_and_takes_the_shim_out() {
+        let killed = |d: &Launchd| d.calls.iter().filter(|c| c[0] == "kill").cloned().collect::<Vec<_>>();
+        let mut d = Launchd { app_running: true, ..Launchd::with_dyld(&format!("/data/simee/camera-1/libsimee-camera.dylib:{SHIM}")) };
+        detached(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("off");
+        assert_eq!(killed(&d), [strings(&["kill", "SIGKILL", "system/com.apple.CarPlayApp"])]);
+        assert!(!d.app_running);
+        assert_eq!(d.dyld(), "/data/simee/camera-1/libsimee-camera.dylib");
+        // Not running (already stopped, or never started): nothing to kill, the shim still comes out.
+        let mut d = Launchd::with_dyld(SHIM);
+        detached(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("off");
+        assert!(killed(&d).is_empty(), "{:?}", d.calls);
+        assert_eq!(d.dyld(), "");
+        // A launchd that can't say whether it runs still has the shim taken out, and the error is said.
+        let mut d = Launchd { fails_print: true, ..Launchd::with_dyld(SHIM) };
+        let e = detached(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect_err("print fails");
+        assert!(e.contains("print"), "{e}");
+        assert_eq!(d.dyld(), "");
     }
 
     #[test]

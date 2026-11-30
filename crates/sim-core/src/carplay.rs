@@ -69,6 +69,17 @@ pub fn plan(runtime_id: &str) -> Result<Plan, String> {
     })
 }
 
+/// How simee attaches CarPlay to `device`: an iPhone's (or an iPhone Duo's) [`plan`]. Any other
+/// form factor is refused first, before anything about its runtime: an iPad on iOS 27 hears that
+/// CarPlay needs an iPhone, not about the shim its runtime would need.
+pub fn device_plan(device: &crate::device::DeviceInfo) -> Result<Plan, String> {
+    use crate::form_factor::FormFactor;
+    if !matches!(device.form_factor, Some(FormFactor::Phone | FormFactor::Foldable)) {
+        return Err(format!("CarPlay attaches to an iPhone; {} is {}", device.name, device.label()));
+    }
+    plan(&device.runtime_id)
+}
+
 /// Whether an iPhone on this runtime can show CarPlay: any iOS runtime ([`plan`]).
 pub fn runtime_supports(runtime_id: &str) -> Result<(), String> {
     plan(runtime_id).map(|_| ())
@@ -110,5 +121,32 @@ mod tests {
         assert_eq!(runtime_supports(&format!("{rt}iOS-27-2")), Ok(()));
         assert!(plan(&format!("{rt}watchOS-26-0")).expect_err("watch").contains("needs an iOS runtime"));
         assert!(plan(&format!("{rt}iOS-x")).is_err());
+    }
+
+    #[test]
+    fn only_an_iphone_gets_a_plan_whatever_its_runtime() {
+        use crate::device::{DeviceInfo, DeviceState};
+        use crate::form_factor::FormFactor;
+        use crate::platform::{AppleOs, Platform, SubPlatform};
+        let device = |name: &str, form_factor, sub_platform| DeviceInfo {
+            udid: "U".into(),
+            name: name.into(),
+            state: DeviceState::Booted,
+            runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-27-2".into(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor,
+            sub_platform,
+            runner: None,
+        };
+        let ipad = device("iPad mini", Some(FormFactor::Tablet), Some(SubPlatform::Apple(AppleOs::IpadOs)));
+        let e = device_plan(&ipad).expect_err("an iPad");
+        assert!(e.starts_with("CarPlay attaches to an iPhone; iPad mini is "), "{e}");
+        assert!(device_plan(&device("?", None, None)).expect_err("unknown").contains("attaches to an iPhone"));
+        let iphone = device("iPhone 17 Pro", Some(FormFactor::Phone), Some(SubPlatform::Apple(AppleOs::Ios)));
+        assert_eq!(device_plan(&iphone), Ok(Plan { width: 720, height: 480, shim: true }));
+        let duo = device("iPhone Duo", Some(FormFactor::Foldable), Some(SubPlatform::Apple(AppleOs::Ios)));
+        assert!(device_plan(&duo).is_ok());
     }
 }

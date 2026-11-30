@@ -203,6 +203,8 @@ pub(crate) mod tests {
         pub refuses: Option<&'static str>,
         /// Whether `launchctl print` shows CarPlayApp running.
         pub app_running: bool,
+        /// Whether `launchctl print` fails.
+        pub fails_print: bool,
     }
 
     impl Launchd {
@@ -235,6 +237,11 @@ pub(crate) mod tests {
                     Ok(Default::default())
                 }
                 ["kickstart", "-k", _] => Ok(Default::default()),
+                ["kill", "SIGKILL", _] => {
+                    self.app_running = false;
+                    Ok(Default::default())
+                }
+                ["print", _] if self.fails_print => Err("launchctl print: no answer".into()),
                 ["print", _] => Ok((format!("\tstate = {}\n", if self.app_running { "running" } else { "not running" }), String::new())),
                 other => panic!("launchctl {other:?}"),
             }

@@ -293,8 +293,8 @@ without one fails that input with `Unavailable`, never a crash.
   work around an Apple bug, on by default: their TVOut takes 720×480, not 800×480, and their
   CarPlayApp crashes on every connect calling `-[CARSession appearancePreference]`, which their
   CarKit lacks. There `carplay on` attaches at 720×480 and injects a shim into CarPlayApp (the
-  device launchd's `DYLD_INSERT_LIBRARIES`, then a CarPlayApp restart) that adds the method only
-  if the class lacks it; `carplay off` takes it out ([ios-versions.md](ios-versions.md#carplay-per-xcode-release),
+  device launchd's `DYLD_INSERT_LIBRARIES`; a CarPlayApp running without it is stopped first) that adds the method only
+  if the class lacks it; `carplay off` stops CarPlayApp and takes it out ([ios-versions.md](ios-versions.md#carplay-per-xcode-release),
   #831). `create --form-factor auto` on iOS says to do this instead, since CarPlay isn't a device
   type.
 

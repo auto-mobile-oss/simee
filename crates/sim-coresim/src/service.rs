@@ -1163,12 +1163,7 @@ impl Device {
     /// returns that plan. An iOS 27 runtime's CarPlayApp also needs its shim, which the caller
     /// injects (`sim-api`).
     pub fn set_carplay(&self, on: bool) -> Result<sim_core::carplay::Plan> {
-        let info = self.info();
-        use sim_core::form_factor::FormFactor;
-        if !matches!(info.form_factor, Some(FormFactor::Phone | FormFactor::Foldable)) {
-            return Err(Error::Invalid(format!("CarPlay attaches to an iPhone; {} is {}", info.name, info.label())));
-        }
-        let plan = sim_core::carplay::plan(&info.runtime_id).map_err(Error::Invalid)?;
+        let plan = sim_core::carplay::device_plan(&self.info()).map_err(Error::Invalid)?;
         let hid = self.hid()?;
         if on {
             crate::carplay::set_display(&self.obj, &self.data_path(), Some(plan))?;
