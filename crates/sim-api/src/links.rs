@@ -252,6 +252,9 @@ impl RecordHost for Hosts<'_> {
     fn forward(&mut self, dev: &Dev, port: u16) -> Result<u16, String> {
         self.adb(dev)?.forward(port)
     }
+    fn forward_at(&mut self, dev: &Dev, host_port: u16, port: u16) -> Result<(), String> {
+        self.adb(dev)?.forward_at(host_port, port)
+    }
     fn remove_forward(&mut self, dev: &Dev, host_port: u16) -> Result<(), String> {
         self.adb(dev)?.remove_forward(host_port)
     }
@@ -310,10 +313,13 @@ impl RecordHost for Hosts<'_> {
 
 /// What a boot, a start or a server's start owes the saved Wear OS pairs (`wear::reconcile_all`):
 /// rebuilds a gone bridge and takes down what a removed pair left on a device that was shut down;
-/// and the saved headset links' forwards (`records::reconcile_forwards`), made again when gone.
+/// and the saved headset links' forwards (`records::reconcile_forwards`), made again on their saved
+/// ports when gone.
 /// Best effort: what it did or failed at goes to stderr, never to the caller.
 pub(crate) fn reconcile(s: &mut Session) {
-    for line in wear::reconcile_all(&mut Hosts(s)).into_iter().chain(records::reconcile_forwards(&mut Hosts(s))) {
+    static STALE: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut stale = STALE.lock().unwrap_or_else(|e| e.into_inner());
+    for line in wear::reconcile_all(&mut Hosts(s)).into_iter().chain(records::reconcile_forwards(&mut Hosts(s), &mut stale)) {
         eprintln!("simee: {line}");
     }
 }
@@ -1060,6 +1066,12 @@ mod tests {
         fn forward(&mut self, dev: &Dev, port: u16) -> Result<u16, String> {
             self.rec.forward(dev, port)
         }
+        fn host_port_free(&mut self, port: u16) -> bool {
+            self.rec.host_port_free(port)
+        }
+        fn forward_at(&mut self, dev: &Dev, host_port: u16, port: u16) -> Result<(), String> {
+            self.rec.forward_at(dev, host_port, port)
+        }
         fn remove_forward(&mut self, dev: &Dev, host_port: u16) -> Result<(), String> {
             self.rec.remove_forward(dev, host_port)
         }
@@ -1185,74 +1197,129 @@ mod tests {
         assert_eq!(on(&mut h, "links", json!({"kind": "watch-phone"})).expect("kind"), json!([]));
     }
 
+    fn reconcile(h: &mut Both) -> Vec<String> {
+        records::reconcile_forwards(&mut h.rec, &mut Default::default())
+    }
+
+    fn host_ports(h: &Both, member: &str) -> Vec<(String, u16, Option<u16>)> {
+        let mut out: Vec<_> =
+            h.rec.copy(Platform::Android, member)[0].params.forwards.iter().map(|f| (f.device.clone(), f.port, f.host_port)).collect();
+        out.sort();
+        out
+    }
+
     #[test]
-    fn a_booted_member_gets_its_dropped_forwards_back_and_the_new_port_is_saved() {
+    fn a_booted_member_gets_its_dropped_forwards_back_on_the_ports_the_peer_dials() {
         let mut h = both();
         on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080], "pixel": [9000]}})).expect("linked");
         h.rec.listening.insert("xr".into(), vec![8080]);
         h.rec.listening.insert("pixel".into(), vec![9000]);
-        assert!(records::reconcile_forwards(&mut h.rec).is_empty(), "forwards that are up are left alone");
-        assert_eq!(h.rec.copy(Platform::Android, "xr")[0].rev, 1);
+        let saved = host_ports(&h, "xr");
+        assert_eq!(saved.iter().filter_map(|f| f.2).count(), 2);
+        assert!(reconcile(&mut h).is_empty(), "forwards that are up are left alone");
 
-        // The adb server restarts: its forwards are gone, and another program takes the first host port.
+        // The adb server restarts: its forwards are gone.
+        let before = h.rec.forwards.clone();
         h.rec.forwards.clear();
-        h.rec.forwards.push(("other".into(), 41001, 5555));
         h.rec.calls.clear();
-        let said = records::reconcile_forwards(&mut h.rec);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("forwarded link lnk-00000001's ports again: "), "{said:?}");
-        assert_eq!(h.rec.changes().len(), 2, "one forward per port");
-        let live: Vec<u16> = h.rec.forwards.iter().filter(|(d, ..)| d != "other").map(|(_, host, _)| *host).collect();
-        assert!(!live.contains(&41001), "41001 is another program's: {live:?}");
+        let said = reconcile(&mut h);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().all(|l| l.contains("saved host port")), "{said:?}");
+        let mut again = h.rec.forwards.clone();
+        again.sort();
+        let mut want = before;
+        want.sort();
+        assert_eq!(again, want, "each forward is back on its own host port");
         for member in ["pixel", "xr"] {
-            let copy = h.rec.copy(Platform::Android, member);
-            assert_eq!(copy[0].rev, 2, "{member}'s copy is saved with the new ports");
-            let mut ports: Vec<_> = copy[0].params.forwards.iter().filter_map(|f| f.host_port).collect();
-            ports.sort();
-            let mut want = live.clone();
-            want.sort();
-            assert_eq!(ports, want, "{member} saved the ports now forwarded");
+            assert_eq!(h.rec.copy(Platform::Android, member)[0].rev, 1, "{member}'s record didn't change");
+            assert_eq!(host_ports(&h, member), saved);
         }
         let status = on(&mut h, "link_status", json!({"device": "xr"})).expect("status");
         assert_eq!(status["link"]["state"], "active", "{status}");
 
         // Reconciling again changes nothing.
         let calls = h.rec.calls.len();
-        assert!(records::reconcile_forwards(&mut h.rec).is_empty());
+        assert!(reconcile(&mut h).is_empty());
         assert_eq!(h.rec.calls.len(), calls);
     }
 
     #[test]
-    fn a_member_that_is_shut_down_keeps_its_saved_forward_untouched() {
+    fn a_saved_host_port_that_is_taken_is_reported_broken_not_moved() {
         let mut h = both();
         on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        let saved = host_ports(&h, "xr");
+        let port = saved[0].2.expect("a host port");
+        // Another forward holds it after the restart.
         h.rec.forwards.clear();
-        h.rec.dev_mut("xr").running = false;
+        h.rec.forwards.push(("other".into(), port, 5555));
         h.rec.calls.clear();
-        assert!(records::reconcile_forwards(&mut h.rec).is_empty(), "nothing to forward on a device that isn't running");
+        let said = reconcile(&mut h);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("link lnk-00000001 is broken") && said[0].contains(&format!("saved host port {port}")), "{said:?}");
+        assert_eq!(h.rec.forwards, [("other".to_owned(), port, 5555)], "nothing was moved or added");
+        for member in ["pixel", "xr"] {
+            assert_eq!(h.rec.copy(Platform::Android, member)[0].rev, 1);
+            assert_eq!(host_ports(&h, member), saved, "the saved port stays what the peer dials");
+        }
+        let status = on(&mut h, "link_status", json!({"device": "xr"})).expect("status");
+        assert_eq!(status["link"]["state"], "broken", "{status}");
+        assert!(status["link"]["reason"].as_str().is_some_and(|r| r.contains("is taken")), "{status}");
+
+        // A program that is not adb holds it: the same.
+        h.rec.forwards.clear();
+        h.rec.taken.push(port);
+        assert!(reconcile(&mut h)[0].contains("is broken"));
+        assert_eq!(on(&mut h, "link_status", json!({"device": "xr"})).expect("status")["link"]["state"], "broken");
+    }
+
+    #[test]
+    fn a_forward_with_no_saved_port_gets_one_when_its_member_boots() {
+        let mut h = both();
+        h.rec.dev_mut("xr").running = false;
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked while shut down");
+        assert_eq!(host_ports(&h, "xr")[0].2, None);
+        h.rec.calls.clear();
+        assert!(reconcile(&mut h).is_empty(), "nothing to forward on a device that isn't running");
         assert!(h.rec.calls.is_empty());
         assert_eq!(h.rec.copy(Platform::Android, "xr")[0].rev, 1);
-        // It boots: the forward comes back on the saved port, which is free.
         h.rec.dev_mut("xr").running = true;
-        assert_eq!(records::reconcile_forwards(&mut h.rec).len(), 1);
-        assert_eq!(h.rec.forwards, [("xr".to_owned(), 41002, 8080)]);
+        assert_eq!(reconcile(&mut h).len(), 1);
+        for member in ["pixel", "xr"] {
+            assert_eq!(h.rec.copy(Platform::Android, member)[0].rev, 2, "{member} saved the new port");
+            assert_eq!(host_ports(&h, member)[0].2, Some(41001));
+        }
     }
 
     #[test]
     fn a_failed_forward_is_said_and_leaves_the_record_as_it_was() {
         let mut h = both();
-        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080], "pixel": [9000]}})).expect("linked");
-        h.rec.forwards.clear();
+        h.rec.dev_mut("xr").running = false;
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        h.rec.dev_mut("xr").running = true;
         h.rec.refuse_forward = Some("adb: device offline".into());
-        let said = records::reconcile_forwards(&mut h.rec);
+        let said = reconcile(&mut h);
         assert_eq!(said.len(), 1);
         assert!(said[0].contains("failed") && said[0].contains("device offline"), "{said:?}");
         assert_eq!(h.rec.copy(Platform::Android, "xr")[0].rev, 1);
-        // A copy that can't be written takes the forwards it made back down.
+        // A copy that can't be written takes the forward it made back down.
         h.rec.refuse_forward = None;
         h.rec.refuse_update = vec!["xr".into(), "pixel".into()];
-        assert_eq!(records::reconcile_forwards(&mut h.rec).len(), 1);
+        assert_eq!(reconcile(&mut h).len(), 1);
         assert!(h.rec.forwards.is_empty(), "{:?}", h.rec.forwards);
+    }
+
+    #[test]
+    fn a_link_with_a_deleted_member_is_said_once_not_on_every_boot() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        h.rec.devs.retain(|d| d.id != "xr");
+        h.rec.forwards.clear();
+        let mut stale = Default::default();
+        let said = records::reconcile_forwards(&mut h.rec, &mut stale);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("stale") && said[0].contains("xr no longer exists") && said[0].contains("unlink"), "{said:?}");
+        assert!(records::reconcile_forwards(&mut h.rec, &mut stale).is_empty(), "said once");
+        assert!(h.rec.forwards.is_empty());
     }
 
     #[test]

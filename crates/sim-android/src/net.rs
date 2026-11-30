@@ -196,6 +196,18 @@ impl Adb {
         }
     }
 
+    /// `adb forward --no-rebind tcp:<host_port> tcp:<port>`: forwards exactly `host_port`, as a
+    /// forward the adb server dropped (a reboot, a restart) was, so a peer that dials it still
+    /// reaches the device. Refused, rather than moved, when the host port is taken (by another
+    /// forward, or by a program that listens on it).
+    pub fn forward_at(&self, host_port: u16, port: u16) -> Result<(), String> {
+        let (host, guest) = (format!("tcp:{host_port}"), format!("tcp:{port}"));
+        match self.run(&["forward", "--no-rebind", &host, &guest], self.deadlines.query)? {
+            (true, _) => Ok(()),
+            (false, text) => Err(failure(&format!("adb forward --no-rebind {host} {guest}"), &text)),
+        }
+    }
+
     /// `adb forward --remove tcp:<host_port>`.
     pub fn remove_forward(&self, host_port: u16) -> Result<(), String> {
         let host = format!("tcp:{host_port}");
@@ -931,6 +943,23 @@ mod device_tests {
             calls.contains(&"forward tcp:0 tcp:8080".to_owned()) && calls.contains(&"forward --remove tcp:41001".to_owned()),
             "{calls:?}"
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_dropped_forward_is_made_again_on_its_own_host_port_or_refused() {
+        let (android, root, adb, _emulator) = device("forward-at");
+        let a = android.device("phone").expect("device").adb(&android).expect("adb");
+        assert_eq!(a.forward(8080), Ok(41001));
+        // The adb server forgets it (a restart is a removal as far as the table goes).
+        a.remove_forward(41001).expect("remove");
+        a.forward_at(41001, 8080).expect("the same host port again");
+        assert_eq!(a.forwards(), Ok(vec![(41001, 8080)]));
+        // Taken: refused, not moved.
+        let err = a.forward_at(41001, 9000).expect_err("taken");
+        assert!(err.contains("cannot rebind"), "{err}");
+        assert_eq!(a.forwards(), Ok(vec![(41001, 8080)]));
+        assert!(adb.calls().contains(&"forward --no-rebind tcp:41001 tcp:8080".to_owned()), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 
