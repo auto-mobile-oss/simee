@@ -411,3 +411,35 @@ fn demos_show_every_figure_once() {
     figures.sort_unstable();
     assert_eq!(shown, figures, "/demos/ and content::FIGURES disagree: the build copies only FIGURES");
 }
+
+/// The link preview (Slack, Discord, X): the template's head names a PNG or JPEG of known size
+/// with alt text, and no title carries a bare `&` (Slack's hover card shows `&amp` for `&amp;`).
+#[test]
+fn the_head_carries_a_link_preview_image() {
+    let template = include_str!("../index.html");
+    let head = &template[..template.find("</head>").unwrap()];
+    let meta = |attr: &str, key: &str| -> Option<&str> {
+        let tag = head.find(&format!("<meta {attr}=\"{key}\""))?;
+        let rest = &head[tag..];
+        let at = rest.find("content=\"")? + "content=\"".len();
+        Some(&rest[at..at + rest[at..].find('"')?])
+    };
+    let image = meta("property", "og:image").expect("og:image");
+    assert_eq!(image, "__ORIGIN__/img/og.png");
+    assert_eq!(meta("name", "twitter:image"), Some(image));
+    assert_eq!(meta("name", "twitter:card"), Some("summary_large_image"));
+    for tag in [("property", "og:image:width"), ("property", "og:image:height")] {
+        assert!(meta(tag.0, tag.1).and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v > 0), "{} is a size", tag.1);
+    }
+    assert!(meta("property", "og:image:alt").is_some_and(|a| !a.is_empty()), "og:image:alt");
+    assert_eq!(meta("name", "twitter:title"), Some("__TITLE__"));
+    assert_eq!(meta("name", "twitter:description"), Some("__DESCRIPTION__"));
+    // The file is the PNG the template names, at the size it declares, under 1 MB.
+    let png = include_bytes!("../public/img/og.png");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let be = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()).to_string();
+    assert_eq!(meta("property", "og:image:width"), Some(be(16).as_str()));
+    assert_eq!(meta("property", "og:image:height"), Some(be(20).as_str()));
+    assert!(png.len() < 1_000_000, "the preview is {} bytes", png.len());
+    assert!(!crate::TITLE.contains('&') && !crate::home::SUBTITLE.contains('&'), "write 'and', not '&', in the titles");
+}

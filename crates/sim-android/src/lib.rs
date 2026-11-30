@@ -1034,7 +1034,7 @@ impl Device {
         let Ok(adb) = self.adb(android) else { return Ok(report) };
         let Ok((_, out)) = adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query) else { return Ok(report) };
         match DriverLoad::parse(&out) {
-            Some(DriverLoad::Loaded | DriverLoad::Bound) => {
+            Some(load) if load.should_poll() => {
                 let deadline = Instant::now() + BALLOON_START;
                 while report.balloon == Balloon::Waiting && Instant::now() < deadline {
                     sleep(Duration::from_millis(100));

@@ -11,7 +11,7 @@ use crate::ui::{MdCx, caption, centered, link_text, markdown, prose, section};
 use crate::{State, angle, md_cx};
 
 /// The line under the title (owner's words, 2026-11-27).
-pub const SUBTITLE: &str = "Rust iOS sim and Android emu - Fast & Feature Rich";
+pub const SUBTITLE: &str = "Rust iOS sim and Android emu - Fast and Feature Rich";
 
 /// The README sections the page quotes.
 pub const README_SECTIONS: [&str; 2] = ["Performance", "Quick start"];

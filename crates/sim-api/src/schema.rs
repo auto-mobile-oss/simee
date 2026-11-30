@@ -103,7 +103,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         "quality" => Int,
         "input" if method == "car_start" => Str,
-        "input" => Bool,
+        "input" | "own_encoder" => Bool,
         // car_start (#437)
         "resolution" => Str,
         "dpi" => Int,

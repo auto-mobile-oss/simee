@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::platform::Platform;
 use sim_encode::EncoderConfig;
+use sim_encode::hub::{Hubs, RecvError, Runner, SubscriberConfig, SubscriberControls, Subscription, Want};
 use sim_encode::pacing::Pacing;
 use sim_encode::stream::{AccessUnit, Controls, Flow};
 use sim_rtc::datachannel::{Button, ButtonPhase, InputEvent, KeyPhase, Orientation, Posture, TouchPhase};
@@ -350,7 +351,9 @@ pub(crate) fn stop_all() {
 fn global() -> &'static Arc<Streams> {
     GLOBAL.get_or_init(|| {
         let make: MakeInput = Arc::new(|| Box::new(ApiInput(Session::default())));
-        let streams = Arc::new(Streams::new(Arc::new(SystemClock), Arc::new(HostMedia), Arc::new(RtcWhip), make));
+        let mut streams = Streams::new(Arc::new(SystemClock), Arc::new(HostMedia), Arc::new(RtcWhip), make);
+        streams.hubs = Hubs::process();
+        let streams = Arc::new(streams);
         let reaper = streams.clone();
         // Without it a lapsed lease is still seen (and its stream stopped) by the next stream call.
         let _ = std::thread::Builder::new().name("simee-stream-leases".into()).spawn(move || reaper.reap_forever());
@@ -367,6 +370,7 @@ pub(crate) struct Options {
     pub whip_url: String,
     pub token: Option<String>,
     pub settings: Settings,
+    pub want: Want,
 }
 
 impl std::fmt::Debug for Options {
@@ -375,6 +379,7 @@ impl std::fmt::Debug for Options {
             .field("whip_url", &self.whip_url)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("settings", &self.settings)
+            .field("want", &self.want)
             .finish()
     }
 }
@@ -387,6 +392,8 @@ pub(crate) struct Settings {
     pub max_size: Option<u32>,
     pub bitrate: u32,
     pub input: bool,
+    /// `own_encoder`: a private encode, whatever else runs on the device.
+    pub own_encoder: bool,
 }
 
 /// An optional whole-number parameter, refused when it is something else.
@@ -412,9 +419,20 @@ pub(crate) fn settings(p: &Value) -> Result<Settings, String> {
         max_size: Some(narrow("max_size", max_size)?).filter(|&m| m > 0),
         bitrate: narrow("bitrate", bitrate)?,
         input: opt_bool(p, "input")?.unwrap_or(false),
+        own_encoder: opt_bool(p, "own_encoder")?.unwrap_or(false),
     };
     encoder_config(&settings).validate().map_err(|e| e.to_string())?;
     Ok(settings)
+}
+
+/// What the call asked of an encoder it would share: an `fps` or `max_size` it left out takes the
+/// one in force (the defaults apply only to an encoder it opens).
+fn want(p: &Value) -> Result<Want, String> {
+    let narrow = |key: &str, n: u64| u32::try_from(n).map_err(|_| format!("`{key}` {n} is too large"));
+    Ok(Want {
+        fps: opt_int(p, "fps")?.map(|n| narrow("fps", n)).transpose()?,
+        max_size: opt_int(p, "max_size")?.map(|n| narrow("max_size", n)).transpose()?.map(|m| Some(m).filter(|&m| m > 0)),
+    })
 }
 
 /// `stream_start`'s parameters; the URL is checked as the publisher would check it (a scheme it
@@ -426,7 +444,7 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     let whip = sim_rtc::WhipOptions { bearer_token: token.clone(), ..sim_rtc::WhipOptions::default() };
     let client = sim_rtc::WhipClient::new(&whip_url, whip).map_err(|e| format!("bad whip_url `{whip_url}`: {e}"))?;
     // One stream per destination: the URL as the client reads it.
-    Ok(Options { whip_url: client.endpoint().to_string(), token, settings })
+    Ok(Options { whip_url: client.endpoint().to_string(), token, settings, want: want(p)? })
 }
 
 fn encoder_config(s: &Settings) -> EncoderConfig {
@@ -485,11 +503,17 @@ struct Shared {
     clock: Arc<dyn Clock>,
     /// Set once the stream is ending: the input thread drops queued calls but the releases.
     stopping: AtomicBool,
+    /// The shared encoder's end of this stream's requests, when it has no encoder of its own.
+    link: Mutex<Option<SubscriberControls>>,
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn link(&self) -> Option<SubscriberControls> {
+        self.link.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn stage(&self, name: &'static str) {
@@ -526,10 +550,16 @@ impl Shared {
                 }
                 drop(p);
                 self.controls.request_keyframe();
+                if let Some(link) = self.link() {
+                    link.request_keyframe();
+                }
             }
             PublisherEvent::BitrateEstimate { bps, .. } => {
                 self.lock().estimate = Some(bps);
                 self.controls.set_bitrate(bps);
+                if let Some(link) = self.link() {
+                    link.set_bitrate(bps);
+                }
             }
             PublisherEvent::Disconnected => self.stop("the WHIP peer disconnected"),
             PublisherEvent::Connected => {}
@@ -568,6 +598,8 @@ pub(crate) struct Streams {
     make_input: MakeInput,
     ttl: Duration,
     start_timeout: Duration,
+    /// The encoders streams share (and, in time, recorders).
+    hubs: Arc<Hubs>,
     entries: Mutex<HashMap<String, Entry>>,
     /// Wakes the lease thread when a stream is added.
     added: Condvar,
@@ -586,6 +618,7 @@ impl Streams {
             make_input,
             ttl: LEASE_TTL,
             start_timeout: START_TIMEOUT,
+            hubs: Arc::new(Hubs::new()),
             entries: Mutex::default(),
             added: Condvar::new(),
             next: AtomicU64::new(1),
@@ -641,6 +674,7 @@ impl Streams {
             controls: Controls::default(),
             clock: self.clock.clone(),
             stopping: AtomicBool::new(false),
+            link: Mutex::default(),
         });
         shared.stage("requested");
         let id = {
@@ -672,8 +706,17 @@ impl Streams {
             self.added.notify_all();
             id
         };
+        let (encoding, config, joined) = match self.encoding(&target, &options, &shared) {
+            Ok(found) => found,
+            Err(e) => {
+                self.entries().remove(&id);
+                return Err(e);
+            }
+        };
         let (ready_tx, ready_rx) = sync_channel(1);
         let worker = Worker {
+            encoding,
+            config: config.clone(),
             target: target.clone(),
             options: options.clone(),
             screen,
@@ -719,6 +762,12 @@ impl Streams {
                     "lease_ttl_s": self.ttl.as_secs(),
                     "device": target.udid,
                 });
+                started["shared"] = json!(joined.shared);
+                started["fps"] = json!(config.fps);
+                started["max_size"] = json!(config.max_size);
+                if let Some(reason) = joined.reason {
+                    started["reason"] = json!(reason);
+                }
                 if let Some(note) = screen_note {
                     started["screen_note"] = json!(note);
                 }
@@ -739,6 +788,35 @@ impl Streams {
                 }
                 Err(e)
             }
+        }
+    }
+
+    /// What encodes for this stream: the device's shared encoder (the one running, or a new one
+    /// this stream opens), or a private one when it asked for one or wants another fps or size
+    /// than the shared one runs at. The configuration in force, and what `stream_start` says of
+    /// the sharing.
+    fn encoding(&self, target: &Target, options: &Options, shared: &Arc<Shared>) -> Result<(Encoding, EncoderConfig, Joined), String> {
+        let settings = &options.settings;
+        let own = encoder_config(settings);
+        let private = |reason: String| Ok((Encoding::Own, own.clone(), Joined { shared: false, reason: Some(reason) }));
+        if settings.own_encoder {
+            return private("`own_encoder` asked for an encoder of its own".into());
+        }
+        let (media, device, config) = (self.media.clone(), target.clone(), own.clone());
+        let open = move || {
+            let runner: Runner =
+                Box::new(move |c, controls, sink| media.run(&device, c, Pacing::new(c.fps, Some(HEARTBEAT)), controls, sink));
+            (config, runner)
+        };
+        let subscriber = SubscriberConfig { keyframe_interval: own.keyframe_interval, bitrate_floor: 0, queue: STREAM_QUEUE };
+        match self.hubs.subscribe(&target.udid, &options.want, subscriber, open).map_err(|e| e.to_string())? {
+            Ok(sub) => {
+                *shared.link.lock().unwrap_or_else(|p| p.into_inner()) = Some(sub.controls());
+                let reason = (!sub.shared()).then(|| "no other consumer is using this device's encoder yet".to_owned());
+                let (config, joined) = (sub.config().clone(), Joined { shared: sub.shared(), reason });
+                Ok((Encoding::Hub(sub), config, joined))
+            }
+            Err(unshared) => private(format!("{}: it gets an encoder of its own", unshared.reason)),
         }
     }
 
@@ -889,7 +967,28 @@ fn no_stream(id: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // The worker: the encode loop, the publisher, and the input thread.
 
+/// What `stream_start` says of the encoder it got.
+struct Joined {
+    shared: bool,
+    /// Why it isn't shared, when it isn't.
+    reason: Option<String>,
+}
+
+enum Encoding {
+    /// The stream's thread runs the encode loop.
+    Own,
+    /// The device's shared encoder feeds it.
+    Hub(Subscription),
+}
+
+/// Units a stream's queue holds before the shared encoder starts dropping them for it (about
+/// two seconds at 30 fps).
+const STREAM_QUEUE: usize = 64;
+
 struct Worker {
+    encoding: Encoding,
+    /// The encoder configuration in force.
+    config: EncoderConfig,
     target: Target,
     options: Options,
     screen: Option<(u32, u32)>,
@@ -903,7 +1002,7 @@ impl Worker {
     /// Runs the stream to its end, telling `ready` the WHIP resource once connected (or why not).
     fn run(self, ready: SyncSender<Result<String, String>>) {
         let shared = self.shared.clone();
-        let config = encoder_config(&self.options.settings);
+        let config = self.config.clone();
         let (mut input, input_thread, queue) = match (self.options.settings.input, self.screen) {
             (true, Some((w, h))) => {
                 let map = Arc::new(Mutex::new(DisplayMap::new(w, h)));
@@ -917,10 +1016,10 @@ impl Worker {
         let mut ready = Some(ready);
         let mut publication: Option<Box<dyn Publication>> = None;
         let url = self.options.whip_url.clone();
-        let result = self.media.run(&self.target, &config, Pacing::new(config.fps, Some(HEARTBEAT)), &shared.controls, &mut |unit| {
-            shared.encoded(&unit);
+        let mut on_unit = |unit: &AccessUnit| -> sim_encode::Result<Flow> {
+            shared.encoded(unit);
             if publication.is_none() {
-                let (p, input_note) = match connect(&self.whip, &self.options, &config, &unit, input.take(), &shared) {
+                let (p, input_note) = match connect(&self.whip, &self.options, &config, unit, input.take(), &shared) {
                     Ok(c) => (c.publication, c.input_note),
                     Err(e) => {
                         shared.lock().reason.get_or_insert(e.clone());
@@ -943,7 +1042,14 @@ impl Worker {
                 Sent::WaitingForKeyframe => {}
             }
             Ok(Flow::Continue)
-        });
+        };
+        let result = match self.encoding {
+            Encoding::Own => {
+                let pacing = Pacing::new(config.fps, Some(HEARTBEAT));
+                self.media.run(&self.target, &config, pacing, &shared.controls, &mut |unit| on_unit(&unit))
+            }
+            Encoding::Hub(sub) => pump(sub, &shared.controls, &mut on_unit),
+        };
         let ended = match result {
             Ok(()) => "the encode loop ended".to_owned(),
             Err(e) => e.strip_prefix("encoder: ").unwrap_or(&e).to_owned(),
@@ -971,6 +1077,24 @@ impl Worker {
         shared.stage("ended");
         shared.lock().ended = true;
     }
+}
+
+/// Feeds the stream from its subscription until it is stopped, the sink says stop, or the shared
+/// encoder ends (its error). Dropping the subscription on the way out lets the encoder go when
+/// this was its last one.
+fn pump(sub: Subscription, controls: &Controls, sink: &mut dyn FnMut(&AccessUnit) -> sim_encode::Result<Flow>) -> Result<(), String> {
+    while !controls.stopped() {
+        match sub.recv_timeout(CANCEL_POLL) {
+            Ok(unit) => {
+                if sink(&unit).map_err(|e| e.to_string())? == Flow::Stop {
+                    break;
+                }
+            }
+            Err(RecvError::Timeout) => {}
+            Err(RecvError::Ended(why)) => return Err(why),
+        }
+    }
+    Ok(())
 }
 
 fn send_ready(ready: &mut Option<SyncSender<Result<String, String>>>, outcome: Result<String, String>) {
@@ -1548,6 +1672,17 @@ pub(crate) mod tests {
         /// Never produces a frame: a start that never connects.
         stall: bool,
         configs: Mutex<Vec<(String, EncoderConfig)>>,
+        /// Encode loops that have returned.
+        finished: AtomicUsize,
+    }
+
+    /// Counts a loop's end however it ends.
+    struct Finished<'a>(&'a AtomicUsize);
+
+    impl Drop for Finished<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     impl Media for FakeMedia {
@@ -1564,6 +1699,7 @@ pub(crate) mod tests {
             sink: &mut dyn FnMut(AccessUnit) -> sim_encode::Result<Flow>,
         ) -> Result<(), String> {
             self.configs.lock().expect("configs").push((target.udid.clone(), config.clone()));
+            let _finished = Finished(&self.finished);
             while self.stall && !controls.stopped() {
                 std::thread::sleep(ms(5));
             }
@@ -1934,7 +2070,10 @@ pub(crate) mod tests {
         let started = f.start(json!({"device": "iphone", "whip_url": URL, "token": "s3cret"})).expect("start");
         assert_eq!(
             started,
-            json!({"stream_id": "stream-1", "whip_resource": format!("{URL}/session-0"), "lease_ttl_s": 30, "device": "iphone"})
+            json!({
+                "stream_id": "stream-1", "whip_resource": format!("{URL}/session-0"), "lease_ttl_s": 30, "device": "iphone",
+                "shared": false, "fps": 30, "max_size": 1280, "reason": "no other consumer is using this device's encoder yet"
+            })
         );
         let session = f.whip.session(0);
         assert_eq!(session.profile, ProfileLevelId::new(0x42, 0xe0, 0x34), "the first IDR's own profile-level-id is offered");
@@ -2040,6 +2179,119 @@ pub(crate) mod tests {
         let linux = fixture_with(FakeWhip::default(), FakeMedia { unavailable: true, ..FakeMedia::default() });
         assert!(linux.start(json!({"whip_url": URL})).expect_err("no encoder").starts_with("unsupported"));
         assert_eq!(linux.call("streams", json!({})).expect("streams"), json!([]));
+    }
+
+    const OTHER_URL: &str = "http://127.0.0.1:8889/other/whip";
+
+    fn encodes(f: &Fixture) -> usize {
+        f.media.configs.lock().expect("configs").len()
+    }
+
+    #[test]
+    fn a_second_stream_to_a_device_shares_its_encoder_and_the_last_one_out_stops_it() {
+        let f = fixture();
+        let first = f.start(json!({"device": "iphone", "whip_url": URL})).expect("first");
+        let second = f.start(json!({"device": "iphone", "whip_url": OTHER_URL})).expect("second");
+        assert_eq!((&first["shared"], &second["shared"]), (&json!(false), &json!(true)));
+        assert_eq!((&second["fps"], &second["max_size"]), (&json!(30), &json!(1280)), "the size and rate in force");
+        assert!(second.get("reason").is_none(), "{second}");
+        assert_eq!(encodes(&f), 1, "one encode loop for two streams");
+        // Both are fed from it, the late one from an IDR.
+        let a = f.wait_for("stream-1", |s| s["stats"]["sent"].as_u64() >= Some(3));
+        let b = f.wait_for("stream-2", |s| s["stats"]["sent"].as_u64() >= Some(3));
+        assert!(b["stats"]["keyframes"].as_u64() >= Some(1), "{b}");
+        assert!(a["stats"]["encoded"].as_u64() >= Some(3));
+        // One leaving keeps the encoder for the other; the last stops it.
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop first");
+        assert_eq!(f.media.finished.load(Ordering::SeqCst), 0);
+        let sent = f.status("stream-2")["stats"]["sent"].as_u64();
+        f.wait_for("stream-2", |s| s["stats"]["sent"].as_u64() > sent);
+        f.call("stream_stop", json!({"stream_id": "stream-2"})).expect("stop second");
+        assert_eq!(f.media.finished.load(Ordering::SeqCst), 1, "the source and encoder are released");
+        // A later stream opens a new one.
+        assert_eq!(f.start(json!({"device": "iphone", "whip_url": URL})).expect("again")["shared"], false);
+        assert_eq!(encodes(&f), 2);
+        f.call("stream_stop", json!({"stream_id": "stream-3"})).expect("stop");
+    }
+
+    #[test]
+    fn a_stream_that_omits_fps_and_size_takes_the_ones_in_force() {
+        let f = fixture();
+        f.start(json!({"device": "iphone", "whip_url": URL, "fps": 15, "max_size": 640})).expect("first");
+        let second = f.start(json!({"device": "iphone", "whip_url": OTHER_URL})).expect("second");
+        assert_eq!((&second["shared"], &second["fps"], &second["max_size"]), (&json!(true), &json!(15), &json!(640)), "{second}");
+        // Asking for what is in force shares too.
+        let third = f.start(json!({"device": "iphone", "whip_url": "http://127.0.0.1:8889/third/whip", "fps": 15, "max_size": 640}));
+        assert_eq!(third.expect("third")["shared"], true);
+        assert_eq!(encodes(&f), 1);
+        for id in ["stream-1", "stream-2", "stream-3"] {
+            f.call("stream_stop", json!({"stream_id": id})).expect("stop");
+        }
+    }
+
+    #[test]
+    fn a_stream_that_asks_for_another_size_or_rate_gets_an_encoder_of_its_own() {
+        let f = fixture();
+        f.start(json!({"device": "iphone", "whip_url": URL})).expect("first");
+        let full = f.start(json!({"device": "iphone", "whip_url": OTHER_URL, "max_size": 0})).expect("full size");
+        assert_eq!((&full["shared"], &full["max_size"], &full["fps"]), (&json!(false), &json!(null), &json!(30)), "{full}");
+        assert!(full["reason"].as_str().is_some_and(|r| r.contains("full size") && r.contains("1280")), "{full}");
+        let fast = f.start(json!({"device": "iphone", "whip_url": "http://127.0.0.1:8889/third/whip", "fps": 60})).expect("60 fps");
+        assert_eq!((&fast["shared"], &fast["fps"]), (&json!(false), &json!(60)));
+        assert!(fast["reason"].as_str().is_some_and(|r| r.contains("60 fps")), "{fast}");
+        let sizes: Vec<(Option<u32>, u32)> = f.media.configs.lock().expect("configs").iter().map(|(_, c)| (c.max_size, c.fps)).collect();
+        assert_eq!(sizes, [(Some(1280), 30), (None, 30), (Some(1280), 60)], "three encoders");
+        for id in ["stream-1", "stream-2", "stream-3"] {
+            f.call("stream_stop", json!({"stream_id": id})).expect("stop");
+        }
+        assert_eq!(f.media.finished.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn own_encoder_keeps_a_private_encode_beside_a_shared_one() {
+        let f = fixture();
+        f.start(json!({"device": "iphone", "whip_url": URL})).expect("first");
+        let own = f.start(json!({"device": "iphone", "whip_url": OTHER_URL, "own_encoder": true})).expect("own");
+        assert_eq!(own["shared"], false);
+        assert!(own["reason"].as_str().is_some_and(|r| r.contains("own_encoder")), "{own}");
+        assert_eq!(encodes(&f), 2);
+        // Its PLI reaches its own loop, not the shared one's.
+        f.wait_for("stream-2", |s| s["stats"]["sent"].as_u64() >= Some(2));
+        f.whip.session(1).fire(PublisherEvent::KeyframeRequested(KeyframeKind::Pli));
+        f.wait_for("stream-2", |s| s["stats"]["keyframes"].as_u64() >= Some(2));
+        assert_eq!(f.status("stream-1")["stats"]["keyframes"], 1);
+        for id in ["stream-1", "stream-2"] {
+            f.call("stream_stop", json!({"stream_id": id})).expect("stop");
+        }
+    }
+
+    #[test]
+    fn a_viewers_keyframe_request_on_a_shared_encoder_reaches_it() {
+        let f = fixture();
+        f.start(json!({"device": "iphone", "whip_url": URL})).expect("first");
+        f.start(json!({"device": "iphone", "whip_url": OTHER_URL})).expect("second");
+        f.wait_for("stream-2", |s| s["stats"]["sent"].as_u64() >= Some(2));
+        let before = f.status("stream-1")["stats"]["keyframes"].as_u64();
+        f.whip.session(1).fire(PublisherEvent::KeyframeRequested(KeyframeKind::Pli));
+        // The IDR is the same unit for both streams.
+        f.wait_for("stream-1", |s| s["stats"]["keyframes"].as_u64() > before);
+        f.wait_for("stream-2", |s| s["stats"]["keyframes"].as_u64() >= Some(2));
+        for id in ["stream-1", "stream-2"] {
+            f.call("stream_stop", json!({"stream_id": id})).expect("stop");
+        }
+    }
+
+    #[test]
+    fn one_stream_ending_leaves_the_shared_encoder_to_the_others() {
+        let f = fixture();
+        f.start(json!({"device": "iphone", "whip_url": URL})).expect("first");
+        f.start(json!({"device": "iphone", "whip_url": OTHER_URL})).expect("second");
+        f.whip.session(0).fire(PublisherEvent::Disconnected);
+        f.wait_for("stream-1", |s| s["state"] == "ended");
+        // The other goes on: one stream's end is not the encoder's.
+        assert_eq!(f.status("stream-2")["state"], "running");
+        f.call("stream_stop", json!({"stream_id": "stream-2"})).expect("stop");
+        assert_eq!(f.media.finished.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -2242,6 +2494,7 @@ pub(crate) mod tests {
             controls: Controls::default(),
             clock: Arc::new(SystemClock),
             stopping: AtomicBool::new(false),
+            link: Mutex::default(),
         });
         let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
         let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
@@ -2290,6 +2543,7 @@ pub(crate) mod tests {
             controls: Controls::default(),
             clock: Arc::new(SystemClock),
             stopping: AtomicBool::new(false),
+            link: Mutex::default(),
         });
         let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
         let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
@@ -2377,6 +2631,7 @@ pub(crate) mod tests {
             controls: Controls::default(),
             clock: Arc::new(SystemClock),
             stopping: AtomicBool::new(false),
+            link: Mutex::default(),
         });
         let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
         let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
