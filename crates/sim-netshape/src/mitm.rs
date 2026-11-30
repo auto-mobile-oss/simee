@@ -312,7 +312,15 @@ fn relay(
     let tx = Mutex::new(Some(tx));
     let later = |d: Duration, stream: u32| {
         if let Ok(Some(tx)) = tx.lock().as_deref() {
-            let _ = tx.send((Instant::now() + d, stream));
+            // The device side stays open for the answer: `Mocking::release` lets it go.
+            if let Some(m) = mocking {
+                m.hold();
+            }
+            if tx.send((Instant::now() + d, stream)).is_err()
+                && let Some(m) = mocking
+            {
+                m.unhold();
+            }
         }
     };
     let ends = Ends { device: &d, origin: &o };
@@ -537,6 +545,12 @@ mod tests {
     /// A TLS origin on loopback: HTTP/1.1 answers each request with a JSON body; HTTP/2 answers
     /// each stream's HEADERS with a 200 and a body. Returns its port.
     fn serve(o: &Origin, alpn: &[&[u8]]) -> u16 {
+        serve_with(o, alpn, false)
+    }
+
+    /// [`serve`], or with `idle_close` an origin that closes each connection as soon as it is
+    /// set up, as one does an idle connection.
+    fn serve_with(o: &Origin, alpn: &[&[u8]], idle_close: bool) -> u16 {
         let mut config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
             .expect("versions")
@@ -554,7 +568,11 @@ mod tests {
                     let Ok(conn) = rustls::ServerConnection::new(config) else { return };
                     let mut tls = rustls::StreamOwned::new(conn, tcp);
                     let _ = tls.conn.complete_io(&mut tls.sock);
-                    if tls.conn.alpn_protocol() == Some(b"h2") {
+                    if idle_close {
+                        // Nothing to say: the close below is all the proxy hears, once the app's
+                        // request is in.
+                        std::thread::sleep(Duration::from_millis(150));
+                    } else if tls.conn.alpn_protocol() == Some(b"h2") {
                         h2_origin(&mut tls);
                     } else {
                         h1_origin(&mut tls);
@@ -1060,6 +1078,57 @@ mod tests {
         let tail: Vec<_> =
             flows[flows.len() - 2..].iter().map(|f| (f.path.as_deref(), f.status, f.mocked.as_deref(), f.inspect.as_deref())).collect();
         assert_eq!(tail, [(Some("/mock"), Some(503), Some("p"), Some("plain")), (Some("/other"), Some(200), None, Some("plain"))]);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1140: an origin that closes the connection while a rule's delay holds an answer doesn't
+    /// take the answer from the app: the relay keeps the device side open for it, over decrypted
+    /// HTTP/2 (a timer sends it) and HTTP/1.1 (the request's thread waits). Without the relay's
+    /// `settle()` the app sees the close first.
+    #[test]
+    fn a_delayed_mock_answer_outlives_an_origin_that_closes() {
+        for (alpn, tag) in [(&b"h2"[..], "h2"), (&b"http/1.1"[..], "h1")] {
+            let r = rig(&format!("mock-late-{tag}"), 1024, true);
+            let port = serve_with(&r.origin, &[alpn], true);
+            mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 700, "respond": {"body": {"mock": 1}}}]));
+            let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[alpn]).expect("tls");
+            if alpn == b"h2" {
+                let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+                out.extend(frame(4, 0, 0, &[]));
+                out.extend(frame(
+                    1,
+                    0x5,
+                    1,
+                    &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/slow")]),
+                ));
+                tls.write_all(&out).expect("request");
+            } else {
+                tls.write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+            }
+            let got = read_until(&mut tls, |g| has(g, br#"{"mock":1}"#));
+            assert!(has(&got, br#"{"mock":1}"#), "{tag}");
+            std::fs::remove_dir_all(&r.dir).ok();
+        }
+    }
+
+    /// #1140: the same for plain HTTP through the proxy (`tunnel_mocked`).
+    #[test]
+    fn a_delayed_mock_answer_outlives_a_plain_origin_that_closes() {
+        let r = rig("mock-late-plain", 1024, true);
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let origin_port = origin.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for s in origin.incoming().flatten() {
+                std::thread::sleep(Duration::from_millis(150));
+                drop(s);
+            }
+        });
+        mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 700, "respond": {"body": "late"}}]));
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        c.write_all(format!("GET http://127.0.0.1:{origin_port}/slow HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n").as_bytes())
+            .expect("request");
+        let got = read_until(&mut c, |g| g.ends_with(b"late"));
+        assert!(got.starts_with(b"HTTP/1.1 200 OK\r\n"), "{}", String::from_utf8_lossy(&got));
         std::fs::remove_dir_all(&r.dir).ok();
     }
 }
