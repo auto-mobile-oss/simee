@@ -178,7 +178,11 @@ for half a second), or the live frame until it has been shown; each fades over t
 travel to where it faces away. Through a posture change (a sweep, a `fold` call out, and 3 s after)
 a black live frame doesn't reach the faces: the iPhone Duo blanks both screens for about 1.5 s as
 it swaps them, and each face keeps its last lit frame until the device sends a lit one (#896,
-`sim_core::screen_hold`). Outside a change a black screen shows black. The angle goes to the device through the API's `fold`: an
+`sim_core::screen_hold`). The kept frame lags the screen by 0.2 to 0.4 s: a copy is kept only after the live frame has
+read lit for 0.2 s, so the face shows a picture a little older than the last lit frame the device
+sent. A `fold` call that never
+returns holds for 15 s at most, counted from when it went out. Outside a change a black screen
+shows black. The angle goes to the device through the API's `fold`: an
 Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
 iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
 nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its

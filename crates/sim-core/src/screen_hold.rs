@@ -4,7 +4,7 @@
 //! both of its screens for about 1.5 s while its display tool sweeps the hinge and swaps screens.
 //! A view that draws each display on its own face of a 3D body ([`crate::hinge`]) keeps each
 //! display's last frame for its face. During a posture change ([`Hold::changing`], bounded by
-//! [`HOLD_AFTER`]) a blank live frame ([`blank`]) doesn't replace that kept frame, and the live
+//! [`HOLD_AFTER`]) a blank live frame ([`crate::duo::lit`] false) doesn't replace that kept frame, and the live
 //! face shows the kept one instead ([`Show::Kept`]) until the device sends a lit frame again.
 //! Outside a posture change a dark screen (a dark wallpaper, the screen off) shows as it is.
 //!
@@ -24,23 +24,13 @@ pub const HOLD_AFTER: f64 = 3.0;
 pub const KEEP_AFTER: f64 = 0.5;
 /// How long the verdict on a staged frame must hold before it is kept, seconds.
 pub const STEADY: f64 = 0.2;
-/// A frame whose brightest channel, on [`BLANK_STEP`]'s grid, is at most this is blank.
-pub const BLANK_LEVEL: u8 = 8;
-/// One pixel in this many, each way, is read: 1/256 of a screen, a few thousand reads.
+/// How long a posture change may be held by signs of it that don't stop (a `fold` call that
+/// never returns), seconds, counted from the first sign: past it the change ends by the clock as
+/// if the call had returned (#907). A `fold` takes seconds, and the display tool's own lock is 10 s.
+pub const MAX_RUN: f64 = 15.0;
+/// One pixel in this many, each way, is read for a frame's verdict ([`crate::duo::lit`]): 1/256 of
+/// a screen, a few thousand reads.
 pub const BLANK_STEP: usize = 16;
-
-/// Whether a frame of 4-byte pixels (RGBA, BGRA or either without alpha) shows nothing: every
-/// pixel on a `step`-pixel grid has all three colour channels at most [`BLANK_LEVEL`]. The
-/// brightest channel bounds the luminance from above whatever the channel order, so a dark
-/// wallpaper or a dark app (which still draws its status bar) is not blank. A frame too short for
-/// its geometry reads the pixels it has; an empty one is blank.
-pub fn blank(px: &[u8], width: usize, height: usize, stride: usize, step: usize) -> bool {
-    let step = step.max(1);
-    !(0..height).step_by(step).any(|y| {
-        let row = px.get(y * stride..).unwrap_or_default();
-        (0..width).step_by(step).any(|x| row.get(x * 4..x * 4 + 3).is_some_and(|c| c.iter().any(|&v| v > BLANK_LEVEL)))
-    })
-}
 
 /// What the live display's face shows this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,6 +58,8 @@ struct Slot<K> {
 pub struct Hold<K> {
     /// When the posture change ends, by the clock alone.
     until: Option<f64>,
+    /// When the signs of a change that haven't stopped began ([`Hold::running`]).
+    run_since: Option<f64>,
     slots: Vec<Slot<K>>,
     next: u64,
     show: Show,
@@ -75,7 +67,7 @@ pub struct Hold<K> {
 
 impl<K> Default for Hold<K> {
     fn default() -> Self {
-        Hold { until: None, slots: Vec::new(), next: 1, show: Show::Live }
+        Hold { until: None, run_since: None, slots: Vec::new(), next: 1, show: Show::Live }
     }
 }
 
@@ -85,6 +77,21 @@ impl<K: Copy + PartialEq> Hold<K> {
     pub fn changing(&mut self, now: f64) {
         let until = now + HOLD_AFTER;
         self.until = Some(self.until.map_or(until, |u| u.max(until)));
+    }
+
+    /// One look at `now` at whether a sign of a change is up (`running`: a sweep drawn, a `fold`
+    /// in flight): it holds the change like [`Hold::changing`], but for [`MAX_RUN`] from when it
+    /// came up at most, so a call that never returns doesn't hold a face's old frame for ever.
+    /// The sign has to go down before it holds again.
+    pub fn running(&mut self, now: f64, running: bool) {
+        if !running {
+            self.run_since = None;
+            return;
+        }
+        let since = *self.run_since.get_or_insert(now);
+        if now - since < MAX_RUN {
+            self.changing(now);
+        }
     }
 
     /// Whether a posture change is under way at `now`.
@@ -168,33 +175,33 @@ mod tests {
         px.repeat(w * h)
     }
 
+    /// #907: a sign of a change that never goes down holds for [`MAX_RUN`], and no longer.
     #[test]
-    fn black_and_near_black_frames_are_blank_and_dark_ones_are_not() {
-        assert!(blank(&frame(64, 64, [0, 0, 0, 255]), 64, 64, 256, BLANK_STEP), "black");
-        assert!(blank(&frame(64, 64, [8, 6, 8, 255]), 64, 64, 256, BLANK_STEP), "the panel's own near-black");
-        // A dark wallpaper is dark, not blank; alpha alone counts for nothing.
-        assert!(!blank(&frame(64, 64, [20, 20, 28, 255]), 64, 64, 256, BLANK_STEP), "dark wallpaper");
-        assert!(blank(&frame(64, 64, [0, 0, 0, 0xff]), 64, 64, 256, 1));
-        // A status bar's few lit pixels on black: lit, wherever the grid meets them.
-        let mut bar = frame(64, 64, [0, 0, 0, 255]);
-        for x in 0..64 {
-            bar[x * 4..x * 4 + 3].copy_from_slice(&[255, 255, 255]);
+    fn a_call_that_never_returns_holds_only_so_long() {
+        let mut hold = Hold::<D>::default();
+        let mut t = 0.0;
+        while t < MAX_RUN + 1.0 {
+            hold.running(t, true);
+            t += 1.0 / 60.0;
         }
-        assert!(!blank(&bar, 64, 64, 256, BLANK_STEP), "a lit row");
-        // Any channel order: a pure blue (BGRA's first byte, RGBA's third) is lit.
-        assert!(!blank(&frame(8, 8, [200, 0, 0, 255]), 8, 8, 32, 1) && !blank(&frame(8, 8, [0, 0, 200, 255]), 8, 8, 32, 1));
+        assert!(!hold.active(MAX_RUN + HOLD_AFTER + 0.1), "the hold ended by the clock");
+        assert!(hold.active(MAX_RUN - 0.5), "held until the bound");
+        // Still up: it doesn't hold again. Once it goes down and comes up, it does.
+        hold.running(MAX_RUN + HOLD_AFTER + 1.0, true);
+        assert!(!hold.active(MAX_RUN + HOLD_AFTER + 1.0));
+        hold.running(MAX_RUN + HOLD_AFTER + 2.0, false);
+        hold.running(MAX_RUN + HOLD_AFTER + 3.0, true);
+        assert!(hold.active(MAX_RUN + HOLD_AFTER + 3.0));
     }
 
+    /// A sign that comes and goes holds as `changing` does.
     #[test]
-    fn blank_reads_rows_by_their_stride_and_survives_a_short_buffer() {
-        // Two rows of 2 pixels with 4 bytes of padding each: the padding is never read.
-        let mut px = vec![0u8; 2 * 12];
-        px[8..12].copy_from_slice(&[255, 255, 255, 255]);
-        assert!(blank(&px, 2, 2, 12, 1), "padding isn't a pixel");
-        px[12..16].copy_from_slice(&[255, 0, 0, 255]);
-        assert!(!blank(&px, 2, 2, 12, 1), "the second row's first pixel");
-        assert!(blank(&[], 100, 100, 400, 16), "no pixels: nothing shows");
-        assert!(blank(&px[..4], 2, 2, 12, 1), "a short buffer reads what it has");
+    fn a_call_that_returns_holds_for_the_usual_time_after() {
+        let mut hold = Hold::<D>::default();
+        hold.running(0.0, true);
+        hold.running(1.0, true);
+        hold.running(1.5, false);
+        assert!(hold.active(1.0 + HOLD_AFTER - 0.1) && !hold.active(1.0 + HOLD_AFTER + 0.1));
     }
 
     /// Frames every 1/60 s from `from` to `to` (exclusive) with one verdict: the last show.
