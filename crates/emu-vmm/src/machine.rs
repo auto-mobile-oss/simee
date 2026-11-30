@@ -543,6 +543,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     let mem = Arc::new(GuestRam::new(RAM_BASE, cfg.ram_bytes)?);
     vm.map_ram(&mem)?;
+    crate::guest_ram::register(&mem);
     let gic = vm.create_gic(GIC_DIST_BASE, GIC_REDIST_BASE)?;
     let redist_size = u64::from(cfg.cpus) * 0x2_0000;
     if gic.redist_base + redist_size > GIC_REDIST_LIMIT || redist_size > gic.redist_region_size {

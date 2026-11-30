@@ -1323,8 +1323,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     2.9 GB. Admission seeds Android at 2.8 GB and then moves toward the `footprint_bytes` of
     the idle devices it sees, about 4 GB here, so it would admit fewer devices than the host
     can hold. A figure that counts each page once needs the guest RAM's resident size. emu
-    could take it with `mincore` over its own mapping and report it in `memory`. A process
-    outside emu would need the region walk that `vmmap` does.
+    takes it with `mincore` over its own mapping (#1004) and reports it as
+    `guest_ram_resident` in `memory` (and alone in `memory resident`, which skips the balloon's
+    statistics wait). `devices_usage` reads it for each `emu` row and subtracts it from
+    `footprint_bytes` (`sim_core::memory::single_count`), so admission's estimate counts each
+    device once, about 2.3 GB here instead of 4.1. It is the second count of the resident guest
+    pages, so it can sit a little above `footprint`'s own 2.0 GB. A process outside emu would
+    need the region walk that `vmmap` does. Not yet checked on a host: boot devices until memory
+    pressure and compare the admitted count with what the host holds.
 
 - **CPU profiling in the guest (simpleperf, #745).** The software clock events sample as they do
   on stock; hardware events work on neither. Both emulators ran the same commands on two fresh

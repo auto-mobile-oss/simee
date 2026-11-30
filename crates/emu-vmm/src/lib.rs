@@ -14,6 +14,7 @@ pub mod bus;
 pub mod devices;
 pub mod disk;
 pub mod display;
+pub mod guest_ram;
 #[cfg(hv)]
 pub mod hv;
 pub mod irq;

@@ -37,7 +37,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "iOS: set?",
         "Which running devices load the host, sampled without forking: per device (iOS simulator: its launchd_sim tree; Android: \
          simee's emu or the stock emulator's qemu, with their children) id, name, platform, form factor, CPU % of a core over 1 s and \
-         1 min, resident memory and footprint, disk read/write bytes/s, energy (W) where the kernel reports it, and process count, \
+         1 min, resident memory and footprint (an emu's with its guest RAM counted once), disk read/write bytes/s, energy (W) where the kernel reports it, and process count, \
          costliest first; simee's own processes; and host totals (busy CPU, the devices' and simee's share of it)",
     ),
     (
@@ -856,7 +856,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "memory",
         "device, target_mib?",
         "The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the \
-         emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, \
+         emulator process's resident memory on the host), guest_ram_resident_bytes (how much of the guest's RAM that is, measured over emu's \
+         own mapping; macOS counts those pages twice in host_rss_bytes and the footprint) and, when it runs with -balloon, the virtio-balloon: balloon (none, \
          waiting for the guest's driver, no_driver, or active; a booted guest without the driver gets virtio_balloon loaded \
          over adb as root, since stock images never load it, and no_driver means it can't be: no su, or no module), reporting (free page reporting on: pages the guest leaves free go back to \
          the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what \
@@ -1464,7 +1465,9 @@ fn observe_running(s: &mut Session) {
         Vec::new()
     };
     let android = s.android.backend();
-    let Ok(rows) = crate::usage::rows(&report, &ios, |avd| android.running_info(avd)) else { return };
+    let Ok(rows) = crate::usage::rows(&report, &ios, |avd| android.running_info(avd), |avd| android.guest_ram_resident(avd)) else {
+        return;
+    };
     let mut est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner());
     for row in rows["devices"].as_array().into_iter().flatten() {
         let platform = row["platform"].as_str().and_then(Platform::parse);

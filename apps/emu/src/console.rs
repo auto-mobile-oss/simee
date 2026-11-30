@@ -599,7 +599,8 @@ const HELP: &[(&str, &str)] = &[
 /// driver answers from a workqueue at once; a guest that doesn't leaves the last set standing.
 const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// simee extension: `memory` reports the emu process's resident memory and, with `-balloon`, the
+/// simee extension: `memory` reports the emu process's resident memory, how much of that is guest RAM (measured over
+/// emu's own mapping of it, for callers that count guest RAM once) and, with `-balloon`, the
 /// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
 /// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
 /// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
@@ -612,13 +613,19 @@ fn memory(
     software: bool,
     args: &[&str],
     host_rss: Option<u64>,
+    guest_resident: Option<u64>,
 ) -> String {
     use emu_vmm::virtio::balloon::stat;
     use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
-    const USAGE: &str = "KO: usage: memory | memory target <MiB>";
+    const USAGE: &str = "KO: usage: memory | memory resident | memory target <MiB>";
+    // The guest RAM figure alone: one `mincore` pass, without waiting for the balloon's statistics
+    // (what `devices_usage` reads for every device it lists).
+    if let ["resident"] = args {
+        return format!("{}\r\nOK", sim_core::memory::resident_line(guest_resident));
+    }
     let Some(b) = balloon else {
         return match args {
-            [] => format!("{}\r\nOK", Report::without_balloon(host_rss).to_line()),
+            [] => format!("{}\r\nOK", Report { guest_ram_resident_bytes: guest_resident, ..Report::without_balloon(host_rss) }.to_line()),
             ["target", ..] if software => "KO: no balloon: software mode has no balloon device (-balloon needs a hypervisor boot)".into(),
             ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
             _ => USAGE.into(),
@@ -649,6 +656,7 @@ fn memory(
     let snap = b.snapshot();
     let report = Report {
         host_rss_bytes: host_rss,
+        guest_ram_resident_bytes: guest_resident,
         balloon: if snap.active { Balloon::Active } else { Balloon::Waiting },
         reporting: snap.reporting,
         balloon_bytes: u64::from(snap.actual_pages) * PAGE_BYTES,
@@ -853,7 +861,14 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
-        "memory" => memory(info.balloon.as_deref(), info.guest_ram_bytes, info.software_mode, &words[1..], host_rss()),
+        "memory" => memory(
+            info.balloon.as_deref(),
+            info.guest_ram_bytes,
+            info.software_mode,
+            &words[1..],
+            host_rss(),
+            emu_vmm::guest_ram::resident_bytes(),
+        ),
         "fold" if words.get(1) == Some(&"status") => crate::fold::status(info.fold.as_deref()),
         "fold" | "unfold" | "posture" => crate::fold::console(info.fold.as_deref(), words),
         // Stock: rotate the device 90° clockwise. Gravity in device coordinates turns the
@@ -1359,34 +1374,42 @@ mod tests {
         let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
         // Without -balloon: the host's side only, and no target to set.
         const RAM: u64 = 2 << 30;
-        let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20)));
+        let measured = parse(&memory(None, RAM, false, &[], None, Some(1 << 30)));
+        assert_eq!(measured.guest_ram_resident_bytes, Some(1 << 30), "the full report carries it");
+        assert_eq!(memory(None, RAM, false, &["resident"], None, Some(1 << 30)), "guest_ram_resident=1073741824\r\nOK");
+        assert_eq!(memory(None, RAM, true, &["resident"], None, None), "guest_ram_resident=-\r\nOK", "software mode: unknown");
+        let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20), None));
         assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
-        assert!(memory(None, RAM, false, &["target", "256"], None).contains("start emu with -balloon"));
+        assert!(memory(None, RAM, false, &["target", "256"], None, None).contains("start emu with -balloon"));
         // Software mode takes -balloon but has no device: say so, not "start emu with -balloon".
-        let soft = memory(None, RAM, true, &["target", "256"], None);
+        let soft = memory(None, RAM, true, &["target", "256"], None, None);
         assert!(soft.starts_with("KO: ") && soft.contains("software mode has no balloon"), "{soft}");
-        assert_eq!(parse(&memory(None, RAM, true, &[], None)).balloon, Balloon::None);
+        assert_eq!(parse(&memory(None, RAM, true, &[], None, None)).balloon, Balloon::None);
         // A balloon no driver has taken yet: the target is kept for when one does.
         let b = emu_vmm::virtio::balloon::Control::default();
-        let r = parse(&memory(Some(&b), RAM, false, &[], None));
+        let r = parse(&memory(Some(&b), RAM, false, &[], None, None));
         assert_eq!((r.balloon, r.target_bytes, r.guest_free_bytes, r.host_rss_bytes), (Balloon::Waiting, 0, None, None));
-        let r = parse(&memory(Some(&b), RAM, false, &["target", "256"], Some(1 << 30)));
+        let r = parse(&memory(Some(&b), RAM, false, &["target", "256"], Some(1 << 30), None));
         assert_eq!((r.target_bytes, r.balloon_bytes, r.host_rss_bytes), (256 << 20, 0, Some(1 << 30)));
         assert_eq!(b.snapshot().target_pages, 65_536, "4 KiB pages");
-        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "0"], None)).target_bytes, 0, "0 lets it all go");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "0"], None, None)).target_bytes, 0, "0 lets it all go");
         for bad in [&["target"][..], &["target", "-1"], &["target", "lots"], &["size"], &["target", "1", "2"]] {
-            assert_eq!(memory(Some(&b), RAM, false, bad, None), "KO: usage: memory | memory target <MiB>", "{bad:?}");
+            assert_eq!(
+                memory(Some(&b), RAM, false, bad, None, None),
+                "KO: usage: memory | memory resident | memory target <MiB>",
+                "{bad:?}"
+            );
         }
-        assert!(memory(Some(&b), RAM, false, &["target", "99999999999"], None).contains("past the 16 TiB"));
+        assert!(memory(Some(&b), RAM, false, &["target", "99999999999"], None, None).contains("past the 16 TiB"));
         // Still waiting, so MemTotal is unknown: the booted RAM bounds the target, with headroom,
         // and a refused target leaves the one before it standing.
-        memory(Some(&b), RAM, false, &["target", "512"], None);
+        memory(Some(&b), RAM, false, &["target", "512"], None, None);
         for over in ["999999", "2048", "1793"] {
-            let r = memory(Some(&b), RAM, false, &["target", over], None);
+            let r = memory(Some(&b), RAM, false, &["target", over], None, None);
             assert!(r.starts_with("KO: ") && r.contains("give at most 1792 MiB"), "{over}: {r}");
         }
         assert_eq!((b.snapshot().active, b.snapshot().target_pages), (false, 512 * 256), "the refused targets weren't stored");
-        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "1792"], None)).target_bytes, 1792 << 20, "RAM less 256 MiB fits");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "1792"], None, None)).target_bytes, 1792 << 20, "RAM less 256 MiB fits");
         // The console's own command reads this process's memory.
         let info = console(FormFactor::Phone);
         let r = parse(&run(&info, "memory"));
