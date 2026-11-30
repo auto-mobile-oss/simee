@@ -66,7 +66,8 @@ check "a run that started on a loaded runner is not entered" "$([ "$rc" = 4 ] &&
   LOAD=3.9 rec bad_l "Xeon A" 300 0 17 2>/dev/null
 } >"$work/hist2.jsonl"
 python3 -I "$py" compare "$work/hist2.jsonl" "$work/new_ok.json" >"$work/out_h2.txt"
-check "history lines from ineligible runs are not baselines" "$([ $? = 0 ] && echo ok || echo no)"
+rc=$?
+check "history lines from ineligible runs are not baselines" "$([ "$rc" = 0 ] && echo ok || echo no)"
 
 check "a missing history file is an empty one" "$(ok python3 -I "$py" compare "$work/none.jsonl" "$work/new_slow.json")"
 cat >"$work/count.py" <<'PY'
