@@ -78,6 +78,13 @@ pub fn fit_panel(size: (u32, u32), open: bool) -> (f32, f32) {
     if open { ((w + PANEL_W).min(MAX_W).max(w), h) } else { (w, h) }
 }
 
+/// The content shape a pop-out keeps as the user resizes it (#850): the fitted window's, so the
+/// screen grows and shrinks with the window rather than leaving bands beside it. None while the
+/// sidebar shows: its width doesn't scale with the window.
+pub fn aspect_for(size: (u32, u32), open: bool) -> Option<(f32, f32)> {
+    (!open).then(|| fit(size))
+}
+
 /// What the main window and its pop-outs share (on the UI thread, where they take turns).
 #[derive(Default)]
 pub struct Hub {
@@ -280,6 +287,9 @@ pub struct Window {
     keep_size: bool,
     /// Whether the last fit made room for the sidebar.
     fitted_panel: bool,
+    /// The content shape the window holds to as the user resizes it ([`aspect_for`]), as last
+    /// asked of Rune.
+    aspect: Option<(f32, f32)>,
     titled: bool,
     /// The screen element's size in points.
     screen_view: (f32, f32),
@@ -1232,6 +1242,9 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
             tx.resize_window(fit_panel(size, open));
         }
+        // Resizes keep the device's shape (#850), which a turn or a fold changes.
+        w.aspect = aspect_for(size, open);
+        tx.set_window_aspect_ratio(w.aspect);
         w.sized_for = Some(size);
         w.fitted_panel = open;
         changed = true;
@@ -1640,6 +1653,32 @@ mod tests {
         act(&mut main, Action::PopOut("pixel_9".into()));
         let pixel = take_window(&mut main, "pixel_9");
         assert!(!pixel.state.panel.open);
+    }
+
+    /// #850: a pop-out keeps its device's shape as the user resizes it: the fitted window's, which
+    /// follows a turn (or a fold) of the device, and none while its sidebar shows.
+    #[test]
+    fn a_pop_out_keeps_its_device_s_shape() {
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        assert!(size.1 > size.0, "portrait: {size:?}");
+        assert_eq!(win.state.aspect, Some(fit(size)), "the fitted shape");
+        // The device turns: the window's shape turns with it.
+        let turned = (size.1, size.0);
+        win.state.device.as_mut().expect("a device").size = turned;
+        win.frame(1.0 / 60.0);
+        let aspect = win.state.aspect.expect("a shape");
+        assert_eq!(aspect, fit(turned));
+        assert!(aspect.0 > aspect.1, "landscape: {aspect:?}");
+        // The sidebar's width doesn't scale, so the window takes any shape while it shows.
+        win.update(|w, _| w.panel.open = true);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.aspect, None);
+        win.update(|w, _| w.panel.open = false);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.aspect, Some(fit(turned)));
     }
 
     /// #667: a pop-out has its own framerate HUD, toggled with ⌘⌥F, over its stage's corner,
