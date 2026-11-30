@@ -24,7 +24,13 @@ pub(crate) fn labelled(s: &mut Session, report: &Report) -> Result<Value, String
         Vec::new()
     };
     let android = s.android.backend();
-    rows(report, &ios, |avd| android.running_info(avd), |avd| android.guest_ram_resident(avd))
+    rows(
+        report,
+        &ios,
+        |avd| android.running_info(avd),
+        |avd| android.guest_ram_resident(avd),
+        sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+    )
 }
 
 /// `report` as JSON, each device labelled from `ios` (by UDID) or `android` (by AVD name); a
@@ -32,7 +38,8 @@ pub(crate) fn labelled(s: &mut Session, report: &Report) -> Result<Value, String
 /// id as its name and has no form factor.
 ///
 /// An `emu` row counts its guest RAM once (#1004): `guest_resident` (by AVD name) is what emu
-/// measured over its own mapping, and `footprint_bytes` loses that second count
+/// measured over its own mapping, and where the host double-counts it (`double_counts`: macOS,
+/// #1016; Linux samples are left alone) `footprint_bytes` loses that second count
 /// ([`sim_core::memory::single_count`]), the host's `devices_footprint_bytes` with it. The row
 /// says what it took off in `guest_ram_resident_bytes` (null: unmeasured, footprint as read).
 pub(crate) fn rows(
@@ -40,6 +47,7 @@ pub(crate) fn rows(
     ios: &[DeviceInfo],
     android: impl Fn(&str) -> Option<DeviceInfo>,
     guest_resident: impl Fn(&str) -> Option<u64>,
+    double_counts: bool,
 ) -> Result<Value, String> {
     let mut v = serde_json::to_value(report).map_err(|e| e.to_string())?;
     let Some(rows) = v.get_mut("devices").and_then(Value::as_array_mut) else { return Ok(v) };
@@ -56,7 +64,7 @@ pub(crate) fn rows(
         row["sub_platform"] = json!(info.as_ref().and_then(|i| i.sub_platform));
         if kind == Kind::Emu {
             let resident = guest_resident(&d.id);
-            let single = sim_core::memory::single_count(d.footprint_bytes, resident);
+            let single = sim_core::memory::single_count(d.footprint_bytes, resident, double_counts);
             devices_footprint -= d.footprint_bytes - single;
             row["footprint_bytes"] = json!(single);
             row["guest_ram_resident_bytes"] = json!(resident);
@@ -104,7 +112,7 @@ mod tests {
         let mut t = Tracker::new(4);
         t.update(at(0));
         t.update(at(1));
-        let v = rows(&t.report(), &[], |_| None, |avd| (avd == "fold").then_some(1500)).expect("rows");
+        let v = rows(&t.report(), &[], |_| None, |avd| (avd == "fold").then_some(1500), true).expect("rows");
         let by = |id: &str| v["devices"].as_array().expect("devices").iter().find(|d| d["id"] == id).expect(id).clone();
         assert_eq!((by("fold")["footprint_bytes"].as_u64(), by("fold")["guest_ram_resident_bytes"].as_u64()), (Some(2500), Some(1500)));
         let old = by("old");
@@ -112,6 +120,23 @@ mod tests {
         let sim = by("SIM");
         assert_eq!((sim["footprint_bytes"].as_u64(), sim.get("guest_ram_resident_bytes")), (Some(4000), None), "not an emu");
         assert_eq!(v["host"]["devices_footprint_bytes"], 10_500, "the host total follows the rows");
+    }
+
+    #[test]
+    fn a_linux_style_emu_row_is_not_reduced() {
+        let devices = vec![Group { kind: Kind::Emu, id: "fold".into(), root: 1, pids: vec![1] }];
+        let at = |s: u64| Observation {
+            at_ns: s * 1_000_000_000,
+            attribution: Attribution { devices: devices.clone(), simee: vec![] },
+            counters: [(1, Counters { start_ns: 1, footprint_bytes: 4000, ..Counters::default() })].into(),
+            host_ticks: None,
+        };
+        let mut t = Tracker::new(4);
+        t.update(at(0));
+        t.update(at(1));
+        let v = rows(&t.report(), &[], |_| None, |_| Some(1500), false).expect("rows");
+        assert_eq!(v["devices"][0]["footprint_bytes"], 4000, "KVM counts guest RAM once: nothing comes off");
+        assert_eq!(v["host"]["devices_footprint_bytes"], 4000);
     }
 
     #[test]
@@ -134,6 +159,7 @@ mod tests {
             &ios,
             |avd| (avd == "fold").then(|| info("fold", "Pixel Fold", Platform::Android, FormFactor::Foldable)),
             |_| None,
+            true,
         )
         .expect("rows");
         let got: Vec<(&str, &str, &str, Value, f64)> = v["devices"]
