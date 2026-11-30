@@ -3978,6 +3978,7 @@ dependencies = [
  "simee-coresim",
  "simee-emu-avd",
  "simee-host",
+ "simee-winpipe",
 ]
 
 [[package]]
