@@ -82,8 +82,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::{Listener, Stream};
 
-pub use camera::source_device;
-pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
+pub use camera::{source_device, stop_feeds};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 #[cfg(target_os = "macos")]
 pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
@@ -142,6 +142,11 @@ pub fn default_socket() -> PathBuf {
     ));
     #[cfg(not(windows))]
     std::env::temp_dir().join("simee.sock")
+}
+
+/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`.
+pub fn desktop_socket() -> PathBuf {
+    std::env::temp_dir().join("simee-desktop.sock")
 }
 
 /// What [`no_server_error`] starts with.
@@ -547,6 +552,7 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
     transport::check_socket_path(path)?;
     // Fix this server's identity now, before its executable can be rebuilt under it.
     identity();
+    forward::note_own_socket(path);
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     // Devices parked before this server started (by a CLI command, or a server before it) are
     // swept from now on.
