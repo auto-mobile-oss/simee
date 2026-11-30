@@ -772,8 +772,8 @@ enum CertsCmd {
     },
 }
 
-/// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (`cargo build -p simee
-/// --features tls`); without it the server says so and doesn't start.
+/// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (on by default; `cargo build -p simee
+/// --features tls` after `--no-default-features`); without it the server says so and doesn't start.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 struct McpTls {
     /// Serve HTTPS (TLS 1.3) with this PEM certificate chain, leaf first.

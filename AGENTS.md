@@ -62,7 +62,7 @@ for both is to match the stock tools exactly and then exceed them.
   std's own types on unix, documented stand-ins on Windows. What can't work there yet answers
   `ErrorKind::Unsupported` and says what is missing, and a test that needs a Unix socket,
   `/bin/sh` or a hypervisor is gated `#[cfg(unix)]`, never dropped. Check a change from any host
-  with `cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  with `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 - Doctests are disabled; don't rely on them for coverage.
 - `desktop/` and `website/` are separate workspaces (Rune is a large git dependency). Bump the Rune
   `rev` and every `[patch.crates-io]` entry together in both, and commit both `Cargo.lock` files.

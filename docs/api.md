@@ -449,10 +449,12 @@ The user store survives a reboot and is still cleaned by its SHA-checked removal
 
 `network_inspect {device, on: true}` (#182) makes the device's proxy decrypt its HTTPS, so
 `network_flows` lists each request with its status, URL, headers and bodies; `on: false` undoes it.
-It is off by default and per device, on iOS and Android alike. It needs a build with the `inspect`
-feature (`cargo build -p simee --features inspect`; the macOS desktop has it): it uses rustls and
-rcgen on ring, whose C the cross-target clippy can't build, so it is off by default as `tls` is. A
-build without it answers `network_inspect {on: true}` with that.
+It is off by default and per device, on iOS and Android alike. It needs the `inspect`
+feature, which is on in the default build of the CLI, the MCP server and the desktop (#714): it
+uses rustls and rcgen on the aws-lc-rs provider, the same crypto as `simee mcp --http`'s TLS, and
+builds aws-lc's C (a C compiler, plus cmake or NASM on some targets). A build with
+`--no-default-features` (what the Linux cross-clippy from macOS runs, having no cross C compiler)
+answers `network_inspect {on: true}` with that.
 
 **The CA.** One per host install, made on first use in simee's state directory (`inspect/` under
 `$SIMEE_STATE_DIR`, `~/Library/Application Support/simee` on macOS, `~/.local/state/simee`

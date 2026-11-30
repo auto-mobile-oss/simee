@@ -15,12 +15,11 @@ runs:
   steps:
     - shell: bash
       run: cargo clippy --locked --all-targets --profile ci -- -D warnings
-    # The off-by-default features macOS ships, both on at once (see ci.yml's `linux` job):
-    # simee-mcp's `tls` (#481; macOS is where the TLS code runs for users) and HTTPS inspection
-    # (#182; macOS is where the desktop ships it). `lint-test`'s test list runs the same crates
-    # with them off.
+    # `tls` (#481) and HTTPS inspection (#182) are default features (#714), so the lint above has
+    # them. This one selects the packages' own features too, so a build of `simee-mcp` or
+    # `simee-api` alone keeps compiling with them on.
     - shell: bash
-      run: cargo clippy --locked --workspace --all-targets --features simee/tls,simee/inspect --profile ci -- -D warnings
+      run: cargo clippy --locked --workspace --all-targets --features simee-mcp/tls,simee-api/inspect --profile ci -- -D warnings
     # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
     - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
       with:

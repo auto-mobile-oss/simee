@@ -122,15 +122,16 @@ str0m = { version = "0.26", default-features = false }
 # The DevTools protocol's WebSocket, for the Chromium WHEP tests (sim-whep-tests only): a blocking
 # client, no async runtime and no TLS (Chromium's debugging port is plain loopback).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-# TLS for the MCP HTTP transport (sim-mcp's off-by-default `tls` feature), pinned to exact versions.
-# The ring provider, not aws-lc-rs: ring builds with the host's C compiler on macOS and Linux, where
-# aws-lc-sys wants cmake (and NASM on some targets) and breaks the cross-target clippy. No `tls12`:
-# the server speaks TLS 1.3 only. rcgen makes the `--tls-self-signed` certificate; ring is named for
-# its SHA-256 (the certificate's fingerprint).
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
-ring = { version = "=0.17.14", default-features = false, features = ["std"] }
-# The roots HTTPS inspection checks origins against (sim-netshape's off-by-default `inspect`,
+# TLS for HTTPS inspection (sim-netshape's `inspect`) and the MCP HTTP transport (sim-mcp's `tls`),
+# both on by default (#714), pinned to exact versions. One crypto stack: rustls on the aws-lc-rs
+# provider (aws-lc-sys builds C with the host's C compiler; it needs cmake or NASM on some
+# targets). No `tls12` here: the MCP server speaks TLS 1.3 only (sim-netshape adds it for origins).
+# rcgen makes the `--tls-self-signed` certificate and the inspection CA; aws-lc-rs is named for its
+# SHA-256 (a certificate's fingerprint) and random bytes.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws-lc-rs", "std"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+# The roots HTTPS inspection checks origins against (sim-netshape's `inspect`,
 # #182): Mozilla's, as data (CDLA-Permissive-2.0). The proxy verifies an origin as a client would
 # before decrypting; one it can't verify passes through untouched.
 webpki-roots = { version = "=1.0.12", default-features = false }

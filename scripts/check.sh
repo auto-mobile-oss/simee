@@ -122,7 +122,14 @@ if [[ $mode != quick ]]; then
     *) other= ;;
   esac
   if [[ -n $other ]] && installed_target "$other"; then
-    step "clippy ($other)" cargo clippy --target "$other" --all-targets --quiet -- -D warnings
+    # Linux from macOS has no cross C compiler for aws-lc (HTTPS inspection and MCP TLS, #714), so
+    # that target is checked without those default features; macOS-hosted CI lints them on Linux.
+    nodef=()
+    if [[ $(uname -s) == Darwin ]]; then
+      nodef=(--no-default-features)
+      printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
+    fi
+    step "clippy ($other)" cargo clippy --target "$other" ${nodef[@]+"${nodef[@]}"} --all-targets --quiet -- -D warnings
   elif [[ -n $other ]]; then
     printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($other)" "$other"
   fi
@@ -134,7 +141,9 @@ if [[ $mode != quick ]]; then
     elif ! cargo xwin --version >/dev/null 2>&1; then
       printf 'check: %-34sskipped: cargo install cargo-xwin\n' "clippy ($win)"
     else
-      step "clippy ($win)" cargo xwin clippy --workspace --all-targets --target "$win" --quiet -- -D warnings
+      # No default features: aws-lc's C has no cross toolchain here (CI's `windows` job builds it, #714).
+      printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($win)"
+      step "clippy ($win)" cargo xwin clippy --workspace --no-default-features --all-targets --target "$win" --quiet -- -D warnings
     fi
   fi
 fi

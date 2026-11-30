@@ -236,7 +236,7 @@ impl Inspector {
         Inspector {
             ca,
             leaves: Mutex::new(HashMap::new()),
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
             roots: Arc::new(roots),
             pinned: Mutex::new(HashSet::new()),
             body_limit: body_limit.max(1),
@@ -332,14 +332,14 @@ fn civil(days: i64) -> (i32, u8, u8) {
 
 fn random_serial() -> Vec<u8> {
     let mut b = [0u8; 16];
-    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b);
+    let _ = aws_lc_rs::rand::fill(&mut b);
     // Positive, and not starting with a zero byte.
     b[0] = (b[0] & 0x7f) | 0x01;
     b.to_vec()
 }
 
 fn sha256(data: &[u8]) -> Vec<u8> {
-    ring::digest::digest(&ring::digest::SHA256, data).as_ref().to_vec()
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data).as_ref().to_vec()
 }
 
 fn hex(b: &[u8]) -> String {

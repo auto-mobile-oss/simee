@@ -459,7 +459,7 @@ build script (the same reason `simee-rtc`'s `rust-crypto` is opt-in). Checked he
 `failed to find tool "aarch64-linux-gnu-g++"` with it. So the pre-push hook doesn't build the
 Linux encoder; CI's `linux` job does: `nasm` installed, then one `cargo clippy` over the workspace
 and one `cargo nextest run` over the crates the feature reaches, both with it and the other
-off-by-default features (`tls`, `inspect`) on. Before pushing a change to `src/linux.rs`,
+other features on (`tls` and `inspect` are default features). Before pushing a change to `src/linux.rs`,
 `tests/openh264.rs` or the bench, run `cargo clippy -p simee-encode --all-targets --features openh264`
 and `cargo nextest run -p simee-encode --features openh264`.
 
@@ -750,7 +750,7 @@ cargo test -p simee-whep-tests                       # macOS: VideoToolbox and C
 ```
 
 On Linux the `openh264` feature turns on `simee-encode`'s OpenH264 and `simee-rtc`'s `rust-crypto`
-(both C builds, off by default so the Linux target still lints from macOS); without it the tests
+(both C builds, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
 skip and the crate's unit tests (the DevTools message routing, the fake display's frames, stage
 percentiles, freeze detection) still run.
 

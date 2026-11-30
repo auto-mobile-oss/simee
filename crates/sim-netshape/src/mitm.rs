@@ -424,7 +424,7 @@ mod tests {
     /// A TLS origin on loopback: HTTP/1.1 answers each request with a JSON body; HTTP/2 answers
     /// each stream's HEADERS with a 200 and a body. Returns its port.
     fn serve(o: &Origin, alpn: &[&[u8]]) -> u16 {
-        let mut config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let mut config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
             .expect("versions")
             .with_no_client_auth()
@@ -533,7 +533,7 @@ mod tests {
         for r in roots {
             store.add(r.clone()).map_err(io::Error::other)?;
         }
-        let mut config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let mut config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
             .map_err(io::Error::other)?
             .with_root_certificates(store)

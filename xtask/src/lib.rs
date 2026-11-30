@@ -233,7 +233,14 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         if let Some(target) = other {
             let label = format!("clippy ({target})");
             if have.targets.iter().any(|t| t == target) {
-                steps.push(step(&label, "cargo", &["clippy", "--target", target, "--all-targets", "--quiet", "--", "-D", "warnings"]));
+                // Linux from macOS has no cross C compiler for aws-lc (HTTPS inspection and MCP
+                // TLS, #714): that target is checked without simee's default features.
+                let mut args = vec!["clippy", "--target", target];
+                if host.os == "macos" {
+                    args.push("--no-default-features");
+                }
+                args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
+                steps.push(step(&label, "cargo", &args));
             } else {
                 steps.push(skip(&label, &format!("rustup target add {target}")));
             }
@@ -250,7 +257,19 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(step(
                 &label,
                 "cargo",
-                &["xwin", "clippy", "--workspace", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"],
+                &[
+                    "xwin",
+                    "clippy",
+                    "--workspace",
+                    "--no-default-features",
+                    "--all-targets",
+                    "--target",
+                    WINDOWS_TARGET,
+                    "--quiet",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
             ));
         }
     }
@@ -539,6 +558,22 @@ mod tests {
         let mac_have = Tools { targets: vec!["x86_64-unknown-linux-gnu".into()], ..all_tools() };
         let steps = plan(Mode::Changed, &mac, &mac_have, &files(&["a.rs"]));
         assert!(labels(&steps).contains(&"clippy (x86_64-unknown-linux-gnu)"));
+        let linux_clippy = |steps: &[Planned]| {
+            steps.iter().find_map(|s| match s {
+                Planned::Run(s) if s.label == "clippy (x86_64-unknown-linux-gnu)" => Some(s.args.clone()),
+                _ => None,
+            })
+        };
+        assert!(
+            linux_clippy(&steps).is_some_and(|a| a.iter().any(|a| a == "--no-default-features")),
+            "macOS has no cross C compiler for aws-lc (#714), so the Linux target builds without inspection and TLS"
+        );
+        let on_linux =
+            plan(Mode::Changed, &linux(), &Tools { targets: vec!["aarch64-apple-darwin".into()], ..all_tools() }, &files(&["a.rs"]));
+        assert!(
+            on_linux.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy (aarch64-apple-darwin)" && !s.args.iter().any(|a| a == "--no-default-features"))),
+            "Linux has a C compiler for macOS's aws-lc check"
+        );
         assert!(labels(&steps).contains(&"release imports"), "macOS also checks the release's imports");
     }
 
@@ -556,7 +591,7 @@ mod tests {
         assert!(runs(&all_tools(), Mode::Changed, &Host { os: "macos".into() }));
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
-            && s.args == ["xwin", "clippy", "--workspace", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
+            && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
         let no_xwin = Tools { xwin: false, ..all_tools() };
         assert_eq!(skipped(&no_xwin, Mode::Changed).as_deref(), Some("cargo install cargo-xwin"));
         let no_std = Tools { targets: vec![], ..all_tools() };
