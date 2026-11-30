@@ -277,7 +277,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Remove a link (link, an id) or every link of device (of kind). iOS watch pairs: CoreSimulator unpairs it (as `simctl \
          unpair`) and may shut the watch down and erase it while doing so. headset-phone: its forwards are removed and every \
          member's copy. Wear OS: the bridge is taken down; a stopped member keeps a tombstone its next boot applies. Returns unlinked (the ids) and teardown, one entry per link: id, and for a pair watch and shut_down (the \
-         watch ran and was shut down); error when a step failed",
+         watch ran and was shut down); error when a step failed; an `error` beside them when a lock timeout or another step stopped the rest of a `device` unlink (the links already unlinked are still listed)",
     ),
     (
         "links",
@@ -614,8 +614,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, \
          wipes its external dir and resets its runtime permissions)",
     ),
-    ("defaults_read", "device, domain, set?", "Read a preferences domain"),
-    ("defaults_write", "device, domain, key, value, type?, set?", "Write a preference (type: string|int|float|bool)"),
+    ("defaults_read", "device, domain, set?", "Deprecated, removed next release: use `prefs_read`. Read a preferences domain"),
+    (
+        "defaults_write",
+        "device, domain, key, value, type?, set?",
+        "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)",
+    ),
     (
         "prefs_stores",
         "device, bundle_id; iOS: set?",
@@ -900,7 +904,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand \
          recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard \
          is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
-         when it says, named in angle_source, else the target), target, posture (iOS: laptop and tent by name, unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
+         when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
          the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept",
     ),
@@ -1149,6 +1153,16 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     "tooling_pin",
 ];
+
+/// The notice a deprecated method's replies carry (the `warning` field), for one release before it
+/// goes. The CLI prints it on stderr.
+pub fn deprecation(method: &str) -> Option<&'static str> {
+    match method {
+        "defaults_read" => Some("`defaults_read` is deprecated and will be removed in the next release: use `prefs_read`"),
+        "defaults_write" => Some("`defaults_write` is deprecated and will be removed in the next release: use `prefs_write`"),
+        _ => None,
+    }
+}
 
 /// The platforms whose devices `method` works on.
 pub fn platforms(method: &str) -> &'static [Platform] {
@@ -1465,7 +1479,13 @@ fn observe_running(s: &mut Session) {
         Vec::new()
     };
     let android = s.android.backend();
-    let Ok(rows) = crate::usage::rows(&report, &ios, |avd| android.running_info(avd), |avd| android.guest_ram_resident(avd)) else {
+    let Ok(rows) = crate::usage::rows(
+        &report,
+        &ios,
+        |avd| android.running_info(avd),
+        |avd| android.guest_ram_resident(avd),
+        sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+    ) else {
         return;
     };
     let mut est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner());

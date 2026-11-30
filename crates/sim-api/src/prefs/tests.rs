@@ -562,14 +562,35 @@ fn devices_without_a_backend_yet_say_so_after_checking_parameters() {
 }
 
 #[test]
-fn defaults_read_and_write_are_unchanged() {
+fn defaults_read_and_write_work_as_before_with_a_deprecation_warning() {
     let row = |m: &str| METHODS.iter().find(|(name, ..)| *name == m).copied().unwrap_or_else(|| panic!("{m}"));
-    // Unchanged but for the device set every iOS method takes (#409).
-    assert_eq!(row("defaults_read"), ("defaults_read", "device, domain, set?", "Read a preferences domain"));
+    // The same parameters (and the device set every iOS method takes, #409); the description says it's going (#177).
+    assert_eq!(
+        row("defaults_read"),
+        ("defaults_read", "device, domain, set?", "Deprecated, removed next release: use `prefs_read`. Read a preferences domain")
+    );
     assert_eq!(
         row("defaults_write"),
-        ("defaults_write", "device, domain, key, value, type?, set?", "Write a preference (type: string|int|float|bool)")
+        (
+            "defaults_write",
+            "device, domain, key, value, type?, set?",
+            "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)"
+        )
     );
+    for (m, new) in [("defaults_read", "prefs_read"), ("defaults_write", "prefs_write")] {
+        let warning = crate::deprecation(m).expect("deprecated");
+        assert!(warning.contains("deprecated") && warning.contains(new), "{warning}");
+    }
+    assert_eq!(crate::deprecation("prefs_read"), None);
+    // The wire reply carries it beside the result, and only for these methods.
+    let mut out = Vec::new();
+    let mut wire = methods::Session::default();
+    crate::handle_line_into(&mut wire, r#"{"id":1,"method":"defaults_read","params":{}}"#, &mut out);
+    let reply: serde_json::Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(reply["warning"], crate::deprecation("defaults_read").expect("warning"));
+    out.clear();
+    crate::handle_line_into(&mut wire, r#"{"id":2,"method":"help","params":{}}"#, &mut out);
+    assert!(serde_json::from_slice::<serde_json::Value>(&out).expect("json").get("warning").is_none());
     for m in ["defaults_read", "defaults_write"] {
         assert_eq!(methods::platforms(m), [Platform::Ios], "{m}");
     }

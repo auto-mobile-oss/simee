@@ -871,6 +871,7 @@ fn main() -> Result<()> {
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
             let result = sim_api::call(&path, method, with_set(params, set.as_deref())).map_err(anyhow::Error::msg)?;
+            warn_deprecated(method);
             println!("{}", serde_json::to_string_pretty(&result)?);
             return Ok(());
         }
@@ -1035,6 +1036,7 @@ impl Transport {
                 }
             }
         };
+        warn_deprecated(method);
         result.map_err(anyhow::Error::msg)
     }
 
@@ -1045,6 +1047,13 @@ impl Transport {
         if self.local.is_some() && !sim_api::flush_input(FLUSH_TIMEOUT) && self.verbose {
             eprintln!("simee: input was still being sent after {} ms", FLUSH_TIMEOUT.as_millis());
         }
+    }
+}
+
+/// A deprecated method's notice, on stderr so the output a script parses stays the same.
+fn warn_deprecated(method: &str) {
+    if let Some(warning) = sim_api::deprecation(method) {
+        eprintln!("simee: warning: {warning}");
     }
 }
 

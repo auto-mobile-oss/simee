@@ -60,14 +60,23 @@ pub fn fake_old_emulator(android: &Android, avd: &str) -> FakeEmulator {
 
 /// A process whose command line reads as a stock qemu for `avd`
 /// (`/bin/sh -c <loop> qemu-system-aarch64-headless -avd <avd>`): it lives until the test process
-/// that started it has gone, checking once a second, so it needs no stopping.
+/// that started it has gone, checking once a second, so it needs no stopping. Returns once the
+/// host reads that command line: right after `exec` the kernel can still show an empty one, and
+/// a lookup in that window finds no qemu and so no running device.
 fn stock_stand_in(avd: &str) -> u32 {
-    std::process::Command::new("/bin/sh")
+    let pid = std::process::Command::new("/bin/sh")
         .args(["-c", "while kill -0 $PPID 2>/dev/null; do sleep 1; done", "qemu-system-aarch64-headless", "-avd", avd])
         .stdin(std::process::Stdio::null())
         .spawn()
         .expect("stand-in qemu")
-        .id()
+        .id();
+    // Bounded only to catch a real hang.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !emu_avd::process_runs_avd(i32::try_from(pid).expect("pid"), avd) {
+        assert!(std::time::Instant::now() < deadline, "the stand-in qemu (PID {pid}) never showed `-avd {avd}` in its command line");
+        std::thread::yield_now();
+    }
+    pid
 }
 
 fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulator {

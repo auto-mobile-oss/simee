@@ -471,8 +471,26 @@ pub(crate) fn sorted(devs: &[Dev]) -> Vec<&Dev> {
 
 /// `unlink` of records: removes each one's forwards (on the members that run) and every member's
 /// copy. The ids unlinked, and one teardown entry per record (`error` when a step failed).
-pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(Vec<Value>, Vec<Value>), String> {
+///
+/// A step that can't run for a record (a member that can't be listed, a lock that times out) stops
+/// the rest: the `Err` carries what the earlier records already did along with the error.
+pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(Vec<Value>, Vec<Value>), Partial> {
     let (mut unlinked, mut teardown) = (Vec::new(), Vec::new());
+    match unlink_each(host, targets, &mut unlinked, &mut teardown) {
+        Ok(()) => Ok((unlinked, teardown)),
+        Err(error) => Err(Partial { unlinked, teardown, error }),
+    }
+}
+
+/// An unlink that stopped partway: the records it finished and why it stopped.
+#[derive(Debug)]
+pub(crate) struct Partial {
+    pub unlinked: Vec<Value>,
+    pub teardown: Vec<Value>,
+    pub error: String,
+}
+
+fn unlink_each(host: &mut dyn RecordHost, targets: &[Record], unlinked: &mut Vec<Value>, teardown: &mut Vec<Value>) -> Result<(), String> {
     for r in targets {
         let members = members_of(host, r)?;
         // A reconcile rebuilding this record's bridge holds these locks too: hold them from here
@@ -539,7 +557,7 @@ pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(V
         }
         teardown.push(entry);
     }
-    Ok((unlinked, teardown))
+    Ok(())
 }
 
 /// `links` of records (of `device`, of `kind`, in `state`), the state derived from the members.
@@ -669,6 +687,8 @@ pub(crate) mod fake {
         pub calls: Vec<String>,
         /// Every member whose link lock a `link` took, in order.
         pub held: Vec<String>,
+        /// The devices whose link lock times out.
+        pub refuse_hold: Vec<String>,
         /// What adding a forward fails with.
         pub refuse_forward: Option<String>,
         /// The devices whose copies can't be written.
@@ -758,6 +778,9 @@ pub(crate) mod fake {
             Ok(())
         }
         fn hold(&mut self, dev: &Dev) -> Result<Box<dyn std::any::Any>, String> {
+            if self.refuse_hold.contains(&dev.id) {
+                return Err(format!("{}: timed out waiting for the link lock", dev.id));
+            }
             self.held.push(dev.id.clone());
             Ok(Box::new(()))
         }

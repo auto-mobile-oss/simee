@@ -171,6 +171,8 @@ mod tests {
         assert!(!d.calls.iter().any(|c| c[0] == "setenv" || c[0] == "kickstart"));
     }
 
+    // The staged path is the device's (a unix path); a Windows temp dir's `C:` is refused by design.
+    #[cfg(unix)]
     #[test]
     fn stage_copies_to_a_stable_path_once() {
         let dir = std::env::temp_dir().join(format!("simee-carplay-stage-{}", std::process::id()));
