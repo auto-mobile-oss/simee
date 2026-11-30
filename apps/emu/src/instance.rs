@@ -591,6 +591,7 @@ pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_mi
 /// stuck in a chunk sent after the drain looked, and a forced exit must not wait on that lock.
 #[cfg_attr(not(boots), allow(dead_code))]
 pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool) {
+    use std::io::Write as _;
     if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
         if !forced {
             let _ = std::io::stdout().flush();
