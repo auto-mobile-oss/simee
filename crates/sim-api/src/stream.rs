@@ -762,6 +762,9 @@ impl Streams {
                     "lease_ttl_s": self.ttl.as_secs(),
                     "device": target.udid,
                 });
+                if let Some(whep) = sim_core::whep::whep_url(&options.whip_url) {
+                    started["whep_url"] = json!(whep);
+                }
                 started["shared"] = json!(joined.shared);
                 started["fps"] = json!(config.fps);
                 started["max_size"] = json!(config.max_size);
@@ -927,6 +930,7 @@ impl Streams {
             "platform": e.target.platform.as_str(),
             "whip_url": e.whip_url,
             "whip_resource": p.resource,
+            "whep_url": sim_core::whep::whep_url(&e.whip_url),
             "state": state,
             "input": e.input && p.input_note.is_none(),
             "lease_ttl_s": self.ttl.as_secs(),
@@ -2072,6 +2076,7 @@ pub(crate) mod tests {
             started,
             json!({
                 "stream_id": "stream-1", "whip_resource": format!("{URL}/session-0"), "lease_ttl_s": 30, "device": "iphone",
+                "whep_url": "http://127.0.0.1:8889/sim/whep",
                 "shared": false, "fps": 30, "max_size": 1280, "reason": "no other consumer is using this device's encoder yet"
             })
         );
@@ -2087,6 +2092,8 @@ pub(crate) mod tests {
         let at: Vec<f64> = status["stages"].as_array().expect("stages").iter().map(|s| s["ms"].as_f64().expect("ms")).collect();
         assert_eq!(at, [0.0, 0.0, 50.0], "the connection took the fake 50 ms after the first frame");
         assert_eq!((&status["state"], &status["platform"], &status["whip_url"]), (&json!("running"), &json!("ios"), &json!(URL)));
+        let whep = URL.replace("/whip", "/whep");
+        assert_eq!((&started["whep_url"], &status["whep_url"]), (&json!(whep), &json!(whep)), "where a viewer plays it");
         assert_eq!((status["stats"]["keyframes"].as_u64(), status["stats"]["pli"].as_u64()), (Some(1), Some(0)), "{status}");
         assert!(status["stats"]["fps"].as_f64().is_some_and(|f| f > 0.0) && status["stats"]["bytes"].as_u64() > Some(0));
         assert!(!status.to_string().contains("s3cret") && !started.to_string().contains("s3cret"), "the token is never echoed");
