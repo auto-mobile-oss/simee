@@ -31,7 +31,10 @@ Check it from any host, without Windows: `rustup target add x86_64-pc-windows-ms
 `cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 `cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
 which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
-cross-check can't see shows up there.
+cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
+on Linux and macOS (not with `--quick`) when the target and `cargo-xwin` are installed, and print a
+`skipped:` line saying what to install when not: dead code behind a `#[cfg(unix)]` test shows only
+on this target (#770).
 
 `scripts/check.sh` is bash and stays the macOS and Linux path. `cargo xtask check [--quick|--all]`
 (`xtask/`) runs the same steps with the same names on any host, with no bash: it is what the
