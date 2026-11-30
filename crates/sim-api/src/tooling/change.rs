@@ -612,11 +612,26 @@ pub fn rollback(h: &HostView, o: &RollbackOptions) -> Result<Value, String> {
     let mut sdk = h.sdk.clone();
     sdk.history = h.state.join(super::registry::DIR).join("history.jsonl");
     let renderer = id == RENDERER_ID;
-    let to: Option<String> = if renderer {
-        emu_sdk::renderer::previous(h.sdk.root()).map(|p| p.revision)
+    // (revision, when it was replaced): a copy past its retention is gone for rollback purposes
+    // and is pruned, whatever a prune that hasn't run yet would have left.
+    let copy: Option<(Option<String>, u64)> = if renderer {
+        emu_sdk::renderer::previous(h.sdk.root()).map(|p| (Some(p.revision), p.replaced_at))
     } else {
-        h.sdk.previous(id).and_then(|p| p.meta.revision)
+        h.sdk.previous(id).map(|p| (p.meta.revision, p.meta.replaced_at))
     };
+    let now = std::time::SystemTime::now();
+    let aged = copy.as_ref().filter(|(_, at)| emu_sdk::stage::past_retention(*at, now)).map(|(rev, _)| rev.clone());
+    if let Some(rev) = aged {
+        let removed = sdk.prune(now);
+        let days = emu_sdk::stage::RETENTION_DAYS;
+        let what = rev.map_or_else(|| "the rollback copy".to_owned(), |r| format!("the rollback copy r{r}"));
+        let reason = format!(
+            "{what} is older than {days} days, the time one is kept after an apply replaces it, so it can't be restored{}",
+            if removed.is_empty() { "" } else { " (it was removed)" }
+        );
+        return Ok(report("tooling_rollback", vec![result(id, "no_rollback_copy", json!({"reason": reason, "aged_out": true}))], &rules));
+    }
+    let to: Option<String> = copy.and_then(|(rev, _)| rev);
     let Some(to) = to else {
         let kept = format!("one is kept for {} days after an apply replaces it", emu_sdk::stage::RETENTION_DAYS);
         return Ok(report(

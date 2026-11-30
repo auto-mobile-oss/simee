@@ -390,6 +390,39 @@ fn auto_applies_unasked_only_to_an_idle_target_a_lock_names() {
 }
 
 #[test]
+fn a_rollback_copy_past_its_seven_days_is_refused_and_pruned() {
+    if !have_unzip("a_rollback_copy_past_its_seven_days_is_refused_and_pruned") {
+        return;
+    }
+    let w = staged_world("rollback-aged");
+    let h = w.view(|| inventory(Some(false), &[]));
+    assert_eq!(status(&apply(&h, &apply_opts(false, true), None).expect("apply")), "applied");
+    let rb = RollbackOptions { item: ID.into(), timing: Timing { idle: false, wait: Duration::from_secs(1) }, confirm: true };
+    // Eight days later (the record says when it was replaced).
+    let prev = w.sdk.previous(ID).expect("copy");
+    let meta_path = prev.dir.join(emu_sdk::stage::PREVIOUS_META);
+    let mut meta: Value = serde_json::from_slice(&fs::read(&meta_path).expect("meta")).expect("json");
+    let day = 24 * 3600;
+    meta["replaced_at"] = json!(emu_sdk::stage::unix_secs(std::time::SystemTime::now()) - 8 * day);
+    fs::write(&meta_path, meta.to_string()).expect("age it");
+    let r = rollback(&h, &rb).expect("rollback");
+    assert_eq!(status(&r), "no_rollback_copy", "{r}");
+    assert!(only(&r)["reason"].as_str().is_some_and(|w| w.contains("older than 7 days")), "{r}");
+    assert_eq!(w.adb(), "adb 37.0.3\n", "nothing was restored");
+    assert!(w.sdk.previous(ID).is_none(), "the aged copy was pruned");
+    // A copy 6 days old still restores.
+    let w = staged_world("rollback-fresh");
+    let h = w.view(|| inventory(Some(false), &[]));
+    apply(&h, &apply_opts(false, true), None).expect("apply");
+    let prev = w.sdk.previous(ID).expect("copy");
+    let meta_path = prev.dir.join(emu_sdk::stage::PREVIOUS_META);
+    let mut meta: Value = serde_json::from_slice(&fs::read(&meta_path).expect("meta")).expect("json");
+    meta["replaced_at"] = json!(emu_sdk::stage::unix_secs(std::time::SystemTime::now()) - 6 * day);
+    fs::write(&meta_path, meta.to_string()).expect("age it");
+    assert_eq!(status(&rollback(&h, &rb).expect("rollback")), "rolled_back");
+}
+
+#[test]
 fn rollback_with_nothing_to_restore_says_so() {
     if !have_unzip("rollback_with_nothing_to_restore_says_so") {
         return;

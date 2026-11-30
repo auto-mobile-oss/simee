@@ -176,7 +176,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
 /// archives. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage")
+    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply")
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -392,5 +392,6 @@ mod tests {
         assert!(!effect("tap").expect("tap").idempotent() && effect("appearance").expect("appearance").idempotent());
         assert!(open_world("open_url") && open_world("stream_start") && !open_world("tap") && !open_world("stream_status"));
         assert!(open_world("tooling_check") && !open_world("tooling_inventory"));
+        assert!(open_world("tooling_stage") && open_world("tooling_apply") && !open_world("tooling_rollback"));
     }
 }
