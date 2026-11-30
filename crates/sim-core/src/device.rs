@@ -55,12 +55,6 @@ pub enum Runner {
 }
 
 impl Runner {
-    /// The runner an advertisement's `emulator=` value names: `simee` for emu, anything else
-    /// (stock's advertisements carry no such key) for the stock emulator.
-    pub fn from_advertised(emulator: Option<&str>) -> Self {
-        if emulator.is_some_and(|e| e.trim() == "simee") { Self::Simee } else { Self::Stock }
-    }
-
     /// `stock` or `simee`.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -444,10 +438,8 @@ mod tests {
     }
 
     #[test]
-    fn runner_names_the_advertised_emulator() {
-        assert_eq!(Runner::from_advertised(Some("simee")), Runner::Simee);
-        assert_eq!(Runner::from_advertised(Some("qemu")), Runner::Stock);
-        assert_eq!(Runner::from_advertised(None), Runner::Stock);
+    fn runner_serializes_by_name() {
+        assert_eq!((Runner::Stock.as_str(), Runner::Simee.as_str()), ("stock", "simee"));
         let mut d = dev("A", "Pixel", DeviceState::Booted);
         d.runner = Some(Runner::Simee);
         let json = serde_json::to_value(&d).expect("json");
