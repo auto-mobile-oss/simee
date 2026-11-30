@@ -540,7 +540,7 @@ fn attach_opened(sockets: &mut [sim_debug::net::Socket], pids: &[i32]) {
         .into_iter()
         .map(|s| sim_debug::net::FlowStart { pid: s.pid, protocol: IPPROTO_TCP, local: s.local, remote: s.remote, start: s.start })
         .collect();
-    let clock = sim_debug::net::HostClock { ticks: clock.ticks, unix_ms: clock.unix_ms, numer: clock.numer, denom: clock.denom };
+    let clock = sim_debug::net::HostClock { epoch_ns: clock.epoch_ns, numer: clock.numer, denom: clock.denom };
     sim_debug::net::attach_opened(sockets, &starts, &clock);
 }
 

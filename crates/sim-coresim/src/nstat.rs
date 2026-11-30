@@ -34,7 +34,9 @@ pub struct Source {
 pub struct Clock {
     /// `mach_continuous_time`.
     pub ticks: u64,
-    pub unix_ms: u64,
+    /// Unix nanoseconds at continuous-clock zero, fixed for the process (see [`clock`]), so a
+    /// flow's wall-clock time is the same on every call.
+    pub epoch_ns: i128,
     /// Nanoseconds are ticks × numer / denom.
     pub numer: u64,
     pub denom: u64,
@@ -167,8 +169,7 @@ pub fn tcp_sources(pids: &[i32], timeout: Duration) -> Result<(Vec<Source>, Cloc
     if manager.is_null() {
         return Err(Error::Service { op: "NStatManagerCreate", message: "returned null".into() });
     }
-    // SAFETY: `manager` is live; filter 0 accepts every interface (loopback included, which the
-    // filterless call leaves out) and 0 asks for no events.
+    // SAFETY: `manager` is live; filter 0 and 0 ask for no interface filter and no events.
     unsafe { (api.add_all_tcp)(manager, 0, 0) };
     // SAFETY: `manager` is live and `done` takes no arguments.
     unsafe { (api.query_all_descriptions)(manager, &*done) };
@@ -188,8 +189,14 @@ fn clock() -> Clock {
     let (numer, denom) = crate::procs::timebase();
     // SAFETY: mach_continuous_time takes nothing and reads a clock.
     let ticks = unsafe { mach_continuous_time() };
-    let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    Clock { ticks, unix_ms, numer, denom }
+    // The wall clock is read once, so a later reading or a clock adjustment can't move a flow's
+    // time: callers compare it between polls to tell one socket from another.
+    static EPOCH_NS: OnceLock<i128> = OnceLock::new();
+    let epoch_ns = *EPOCH_NS.get_or_init(|| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128);
+        now - i128::from(ticks) * i128::from(numer) / i128::from(denom.max(1))
+    });
+    Clock { ticks, epoch_ns, numer, denom }
 }
 
 /// The fields of one source's description this module uses; none when one is missing.
@@ -246,8 +253,8 @@ mod tests {
         let after = clock();
         let local = stream.local_addr().expect("local");
         let (sources, now) = tcp_sources(&[std::process::id() as i32], Duration::from_secs(5)).expect("sources");
-        let port = |b: &[u8]| u16::from_be_bytes([b[2], b[3]]);
-        let mine = sources.iter().find(|s| port(&s.local) == local.port() && s.local[1] == 2).expect("our flow");
+        let port = |b: &[u8]| Some(u16::from_be_bytes([*b.get(2)?, *b.get(3)?]));
+        let mine = sources.iter().find(|s| port(&s.local) == Some(local.port()) && s.local.get(1) == Some(&2)).expect("our flow");
         assert!(before.ticks <= mine.start && mine.start <= after.ticks, "{before:?} {mine:?} {after:?}");
         assert!(now.ticks >= after.ticks && now.numer > 0 && now.denom > 0);
     }
