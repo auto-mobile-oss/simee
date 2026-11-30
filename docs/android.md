@@ -117,7 +117,6 @@ numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measu
 | Path | What |
 | --- | --- |
 | `crates/emu-hvf` | Safe wrappers over Hypervisor.framework: VM, vCPUs, GIC, guest RAM with zero-copy file I/O. One of the few crates allowed `unsafe` (see AGENTS.md). |
-| `crates/emu-hostfs` | Hole punching (`F_PUNCHHOLE`, `fallocate`) for sparse disk images, shared by `emu-vmm` and `emu-sdk`; allowed `unsafe` for those two calls. |
 | `crates/emu-vmm` | The machine: memory map (`layout.rs`), device tree (`board.rs`), the hypervisor seam and its backends' vCPU loops (`hv/`; HVF's PSCI is in `hv/hvf.rs`), what the loops share (`vcpu.rs`), MMIO bus, PL011/PL031, virtio-mmio transport, blk, rng, vsock, snd, host pipe services (adb bridge, `qemud:boot-properties`, `qemud:car`, ...) |
 | `crates/emu-avd` | AVD discovery and config (`~/.android/avd`, `config.ini`, system image), form factor (`Avd::profile`), running-instance advertisements, bootconfig encoding |
 | `crates/emu-sdk` | Java-free SDK provisioning: repository manifests, verified downloads, unpacking, the on-demand renderer (`emu -provision`, `-provision-renderer`) |
@@ -247,7 +246,19 @@ newer revision, or `-dhu-beta` over a stable install (or the reverse), installs 
 (platform-tools for the machine it runs on; system images are host-independent; the renderer is
 Apple silicon's on macOS and the host's own elsewhere, so Linux x86_64 gets the `.so` one; Google
 publishes none for arm64 Linux), downloads it with the system's `/usr/bin/curl` (resumable, into `$ANDROID_HOME/.downloads`),
-checks size and sha1, unpacks it with `/usr/bin/unzip` and moves it into the standard SDK layout.
+checks size and sha1, unpacks it with `/usr/bin/unzip` into a staged directory
+(`.downloads/staged/<package-path>/<revision>/`, with a `staged.json` naming the package,
+revision, sha1, URL, time and size; built in a hidden directory beside it and renamed into
+place whole) and then applies it: a rename into the standard SDK layout.
+A complete install it replaces is kept as the package's one rollback copy
+(`simee/previous/<package-path>/<revision>-<unique>/`, its `previous.json` written before the
+copy moves in), until the next apply of that package or 7 days, and every apply and rollback is
+a line in `simee/tooling/history.jsonl` (revisions as the manifest writes them: `36`, not
+`36.0.0`). Staging, applying and rolling back a package hold its lock
+(`simee/locks/<package>.lock`), so two installs of one package take turns. What an interrupted
+run leaves (scratch under `.downloads/scratch/`, half-built stages, rollback entries with no
+package) is removed by the next run on that package or by pruning, except a scratch directory
+marked `KEPT` after an undo failed, which holds what to move back by hand.
 Installed packages are skipped, manifests are cached for a day, and the archive is deleted once
 unpacked. Disk images (`*.img`) don't go through a plain unzip: each streams out of the archive
 (`unzip -p`) into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
@@ -270,11 +281,13 @@ the Vulkan loader, ICDs (MoltenVK, lavapipe with its LLVM, SwiftShader) and vali
 It goes to `$ANDROID_HOME/simee/renderer/<revision>/` (with a `renderer.properties` marker
 recording revision and sha1, and a `current` symlink to the newest), never `emulator/`, so
 sdkmanager's own package tracking is never confused. `-provision` installs it unless the SDK
-already has a renderer; `-provision-renderer` updates to the newest stable revision and removes
-older ones.
+already has a renderer; `-provision-renderer` updates to the newest stable revision. Older revisions
+are not removed at install (a running emu may still load a library from the one it started
+with): the one `current` named before is recorded in `simee/renderer/previous.json` as the
+rollback copy, and pruning (`Sdk::prune`) removes the others, and that one after 7 days.
 
-At boot emu uses the SDK's own `emulator/lib64` when present, else the newest
-`simee/renderer/*/lib64`, and points gfxstream's launcher directory at its parent (where it
+At boot emu uses the SDK's own `emulator/lib64` when present, else the revision `current`
+names (the newest complete one if `current` names none), and points gfxstream's launcher directory at its parent (where it
 finds `lib64/vulkan` and `lib64/gles_*`). `emu-gfxstream` preloads the backend's dependencies
 leaves-first from that directory (`@rpath` load commands on macOS, `DT_NEEDED` on Linux, whose
 backend has no `RUNPATH`), so they resolve without any rpath. On macOS libraries gfxstream

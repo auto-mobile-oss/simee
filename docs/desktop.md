@@ -452,6 +452,12 @@ Its rows and columns follow AutoMobile's desktop network table:
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
   at; "No network activity captured on this device" with nothing yet; and the listing's error with
   Retry.
+- **Export** (#710), at the end of the category tabs, saves the proxied requests as a HAR 1.2 file
+  on the Desktop (`simee-network-<ms>.har`, mode 0600) through `network_har`, which a browser's
+  network panel opens; the status line says where, how many requests, and what the file is
+  missing (flows the log had already dropped, tunnels it couldn't decode). Credential headers read
+  `[redacted]` and bodies are left out: `simee call network_har` with `bodies: true` or
+  `reveal: true` writes them.
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
   process id, protocol, content type, time to first byte, how inspection saw it, category, local

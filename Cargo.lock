@@ -2266,19 +2266,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "simee-emu-hostfs"
-version = "0.2.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "simee-emu-hvf"
 version = "0.2.0"
 dependencies = [
  "libc",
  "rustix",
- "simee-emu-hostfs",
  "thiserror 2.0.21",
 ]
 
@@ -2300,10 +2292,20 @@ version = "0.2.0"
 dependencies = [
  "flate2",
  "roxmltree",
+ "serde",
+ "serde_json",
  "sha1_smol",
  "simee-core",
- "simee-emu-hostfs",
+ "simee-emu-sparse",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-emu-sparse"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]
@@ -2321,6 +2323,7 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-sparse",
  "smoltcp",
  "thiserror 2.0.21",
 ]

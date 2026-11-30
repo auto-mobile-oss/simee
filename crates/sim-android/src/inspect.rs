@@ -37,7 +37,10 @@ pub(crate) const NO_ROOT: &str = "@simee-ca:noroot";
 pub use sim_core::ca_trust::{APEX_STORE, SYSTEM_STORE};
 
 /// The system-store names simee added to its tmpfs, one per line. It means something only while
-/// that tmpfs is mounted: a reboot drops the tmpfs, and the next install starts the list afresh.
+/// that tmpfs is mounted: a reboot drops the tmpfs but not this file, so `ADDED_BOOT` holds the
+/// guest's boot id from when the list was last written. A list whose stamp isn't this boot's (or
+/// has none) is stale: the listing clears it and says so, and nothing is unmounted on its say-so,
+/// because whatever covers the store now (another tool's tmpfs) isn't simee's.
 ///
 /// It lives in `/data/local/tmp`, which the shell user owns, so anything running as shell (adb, or
 /// an app granted shell's access) can edit it. The worst that does: simee lists one of the image's
@@ -46,6 +49,12 @@ pub use sim_core::ca_trust::{APEX_STORE, SYSTEM_STORE};
 /// files only root writes. A root-only location would need its own SELinux label on every image,
 /// so the list stays here (a low risk on an emulator whose shell user can already do more).
 pub const ADDED: &str = "/data/local/tmp/simee-ca.added";
+
+/// The guest's boot id (`/proc/sys/kernel/random/boot_id`) when [`ADDED`] was last written.
+pub(crate) const ADDED_BOOT: &str = "/data/local/tmp/simee-ca.added.boot";
+
+/// Where a guest keeps its boot id: new on every boot.
+pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 /// A CA file name as Android's stores spell it: eight hex digits, `.` and a number.
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -152,6 +161,7 @@ impl Adb {
         ));
         let script = format!(
             "T=/data/local/tmp/simee-ca; rm -rf $T; mkdir -p $T; \
+             B=$(cat {BOOT_ID}); [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" = \"$B\" ] || rm -f {ADDED}; \
              grep -q \" {store} \" /proc/mounts || rm -f {ADDED}; \
              cp {store}/* $T/ 2>/dev/null; \
              [ -d {apex} ] && cp {apex}/* $T/ 2>/dev/null; \
@@ -160,6 +170,7 @@ impl Adb {
              cp $T/* {store}/ && chown root:root {store}/* && chmod 644 {store}/* && chcon u:object_r:system_file:s0 {store} {store}/* || exit 1; \
              rm -rf $T; {bind}; \
              grep -qx {name} {ADDED} 2>/dev/null || echo {name} >> {ADDED}; chmod 644 {ADDED}; \
+             echo $B > {ADDED_BOOT}; chmod 644 {ADDED_BOOT}; \
              [ -e {store}/{name} ] && echo {OK}"
         );
         as_root(self, &format!("install system {name}"), &script).map(|_| ())
@@ -171,7 +182,8 @@ impl Adb {
     /// children: an app_zygote's or webview_zygote's child copied the bind when it forked), then
     /// the tmpfs over the system store, so the guest's stores are the image's again. It succeeds
     /// only when the CA file is gone from the system store and, once the mounts went, no process
-    /// still sees a bind over the APEX store.
+    /// still sees a bind over the APEX store. A list from an earlier boot is cleared and nothing
+    /// is unmounted: the mounts it described went with that boot.
     pub fn distrust_ca(&self, name: &str) -> Result<(), String> {
         if !valid_name(name) {
             return Err("not a CA file name simee made".into());
@@ -185,18 +197,29 @@ impl Adb {
         );
         let check = format!("for C in /proc/[0-9]*; do grep -q \" {apex} \" $C/mounts 2>/dev/null && left=1; done");
         let script = format!(
-            "left=0; \
-             grep -q \" {store} \" /proc/mounts && rm -f {store}/{name}; \
+            "left=0; stale=0; B=$(cat {BOOT_ID}); \
+             if [ -f {ADDED} ] && [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" != \"$B\" ]; then stale=1; rm -f {ADDED} {ADDED_BOOT}; fi; \
+             [ $stale = 0 ] && grep -q \" {store} \" /proc/mounts && rm -f {store}/{name}; \
              if [ -f {ADDED} ]; then grep -vx {name} {ADDED} > {ADDED}.n; mv {ADDED}.n {ADDED}; fi; \
-             if [ ! -s {ADDED} ]; then \
+             if [ $stale = 0 ] && [ ! -s {ADDED} ]; then \
                {unbind}; \
                n=0; while grep -q \" {store} \" /proc/mounts && [ $n -lt 8 ]; do umount {store} || break; n=$((n+1)); done; \
-               rm -rf /data/local/tmp/simee-ca {ADDED}; \
+               rm -rf /data/local/tmp/simee-ca {ADDED} {ADDED_BOOT}; \
                {check}; \
              fi; \
              [ ! -e {store}/{name} ] && [ $left = 0 ] && echo {OK}"
         );
         as_root(self, &format!("remove system {name}"), &script).map(|_| ())
+    }
+
+    /// The guest's boot id: new on every boot, so a record made under another one is stale.
+    pub fn boot_id(&self) -> Result<String, String> {
+        let out = self.shell(&format!("cat {BOOT_ID}"), self.deadlines.query)?;
+        let id = out.trim();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            return Err(format!("the guest's boot id can't be read: {}", id.lines().next().unwrap_or("no answer")));
+        }
+        Ok(id.to_owned())
     }
 
     /// Whether the guest's system store has the CA file `name` now.
@@ -267,9 +290,19 @@ impl Adb {
     /// Removes what [`Adb::trust_inspection_ca`] wrote: the system-store files `system` and the
     /// user-store files `user`, each only while it still holds a CA whose SHA-256 is one of
     /// `shas` (and, in the system store, while simee's list says simee added it), so a file
-    /// someone replaced stays. `manual`: the certificate left at [`MANUAL_CERT_PATH`] goes; a CA
+    /// someone replaced stays. `boot` is the guest's boot id when the files were written
+    /// ([`Adb::boot_id`]; empty when unknown): under any other boot the system store's tmpfs and
+    /// APEX binds are not simee's to unmount (a reboot dropped them, and what covers the store
+    /// now is another tool's), so only the user store, which a reboot keeps, is touched. `manual`: the certificate left at [`MANUAL_CERT_PATH`] goes; a CA
     /// the person installed from it is theirs to remove. Answers whether a store file went.
-    pub fn distrust_inspection_ca(&self, system: &[String], user: &[String], shas: &[String], manual: bool) -> Result<bool, String> {
+    pub fn distrust_inspection_ca(
+        &self,
+        system: &[String],
+        user: &[String],
+        shas: &[String],
+        boot: &str,
+        manual: bool,
+    ) -> Result<bool, String> {
         if manual {
             self.shell(&format!("rm -f {MANUAL_CERT_PATH}"), self.deadlines.query)?;
         }
@@ -284,7 +317,8 @@ impl Adb {
             store_shas(&l, store).into_iter().find(|(n, _)| n == name).map(|(_, sha)| shas.iter().any(|s| s.eq_ignore_ascii_case(&sha)))
         };
         let mut removed = false;
-        for name in system {
+        let same_boot = !l.stale && !boot.is_empty() && l.boot_id == boot;
+        for name in system.iter().filter(|_| same_boot) {
             let listed = l.added.contains(name);
             // A tmpfs over the store with no list holding the file that is still simee's CA is
             // simee's too: an install from before the list existed (what `distrust_ca` also
@@ -341,6 +375,20 @@ mod tests {
         sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("cert").sha256
     }
 
+    /// The guest's boot id as the record would hold it.
+    fn boot(adb: &crate::apps::Adb) -> String {
+        adb.boot_id().expect("boot id")
+    }
+
+    /// Every one-line CA script the fake guest was sent parses as shell (the fake doesn't run them).
+    fn assert_scripts_parse(rig: &AdbRig) {
+        for c in rig.fake.calls().iter().filter(|c| c.starts_with("shell echo @simee-ca:") && !c.contains("BEGIN CERT")) {
+            let c = c.strip_prefix("shell ").unwrap_or(c);
+            let ok = std::process::Command::new("/bin/sh").args(["-n", "-c", c]).status().expect("sh").success();
+            assert!(ok, "does not parse: {c}");
+        }
+    }
+
     const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----\n";
 
     #[test]
@@ -386,7 +434,10 @@ mod tests {
         let calls = rig.fake.calls();
         let remove = calls.iter().find(|c| c.contains("@simee-ca:remove system 1a2b3c4d.0")).expect("remove");
         assert!(remove.contains("grep -vx 1a2b3c4d.0 /data/local/tmp/simee-ca.added"), "{remove}");
-        assert!(remove.contains("if [ ! -s /data/local/tmp/simee-ca.added ]; then"), "the mounts go only with the last: {remove}");
+        assert!(
+            remove.contains("if [ $stale = 0 ] && [ ! -s /data/local/tmp/simee-ca.added ]; then"),
+            "the mounts go only with the last: {remove}"
+        );
     }
 
     #[test]
@@ -418,7 +469,7 @@ mod tests {
         let (sys, user) = (vec![NAME.to_owned()], vec![NAME.to_owned()]);
         assert!(adb.trusts_inspection_ca(&sys, &user, &[sha()]).expect("trusts"));
         assert!(!adb.trusts_inspection_ca(&sys, &user, &["00".repeat(32)]).expect("trusts"), "another CA's SHA");
-        assert!(adb.distrust_inspection_ca(&sys, &user, &[sha()], false).expect("distrust"));
+        assert!(adb.distrust_inspection_ca(&sys, &user, &[sha()], &boot(&adb), false).expect("distrust"));
         assert!(rig.fake.ca_names("ca.ovl").is_empty() && rig.fake.ca_names("ca.user").is_empty() && !rig.fake.ca_trusted());
         // Before Android 14 nothing is bound over the APEX store.
         rig.fake.put("sdk", b"33\n");
@@ -435,12 +486,12 @@ mod tests {
         rig.fake.forget_ca_added();
         assert!(rig.fake.ca_names("ca.ovl") == [NAME]);
         let sys = vec![NAME.to_owned()];
-        assert!(adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"), "answers truthfully");
+        assert!(adb.distrust_inspection_ca(&sys, &[], &[sha()], &boot(&adb), false).expect("off"), "answers truthfully");
         assert!(rig.fake.ca_names("ca.ovl").is_empty(), "the tmpfs is gone");
         // A tmpfs with a list that doesn't name the file still leaves it (someone else's).
         adb.trust_ca("1a2b3c4d.0", PEM).expect("another");
         rig.fake.ca_file("ca.ovl", NAME, ROOT.as_bytes());
-        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"), "not in a non-empty list");
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], &boot(&adb), false).expect("off"), "not in a non-empty list");
         assert!(rig.fake.ca_names("ca.ovl").contains(&NAME.to_owned()));
     }
 
@@ -456,11 +507,59 @@ mod tests {
         // A foreign tool's tmpfs, holding its own CA, no simee list.
         rig.fake.ca_file("ca.ovl", "aaaaaaaa.0", PEM.as_bytes());
         let sys = vec![NAME.to_owned()];
-        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("off"));
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], &boot(&adb), false).expect("off"));
         assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"], "the foreign mount stays");
         // inspect_on's undo is the same call.
-        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], false).expect("undo"));
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], &boot(&adb), false).expect("undo"));
         assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"]);
+    }
+
+    /// Inspection on, the guest reboots (its tmpfs goes, simee's list in /data stays, the boot id
+    /// changes), another tool mounts its own tmpfs (holding the simee CA too, as a tool that copies
+    /// the user CAs does): off, from the boot the record names, leaves that mount alone, clears the
+    /// stale list and still takes the user store's file back.
+    #[test]
+    fn off_after_a_reboot_never_unmounts_a_tmpfs_another_tool_mounted() {
+        let rig = AdbRig::new("inspect-reboot");
+        let adb = rig.adb("emulator-5584");
+        let t = adb.plan_inspection_ca(ROOT, false).expect("plan");
+        adb.trust_inspection_ca(&t, ROOT).expect("on");
+        let recorded = boot(&adb);
+        let (sys, user) = (vec![NAME.to_owned()], vec![NAME.to_owned()]);
+        rig.fake.drop_ca_tmpfs();
+        assert_ne!(boot(&adb), recorded, "the guest booted again");
+        rig.fake.ca_file("ca.ovl", NAME, ROOT.as_bytes());
+        rig.fake.ca_file("ca.ovl", "aaaaaaaa.0", PEM.as_bytes());
+        assert!(adb.distrust_inspection_ca(&sys, &user, &[sha()], &recorded, false).expect("off"), "the user store's file went");
+        assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME, "aaaaaaaa.0"], "the other tool's mount stays");
+        assert!(rig.fake.ca_names("ca.user").is_empty());
+        assert!(!rig.fake.ca_trusted(), "the stale list is cleared");
+        // Again, now the list is gone: still not simee's to unmount.
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], &recorded, false).expect("off again"));
+        assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME, "aaaaaaaa.0"]);
+        // An unknown boot (a record from before the stamp) is not proof either.
+        assert!(!adb.distrust_inspection_ca(&sys, &[], &[sha()], "", false).expect("unstamped"));
+        assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME, "aaaaaaaa.0"]);
+        let calls = rig.fake.calls();
+        assert!(!calls.iter().any(|c| c.contains("@simee-ca:remove system")), "no system removal ran: {calls:?}");
+        assert_scripts_parse(&rig);
+    }
+
+    /// `cert_remove` itself (`distrust_ca`) after a reboot clears the stale list and leaves
+    /// another tool's mount; and a list from this boot is still honoured.
+    #[test]
+    fn removing_a_ca_after_a_reboot_leaves_another_tools_mount() {
+        let rig = AdbRig::new("inspect-reboot-remove");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca(NAME, ROOT).expect("trust");
+        rig.fake.drop_ca_tmpfs();
+        rig.fake.ca_file("ca.ovl", "aaaaaaaa.0", PEM.as_bytes());
+        adb.distrust_ca(NAME).expect("nothing of simee's to remove");
+        assert_eq!(rig.fake.ca_names("ca.ovl"), ["aaaaaaaa.0"], "the other tool's mount stays");
+        assert!(!rig.fake.ca_trusted());
+        let remove = rig.fake.calls().into_iter().find(|c| c.contains("@simee-ca:remove system")).expect("remove");
+        assert!(remove.contains("/proc/sys/kernel/random/boot_id") && remove.contains("simee-ca.added.boot"), "{remove}");
+        assert_scripts_parse(&rig);
     }
 
     /// A CA `cert_install` put in both stores (or a person put in the user store) is inspection's
@@ -475,7 +574,7 @@ mod tests {
         let t = adb.plan_inspection_ca(ROOT, false).expect("plan");
         assert_eq!((t.system.as_deref(), t.user.as_deref()), (None, None), "both stores have it");
         adb.trust_inspection_ca(&t, ROOT).expect("nothing to write");
-        assert!(!adb.distrust_inspection_ca(&[], &[], &[sha()], false).expect("off"));
+        assert!(!adb.distrust_inspection_ca(&[], &[], &[sha()], &boot(&adb), false).expect("off"));
         assert_eq!((rig.fake.ca_names("ca.ovl"), rig.fake.ca_names("ca.user")), (vec![NAME.to_owned()], vec![NAME.to_owned()]));
         // A recorded name whose file someone replaced stays too.
         adb.distrust_user_ca(NAME).expect("clear");
@@ -483,7 +582,7 @@ mod tests {
         let t = adb.plan_inspection_ca(ROOT, false).expect("plan");
         assert_eq!(t.user.as_deref(), Some("0297e8ef.1"), "the next free name");
         adb.trust_inspection_ca(&t, ROOT).expect("trust");
-        assert!(adb.distrust_inspection_ca(&[], &["0297e8ef.0".into(), "0297e8ef.1".into()], &[sha()], false).expect("off"));
+        assert!(adb.distrust_inspection_ca(&[], &["0297e8ef.0".into(), "0297e8ef.1".into()], &[sha()], &boot(&adb), false).expect("off"));
         assert_eq!(rig.fake.ca_names("ca.user"), [NAME], "only inspection's file went");
         assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME], "cert_install's system CA stays");
     }
@@ -512,7 +611,7 @@ mod tests {
         assert_eq!((t.plan, t.system, t.user), (AndroidPlan::Manual, None, None));
         adb.trust_inspection_ca(&adb.plan_inspection_ca(ROOT, true).expect("manual"), ROOT).expect("offered");
         assert!(rig.fake.ca_offered() && !rig.fake.ca_trusted());
-        assert!(!adb.distrust_inspection_ca(&[], &[], &[sha()], true).expect("withdrawn"), "no store file was simee's");
+        assert!(!adb.distrust_inspection_ca(&[], &[], &[sha()], &boot(&adb), true).expect("withdrawn"), "no store file was simee's");
         assert!(!rig.fake.ca_offered());
     }
 }

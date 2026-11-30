@@ -54,6 +54,9 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             Ok(out)
         }
         "network_flows" => crate::inspect::flows(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_har" => {
+            crate::inspect::har(&key(d), &d.info.udid, p, "no inspection proxy for this device; call network_inspect {on: true}")
+        }
         "network_inspect" => {
             if crate::params::need_bool(p, "on")? {
                 inspect_on(android, d, p)
@@ -174,6 +177,7 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
     #[cfg(feature = "inspect")]
     {
         let adb = d.adb(android)?;
+        let boot = adb.boot_id()?;
         let ca = crate::inspect::ca()?;
         // What the guest is given, and the names it is recorded (and later removed) by, come
         // from the same text.
@@ -204,6 +208,12 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
         let prior = crate::inspect::read_record(&key);
         let mut rec = crate::inspect::Record::begin(&key, "android", &d.info.udid);
         rec.add_sha(&sha);
+        // System-store files an earlier boot's inspection wrote went with its tmpfs: they stay
+        // recorded only for the boot that wrote them.
+        if rec.android_boot != boot {
+            rec.android_names.clear();
+            rec.android_boot = boot.clone();
+        }
         if let Some(n) = &trust.system {
             rec.add_android_name(n);
         }
@@ -218,7 +228,7 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             if trusted {
                 let (system, user): (Vec<String>, Vec<String>) =
                     (trust.system.iter().cloned().collect(), trust.user.iter().cloned().collect());
-                let _ = adb.distrust_inspection_ca(&system, &user, std::slice::from_ref(&sha), rec.android_manual);
+                let _ = adb.distrust_inspection_ca(&system, &user, std::slice::from_ref(&sha), &boot, rec.android_manual);
             }
             crate::inspect::with_proxies(|m| m.remove(&key));
             crate::inspect::set_owned(&key, false);
@@ -281,10 +291,12 @@ fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
         }
         _ => false,
     };
-    let (system, user, manual) =
-        rec.as_ref().map(|r| (r.android_names.clone(), r.android_user_names.clone(), r.android_manual)).unwrap_or_default();
+    let (system, user, manual, boot) = rec
+        .as_ref()
+        .map(|r| (r.android_names.clone(), r.android_user_names.clone(), r.android_manual, r.android_boot.clone()))
+        .unwrap_or_default();
     let shas = crate::inspect::known_shas(rec.as_ref());
-    let removed = match adb.distrust_inspection_ca(&system, &user, &shas, manual) {
+    let removed = match adb.distrust_inspection_ca(&system, &user, &shas, &boot, manual) {
         Ok(removed) => removed,
         Err(e) => {
             failures.push(e);

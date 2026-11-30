@@ -1,6 +1,5 @@
-//! Host thread operations that std and rustix don't wrap. Hole punching lives in `emu-hostfs`,
-//! re-exported here for the VMM's callers.
-pub use emu_hostfs::punch_hole;
+//! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
+//! `emu-sparse`.
 
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
@@ -70,6 +69,7 @@ pub fn process_alive(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     /// A thread's QoS reads back, and a thread it spawns afterwards does NOT inherit it (it starts

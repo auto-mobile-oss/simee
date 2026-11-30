@@ -16,9 +16,11 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
-emu-hostfs.workspace = true
+emu-sparse.workspace = true
 flate2 = { workspace = true, optional = true }
 roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha1_smol.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true

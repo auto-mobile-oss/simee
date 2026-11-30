@@ -266,6 +266,18 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(guarded.call("network_flows", &json!({"device": "phone", "reveal": true})).expect_err("guard").contains("read-only"));
     assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
+    // A HAR export writes a file: not a read, but asked about only when it writes secrets.
+    let har = json!({"device": "phone", "path": "/tmp/x.har"});
+    assert!(matches!(safety.check(&TwoSets, "agent", "network_har", &har), Verdict::Go(..)));
+    for (extra, says) in [("bodies", "bodies"), ("reveal", "bearer tokens")] {
+        let mut args = har.clone();
+        args[extra] = json!(true);
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "network_har", &args) else { panic!("{extra} must be confirmed") };
+        assert!(c.message.contains("/tmp/x.har") && c.message.contains(says), "{}", c.message);
+    }
+    assert!(may_confirm("network_har") && confirm_sentence("network_har").contains("bodies: true"));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "network_har", &har) else { panic!("a read-only client writes no file") };
+    assert!(why.contains("read-only"), "{why}");
 }
 
 /// `trust: "manual"` is for an image without root (the API refuses it elsewhere), so its confirmation
@@ -324,9 +336,13 @@ fn installing_or_removing_a_ca_is_confirmed() {
     let user = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "x", "scope": "user", "confirm": true}));
     let Verdict::Confirm(c, _) = user else { panic!("an agent's own confirm: true doesn't skip the question") };
     assert!(c.message.contains("user CA store"), "{}", c.message);
-    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "ab"}));
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "f17c965e96132e56"}));
     let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
-    assert!(c.message.contains("SHA-256 `ab`"), "{}", c.message);
+    assert!(c.message.contains("whose SHA-256 starts `f17c965e96132e56`"), "{}", c.message);
+    let full = "f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0";
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": full}));
+    let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
+    assert!(c.message.contains(&format!("with SHA-256 `{full}`")) && !c.message.contains("starts"), "{}", c.message);
     assert!(matches!(safety.check(&TwoSets, "agent", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
     assert!(may_confirm("cert_install") && may_confirm("cert_remove") && !may_confirm("certs"));
     let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
