@@ -26,6 +26,7 @@ simee create "Watch" "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor
 simee create "TV" "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv
 simee create "Vision" "Apple Vision Pro" "visionOS 26.0" --form-factor vision
 simee boot <device>                          # waits until the device finishes booting
+simee boot Watch --companions                # also boots its linked phone first (and a phone's watches and headsets after it)
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
 simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it

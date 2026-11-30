@@ -245,6 +245,10 @@ enum Cmd {
         /// Android: link the front camera to this source first, as `camera link --front` does.
         #[arg(long, value_name = "SOURCE")]
         camera_front: Option<String>,
+        /// Also boot the devices it is linked to (`simee links`): its phone first, then its watches
+        /// and headsets. A companion that fails to boot is reported, not fatal.
+        #[arg(long)]
+        companions: bool,
     },
     /// Boot several devices of one platform, a few at a time, and print each one's timings.
     /// Exits non-zero only when a device failed to boot (one that booted but didn't settle in
@@ -1302,7 +1306,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
-        Cmd::Boot { device, timeout, env, shaped, settle, settle_timeout, settle_cpu, profile, audio, camera_back, camera_front } => {
+        Cmd::Boot {
+            device,
+            timeout,
+            env,
+            shaped,
+            settle,
+            settle_timeout,
+            settle_cpu,
+            profile,
+            audio,
+            camera_back,
+            camera_front,
+            companions,
+        } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
             let mut params = json!({"device": device, "timeout_s": timeout, "env": env, "shaped": shaped});
@@ -1323,12 +1340,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if audio {
                 params["audio"] = json!(true);
             }
+            if companions {
+                params["companions"] = json!(true);
+            }
             for (key, source) in [("camera_back", camera_back), ("camera_front", camera_front)] {
                 if let Some(source) = source {
                     params[key] = json!(camera_source(&source));
                 }
             }
             let timed = call("boot", params)?;
+            for c in timed["companions"].as_array().into_iter().flatten() {
+                match c["error"].as_str() {
+                    Some(why) => writeln!(err, "companion {} ({}) did not boot: {why}", text(&c["name"]), text(&c["role"]))?,
+                    None => writeln!(err, "companion {} ({}) booted", text(&c["name"]), text(&c["role"]))?,
+                }
+            }
             // Without settle or a profile there are no timings, only the admission (#275).
             if timed.get("device").is_some() {
                 writeln!(out, "{}", boot_line(&timed))?;
@@ -2889,6 +2915,8 @@ mod tests {
         // Android devices boot silent unless `--audio`.
         assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { audio: false, .. })));
         assert!(matches!(parse(&["boot", "a", "--audio"]), Ok(Cmd::Boot { audio: true, .. })));
+        assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { companions: false, .. })), "linked devices stay as they are");
+        assert!(matches!(parse(&["boot", "a", "--companions"]), Ok(Cmd::Boot { companions: true, .. })));
     }
 
     #[test]

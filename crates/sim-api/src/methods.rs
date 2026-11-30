@@ -11,7 +11,7 @@ use sim_core::platform::Platform;
 use sim_host::Verdict;
 use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step, SystemClock, Wait, admit, pace, verdict_name};
 
-use crate::params::{need_str, opt_form_factor, opt_platform, str_param};
+use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
 use crate::progress::{BootHook, Handoff, call_cancelled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
 
@@ -169,9 +169,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("delete", "device; iOS: set?", "Delete a device"),
     (
         "boot",
-        "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
+        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission; the result's `companions` lists each with `booted` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -1735,6 +1735,9 @@ fn progress(method: &str, step: &Step) {
 /// reports its start and end as steps; a cancelled `boot` shuts down the device it was booting,
 /// and a `create` or `clone` cancelled while it ran deletes the device it made.
 fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    if method == "boot" && opt_bool(p, "companions")?.unwrap_or(false) {
+        return boot_with_companions(s, p);
+    }
     let mode = admission_mode(method, p)?;
     if method == "boot_many" {
         return boot_many_admitted(s, p, mode);
@@ -1818,6 +1821,37 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
     }
     Ok(with_admission(result, &a, pacing))
+}
+
+/// `boot {companions: true}`: the device and the devices it is linked to (kept links and iOS
+/// pairs), phone first, each through `boot` as the caller asked for it. A companion that fails to
+/// boot is reported in `companions`, not an error.
+fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let main = resolve(s, p)?;
+    let (before, after) = crate::links::companions_of(s, &main)?;
+    let mut own = p.clone();
+    if let Some(fields) = own.as_object_mut() {
+        fields.remove("companions");
+    }
+    // A companion boots with the caller's timeout and admission, not the main device's own settings.
+    let mut theirs = json!({});
+    for key in ["timeout_s", "admission", "admission_timeout_s"] {
+        if let Some(v) = p.get(key) {
+            theirs[key] = v.clone();
+        }
+    }
+    let s = std::cell::RefCell::new(s);
+    crate::links::boot_around(
+        &before,
+        &after,
+        |c| {
+            let mut q = theirs.clone();
+            q["device"] = json!(c.id);
+            q["platform"] = json!(c.platform.as_str());
+            dispatch(&mut s.borrow_mut(), "boot", &q)
+        },
+        || dispatch(&mut s.borrow_mut(), "boot", &own),
+    )
 }
 
 /// `boot_many` with its admission. `wait` boots the devices in chunks as the host admits them,
