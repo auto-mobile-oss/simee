@@ -679,7 +679,7 @@ fn screen(s: &State) -> El {
         })
         // With the stylus on (Android tablets), the pointer over the screen is the pen hovering.
         .on_layout(|s: &mut State, r: [f32; 4]| {
-            s.screen_view = (r[2], r[3]);
+            s.screen_size = (r[2], r[3]);
             s.bezel.screen = r;
         })
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
