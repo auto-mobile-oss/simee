@@ -75,6 +75,9 @@ pub struct Usage {
     pub state: Option<State>,
     pub keep: bool,
     pub video: Option<VideoState>,
+    /// No readable manifest and nothing in the directory but its lock: what a `delete` racing a
+    /// `recover` leaves. Pruning collects it.
+    pub empty: bool,
 }
 
 /// A recording the owner may delete to get under the quota.
@@ -208,8 +211,18 @@ impl RecordingStore {
     /// and a later `update` of it is `NotFound`. Whether an owner still writes it is the caller's
     /// to check ([`State::is_live`]).
     pub fn delete(&self, device: &str, id: &str) -> io::Result<()> {
+        self.delete_if(device, id, |_, _| true).map(|_| ())
+    }
+
+    /// [`Self::delete`] when `allow` says so, decided under `manifest.lock` from the manifest as
+    /// it is now (`None` when it can't be read) and the files present; `Ok(false)` leaves the
+    /// recording alone. A recording pinned or restarted after a caller's own check is kept.
+    fn delete_if(&self, device: &str, id: &str, allow: impl FnOnce(Option<&Manifest>, &Path) -> bool) -> io::Result<bool> {
         let dir = self.dir(device, id)?;
         let lock = open_lock(&dir, false)?;
+        if !allow(read_manifest(&dir).ok().as_ref(), &dir) {
+            return Ok(false);
+        }
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             if entry.file_name() == LOCK {
@@ -224,7 +237,32 @@ impl RecordingStore {
         }
         // Windows can't remove a file that is open.
         drop(lock);
-        fs::remove_dir_all(&dir)
+        fs::remove_dir_all(&dir)?;
+        Ok(true)
+    }
+
+    /// Deletes [`Self::prune_candidates`] for `quota`, re-checking each under its manifest lock
+    /// so one pinned, restarted or deleted since the scan is skipped. Returns what was deleted.
+    pub fn prune(&self, quota: u64) -> io::Result<Vec<Candidate>> {
+        self.prune_these(self.prune_candidates(quota)?)
+    }
+
+    /// The delete step of [`Self::prune`] for a scan's `candidates`, each re-checked under its
+    /// lock.
+    pub fn prune_these(&self, candidates: Vec<Candidate>) -> io::Result<Vec<Candidate>> {
+        let mut done = Vec::new();
+        for c in candidates {
+            match self.delete_if(&c.device, &c.id, |m, dir| match m {
+                Some(m) => prunable(m),
+                None => is_empty_husk(dir),
+            }) {
+                Ok(true) => done.push(c),
+                Ok(false) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(done)
     }
 
     /// What each recording takes (of `device`, or all).
@@ -241,6 +279,7 @@ impl RecordingStore {
                     state: manifest.as_ref().map(|m| m.state),
                     keep: manifest.as_ref().is_none_or(|m| m.keep),
                     video: manifest.as_ref().and_then(|m| m.video.as_ref().map(|v| v.state)),
+                    empty: manifest.is_none() && is_empty_husk(&dir),
                 }
             })
             .collect())
@@ -249,14 +288,17 @@ impl RecordingStore {
     /// The recordings to delete, oldest first, to bring the host's recordings under `quota` bytes:
     /// only unkept ones, never one that is `recording` or `finalizing` or whose video is
     /// `transcoding`, and none when already under. Stops once enough would be freed, so the
-    /// result can still leave the store over quota when only kept recordings remain.
+    /// result can still leave the store over quota when only kept recordings remain. An empty
+    /// husk ([`Usage::empty`]) is always a candidate: it frees nothing and is never wanted.
+    /// This is a scan: [`Self::prune`] re-checks each under its lock.
     pub fn prune_candidates(&self, quota: u64) -> io::Result<Vec<Candidate>> {
         let usage = self.usage(None)?;
+        let mut out: Vec<Candidate> =
+            usage.iter().filter(|u| u.empty).map(|u| Candidate { device: u.device.clone(), id: u.id.clone(), bytes: u.bytes }).collect();
         let mut over = usage.iter().map(|u| u.bytes).sum::<u64>().saturating_sub(quota);
         let mut eligible: Vec<&Usage> =
             usage.iter().filter(|u| !u.keep && u.state.is_some_and(|s| !s.is_live()) && u.video != Some(VideoState::Transcoding)).collect();
         eligible.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.device.cmp(&b.device)));
-        let mut out = Vec::new();
         for u in eligible {
             if over == 0 {
                 break;
@@ -298,10 +340,13 @@ impl RecordingStore {
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => report.unreadable.push((id, e.to_string())),
-                Err(_) => {
+                // Only a manifest that is missing or corrupt is rebuilt; any other read error
+                // (EMFILE, EIO) says nothing about the manifest and must not replace it.
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
                     write_manifest(&dir, &rebuild(&dir, device, &id))?;
                     report.rebuilt.push(id);
                 }
+                Err(e) => return Err(e),
             }
         }
         drop(owner);
@@ -353,6 +398,18 @@ fn open_lock(dir: &Path, create: bool) -> io::Result<File> {
     let f = private_file().read(true).write(true).create(create).truncate(false).open(dir.join(LOCK))?;
     f.lock()?;
     Ok(f)
+}
+
+/// Whether pruning may delete a recording with this manifest: the scan's rule, applied again.
+fn prunable(m: &Manifest) -> bool {
+    !m.keep && !m.state.is_live() && m.video.as_ref().map(|v| v.state) != Some(VideoState::Transcoding)
+}
+
+/// A directory with nothing in it but its lock (and a manifest temp file).
+fn is_empty_husk(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    let tmp = format!(".{MANIFEST}.tmp");
+    rd.filter_map(|e| e.ok()).all(|e| e.file_name() == LOCK || e.file_name() == tmp.as_str()) && !dir.join(MANIFEST).exists()
 }
 
 fn read_manifest(dir: &Path) -> io::Result<Manifest> {
@@ -902,5 +959,92 @@ mod tests {
         // Far over: every eligible clip, oldest first, and never the take, the live one or the transcoding one.
         assert_eq!(ids(store.prune_candidates(0).unwrap()), [old_clip, new_clip]);
         let _ = (take, live_clip);
+    }
+
+    #[test]
+    fn prune_rechecks_keep_under_the_lock() {
+        let tmp = Tmp::new("prune-pin");
+        let store = tmp.store();
+        let r = make(&store, "a", 1_795_000_000, OriginKind::RingSave);
+        let id = r.manifest.id.clone();
+        store.update("a", &id, |m| m.state = State::Complete).unwrap();
+        fs::write(r.dir.join("video.webm"), [0u8; 100]).unwrap();
+        // The scan sees an unkept, complete clip.
+        let found = store.prune_candidates(0).unwrap();
+        assert_eq!(found.len(), 1);
+        // Pinned after the scan, before the delete.
+        store.update("a", &id, |m| m.keep = true).unwrap();
+        assert!(store.prune_these(found.clone()).unwrap().is_empty());
+        assert!(r.dir.join("video.webm").exists());
+        // Restarted (live) after the scan: also kept.
+        store
+            .update("a", &id, |m| {
+                m.keep = false;
+                m.state = State::Recording;
+            })
+            .unwrap();
+        assert!(store.prune_these(found.clone()).unwrap().is_empty());
+        assert!(r.dir.join("video.webm").exists());
+        // Neighbouring behaviour: still eligible, it is deleted.
+        store.update("a", &id, |m| m.state = State::Complete).unwrap();
+        assert_eq!(store.prune_these(found).unwrap().len(), 1);
+        assert!(!r.dir.exists());
+    }
+
+    #[test]
+    fn delete_if_refuses_when_the_check_fails_under_the_lock() {
+        let tmp = Tmp::new("delete-if");
+        let store = tmp.store();
+        let r = make(&store, "a", 1_795_000_000, OriginKind::RingSave);
+        let id = r.manifest.id.clone();
+        // Still recording: the prune rule says no, and nothing is touched.
+        assert!(!store.delete_if("a", &id, |m, _| m.is_some_and(prunable)).unwrap());
+        assert!(r.dir.join(MANIFEST).exists());
+        store.update("a", &id, |m| m.state = State::Complete).unwrap();
+        assert!(store.delete_if("a", &id, |m, _| m.is_some_and(prunable)).unwrap());
+        assert!(!r.dir.exists());
+    }
+
+    #[test]
+    fn prune_collects_an_empty_husk() {
+        let tmp = Tmp::new("prune-husk");
+        let store = tmp.store();
+        let r = make(&store, "a", 1_795_000_000, OriginKind::Manual);
+        let kept = make(&store, "a", 1_795_000_001, OriginKind::Manual);
+        // What a delete racing a recover leaves: the lock and nothing else.
+        fs::remove_file(r.dir.join(MANIFEST)).unwrap();
+        let u = store.usage(None).unwrap();
+        assert!(u.iter().find(|u| u.id == r.manifest.id).unwrap().empty);
+        assert!(!u.iter().find(|u| u.id == kept.manifest.id).unwrap().empty);
+        // Even under quota, and a manifest-less dir with files is not a husk.
+        let done = store.prune(u64::MAX).unwrap();
+        assert_eq!(done.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [r.manifest.id.as_str()]);
+        assert!(!r.dir.exists());
+        assert!(kept.dir.exists());
+        let torn = make(&store, "a", 1_795_000_002, OriginKind::Manual);
+        fs::remove_file(torn.dir.join(MANIFEST)).unwrap();
+        fs::write(torn.dir.join("events.jsonl"), "{}\n").unwrap();
+        assert!(store.prune(u64::MAX).unwrap().is_empty());
+        assert!(torn.dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recover_propagates_io_errors_instead_of_rebuilding() {
+        let tmp = Tmp::new("recover-io");
+        let store = tmp.store();
+        let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        let before = fs::read(r.dir.join(MANIFEST)).unwrap();
+        // A symlink loop: reading it fails with ELOOP even as root (where chmod 000 doesn't
+        // stop a read), and the error is neither missing nor corrupt. Rebuilding would replace it.
+        fs::remove_file(r.dir.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(MANIFEST, r.dir.join(MANIFEST)).unwrap();
+        let err = store.recover("d").unwrap_err();
+        assert!(!matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData), "{err:?}");
+        assert!(fs::symlink_metadata(r.dir.join(MANIFEST)).unwrap().file_type().is_symlink(), "nothing was rebuilt over it");
+        // Neighbouring behaviour: with the manifest back, recover works.
+        fs::remove_file(r.dir.join(MANIFEST)).unwrap();
+        fs::write(r.dir.join(MANIFEST), &before).unwrap();
+        assert_eq!(store.recover("d").unwrap().partial.len(), 1);
     }
 }
