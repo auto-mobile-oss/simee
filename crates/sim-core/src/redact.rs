@@ -189,8 +189,8 @@ fn mask_userinfo(text: &str) -> String {
 const KEY_EVENT: &str = "key";
 
 /// One line of a recording's `events.jsonl` as it leaves the host: `args` through
-/// [`redact`] (keyed by the event's `type`, which is the tool's name), and a `key` event's string
-/// arguments, its key names, masked. Its time, span, track and type are kept.
+/// [`redact`] (keyed by the event's `type`, which is the tool's name), and a `key` event's `usage` (and any
+/// other argument but its device) masked. Its time, span, track and type are kept.
 pub fn redact_event_row(row: &Value) -> Value {
     let mut out = row.clone();
     let Some(fields) = out.as_object_mut() else { return out };
@@ -198,19 +198,22 @@ pub fn redact_event_row(row: &Value) -> Value {
     if let Some(args) = fields.get_mut("args") {
         *args = redact(&tool, args);
         if tool == KEY_EVENT {
-            mask_strings(args, 0);
+            mask_key_args(args);
         }
     }
     out
 }
 
-fn mask_strings(value: &mut Value, depth: usize) {
-    match value {
-        Value::String(_) => *value = REDACTED.into(),
-        Value::Object(map) if depth < 16 => map.values_mut().for_each(|v| mask_strings(v, depth + 1)),
-        Value::Array(items) if depth < 16 => items.iter_mut().for_each(|v| mask_strings(v, depth + 1)),
-        Value::Object(_) | Value::Array(_) => *value = REDACTED.into(),
-        _ => {}
+/// A `key` event's arguments that say where it went, not what was pressed.
+const KEY_KEPT: &[&str] = &["device", "set"];
+
+/// Masks every argument of a `key` event but [`KEY_KEPT`]: its `usage` is a HID code (a number, so
+/// no string rule would touch it), and a PIN typed key by key is a run of them.
+fn mask_key_args(args: &mut Value) {
+    match args {
+        Value::Object(map) => map.iter_mut().filter(|(k, _)| !KEY_KEPT.contains(&k.as_str())).for_each(|(_, v)| *v = REDACTED.into()),
+        Value::Null => {}
+        other => *other = REDACTED.into(),
     }
 }
 

@@ -17,13 +17,35 @@ fn an_event_rows_args_are_redacted_like_the_audit_log_writes_them() {
 }
 
 #[test]
-fn a_key_events_names_are_masked_but_its_time_and_type_stay() {
-    let row = json!({"t": 9, "track": "input", "type": "key", "args": {"key": "h", "keys": ["u", "n"], "repeat": 2}});
+fn a_key_events_usage_is_masked_but_its_time_type_and_device_stay() {
+    // The shape sim-api's `key` records: `{device, usage}` (iOS may add `set`).
+    let row = json!({"t": 9, "track": "input", "type": "key", "args": {"device": "d", "usage": 11}});
     let out = redact_event_row(&row);
-    assert_eq!(out["args"], json!({"key": REDACTED, "keys": [REDACTED, REDACTED], "repeat": 2}));
+    assert_eq!(out["args"], json!({"device": "d", "usage": REDACTED}));
     assert_eq!((&out["t"], &out["type"]), (&json!(9), &json!("key")));
-    // Other events keep a key name that is a plain argument.
+    // Text-like arguments go too, and other events keep a plain argument.
+    let odd = redact_event_row(&json!({"type": "key", "args": {"device": "d", "usage": 4, "text": "h", "keys": [4, 5]}}));
+    assert_eq!(odd["args"], json!({"device": "d", "usage": REDACTED, "text": REDACTED, "keys": REDACTED}));
     assert_eq!(redact_event_row(&json!({"type": "button", "args": {"name": "home"}}))["args"]["name"], "home");
+}
+
+#[test]
+fn a_pin_typed_key_by_key_exports_nothing_readable() {
+    // HID usages: 1 to 4 are 0x1e to 0x21, so the PIN 1234 is four `key` events.
+    let pin = [0x1e, 0x1f, 0x20, 0x21];
+    let exported: Vec<String> = pin
+        .iter()
+        .enumerate()
+        .map(|(i, usage)| {
+            let row = json!({"t": i * 100, "d": 15, "track": "input", "type": "key", "src": "mcp", "args": {"device": "d", "usage": usage}, "ok": true});
+            redact_event_row(&row).to_string()
+        })
+        .collect();
+    for (line, usage) in exported.iter().zip(pin) {
+        assert!(!line.contains(&format!("\"usage\":{usage}")), "{line}");
+        assert!(line.contains(r#""usage":"[redacted]""#), "{line}");
+    }
+    assert_eq!(exported.len(), 4, "every press stays a row, with its time");
 }
 
 #[test]
