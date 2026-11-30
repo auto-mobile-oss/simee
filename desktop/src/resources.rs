@@ -495,6 +495,20 @@ pub struct Resources {
     ordered_at: Option<f64>,
     /// `rank_now` ranked: the next `reorder` only takes its clock as the ranking's time.
     ranked_now: bool,
+    /// "Other running" lists every device, not the busiest few.
+    pub others_open: bool,
+}
+
+/// A mean at the precision the sorts rank on: devices within a step of each other tie, and the
+/// name orders them, so two close devices don't trade places at every ranking.
+fn coarse(m: Metric, v: f32) -> f32 {
+    let step = match m {
+        Metric::Cpu => 5.0,
+        Metric::Memory => 64.0,
+        Metric::Network => 16.0,
+        Metric::Energy => 0.25,
+    };
+    (v / step).round() * step
 }
 
 /// Seconds the resource sorts keep their order before ranking again.
@@ -523,6 +537,7 @@ impl Resources {
             means: HashMap::new(),
             ordered_at: None,
             ranked_now: false,
+            others_open: false,
         }
     }
 
@@ -539,7 +554,9 @@ impl Resources {
         if self.hover && !self.means.is_empty() {
             return false;
         }
-        if self.ordered_at.is_some_and(|at| now - at < REORDER_EVERY) {
+        // A device the ranking doesn't know (just booted) or has dropped ranks without waiting.
+        let same = self.means.len() == self.history.len() && self.history.keys().all(|id| self.means.contains_key(id));
+        if same && self.ordered_at.is_some_and(|at| now - at < REORDER_EVERY) {
             return false;
         }
         self.ordered_at = Some(now);
@@ -555,7 +572,7 @@ impl Resources {
 
     fn rank(&mut self) -> bool {
         let fresh: HashMap<String, [Option<f32>; 4]> =
-            self.history.iter().map(|(id, h)| (id.clone(), Metric::ALL.map(|m| h.of(m).mean()))).collect();
+            self.history.iter().map(|(id, h)| (id.clone(), Metric::ALL.map(|m| h.of(m).mean().map(|v| coarse(m, v))))).collect();
         std::mem::replace(&mut self.means, fresh) != self.means
     }
 
@@ -1004,12 +1021,17 @@ fn other_running(s: &State, rows: &[Row], t: Theme) -> Vec<El> {
         return Vec::new();
     }
     let mut out = vec![text("OTHER RUNNING").key("resources-unlisted").font(type_::SECTION).color(t.text_secondary).pt(4.0)];
-    for row_ in others {
+    let mut others = others;
+    others.sort_by(|a, b| b.cpu_pct.unwrap_or(0.0).total_cmp(&a.cpu_pct.unwrap_or(0.0)).then_with(|| a.id.cmp(&b.id)));
+    let open = s.resources.others_open;
+    let hidden = if open { 0 } else { others.len().saturating_sub(OTHERS_SHOWN) };
+    let mut list = col().key("resources-others").w_full();
+    for row_ in others.into_iter().take(if open { usize::MAX } else { OTHERS_SHOWN }) {
         let name = crate::list::resource_name(s, &row_.id, &row_.name, &row_.platform);
         let h = history(s, &row_.id);
         let now = |m: Metric| h.and_then(|h| h.of(m).last()).map(|v| m.say(v));
         let values = [now(Metric::Cpu), now(Metric::Memory)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        out.push(
+        list = list.child(
             col()
                 .key(crate::view::row_key("resource-other", &row_.id))
                 .w_full()
@@ -1031,8 +1053,33 @@ fn other_running(s: &State, rows: &[Row], t: Theme) -> Vec<El> {
                 .child(cells(s, &row_.id, t)),
         );
     }
+    // Open, a long list scrolls in a box of its own: the device list under it keeps its room.
+    out.push(if open { list.scroll(rune::ScrollSpec { stick_bottom: false }).max_h(OTHERS_OPEN_H) } else { list });
+    if open || hidden > 0 {
+        let (label, key) =
+            if open { ("Show fewer".to_owned(), "resources-others-fewer") } else { (format!("{hidden} more"), "resources-others-more") };
+        out.push(
+            row()
+                .key(key)
+                .role("button")
+                .label(label.clone())
+                .h(20.0)
+                .px(CELL_INSET)
+                .center_y()
+                .radius(radius::SM)
+                .hover(t.hover)
+                .on_press(|s: &mut State| s.resources.others_open = !s.resources.others_open)
+                .child(text(label).font(type_::LABEL).color(t.text_secondary)),
+        );
+    }
     out
 }
+
+/// How many of the other running devices the summary lists until they're expanded: the busiest.
+const OTHERS_SHOWN: usize = 3;
+
+/// The tallest the expanded list of other running devices gets before it scrolls.
+const OTHERS_OPEN_H: f32 = 160.0;
 
 /// Resource mode's head of the list, under the search field: its title and the admission
 /// verdict, the host gauges, what's running that the list doesn't show, and the headings of the
@@ -1673,6 +1720,68 @@ mod tests {
             rt.frame(1.0 / 60.0);
             let after = order(&rt);
             assert!(pos(&after, "A1") < pos(&after, "pixel_9"), "now A1 is the busier: {after:?}");
+        }
+
+        #[test]
+        fn many_other_running_devices_are_capped_and_leave_the_list_its_room() {
+            let mut rt = runtime(scene);
+            let mut r = demo_reading();
+            for i in 0..12 {
+                let mut row = r.rows[2].clone();
+                row.id = format!("stock-{i:02}");
+                row.name = row.id.clone();
+                row.cpu_pct = Some(f64::from(i));
+                r.rows.push(row);
+            }
+            rt.update(|s, _| {
+                s.resources.apply(1.0, r.clone());
+            });
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            let list_h = |rt: &Runtime<State>| rect(rt, "device-list")[3];
+            let shown = |rt: &Runtime<State>| {
+                rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("resource-other:"))).count()
+            };
+            assert_eq!(shown(&rt), 3, "the busiest three");
+            assert!(rt.find(&crate::view::row_key("resource-other", "stock-11")).is_some(), "busiest first");
+            assert!(rt.find("resources-others-more").is_some());
+            let capped = list_h(&rt);
+            assert!(capped > 150.0, "the device list keeps its room: {capped}");
+            rt.update(|s, _| s.resources.others_open = true);
+            rt.frame(1.0 / 60.0);
+            assert!(shown(&rt) >= 3 && rt.find("resources-others-fewer").is_some(), "expanded");
+            let open = rect(&rt, "resources-others");
+            assert!(open[3] <= OTHERS_OPEN_H + 0.5, "expanded, it scrolls in its own box: {open:?}");
+            assert!(list_h(&rt) > 100.0, "still room for the device list: {}", list_h(&rt));
+            rt.update(|s, _| s.resources.others_open = false);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("resources-others-more").is_some() && rt.find("resources-others-fewer").is_none(), "collapsed again");
+        }
+
+        #[test]
+        fn close_means_tie_and_a_new_device_ranks_at_once() {
+            let mut rs = Resources::with_call(sim_api::call_method);
+            rs.apply(1.0, swapped(31.0, 32.0));
+            rs.reorder(1.0);
+            let a = rs.mean("A1", Metric::Cpu);
+            assert_eq!(a, rs.mean("pixel_9", Metric::Cpu), "within a step they rank alike");
+            rs.apply(2.0, swapped(31.0, 32.0));
+            rs.history.insert("late".into(), History::default());
+            assert!(rs.mean("late", Metric::Cpu).is_none());
+            rs.reorder(2.0);
+            assert!(rs.means.contains_key("late"), "a device not yet ranked doesn't wait the interval");
+        }
+
+        #[test]
+        fn leaving_the_window_lets_the_order_move() {
+            let mut rt = runtime(scene);
+            let (x, y) = rt.find("device-list").expect("the list");
+            rt.pointer_move(x + 4.0, y + 4.0);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.resources.hover);
+            rt.pointer_leave();
+            rt.frame(1.0 / 60.0);
+            assert!(!rt.state.resources.hover);
         }
 
         #[test]

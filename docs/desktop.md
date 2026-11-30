@@ -860,7 +860,7 @@ left and what each running device costs, in the same list:
   swap, free disk, the thermal state and the admit / hold / backoff verdict, from the API's
   `host`, each in a fixed slot (details in the tooltips), and an "Other running"
   group for running devices the list doesn't show (a stock emulator started without an AVD,
-  another device set): each with its name, latest CPU and memory and the same four sparklines.
+  another device set): each with its name, latest CPU and memory and the same four sparklines. The busiest three (by CPU) show; "N more" expands the rest in a box of its own that scrolls past 160 pt, so a farm host's emulators never squeeze the device list.
   Under it, the headings of the rows' four columns.
 - **Four sparklines per running device**, on a line under its name: CPU, memory, network and
   energy over the last minute, from `devices_usage`, one per column and no number in the row, so
@@ -871,7 +871,7 @@ left and what each running device costs, in the same list:
 - **Sorts:** the list's sort control adds CPU, memory and energy to the sorts it always has,
   costliest first by the minute's mean, so a one-second spike doesn't reorder the list. The
   order is ranked again at most every 5 seconds and never while the pointer is over the list, so
-  two devices with close means don't swap under it; choosing a sort ranks at once. Most
+  two devices with close means don't swap under it (means are compared in steps: 5 % CPU, 64 MiB, 0.25 W, so close devices tie and go by name; a device just booted ranks at once); choosing a sort ranks at once. Most
   recently focused stays the default; a resource sort chosen and then left by turning the mode
   off sorts as the default until the mode is back.
 - **Rows** do what they always do: a click shows the device in the canvas. A running device's
