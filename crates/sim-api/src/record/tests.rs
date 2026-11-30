@@ -174,6 +174,7 @@ impl Rig {
         serde_json::from_value(self.call("recording", json!({"id": id})).expect("recording")).expect("a manifest")
     }
 
+    #[cfg(unix)]
     fn store_update(&self, id: &str, change: impl FnOnce(&mut Manifest)) {
         self.rec.store.update("pixel", id, change).expect("update");
     }
