@@ -830,6 +830,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
+     running-instance advertisement and the display socket, then calls `_exit` with the same code
+     (#829): the renderer's C++ static destructors no longer run beside threads the guest started
+     in it. It moved no time: SIGINT to process gone took 140, 162 and 162 ms before (median
+     162) and 140, 170 and 179 ms after (median 170), on an API 36 google_apis phone 20 s after
+     `sys.boot_completed` (M3 Max, 2026-11-29, host load 17 to 27, no quiet gate, so not a
+     `docs/benchmarks.md` row). Console `kill` and the guest's power-off still exit 0, SIGINT
+     130, and none left the advertisement or `display.sock` behind.
 - **Plain `fsync` for guest flushes.** `std`'s `sync_data` is `F_FULLFSYNC` on macOS, which
   drains the drive cache. It was 75% of the userdata disk thread's time, and APEX
   decompression on first boot took more than 270 s; with plain `fsync` it takes about 70 s.
