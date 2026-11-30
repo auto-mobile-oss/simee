@@ -1,8 +1,10 @@
-//! Text entry on Android: which characters go as key events and which as a paste.
+//! Text entry: which characters go as key events and which as a paste, on both platforms.
 //!
-//! The keyboard (`qwerty2`) types US ASCII. Any other character is put on the guest's clipboard
-//! and pasted with Ctrl+V. The console's `clipboard set` joins its words with single spaces, so
-//! the exact text travels hex-encoded on `clipboard set-hex` / `clipboard get-hex`.
+//! The key map types US ASCII. Any other character is put on the device's clipboard and pasted.
+//! Android pastes with Ctrl+V through emu's clipboard pipe: the console's `clipboard set` joins
+//! its words with single spaces, so the exact text travels hex-encoded on `clipboard set-hex` /
+//! `clipboard get-hex`. iOS pastes with Cmd+V from the device pasteboard (`simctl pbcopy`), a
+//! whole word at a time ([`split_runs_by_word`]) because of UIKit's smart insert.
 use crate::hid::keystroke;
 
 /// A stretch of text and how it is entered.
@@ -30,6 +32,44 @@ pub fn split_runs(text: &str) -> Vec<Run> {
     for i in 1..chars.len().saturating_sub(1) {
         if !pasted[i] && pasted[i - 1] && pasted[i + 1] && !chars[i].is_control() {
             pasted[i] = true;
+        }
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for (c, p) in chars.into_iter().zip(pasted) {
+        match runs.last_mut() {
+            Some(Run::Pasted(s)) if p => s.push(c),
+            Some(Run::Typed(s)) if !p => s.push(c),
+            _ => runs.push(if p { Run::Pasted(c.to_string()) } else { Run::Typed(c.to_string()) }),
+        }
+    }
+    runs
+}
+
+/// [`split_runs`], with every word that holds a pasted character pasted whole (a word: a stretch
+/// of alphanumeric characters). iOS text fields insert a space around a paste that lands inside a
+/// word (UIKit's smart insert: "se" then a pasted "ñ" shows "se ñ"), so iOS pastes from word
+/// boundary to word boundary (#1121).
+pub fn split_runs_by_word(text: &str) -> Vec<Run> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut pasted: Vec<bool> = Vec::with_capacity(chars.len());
+    for run in split_runs(text) {
+        match run {
+            Run::Typed(s) => pasted.extend(s.chars().map(|_| false)),
+            Run::Pasted(s) => pasted.extend(s.chars().map(|_| true)),
+        }
+    }
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_alphanumeric() {
+            i += 1;
+        }
+        if pasted[start..i].contains(&true) {
+            pasted[start..i].fill(true);
         }
     }
     let mut runs: Vec<Run> = Vec::new();
@@ -125,5 +165,28 @@ mod tests {
         assert_eq!(hex_decode("6"), None);
         assert_eq!(hex_decode("zz"), None);
         assert_eq!(hex_decode("+1"), None);
+    }
+
+    #[test]
+    fn a_word_with_a_pasted_character_is_pasted_whole() {
+        assert_eq!(
+            split_runs_by_word("Cr\u{e8}me br\u{fb}l\u{e9}e, se\u{f1}or ok"),
+            [p("Cr\u{e8}me"), t(" "), p("br\u{fb}l\u{e9}e"), t(", "), p("se\u{f1}or"), t(" ok")]
+        );
+        assert_eq!(split_runs_by_word("abc café \u{65e5}\u{672c}"), [t("abc "), p("café \u{65e5}\u{672c}")]);
+    }
+
+    #[test]
+    fn ascii_and_emoji_keep_their_runs() {
+        assert_eq!(split_runs_by_word("Hello, World!\n"), [t("Hello, World!\n")]);
+        // Emoji aren't alphanumeric: the word before stays typed.
+        assert_eq!(split_runs_by_word("hi \u{1f600}!"), [t("hi "), p("\u{1f600}"), t("!")]);
+        assert!(split_runs_by_word("").is_empty());
+    }
+
+    #[test]
+    fn control_keys_stay_keys() {
+        assert_eq!(split_runs_by_word("\u{65e5}\u{672c}\u{8}\u{8a9e}"), [p("\u{65e5}\u{672c}"), t("\u{8}"), p("\u{8a9e}")]);
+        assert_eq!(split_runs_by_word("na\u{ef}ve\nok"), [p("na\u{ef}ve"), t("\nok")]);
     }
 }

@@ -15,7 +15,7 @@ use sim_core::form_factor::FormFactor;
 use sim_core::frame::encode_png;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::{Sample, ScreenEdge, pace, pace_samples};
-use sim_core::hid::{Button, KeyEvent, key_events};
+use sim_core::hid::{Button, KeyEvent};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
@@ -34,6 +34,7 @@ pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{not_settled, put_load, round, rule as settle_rule};
 
 mod park;
+mod paste;
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
@@ -1683,10 +1684,20 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 hid.button(button, Direction::Up).map_err(err)
             }))
         }
+        // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121).
         "type" => {
             let text = need_str(p, "text")?;
-            let keys = key_events(text).map_err(|c| format!("no key for {c:?} on the US layout; nothing was typed"))?;
-            null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))
+            let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
+            let settle = opt_u64(p, "clipboard_settle_ms").map_or(paste::PASTE_SETTLE, Duration::from_millis);
+            let set = input.set.clone();
+            let board = paste::Simctl { set: set.as_deref(), udid };
+            let restored =
+                input.run(udid, false, |hid, _| paste::type_text(text, restore, settle, &board, &mut |keys| send_keys(hid, keys)))?;
+            Ok(if restored {
+                json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old pasteboard was put back after settle_ms; an app that reads it later would paste the old text"})
+            } else {
+                Value::Null
+            })
         }
         "key" => {
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
