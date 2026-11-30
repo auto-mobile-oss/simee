@@ -44,6 +44,7 @@ emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.2.
 emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.2.0" }
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.2.0" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.2.0" }
+sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.2.0" }
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.2.0" }
 
 anyhow = "1"
@@ -72,7 +73,7 @@ getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
-rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "process", "std", "thread"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "process", "std", "thread", "time"] }
 # Windows named pipes for the device API (sim-api's `transport`, #246): safe, blocking pipes and
 # the SDDL parser that gives a pipe an owner-only access list. Windows only, no async runtime.
 interprocess = { version = "2", default-features = false }
@@ -145,7 +146,8 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 # (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-gfxstream (the renderer),
 # sim-winpipe (Windows named-pipe identity and access lists),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function), emu-sparse (one
-# `fcntl(F_PUNCHHOLE)` call on macOS, the same way) and
+# `fcntl(F_PUNCHHOLE)` call on macOS, the same way), sim-hostclock (one `clock_gettime(CLOCK_UPTIME_RAW)`
+# call on macOS, the same way) and
 # apps/emu (one signal-mask function, so `deny` there instead of `forbid`).
 [workspace.lints.rust]
 unsafe_code = "forbid"

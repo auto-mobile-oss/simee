@@ -2353,6 +2353,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-hostclock"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "simee-mcp"
 version = "0.2.0"
 dependencies = [

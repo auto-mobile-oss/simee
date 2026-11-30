@@ -13,7 +13,7 @@ for both is to match the stock tools exactly and then exceed them.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
   `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
-  `SetOption` call: a runtime bitrate change), `crates/emu-sparse`'s `src/macos.rs` (one
+  `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (one `clock_gettime(CLOCK_UPTIME_RAW)` call on macOS), `crates/emu-sparse`'s `src/macos.rs` (one
   `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
@@ -154,7 +154,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
   `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
-  `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
+  `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer; the raw reading is injected, callers pass `sim_hostclock::mono_ns`), `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
   std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
   `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state),
@@ -261,6 +261,9 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   one rollback copy per package in `simee/previous/` kept until the next apply or 7 days,
   `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package
   `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.
+- `crates/sim-hostclock` — `mono_ns()`, the host's raw monotonic clock as an integer (`CLOCK_UPTIME_RAW` on macOS,
+  `CLOCK_MONOTONIC` elsewhere, comparable across processes). Its own crate so `sim-core` stays FFI-free and
+  nothing links the hypervisor for it.
 - `crates/emu-sparse` — hole punching (`punch_hole`, `is_unsupported`) for `emu-sdk`'s sparse
   unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
