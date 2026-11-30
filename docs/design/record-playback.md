@@ -230,7 +230,7 @@ same frames. So the loop moves behind a per-device **encoder hub** (`sim_encode:
   (the open segment, at most 2 s). Segment length is a constant in `sim_core::recording`, not a
   parameter.
 - **Container: fragmented MP4 (`init.mp4` + `.m4s`)**, written by a small pure muxer in
-  `sim-core` (`fmp4.rs`: `ftyp`, `moov`/`trak`/`mvex`/`avcC`, `moof`/`traf`/`tfdt`/`trun`, `mdat`)
+  `sim-core` (`fmp4.rs`: `ftyp`, `moov` with its video track, `mvex` and `avcC`, `moof` with `traf` and `tfdt`, the sample run box, `mdat`)
   with tests that parse its own boxes. Annex B in, length-prefixed samples out (`annexb.rs` has the
   scan). fMP4 over MPEG-TS or raw Annex B because a segment is independently decodable with the init
   segment, the ring keeps whole segments as plain byte buffers, and a crash leaves every sealed

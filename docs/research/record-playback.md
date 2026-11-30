@@ -376,7 +376,7 @@ thumbs/                optional 1 fps JPEG strip for the scrubber
   - Fragmented output "is decodable even if the writing is interrupted"
     (https://ffmpeg.org/ffmpeg-formats.html). That gives the crash safety OBS gets from MKV.
   - AVFoundation plays MP4 natively *(inferred)*.
-  - Writing a minimal fMP4 muxer (ftyp, moov/trak/mvex, moof/traf/tfdt/trun, mdat) is a few
+  - Writing a minimal fMP4 muxer (file type, movie, movie-extends, movie-fragment and media-data boxes) is a few
     hundred lines of pure logic. It belongs in `sim-core` with unit tests, as Annex B handling
     does in `sim-encode`. The encoder's output is Annex B, so the muxer converts to
     length-prefixed AVC samples with an `avcC` from the first IDR's SPS/PPS.
