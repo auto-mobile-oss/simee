@@ -662,11 +662,20 @@ mod tests {
     #[test]
     fn an_adb_call_past_its_deadline_is_killed_and_named() {
         let mut f = fixture("hang");
-        f.adb.deadlines.query = Duration::from_millis(300);
+        // The fake adb writes its pid before it hangs: the deadline must outlast that on a slow host.
+        let began = Instant::now();
+        assert_eq!(f.adb.terminate("com.example.app"), Ok(()));
+        f.adb.deadlines.query = crate::testing::patience(began.elapsed(), Duration::from_millis(300));
         let started = Instant::now();
         let err = f.adb.terminate("com.example.hang").expect_err("wedged");
         assert!(started.elapsed() < Duration::from_secs(5), "it waited {:?}", started.elapsed());
-        assert_eq!(err, format!("`adb -s {} shell am force-stop com.example.hang` timed out after 300ms; stopped it", f.adb.serial));
+        assert_eq!(
+            err,
+            format!(
+                "`adb -s {} shell am force-stop com.example.hang` timed out after {:?}; stopped it",
+                f.adb.serial, f.adb.deadlines.query
+            )
+        );
         let pid = std::fs::read_to_string(f.root.join("sdk/platform-tools/hang.pid")).expect("hang.pid");
         let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().expect("kill -0");
         assert!(!alive.success(), "adb {} was killed", pid.trim());

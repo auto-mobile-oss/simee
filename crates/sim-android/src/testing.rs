@@ -433,6 +433,13 @@ impl Hardware {
     }
 }
 
+/// A deadline for a test that wants a real process to finish its work before time runs out: what
+/// `observed` (the same work, timed here a moment ago) took, ten times over, and at least `floor`.
+/// A fixed few hundred milliseconds is what a loaded host spends starting one process.
+pub fn patience(observed: Duration, floor: Duration) -> Duration {
+    (observed * 10).max(floor)
+}
+
 /// `lines` once it holds `n` entries (or after 5 s, whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(5);

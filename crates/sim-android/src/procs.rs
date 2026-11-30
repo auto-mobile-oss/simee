@@ -567,10 +567,15 @@ garbage line
     fn exec_stops_a_program_past_its_timeout() {
         let f = fixture("exectimeout");
         let file = f.root.join("program.pid");
-        let limits = ExecLimits { timeout: Duration::from_millis(400), ..ExecLimits::default() };
+        // Time the same start with room to spare: the deadline must pass after the device says it
+        // started the program (the pid line), which a loaded host takes longer to reach.
+        let began = Instant::now();
+        f.adb.exec("sh", &strings(&["-c", "true"]), &[], ExecLimits::default()).expect("a quick program");
+        let timeout = crate::testing::patience(began.elapsed(), Duration::from_millis(400));
+        let limits = ExecLimits { timeout, ..ExecLimits::default() };
         let script = format!("echo $$ > '{}'; exec sleep 30", file.display());
         let err = f.adb.exec("sh", &strings(&["-c", &script]), &[], limits).expect_err("timeout");
-        assert!(err.starts_with("`sh` timed out after 400ms; stopped it"), "{err}");
+        assert!(err.starts_with(&format!("`sh` timed out after {timeout:?}; stopped it")), "{err}");
         let pid = written_pid(&file);
         let calls = f.calls.calls();
         assert!(calls.last().is_some_and(|c| c.contains(&format!("simee_start {pid})"))), "the stop names the program's pid: {calls:?}");
