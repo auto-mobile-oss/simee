@@ -130,7 +130,7 @@ fn exit_after_stop(code: i32, steps: &mut impl Exiting) -> ! {
 /// [`exit_after_stop`] does first, then `_exit`. It leaves the display socket to whoever owns it
 /// (a front end finds it stale), and, like the orderly exit, runs no static destructor (the
 /// renderer's, while threads are stuck in it).
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn exit_forced(code: i32, steps: &mut impl Exiting) -> ! {
     steps.flush_logs();
     steps.remove_advertisement();
@@ -143,14 +143,13 @@ fn exit_forced(code: i32, steps: &mut impl Exiting) -> ! {
 #[derive(Default)]
 struct Held {
     advert: std::sync::Mutex<Option<console::Advertisement>>,
-    /// The instance's logcat spool, once it has one (a hypervisor boot's forced exit drains it).
-    #[cfg_attr(not(hv), allow(dead_code))]
+    /// The instance's logcat spool, once it has one (a forced exit drains it).
     logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
 }
 
 #[cfg(boots)]
 impl Held {
-    #[cfg_attr(not(soft), allow(dead_code))]
+    #[cfg(test)]
     fn with_advert(advert: Option<console::Advertisement>) -> Held {
         Held { advert: std::sync::Mutex::new(advert), ..Held::default() }
     }
@@ -165,7 +164,6 @@ impl Held {
 /// (`exit_after_stop`, `exit_forced`) remove it in their own order and `_exit`, so this never
 /// runs on them.
 #[cfg(boots)]
-#[cfg_attr(not(hv), allow(dead_code))]
 struct AdvertGuard<'a>(&'a Held);
 
 #[cfg(boots)]
@@ -201,11 +199,12 @@ impl Exiting for Shutdown<'_> {
     }
 }
 
-/// The stop watcher's side of [`Held`], for [`exit_forced`].
-#[cfg(hv)]
+/// The stop watcher's side of [`Held`], for [`exit_forced`] (a hypervisor boot's and software
+/// mode's).
+#[cfg(boots)]
 struct Forced<'a>(&'a Held);
 
-#[cfg(hv)]
+#[cfg(boots)]
 impl Exiting for Forced<'_> {
     fn flush_logs(&mut self) {
         // console.log is written unbuffered; logcat's queue and stderr are what's held (stdout's
@@ -751,6 +750,43 @@ mod tests {
         assert!(!path.exists(), "removed while the stop watcher still holds Held");
         assert!(watcher.take_advert().is_none(), "taken, so a later exit can't remove it twice");
         let _ = std::fs::remove_dir_all(dir.parent().expect("root"));
+    }
+
+    /// The stop watcher's forced exit, on every target that boots (software mode's too, #967):
+    /// logcat's queued tail reaches `-logcat-output`'s file and the advertisement is gone before
+    /// the `_exit` (not called here: it would end the test process).
+    #[cfg(boots)]
+    #[test]
+    fn the_stop_watchers_forced_steps_drain_logcat_and_remove_the_advertisement() {
+        let root = std::env::temp_dir().join(format!("emu-forced-steps-{}", std::process::id()));
+        let dir = root.join("running");
+        let ad = console::Advertisement::write_in(
+            &dir,
+            "Forced_AVD",
+            std::path::Path::new("/avds/Forced_AVD.avd"),
+            5708,
+            Duration::from_secs(3600),
+        );
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(path.exists(), "written");
+        let log = root.join("logcat.txt");
+        let opts = args::Opts { logcat_output: Some(log.display().to_string()), ..args::Opts::default() };
+        let spool = instance::logcat_sink(&opts, None).expect("sink").expect("a writer");
+        let held = Held::with_advert(ad);
+        let _ = held.logcat.set(spool.clone());
+        let mut want = String::new();
+        for i in 0..64 {
+            let line = format!("11-29 09:58:57.210   642   680 I Tag: line {i}\n");
+            spool.send(line.as_bytes());
+            want.push_str(&line);
+        }
+        let mut forced = Forced(&held);
+        forced.flush_logs();
+        forced.remove_advertisement();
+        assert_eq!(std::fs::read_to_string(&log).expect("read"), want);
+        assert!(!path.exists(), "removed by the forced exit");
+        assert!(held.take_advert().is_none(), "taken, so the orderly exit can't remove it twice");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
