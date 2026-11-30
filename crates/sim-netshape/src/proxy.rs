@@ -943,6 +943,10 @@ pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &
 /// direction stops making more.
 const OUTBOX_ROOM: usize = 1 << 20;
 
+/// The longest a relay holds the device side open for answers a rule's delay holds back: the
+/// longest delay a rule may have, and a margin to write the answer.
+const HOLD_BOUND: Duration = Duration::from_millis(crate::mock::MAX_DELAY_MS + 5_000);
+
 /// What the mocker made for the device and hasn't been written yet, in the order made.
 #[derive(Default)]
 struct Outbox {
@@ -952,6 +956,8 @@ struct Outbox {
     flushing: bool,
     /// A write failed: the device is gone.
     failed: bool,
+    /// Answers a rule's delay still holds back: the device side stays open for them.
+    held: usize,
 }
 
 /// A connection's mocker (#708) and how its output reaches each side. Bytes for the device are
@@ -1001,6 +1007,7 @@ impl Mocking {
             g.queue.clear();
             g.bytes = 0;
             g.flushing = false;
+            g.held = 0;
             g
         })
     }
@@ -1042,16 +1049,39 @@ impl Mocking {
         }
     }
 
-    /// Waits until everything queued for the device has been written (or a write failed). Called
-    /// before the device side is closed: `flush` returns at once when another thread is writing
-    /// (it takes what was queued too), so without this a close could overtake that thread's
-    /// bytes. Takes no lock while it waits, so the other direction goes on reading the upload.
+    /// Waits until everything queued for the device has been written (or a write failed), and
+    /// until the answers a rule's delay holds back are written too, for at most [`HOLD_BOUND`].
+    /// Called before the device side is closed: `flush` returns at once when another thread is
+    /// writing (it takes what was queued too), so without this a close could overtake that
+    /// thread's bytes, and an origin that closes an idle connection during a delay would reset
+    /// the app instead of letting it have the answer. Takes no lock while it waits, so the other
+    /// direction goes on reading the upload.
     pub fn settle(&self) -> bool {
+        self.settle_within(HOLD_BOUND)
+    }
+
+    fn settle_within(&self, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
         let mut o = self.outbox();
-        while (o.flushing || !o.queue.is_empty()) && !o.failed {
-            o = self.drained.wait(o).unwrap_or_else(|p| p.into_inner());
+        while (o.flushing || !o.queue.is_empty() || o.held > 0) && !o.failed {
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
+            o = self.drained.wait_timeout(o, left).unwrap_or_else(|p| p.into_inner()).0;
         }
         !o.failed
+    }
+
+    /// An answer is held back by a rule's delay: [`Mocking::settle`] waits for it, until
+    /// [`Mocking::unhold`] says it is queued.
+    pub fn hold(&self) {
+        self.outbox().held += 1;
+    }
+
+    /// A held answer is queued for the device (or won't come).
+    pub fn unhold(&self) {
+        let mut o = self.outbox();
+        o.held = o.held.saturating_sub(1);
+        drop(o);
+        self.drained.notify_all();
     }
 
     /// Bytes the device sent (the watcher has seen them). `later` is told of answers due after a
@@ -1070,8 +1100,11 @@ impl Mocking {
         let rules = s.mocks.rules();
         let Ok(mut m) = self.mocker.lock() else { return false };
         let mut out = m.client(data, &rules);
+        // Held from the wait's start until the answer after it is queued, whichever way this ends.
+        let mut waiting: Option<Hold<'_>> = None;
         loop {
             self.to_device(s, watch, &out);
+            drop(waiting.take());
             drop(m);
             let ok = self.flush(device);
             s.pace(out.device.len(), false, host);
@@ -1088,6 +1121,7 @@ impl Mocking {
                 return false;
             }
             let Some(wait) = out.wait else { return true };
+            waiting = Some(Hold::new(self));
             std::thread::sleep(wait);
             m = match self.mocker.lock() {
                 Ok(m) => m,
@@ -1116,7 +1150,24 @@ impl Mocking {
         let out = crate::mock::Out { device: m.release(stream), ..Default::default() };
         self.to_device(s, watch, &out);
         drop(m);
+        self.unhold();
         self.flush(device);
+    }
+}
+
+/// One answer held back, let go on drop.
+struct Hold<'a>(&'a Mocking);
+
+impl<'a> Hold<'a> {
+    fn new(m: &'a Mocking) -> Self {
+        m.hold();
+        Hold(m)
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.0.unhold();
     }
 }
 
@@ -1316,6 +1367,27 @@ mod tests {
             last.join().expect("last");
         });
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A held answer keeps `settle` waiting until it is queued and written, and no longer than
+    /// its bound when it never comes.
+    #[test]
+    fn settling_waits_for_held_answers_within_a_bound() {
+        let mocking = Mocking::new(Box::new(Echo));
+        assert!(mocking.settle(), "nothing held, nothing to wait for");
+        mocking.hold();
+        let t = Instant::now();
+        assert!(mocking.settle_within(Duration::from_millis(200)), "a bound that runs out isn't a failed write");
+        assert!(t.elapsed() >= Duration::from_millis(200), "it waited for the held answer");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                mocking.unhold();
+            });
+            let t = Instant::now();
+            assert!(mocking.settle_within(Duration::from_secs(30)));
+            assert!(t.elapsed() < Duration::from_secs(10), "released as soon as the answer was");
+        });
     }
 
     /// A panic holding the outbox may have lost bytes: the device side then fails, loudly.
