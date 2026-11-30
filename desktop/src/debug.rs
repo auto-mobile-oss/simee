@@ -70,6 +70,10 @@ pub enum Tag {
     Har,
     /// `network_replay` of one proxied request (its seq), for the detail's Replay Result.
     Replay(u64),
+    /// `network_mocks`: the mock rules for the Network pane's editor.
+    Mocks,
+    /// `network_mock`: the rules the editor set.
+    MockSet,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -120,6 +124,9 @@ pub enum DebugAction {
     /// Sends a Network requests row's captured request again (`network_replay`, #648), once the
     /// person said yes to a method that isn't safe to repeat.
     Replay(u64),
+    /// Sets the device's mock rules (`network_mock`, #708) once the person said yes: it changes what
+    /// the device's apps are answered.
+    MockSet(Vec<Value>),
 }
 
 /// Everything the device panes show.
@@ -224,6 +231,8 @@ impl Tag {
             | Tag::Audio
             | Tag::RecordStarted
             | Tag::Har
+            | Tag::Mocks
+            | Tag::MockSet
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
@@ -518,6 +527,12 @@ impl Debug {
                 if let Some(seq) = self.requests.take_replay_request() {
                     self.submit(udid, Tag::Replay(seq), "network_replay", json!({"flow": seq, "reveal": true}));
                 }
+                if let Some(rules) = self.requests.mocks.take_set_request() {
+                    self.submit(udid, Tag::MockSet, "network_mock", json!({"rules": rules}));
+                }
+                if self.requests.mocks.take_list_request() {
+                    self.submit(udid, Tag::Mocks, "network_mocks", json!({}));
+                }
                 if now >= self.next_stream {
                     if self.sockets_pending == 0 {
                         self.list_requests(udid);
@@ -626,6 +641,7 @@ impl Debug {
                 }
             },
             DebugAction::Replay(id) => self.requests.run(id),
+            DebugAction::MockSet(rules) => self.requests.mocks.apply(rules),
             DebugAction::ExportHar => {
                 let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
                 self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));
@@ -812,6 +828,10 @@ impl Debug {
                     }
                     continue;
                 }
+                Err(e) if matches!(tag, Tag::Mocks | Tag::MockSet) => {
+                    self.requests.mocks.failed(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Har => {
                     status = Some(format!("HAR export failed: {e}"));
                     continue;
@@ -895,6 +915,8 @@ impl Debug {
                 }
                 Tag::Har => status = Some(crate::requests::har_saved(&value)),
                 Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
+                Tag::Mocks => self.requests.mocks.listed(&value),
+                Tag::MockSet => self.requests.mocks.applied(&value),
                 Tag::Certs => self.certs.listed(&value),
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {
@@ -1886,6 +1908,49 @@ mod tests {
             CONNECTIONS_PARAMS.lock().map_err(|e| e.to_string())?.push(params.clone());
         }
         Ok(json!([]))
+    }
+
+    static MOCK_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    fn mock_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "network_mocks" => {
+                MOCK_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+                Ok(json!({"rules": [{"id": "mock-test", "respond": {"status": 418}}], "file": null, "error": null}))
+            }
+            "network_mock" => {
+                MOCK_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+                Ok(json!({"rules": 1, "file": null, "inspecting": true}))
+            }
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// #708: opening the mock section lists the rules (`network_mocks`); a confirmed save sets
+    /// them (`network_mock {rules}`), and its answer closes the form and lists again.
+    #[test]
+    fn the_mock_editor_lists_and_sets_rules_through_the_worker() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), mock_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        d.requests.mocks.toggle();
+        d.due("A", 0.0);
+        wait_idle(&mut d);
+        assert_eq!(d.requests.mocks.rules.len(), 1);
+        d.requests.mocks.create(None);
+        let rules = vec![json!({"id": "mock-test", "respond": {"status": 418}})];
+        d.perform("A", DebugAction::MockSet(rules.clone()));
+        d.due("A", 100.0);
+        wait_idle(&mut d);
+        let calls = MOCK_CALLS.lock().expect("calls").clone();
+        assert!(calls.iter().any(|(m, p)| m == "network_mock" && p["rules"] == json!(rules)), "{calls:?}");
+        assert!(d.requests.mocks.editor.is_none(), "the answer closes the form");
+        assert_eq!(d.requests.mocks.notice.as_deref(), Some("1 mock rule set"));
+        d.due("A", 200.0);
+        wait_idle(&mut d);
+        assert!(MOCK_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == "network_mocks").count() >= 2, "listed again after the save");
     }
 
     /// #688: the requests listing asks `connections` for bytes, or the Size column reads "—" on

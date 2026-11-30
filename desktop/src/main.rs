@@ -24,7 +24,7 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
-//! network-inspected, network-replay, network-replay-confirm,
+//! network-inspected, network-replay, network-replay-confirm, network-mocks,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
@@ -62,6 +62,7 @@ mod jobs;
 mod keys;
 mod list;
 mod mark;
+mod mocks;
 mod new_device;
 mod overlays;
 mod palette;
@@ -1116,6 +1117,20 @@ fn network_replay_confirm_scene(s: &mut State) {
     crate::palette::confirm(s, &requests::replay_tool(&post));
 }
 
+/// `network-mocks`: the mock editor (#708) open on a decrypted request, one rule listed and the
+/// form filled from the request.
+fn network_mocks_scene(s: &mut State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    st.mocks.listed(&serde_json::json!({
+        "rules": [{"id": "slow-login", "match": {"method": "POST", "host": "api.example.com", "path": "/v1/login"},
+                   "respond": {"status": 503, "headers": [["retry-after", "5"]], "body": "busy"}, "delay_ms": 800}],
+    }));
+    let row = st.selection().cloned();
+    st.mocks.create(row.as_ref());
+    let _ = st.mocks.take_list_request();
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -2089,6 +2104,7 @@ static SCENES: &[Scene] = &[
     ("network-inspected", network_inspected_scene),
     ("network-replay", network_replay_scene),
     ("network-replay-confirm", network_replay_confirm_scene),
+    ("network-mocks", network_mocks_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),
