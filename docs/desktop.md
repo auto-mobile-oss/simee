@@ -463,7 +463,7 @@ Its rows and columns follow AutoMobile's desktop network table:
   process id, protocol, content type, time to first byte, how inspection saw it, category, local
   and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
   Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
-  other text as it is, binary as its size, with a line giving its type, size, a gzip or deflate
+  other text as it is with a copy button (any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
   undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
   Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
   request to inspect headers and timing".
