@@ -829,6 +829,39 @@ fn angle_in(line: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    fn frame(w: usize, h: usize, px: [u8; 4]) -> Vec<u8> {
+        px.repeat(w * h)
+    }
+
+    #[test]
+    fn black_and_near_black_frames_are_not_lit_and_dark_ones_are() {
+        assert!(!lit(&frame(64, 64, [0, 0, 0, 255]), 64, 64, 256, 16), "black");
+        assert!(!lit(&frame(64, 64, [8, 6, 8, 255]), 64, 64, 256, 16), "the panel's own near-black");
+        // A dark wallpaper is dark, not blank; alpha alone counts for nothing.
+        assert!(lit(&frame(64, 64, [20, 20, 28, 255]), 64, 64, 256, 16), "dark wallpaper");
+        assert!(!lit(&frame(64, 64, [0, 0, 0, 0xff]), 64, 64, 256, 1));
+        // A status bar's few lit pixels on black: lit, wherever the grid meets them.
+        let mut bar = frame(64, 64, [0, 0, 0, 255]);
+        for x in 0..64 {
+            bar[x * 4..x * 4 + 3].copy_from_slice(&[255, 255, 255]);
+        }
+        assert!(lit(&bar, 64, 64, 256, 16), "a lit row");
+        // Any channel order: a pure blue (BGRA's first byte, RGBA's third) is lit.
+        assert!(lit(&frame(8, 8, [200, 0, 0, 255]), 8, 8, 32, 1) && lit(&frame(8, 8, [0, 0, 200, 255]), 8, 8, 32, 1));
+    }
+
+    #[test]
+    fn lit_reads_rows_by_their_stride_and_survives_a_short_buffer() {
+        // Two rows of 2 pixels with 4 bytes of padding each: the padding is never read.
+        let mut px = vec![0u8; 2 * 12];
+        px[8..12].copy_from_slice(&[255, 255, 255, 255]);
+        assert!(!lit(&px, 2, 2, 12, 1), "padding isn't a pixel");
+        px[12..16].copy_from_slice(&[255, 0, 0, 255]);
+        assert!(lit(&px, 2, 2, 12, 1), "the second row's first pixel");
+        assert!(!lit(&[], 100, 100, 400, 16), "no pixels: nothing shows");
+        assert!(!lit(&px[..4], 2, 2, 12, 1), "a short buffer reads what it has");
+    }
+
     #[test]
     fn only_ios_27_1_and_later_runtimes_have_the_duo() {
         let rt = |v: &str| format!("com.apple.CoreSimulator.SimRuntime.{v}");

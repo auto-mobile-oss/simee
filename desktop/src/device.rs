@@ -115,6 +115,21 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// The capture thread's verdict on the frame it presents: while the window asks
+    /// ([`Shared::watch_blank`]) `lit` is read at the first look after the ask and for each
+    /// fresh frame (`new_frame`), and [`Shared::blank`] says what it found; once the window stops
+    /// asking the verdict is cleared and `lit` is not read. `was_watching` is the thread's memory
+    /// of whether the last look was asked for.
+    pub fn note_blank(&self, was_watching: &mut bool, new_frame: bool, lit: impl FnOnce() -> bool) {
+        let watching = self.watch_blank.load(Ordering::Relaxed);
+        if !watching {
+            self.blank.store(false, Ordering::Relaxed);
+        } else if new_frame || !*was_watching {
+            self.blank.store(!lit(), Ordering::Relaxed);
+        }
+        *was_watching = watching;
+    }
+
     /// The window [`Shared::wake`] wakes from now on: the one the device moved to (a pop-out,
     /// or the main window again).
     pub fn set_waker(&self, waker: rune::Waker) {
@@ -574,6 +589,37 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Shared;
+
+    /// #907: the capture thread reads a frame's verdict only while the window asks: at the first
+    /// look after the ask and for each fresh frame; once the ask stops, the verdict is cleared and
+    /// the screen isn't read.
+    #[test]
+    fn the_blank_verdict_is_read_only_while_the_window_asks() {
+        let shared = Shared::default();
+        let (mut was, reads) = (false, std::cell::Cell::new(0));
+        let lit = |lit: bool| {
+            let reads = &reads;
+            move || {
+                reads.set(reads.get() + 1);
+                lit
+            }
+        };
+        shared.note_blank(&mut was, true, lit(false));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (0, false), "not asked: not read");
+        shared.watch_blank.store(true, Ordering::Relaxed);
+        shared.note_blank(&mut was, false, lit(false));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (1, true), "read once at the ask");
+        shared.note_blank(&mut was, false, lit(true));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (1, true), "no fresh frame: the verdict stands");
+        shared.note_blank(&mut was, true, lit(true));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (2, false), "a fresh frame is read again");
+        // 3D goes off mid-change: the window clears its ask, the verdict goes, and nothing is read.
+        shared.note_blank(&mut was, true, lit(false));
+        assert!(shared.blank.load(Ordering::Relaxed));
+        shared.watch_blank.store(false, Ordering::Relaxed);
+        shared.note_blank(&mut was, true, lit(false));
+        assert_eq!((reads.get(), shared.blank.load(Ordering::Relaxed)), (3, false), "cleared, not read");
+    }
 
     /// #800: the window follows the device's orientation, whoever turned it: the shown size
     /// turns, touches land on the panel pixel shown under them, and an unreadable read (or a
