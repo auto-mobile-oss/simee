@@ -377,8 +377,26 @@ enum Cmd {
         orientation: Option<String>,
     },
     /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
-    /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, opened, 0-180).
-    Fold { device: String, posture: String },
+    /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
+    Fold {
+        device: String,
+        posture: String,
+        /// iOS: sweep (SpringBoard's synthetic sweep, the default) or hand (a replay of its hand recording).
+        #[arg(long)]
+        motion: Option<String>,
+        /// iOS: a sweep's duration in seconds (0-10; default: SpringBoard's median hand fold).
+        #[arg(long)]
+        duration: Option<f64>,
+        /// iOS: a sweep's profile: continuous (the default), fade or default (SpringBoard's).
+        #[arg(long)]
+        profile: Option<String>,
+        /// iOS: a hand replay's speed: fast, medium (the default), slow or any.
+        #[arg(long)]
+        band: Option<String>,
+        /// iOS: the orientation SpringBoard is told with the fold: portrait, landscape-right, portrait-upside-down or landscape-left.
+        #[arg(long)]
+        orientation: Option<String>,
+    },
     /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (metres), options day|night
     /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y \[PHASE\].
     Xr {
@@ -1325,13 +1343,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "rotation: {degrees}")?;
             }
         }
-        Cmd::Fold { device, posture } => {
-            let params = match (posture.as_str(), posture.parse::<f64>()) {
+        Cmd::Fold { device, posture, motion, duration, profile, band, orientation } => {
+            let mut params = match (posture.as_str(), posture.parse::<f64>()) {
                 // The console's `fold` and `unfold`: to the folded screen, or flat.
                 ("fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
                 (_, Ok(angle)) => json!({"device": device, "angle": angle}),
                 (_, Err(_)) => json!({"device": device, "posture": posture}),
             };
+            // How an iPhone Duo's hinge moves; only the options given are sent.
+            let how = [("motion", motion.map(Value::from)), ("duration", duration.map(Value::from)), ("profile", profile.map(Value::from))];
+            let more = [("band", band.map(Value::from)), ("orientation", orientation.map(Value::from))];
+            for (name, value) in how.into_iter().chain(more) {
+                if let Some(v) = value {
+                    params[name] = v;
+                }
+            }
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,
@@ -1436,12 +1462,10 @@ fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, 
             for c in items(&r["certs"]) {
                 let mut flags = String::new();
                 for (key, word) in [("added", "added"), ("simee", "simee"), ("expired", "expired"), ("disabled", "disabled")] {
-                    if c[key] == true {
+                    // simee's own CA in the user store is marked `simee`, not also as added.
+                    if c[key] == true && !(key == "added" && c["store"] == "user" && c["simee"] == true) {
                         flags.push_str(&format!(" ({word})"));
                     }
-                }
-                if c["store"] == "user" && c["simee"] != true {
-                    flags.insert_str(0, " (added)");
                 }
                 let sha = text(&c["sha256"]);
                 writeln!(
@@ -2482,6 +2506,28 @@ mod tests {
         assert_eq!(out, "");
         assert!(err.expect("refused").starts_with("`create` takes `profile` for iOS devices only"));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A user-store CA is marked `(added)` once, and simee's own `(simee)` alone; a shipped one has no mark.
+    #[test]
+    fn certs_list_marks_each_row_once() {
+        let row = |store: &str, sha: &str, added: bool, simee: bool| json!({"store": store, "expires": "2036-01-01", "sha256": sha, "label": sha, "added": added, "simee": simee});
+        let rows = json!({"certs": [
+            row("user", "aaaaaaaaaaaaaaaaaa", true, false),
+            row("user", "bbbbbbbbbbbbbbbbbb", true, true),
+            row("system", "cccccccccccccccccc", true, false),
+            row("system", "dddddddddddddddddd", false, false),
+        ], "inspection_ca": {"present": false, "trusted": false}, "notes": []});
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        certs(CertsCmd::List { device: "d".into(), json: false }, &mut |_, _| Ok(rows.clone()), &mut out, &mut err).expect("list");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "user   2036-01-01 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaa (added)\n\
+             user   2036-01-01 bbbbbbbbbbbbbbbb bbbbbbbbbbbbbbbbbb (simee)\n\
+             system 2036-01-01 cccccccccccccccc cccccccccccccccccc (added)\n\
+             system 2036-01-01 dddddddddddddddd dddddddddddddddddd\n\
+             simee inspection CA: not trusted\n"
+        );
     }
 
     /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.

@@ -623,6 +623,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (needs reveal; Android: only while inspecting)",
     ),
     (
+        "network_har",
+        "device, path, bodies?, reveal?; iOS: set?",
+        "Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
+         request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers \
+         and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only \
+         client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped \
+         (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too",
+    ),
+    (
         "network_inspect",
         "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"); iOS: set?",
         "Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its \
@@ -811,15 +820,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS)",
+        "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, SpringBoard is told the orientation with a \
+         sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too: where simee last left the hinge \
+         (about 1.5 s; dropped when the lit screen contradicts it, as after another tool's fold, and replaced by any pose SpringBoard logged since it was kept), else the last pose the running SpringBoard logged in its last hour (about 3.5 s), else, on a SpringBoard up longer than that, its whole life (about 6 s per day of uptime), else the lit screen; refused when none says. \
+         A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once); the 32 most recent are kept",
     ),
     (
         "fold",
-        "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent); iOS: set?",
+        "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop); iOS: motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
         "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, \
-         the outer screen). iOS: an iPhone Duo's (closed, half-opened is the 100° book posture, opened), which SpringBoard sweeps \
-         to, moving the content to the inner screen when it opens past its swap boundary. Returns angle, posture, folded and the \
-         size the guest lays out for (iOS: of the screen in use, named in display)",
+         the outer screen). iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book \
+         turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the \
+         content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: \
+         duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant \
+         swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade \
+         cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand \
+         recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard \
+         is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
+         when it says, named in angle_source, else the target), target, posture, folded, the size the guest lays out for (iOS: of \
+         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
+         before the hinge moves and not in seconds; the 32 most recent sets are kept",
     ),
     (
         "xr",
@@ -985,6 +1005,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_clear",
     // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
     "network_flows",
+    "network_har",
     "network_inspect",
     // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
     "certs",
