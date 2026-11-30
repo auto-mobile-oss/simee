@@ -44,7 +44,7 @@ impl Track {
             Track::Logs => "logs",
             Track::Perf => "perf",
             Track::Attachments => "attachments",
-            Track::Markers => "markers",
+            Track::Markers => "marker",
         }
     }
 
@@ -194,7 +194,7 @@ impl Cursor {
         let step = (wall_ns as f64 * self.speed).round() as u64;
         let mut t = self.t_ns.saturating_add(step);
         if let (true, Some((start, end))) = (self.loop_range, self.range)
-            && self.t_ns < end
+            && self.t_ns <= end
             && t >= end
         {
             t = start + (t - start) % (end - start);
@@ -295,6 +295,8 @@ mod tests {
             assert_eq!(Track::parse(t.name()), Some(t));
         }
         assert_eq!(Track::parse("nope"), None);
+        // Event rows name the track "marker".
+        assert_eq!(Track::parse("marker"), Some(Track::Markers));
     }
 
     #[test]
@@ -409,6 +411,18 @@ mod tests {
         c.seek(290);
         c.advance(25);
         assert_eq!(c.t_ns, 315);
+    }
+
+    #[test]
+    fn looped_range_wraps_from_its_end() {
+        let mut c = Cursor::new(1000);
+        c.select_range(200, 300);
+        c.loop_range = true;
+        c.seek(300);
+        c.playing = true;
+        c.advance(25);
+        assert_eq!(c.t_ns, 225);
+        assert!(c.playing);
     }
 
     #[test]
