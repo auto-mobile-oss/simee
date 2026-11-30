@@ -63,6 +63,7 @@ pub mod platform;
 pub mod plist;
 pub mod pointer;
 pub mod r8;
+pub mod redact;
 pub mod reuse;
 pub mod rotation;
 pub mod screen_hold;

@@ -233,7 +233,7 @@ test and smoke runs, so their calls stay out of the user's own log. One call's l
 
 A task (a `boot` for a client with the tasks extension) is logged when it ends, as it ended. A call
 for a tool that doesn't exist is logged as refused with the name the client gave.
-
+**Redaction** (the rules are `sim_core::redact`, which a recording's export shares). Before a line is written:
 **Redaction.** Before a line is written:
 
 - a value whose key contains `password`, `passwd`, `passcode`, `secret`, `token`, `apikey`,
