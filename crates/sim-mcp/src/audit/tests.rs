@@ -255,3 +255,54 @@ fn the_audit_directory_variable_comes_before_the_state_directory() {
     let none = path_in(None, || None).expect_err("no place");
     assert!(none.to_string().contains("SIMEE_MCP_AUDIT_DIR"), "{none}");
 }
+
+#[cfg(unix)]
+mod audit_dir_checks {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn dir_with(mode: u32) -> Scratch {
+        let dir = Scratch::new("auditdir");
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        dir
+    }
+
+    #[test]
+    fn a_relative_audit_directory_is_refused() {
+        let err = path_in(Some("audit".into()), || None).expect_err("relative");
+        assert!(err.to_string().contains("absolute"), "{err}");
+    }
+
+    #[test]
+    fn an_own_private_directory_passes() {
+        assert!(check_dir(&dir_with(0o700).0).is_ok());
+    }
+
+    #[test]
+    fn a_group_or_world_writable_directory_is_refused_with_the_fix() {
+        for mode in [0o770, 0o707, 0o777] {
+            let dir = dir_with(mode);
+            let err = check_dir(&dir.0).expect_err("writable");
+            assert!(err.to_string().contains("chmod 700"), "{mode:o}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_directory_someone_else_owns_is_refused() {
+        // `/` is root's; skip when the tests run as root.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        let err = check_dir(Path::new("/")).expect_err("not ours");
+        assert!(err.to_string().contains("not owned"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_directory_is_created_0700_when_the_log_opens() {
+        let parent = dir_with(0o700);
+        let dir = parent.0.join("audit");
+        check_dir(&dir).expect("missing passes");
+        AuditLog::open(Config::new(dir.join(FILE))).expect("open");
+        assert_eq!(std::fs::metadata(&dir).expect("meta").permissions().mode() & 0o777, 0o700);
+    }
+}
