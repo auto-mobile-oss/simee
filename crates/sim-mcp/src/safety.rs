@@ -53,7 +53,15 @@ pub const CONFIRM: &[&str] = &[
     "cert_remove",
     "perf_record_delete",
     "perf_retention",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
 ];
+
+/// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
+/// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
+/// with it set, and the client's own `confirm` never reaches the method.
+const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -223,6 +231,13 @@ impl Safety {
                 fields.remove("confirm");
             }
             changed = Some(stripped);
+        }
+        if asks && CONFIRMED_BY_SERVER.contains(&tool) {
+            let mut with = changed.take().unwrap_or_else(|| args.clone());
+            if let Some(fields) = with.as_object_mut() {
+                fields.insert("confirm".into(), Value::Bool(true));
+            }
+            changed = Some(with);
         }
         // Devices whose state decides what this call is (and what it leaves behind).
         let wants_state = asks || matches!(tool, "boot" | "boot_many");
@@ -653,6 +668,27 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "tooling_stage" => {
+            let items = if args.get("items").is_some_and(|v| !v.is_null()) {
+                text("items")
+            } else {
+                "every installed package with an update".to_owned()
+            };
+            format!(
+                "download and unpack updates of {items} into the SDK's download area (gigabytes for a system image); nothing installed changes"
+            )
+        }
+        "tooling_apply" => {
+            let items = if args.get("items").is_some_and(|v| !v.is_null()) { text("items") } else { "every staged package".to_owned() };
+            format!(
+                "switch {items} to the staged revision: the installed copy is replaced (the old one is kept as a rollback copy for 7 days); \
+                 refused while a running device uses it unless `when` is `idle`, which waits for it"
+            )
+        }
+        "tooling_rollback" => format!(
+            "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
+            text("item")
+        ),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), app()),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", app(), text("store")),
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) && args.get("trust").and_then(Value::as_str) == Some("manual") => {

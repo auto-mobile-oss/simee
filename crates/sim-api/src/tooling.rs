@@ -25,6 +25,7 @@
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
 
+pub mod change;
 pub mod check;
 pub mod policy;
 pub mod registry;
@@ -39,7 +40,8 @@ use serde_json::{Value, json};
 
 use crate::params::{opt_bool, str_param};
 
-pub const METHODS: &[&str] = &["tooling_inventory", "tooling_check", "tooling_policy", "tooling_pin"];
+pub const METHODS: &[&str] =
+    &["tooling_inventory", "tooling_check", "tooling_policy", "tooling_pin", "tooling_stage", "tooling_apply", "tooling_rollback"];
 
 /// The item kinds `tooling_inventory` reports, in its order; `kind` takes one.
 pub const KINDS: &[&str] = &["system_image", "renderer", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
@@ -75,8 +77,79 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let dir = state_dir()?;
             policy::pin(&dir, &installed_now(s), item, unpin)
         }
+        "tooling_stage" => {
+            let o = change::stage_options(p)?;
+            let (view, sdk, inv) = changing(s)?;
+            let Some(sdk) = sdk else { return Ok(no_sdk("tooling_stage")) };
+            let gathered = sdk.repository_manifests();
+            let candidates = check::compare_all(&gathered, &inv, o.channel);
+            change::stage(&view.with(&sdk), &o, &candidates)
+        }
+        "tooling_apply" => {
+            let o = change::apply_options(p)?;
+            let (view, sdk, inv) = changing(s)?;
+            let Some(sdk) = sdk else { return Ok(no_sdk("tooling_apply")) };
+            // The renderer has no staged form: its newest revision comes from the manifests.
+            let renderer = o.items.as_ref().is_some_and(|i| i.iter().any(|i| i == policy::RENDERER_ID)).then(|| {
+                let gathered = sdk.repository_manifests();
+                check::compare_all(&gathered, &inv, "stable").into_iter().find(|(p, _)| p.id == policy::RENDERER_ID)
+            });
+            change::apply(&view.with(&sdk), &o, renderer.flatten().as_ref())
+        }
+        "tooling_rollback" => {
+            let o = change::rollback_options(p)?;
+            let (view, sdk, _) = changing(s)?;
+            let Some(sdk) = sdk else { return Ok(no_sdk("tooling_rollback")) };
+            change::rollback(&view.with(&sdk), &o)
+        }
         _ => Err(format!("unknown tooling method {method}")),
     }
+}
+
+/// What a `tooling_stage`, `tooling_apply` or `tooling_rollback` call reads from this host.
+struct Changing {
+    env: Env,
+    state: PathBuf,
+}
+
+impl Changing {
+    fn with<'a>(&'a self, sdk: &'a emu_sdk::Sdk) -> change::HostView<'a> {
+        change::HostView {
+            sdk,
+            state: &self.state,
+            // Fresh each time: the processes are listed again, so a device that started or stopped
+            // since the last look is seen.
+            inventory: Box::new(|| inventory(&scan_for(&self.env, false).0, None).unwrap_or_else(|_| json!({"items": []}))),
+            free: &change::free_bytes,
+            minute: change::local_minute(),
+            poll: std::time::Duration::from_secs(2),
+        }
+    }
+}
+
+/// The host's view, the SDK handle (`None` when there is no SDK) and the inventory now.
+fn changing(s: &mut crate::methods::Session) -> Result<(Changing, Option<emu_sdk::Sdk>, Value), String> {
+    let view = Changing { env: s.android.backend().env.clone(), state: state_dir()? };
+    let scan = scan_for(&view.env, false).0;
+    let inv = inventory(&scan, None)?;
+    let sdk = match scan.sdk_root.filter(|r| r.is_dir()) {
+        Some(root) => {
+            let mut sdk = emu_sdk::Sdk::new(root).map_err(|e| e.to_string())?;
+            sdk.quiet = true;
+            sdk.history = view.state.join(registry::DIR).join("history.jsonl");
+            sdk.hooks = emu_sdk::Hooks { cancelled: Some(std::sync::Arc::new(crate::progress::call_cancelled)), progress: None };
+            Some(sdk)
+        }
+        None => None,
+    };
+    Ok((view, sdk, inv))
+}
+
+fn no_sdk(method: &str) -> Value {
+    json!({
+        "platform": "android", "method": method, "done": 0, "needs_confirmation": false, "results": [],
+        "note": "no Android SDK found (ANDROID_HOME / ANDROID_SDK_ROOT, or the default location): nothing to change",
+    })
 }
 
 /// How many updates the last `tooling_check` found, as one line for a CLI hint; `None` when none,
@@ -93,6 +166,12 @@ fn state_dir() -> Result<PathBuf, String> {
 /// What `tooling_inventory` scans on this host now, and what to say about the registry.
 fn scan_now(s: &mut crate::methods::Session, sizes: bool) -> (Scan, Option<String>) {
     let env = s.android.backend().env.clone();
+    scan_for(&env, sizes)
+}
+
+/// [`scan_now`] for an environment already read from the session: the processes are listed again
+/// on every call.
+fn scan_for(env: &Env, sizes: bool) -> (Scan, Option<String>) {
     let state = crate::state_dir();
     let (reg, reg_err) = match &state {
         Some(dir) => match registry::read(dir) {

@@ -151,6 +151,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
     ),
     (
+        "tooling_stage",
+        r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
+    ),
+    (
+        "tooling_apply",
+        r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
+    ),
+    (
+        "tooling_rollback",
+        r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
+    ),
+    (
         "tooling_check",
         r#"{platform: "android", checked_at: number, host?: string, channel?: string, offline?: boolean, stale: boolean, stale_reason?: string,
             updates: number, manifests?: [{url: string, age_secs: number|null}], errors?: [string],

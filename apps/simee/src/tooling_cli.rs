@@ -29,6 +29,68 @@ pub enum ToolingCmd {
     /// Hold an installed package back from updates and cleanup (a system image's id,
     /// `platform-tools`, `simee-renderer`); `--unpin` releases it; with no item, lists the pins.
     Pin(PinArgs),
+    /// Download and unpack the newest revision of installed packages that have an update (see
+    /// `check`), beside the SDK: the installed package isn't touched. Goes through the policy's
+    /// download class: `ask` prompts (`--yes` answers it), a pin or `never` refuses, and it refuses
+    /// with the numbers when the SDK's volume lacks room. A complete stage is reused and a
+    /// partial download resumes.
+    Stage(StageArgs),
+    /// Switch staged packages in. The installed copy is kept as the package's one rollback copy
+    /// (until the next good apply, or 7 days). Never a downgrade. Refused while a running device
+    /// uses the package, unless `--when idle`, which waits for it. Goes through the policy's apply
+    /// class. Naming `simee-renderer` fetches and switches the renderer in one step.
+    Apply(ApplyArgs),
+    /// Restore a package's rollback copy: the revision before the last apply comes back, and the
+    /// installed one becomes the rollback copy. Same policy and in-use checks as `apply`.
+    Rollback(RollbackArgs),
+}
+
+/// `simee tooling stage`'s arguments.
+#[derive(clap::Args)]
+pub struct StageArgs {
+    /// Packages to stage (as `list` shows them); default: every one with an update.
+    pub items: Vec<String>,
+    /// The channel to follow for a package simee didn't install: stable (default), beta, dev or canary.
+    #[arg(long)]
+    pub channel: Option<String>,
+    /// Answer the policy's prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling apply`'s arguments.
+#[derive(clap::Args)]
+pub struct ApplyArgs {
+    /// Packages to apply; default: every staged one.
+    pub items: Vec<String>,
+    /// `now` (default): refuse a package a running device uses. `idle`: wait for those devices to stop.
+    #[arg(long, value_parser = ["now", "idle"])]
+    pub when: Option<String>,
+    /// How long `--when idle` waits, in seconds (default 3600, at most a day).
+    #[arg(long)]
+    pub wait_secs: Option<u64>,
+    /// Answer the policy's prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling rollback`'s arguments.
+#[derive(clap::Args)]
+pub struct RollbackArgs {
+    /// The package to roll back (as `list` shows it).
+    pub item: String,
+    #[arg(long, value_parser = ["now", "idle"])]
+    pub when: Option<String>,
+    #[arg(long)]
+    pub wait_secs: Option<u64>,
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `simee tooling check`'s arguments.
@@ -134,6 +196,17 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 print_pins(&r["pins"], out)?;
             }
         }
+        ToolingCmd::Stage(StageArgs { items, channel, yes, json }) => {
+            let params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
+            change("tooling_stage", params, yes, json, call, out, ask)?;
+        }
+        ToolingCmd::Apply(ApplyArgs { items, when, wait_secs, yes, json }) => {
+            let params = json!({"items": (!items.is_empty()).then_some(items), "when": when, "wait_secs": wait_secs});
+            change("tooling_apply", params, yes, json, call, out, ask)?;
+        }
+        ToolingCmd::Rollback(RollbackArgs { item, when, wait_secs, yes, json }) => {
+            change("tooling_rollback", json!({"item": item, "when": when, "wait_secs": wait_secs}), yes, json, call, out, ask)?;
+        }
         ToolingCmd::List(ListArgs { kind, no_sizes, json, missing }) => {
             let r = call("tooling_inventory", json!({"kind": kind, "sizes": !no_sizes}))?;
             if json {
@@ -145,6 +218,74 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 eprintln!("{hint}");
             }
         }
+    }
+    Ok(())
+}
+
+/// Runs `method` (stage, apply or rollback). Without `--yes` the first call changes nothing the
+/// policy asks about; what it says needs a person's yes is shown, asked, and then done with
+/// `confirm: true` for just those packages.
+fn change(
+    method: &str,
+    mut params: Value,
+    yes: bool,
+    json: bool,
+    call: &mut dyn FnMut(&str, Value) -> Result<Value>,
+    out: &mut dyn Write,
+    ask: Ask,
+) -> Result<()> {
+    params["confirm"] = json!(yes);
+    let mut r = call(method, params.clone())?;
+    let pending: Vec<&Value> = r["results"].as_array().into_iter().flatten().filter(|i| i["status"] == "needs_confirmation").collect();
+    if !yes && !pending.is_empty() {
+        let lines: Vec<String> =
+            pending.iter().map(|i| format!("{}: {} ({})", text(&i["id"]), text(&i["would"]), text(&i["reason"]))).collect();
+        let ids: Vec<Value> = pending.iter().map(|i| i["id"].clone()).collect();
+        // What the first call did without asking stays in the output.
+        let done: Vec<Value> =
+            r["results"].as_array().into_iter().flatten().filter(|i| i["status"] != "needs_confirmation").cloned().collect();
+        agree(ask, &format!("{}\nGo ahead?", lines.join("\n")), "this change")?;
+        params["confirm"] = json!(true);
+        if method != "tooling_rollback" {
+            params["items"] = json!(ids);
+        }
+        r = call(method, params)?;
+        if let Some(results) = r["results"].as_array_mut() {
+            results.splice(0..0, done);
+        }
+    }
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        print_change(&r, out)?;
+    }
+    Ok(())
+}
+
+fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let results = r["results"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if results.is_empty() {
+        writeln!(out, "{}", r["note"].as_str().unwrap_or("nothing to do"))?;
+    }
+    for i in results {
+        let detail = match i["status"].as_str() {
+            Some("staged") => format!("r{} staged ({})", text(&i["revision"]), size(i["bytes"].as_u64().unwrap_or(0))),
+            Some("applied" | "rolled_back") => format!("{} -> {}", text(&i["from"]), text(&i["to"])),
+            _ => i["reason"].as_str().unwrap_or_default().to_owned(),
+        };
+        writeln!(out, "{:<19} {}  {detail}", text(&i["status"]), text(&i["id"]))?;
+        if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
+            writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
+        }
+        for n in i["notes"].as_array().into_iter().flatten() {
+            writeln!(out, "{:<19} note: {}", "", text(n))?;
+        }
+        if let Some(hint) = i["hint"].as_str().or_else(|| i["undo"].as_str()).or_else(|| i["next"].as_str()) {
+            writeln!(out, "{:<19} {hint}", "")?;
+        }
+    }
+    if let Some(p) = r["policy_note"].as_str() {
+        writeln!(out, "note: {p}")?;
     }
     Ok(())
 }
@@ -604,5 +745,85 @@ mod tests {
         let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply);
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
         assert!(out.contains("a stock emulator is running"), "{out}");
+    }
+
+    /// What a call returns, as the server shapes it.
+    fn ask_reply() -> Value {
+        json!({"method": "tooling_stage", "needs_confirmation": true, "results": [
+            {"id": "platform-tools", "status": "needs_confirmation", "would": "download 17.0 MB", "reason": "the policy asks a person first"}]})
+    }
+
+    #[test]
+    fn a_stage_that_needs_a_yes_asks_then_repeats_with_confirm_for_just_those_items() {
+        let staged = json!({"needs_confirmation": false, "results": [
+            {"id": "platform-tools", "status": "staged", "revision": "37.0.3", "bytes": 17_000_000, "next": "`tooling_apply` switches it in"}]});
+        let mut calls = Vec::new();
+        let mut out = Vec::new();
+        let mut asked = Vec::new();
+        run(
+            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, yes: false, json: false }),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p.clone()));
+                Ok(if p["confirm"] == true { staged.clone() } else { ask_reply() })
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            (calls[0].1["confirm"].clone(), calls[1].1["confirm"].clone(), calls[1].1["items"].clone()),
+            (json!(false), json!(true), json!(["platform-tools"]))
+        );
+        assert!(asked[0].contains("platform-tools: download 17.0 MB") && asked[0].contains("Go ahead?"), "{asked:?}");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("staged") && text.contains("r37.0.3 staged (17.0 MB)"), "{text}");
+    }
+
+    #[test]
+    fn a_no_changes_nothing_and_yes_never_asks() {
+        let mut calls = 0;
+        let mut out = Vec::new();
+        let e = run(
+            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, yes: false, json: false }),
+            &mut |_, _| {
+                calls += 1;
+                Ok(ask_reply())
+            },
+            &mut out,
+            &mut |_| Ok(Some(false)),
+        )
+        .expect_err("declined");
+        assert_eq!((e.to_string(), calls), ("not changed".to_owned(), 1));
+        let mut out = Vec::new();
+        run(
+            ToolingCmd::Apply(ApplyArgs { items: vec!["platform-tools".into()], when: Some("idle".into()), wait_secs: Some(60), yes: true, json: false }),
+            &mut |m, p| {
+                assert_eq!(m, "tooling_apply");
+                assert_eq!((p["confirm"].clone(), p["when"].clone(), p["wait_secs"].clone()), (json!(true), json!("idle"), json!(60)));
+                Ok(json!({"results": [{"id": "platform-tools", "status": "busy", "reason": "in use by emulator-5554", "in_use_by": ["emulator-5554"],
+                    "hint": "stop those devices"}]}))
+            },
+            &mut out,
+            &mut |_| panic!("--yes asks nothing"),
+        )
+        .expect("run");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("busy") && text.contains("in use by emulator-5554") && text.contains("stop those devices"), "{text}");
+    }
+
+    #[test]
+    fn a_rollback_names_the_item_and_prints_both_revisions() {
+        let reply = json!({"results": [{"id": "platform-tools", "status": "rolled_back", "from": "37.0.3", "to": "36"}]});
+        let (out, calls) = printed(
+            ToolingCmd::Rollback(RollbackArgs { item: "platform-tools".into(), when: None, wait_secs: None, yes: true, json: false }),
+            reply,
+        );
+        assert_eq!(calls[0].0, "tooling_rollback");
+        assert_eq!(calls[0].1["item"], "platform-tools");
+        assert!(out.contains("rolled_back") && out.contains("37.0.3 -> 36"), "{out}");
     }
 }

@@ -160,6 +160,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_check (#860)
         "refresh" => Bool,
         "channel" => Str,
+        // tooling_stage, tooling_apply and tooling_rollback (#862)
+        "items" => Strings,
+        "when" => Str,
+        "wait_secs" => Int,
+        "confirm" => Bool,
         _ => return None,
     })
 }
@@ -642,6 +647,14 @@ mod tests {
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
+            (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
+            (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
+            // It needs the package to read the rest.
+            (_, "tooling_rollback") => text(crate::tooling::change::rollback_options(&{
+                let mut p = p.clone();
+                p["item"] = json!("platform-tools");
+                p
+            })),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

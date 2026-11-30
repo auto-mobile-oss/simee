@@ -95,6 +95,8 @@ pub enum Error {
     BadPackage(String),
     #[error("{0} is not staged (its directory is gone): stage it again")]
     NotStaged(PathBuf),
+    #[error("cancelled")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -192,6 +194,26 @@ fn host_tool(name: &str) -> PathBuf {
     if cfg!(target_os = "macos") { Path::new("/usr/bin").join(name) } else { PathBuf::from(name) }
 }
 
+/// What a caller that watches a long operation hands the [`Sdk`]: whether it gave up, polled while
+/// a download or an unpack runs (the tool is killed and the call returns [`Error::Cancelled`]; a
+/// partial download stays to resume), and where each step's message goes, quiet or not.
+#[derive(Clone, Default)]
+pub struct Hooks {
+    pub cancelled: Option<CancelHook>,
+    pub progress: Option<ProgressHook>,
+}
+
+/// Says whether the caller gave up.
+pub type CancelHook = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+/// Takes each step's message.
+pub type ProgressHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+impl std::fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hooks").field("cancelled", &self.cancelled.is_some()).field("progress", &self.progress.is_some()).finish()
+    }
+}
+
 /// An SDK root being provisioned.
 #[derive(Clone, Debug)]
 pub struct Sdk {
@@ -211,6 +233,8 @@ pub struct Sdk {
     pub offline: bool,
     /// Fetch every manifest again, ignoring the cache's age (a failed fetch still falls back to it).
     pub refresh: bool,
+    /// Cancellation and progress for the caller of a long operation ([`Sdk::stage`], [`Sdk::install`]).
+    pub hooks: Hooks,
 }
 
 impl Sdk {
@@ -228,6 +252,7 @@ impl Sdk {
             history,
             offline: false,
             refresh: false,
+            hooks: Hooks::default(),
         })
     }
 
@@ -241,8 +266,19 @@ impl Sdk {
     }
 
     fn say(&self, msg: &str) {
+        if let Some(progress) = &self.hooks.progress {
+            progress(msg);
+        }
         if !self.quiet {
             eprintln!("{msg}");
+        }
+    }
+
+    /// [`Error::Cancelled`] once the caller's hook says so.
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
+        match &self.hooks.cancelled {
+            Some(cancelled) if cancelled() => Err(Error::Cancelled),
+            _ => Ok(()),
         }
     }
 
@@ -253,7 +289,25 @@ impl Sdk {
     }
 
     fn run(&self, cmd: &mut Command) -> Result<std::process::ExitStatus> {
-        cmd.status().map_err(|e| self.tool_error(Path::new(cmd.get_program()), e))
+        let program = PathBuf::from(cmd.get_program());
+        if self.hooks.cancelled.is_none() {
+            return cmd.status().map_err(|e| self.tool_error(&program, e));
+        }
+        // A watched call polls the child so a cancel stops it.
+        self.check_cancelled()?;
+        let mut child = cmd.spawn().map_err(|e| self.tool_error(&program, e))?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) if self.check_cancelled().is_err() => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::Cancelled);
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => return Err(self.tool_error(&program, e)),
+            }
+        }
     }
 
     /// Why a host tool couldn't run; a missing one says what to install.
@@ -385,6 +439,7 @@ impl Sdk {
         prepare: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<(TempDir, PathBuf, PathBuf)> {
         let part = self.fetch_verified(d)?;
+        self.check_cancelled()?;
         // Disk images stream out of the archive into sparse files: most of a system image is
         // zeros (8.1 of TV 34's 8.6 GB), which unzip would write out in full. Everything else
         // unzips as usual.
@@ -398,6 +453,7 @@ impl Sdk {
             args
         })?;
         for member in &images {
+            self.check_cancelled()?;
             let out = tmp.0.join(member);
             let (len, data) = self.unzip_sparse(&part, member, &out)?;
             if len > data {
@@ -447,16 +503,8 @@ impl Sdk {
 
         // Repoint `current` atomically. Superseded revisions stay: a running emu may not have
         // opened every library it will load yet.
-        let root = renderer::root(&self.root);
-        let current = root.join(renderer::CURRENT);
         let replaced = renderer::current_revision(&self.root).filter(|r| *r != d.revision);
-        let link = root.join(format!(".{}.tmp", renderer::CURRENT));
-        let _ = std::fs::remove_file(&link);
-        symlink_dir(Path::new(&d.revision.to_string()), &link).map_err(io(&link))?;
-        // Windows won't rename a link over another, so there `current` is briefly absent.
-        #[cfg(windows)]
-        let _ = std::fs::remove_dir(&current);
-        std::fs::rename(&link, &current).map_err(io(&current))?;
+        self.point_current(d.revision)?;
         let now = SystemTime::now();
         if let Some(old) = replaced {
             // The switch has happened: a missing record costs the rollback copy its retention
@@ -475,6 +523,50 @@ impl Sdk {
             who: "install".to_owned(),
         });
         Ok(renderer::Installed { dir: dest, marker })
+    }
+
+    /// Points the renderer's `current` link at `revision`, atomically.
+    fn point_current(&self, revision: Revision) -> Result<()> {
+        let root = renderer::root(&self.root);
+        let current = root.join(renderer::CURRENT);
+        let link = root.join(format!(".{}.tmp", renderer::CURRENT));
+        let _ = std::fs::remove_file(&link);
+        symlink_dir(Path::new(&revision.to_string()), &link).map_err(io(&link))?;
+        // Windows won't rename a link over another, so there `current` is briefly absent.
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&current);
+        std::fs::rename(&link, &current).map_err(io(&current))
+    }
+
+    /// Points the renderer's `current` back at its rollback copy ([`renderer::PREVIOUS`]), which
+    /// must still be installed; the revision it replaces becomes the rollback copy in turn, so a
+    /// rollback can be undone. Recorded in [`Sdk::history`] with `who`. It doesn't check for
+    /// running devices: callers decide when it is safe. Returns `(from, to)`.
+    pub fn rollback_renderer(&self, who: &str) -> Result<(Option<Revision>, Revision)> {
+        let none = || Error::NoPrevious(renderer::HISTORY_PACKAGE.to_owned());
+        let prev = renderer::previous(&self.root).ok_or_else(none)?;
+        let to: Revision = prev.revision.parse().map_err(|_| none())?;
+        if !renderer::installed(&self.root).iter().any(|i| i.marker.revision == to) {
+            return Err(none());
+        }
+        let from = renderer::current_revision(&self.root).filter(|r| *r != to);
+        self.point_current(to)?;
+        let now = SystemTime::now();
+        if let Some(old) = from {
+            let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
+            if let Err(e) = renderer::write_previous(&self.root, &meta) {
+                eprintln!("warning: renderer r{to} is current, but r{old} was not recorded as its rollback copy ({e})");
+            }
+        }
+        self.record(&stage::HistoryEntry {
+            action: stage::Action::Rollback,
+            package: renderer::HISTORY_PACKAGE.to_owned(),
+            from: from.map(|r| r.to_string()),
+            to: Some(to.to_string()),
+            at: stage::unix_secs(now),
+            who: who.to_owned(),
+        });
+        Ok((from, to))
     }
 
     /// Downloads `d` into the download cache (resuming a partial download) and verifies its size

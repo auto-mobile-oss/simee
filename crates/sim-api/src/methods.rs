@@ -73,6 +73,39 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          kept for the daily check's hint (`simee serve` runs one a day, reports only)",
     ),
     (
+        "tooling_stage",
+        "platform?(android), items?, channel?(stable|beta|dev|canary), confirm?",
+        "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
+         beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
+         give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
+         (a pin or `never` refuses; `ask` needs `confirm: true`, which the CLI prompt and MCP confirmation supply after a person \
+         says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks \
+         room (the archive, its unpacked copy and a margin). A complete stage is reused and a partial download resumes. Per item \
+         `status`: `staged`, `needs_confirmation`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
+         fetches itself), `failed`, `cancelled`. The SDK's own `emulator` package isn't managed and can't be named",
+    ),
+    (
+        "tooling_apply",
+        "platform?(android), items?, when?(now|idle), wait_secs?, confirm?",
+        "Switch staged Android packages in (#862): the installed copy becomes the package's one rollback copy (kept until the next \
+         good apply or 7 days), the stage moves into place, and the switch is recorded in `<state dir>/tooling/history.jsonl`. \
+         Never a downgrade: a stage not newer than the installed revision is skipped (`tooling_rollback` restores the rollback \
+         copy). Goes through the policy's `apply` class like `tooling_stage`'s `download` (`auto` only while no device uses the \
+         target or inside the maintenance window, and only for a revision the lock names). A target a running device uses is \
+         refused as `busy`, naming the devices; `when: idle` waits instead, up to `wait_secs` (default 3600, at most a day), for \
+         the last of them to stop. A target nothing can be said about (platform-tools) isn't `idle`. `items` defaults to every \
+         staged package; naming `simee-renderer` fetches and switches the renderer in one step (it has no staged form), \
+         through both the `download` and `apply` classes. Results carry what the switch means for AVDs and goldens",
+    ),
+    (
+        "tooling_rollback",
+        "platform?(android), item, when?(now|idle), wait_secs?, confirm?",
+        "Restore an Android package's rollback copy (#862): the replaced revision comes back and the installed one becomes the \
+         rollback copy in turn, so a rollback can be undone. The same policy (`apply` class, pins) and in-use checks and the \
+         same `when: idle` wait as `tooling_apply`; `simee-renderer` repoints the renderer's `current`. `no_rollback_copy` when \
+         nothing was replaced or the copy aged out",
+    ),
+    (
         "tooling_policy",
         "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
         "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \
@@ -1152,6 +1185,10 @@ const ANDROID_ONLY: &[&str] = &[
     // Which updates need a person, and what is held back (#863).
     "tooling_policy",
     "tooling_pin",
+    // Stage, apply and roll back what the check found (#862).
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it

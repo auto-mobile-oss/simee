@@ -1501,3 +1501,81 @@ fn installs_the_tracing_library_per_abi_from_a_local_archive() {
     let e = sdk.install_tracing_perfetto(&short).expect_err("short").to_string();
     assert!(e.contains("jni/x86_64/libtracing_perfetto.so"), "{e}");
 }
+
+/// A caller that gave up stops a download in flight (the tool is killed, the partial file stays to
+/// resume) and one that hasn't started; steps reach the progress hook even when the SDK is quiet.
+#[cfg(unix)]
+#[test]
+fn a_cancelled_stage_stops_the_download_and_leaves_the_install_alone() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    if !have_tools("a_cancelled_stage_stops_the_download_and_leaves_the_install_alone", &["curl", "unzip", "sh"]) {
+        return;
+    }
+    let work = scratch("cancel");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    sdk.history = work.join("state/tooling/history.jsonl");
+    sdk.install(&platform_tools(&work, "36.0.0")).expect("install");
+
+    let said = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s, st) = (Arc::clone(&said), Arc::clone(&stop));
+    sdk.hooks = Hooks {
+        cancelled: Some(Arc::new(move || st.load(Ordering::SeqCst))),
+        progress: Some(Arc::new(move |m| s.lock().expect("lock").push(m.to_owned()))),
+    };
+    // A "curl" that outlives the test unless it is killed.
+    let slow = work.join("slow-curl");
+    std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").expect("script");
+    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    sdk.curl = slow;
+    let d = platform_tools(&work, "37.0.3");
+    let flag = Arc::clone(&stop);
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let started = std::time::Instant::now();
+    assert!(matches!(sdk.stage(&d), Err(Error::Cancelled)));
+    assert!(started.elapsed() < Duration::from_secs(10), "the download was killed, not waited for");
+    canceller.join().expect("canceller");
+    assert!(said.lock().expect("lock").iter().any(|m| m.starts_with("downloading ")), "{:?}", said.lock().expect("lock"));
+    assert!(sdk.staged().is_empty());
+    assert_eq!(adb_of(&sdk), "adb 36.0.0\n");
+    // Already cancelled: nothing starts.
+    assert!(matches!(sdk.stage(&d), Err(Error::Cancelled)));
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// Rolling the renderer back points `current` at the revision it replaced, which becomes the
+/// rollback copy in turn; with no rollback copy installed it says so.
+#[cfg(unix)]
+#[test]
+fn renderer_rollback_swaps_current_and_its_rollback_copy() {
+    if !have_tools("renderer_rollback_swaps_current_and_its_rollback_copy", &["/usr/bin/zip", "curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("renderer-rollback");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    sdk.history = work.join("state/tooling/history.jsonl");
+    assert!(matches!(sdk.rollback_renderer("test"), Err(Error::NoPrevious(_))));
+    fake_emulator_tree(&work, "r1", true);
+    sdk.install_renderer(&zip_emulator(&work, "r1", "37.3.10")).expect("install");
+    assert!(matches!(sdk.rollback_renderer("test"), Err(Error::NoPrevious(_))), "nothing was replaced yet");
+    fake_emulator_tree(&work, "r2", true);
+    sdk.install_renderer(&zip_emulator(&work, "r2", "37.3.11")).expect("install");
+
+    let (from, to) = sdk.rollback_renderer("test").expect("rollback");
+    assert_eq!((from.map(|r| r.to_string()), to.to_string()), (Some("37.3.11".into()), "37.3.10".into()));
+    assert_eq!(renderer::current_revision(sdk.root()).map(|r| r.to_string()).as_deref(), Some("37.3.10"));
+    assert_eq!(renderer::previous(sdk.root()).map(|p| p.revision).as_deref(), Some("37.3.11"));
+    // And forward again.
+    let (_, to) = sdk.rollback_renderer("test").expect("forward");
+    assert_eq!(to.to_string(), "37.3.11");
+    let last = sdk.history_entries().pop().expect("history");
+    assert_eq!((last.action, last.who.as_str()), (stage::Action::Rollback, "test"));
+    let _ = std::fs::remove_dir_all(work);
+}

@@ -63,8 +63,8 @@ fn which_tools_name_which_devices() {
     assert_eq!(device_queries("tap", &json!({"device": 7})), Vec::<String>::new(), "the method's own error says so");
     // Every tool that confirms takes the device it confirms about, but `unlink`, which names its
     // links by id or by a device and whose members `linked_members` finds, and the performance
-    // store's, which is the host's and not a device's.
-    for tool in CONFIRM.iter().filter(|t| **t != "unlink" && !t.starts_with("perf_")) {
+    // store's and the tooling's, which are the host's and not a device's.
+    for tool in CONFIRM.iter().filter(|t| **t != "unlink" && !t.starts_with("perf_") && !t.starts_with("tooling_")) {
         assert_eq!(device_param(tool), Some(true), "{tool}");
     }
     assert_eq!(device_param("unlink"), Some(false));
@@ -261,6 +261,33 @@ fn loosening_the_tooling_policy_is_confirmed_and_tightening_is_not() {
         assert!(matches!(read_only.check(&TwoSets, "agent", tool, &args), Verdict::Go(..)), "{tool} reads");
     }
     assert!(may_confirm("tooling_policy") && may_confirm("tooling_pin"));
+}
+
+/// Stage, apply and rollback (#862) change what is installed: each is confirmed every time, and the
+/// call that runs after the user agreed carries `confirm: true` to the method, which asks for a
+/// person's yes under the `ask` policy. A client's own `confirm` isn't what the method sees, and a
+/// read-only client can't make them.
+#[test]
+fn tooling_updates_are_confirmed_and_run_with_the_confirmation_the_method_asks_for() {
+    let open = Safety::default();
+    for (tool, args) in [
+        ("tooling_stage", json!({"items": ["platform-tools"]})),
+        ("tooling_apply", json!({"when": "idle"})),
+        ("tooling_rollback", json!({"item": "platform-tools"})),
+    ] {
+        let Verdict::Confirm(c, prepared) = open.check(&TwoSets, "agent", tool, &args) else { panic!("{tool} must be confirmed") };
+        assert!(!c.message.is_empty(), "{tool}");
+        assert_eq!(prepared.args(&args)["confirm"], json!(true), "{tool}: the method sees the person's yes");
+        assert!(may_confirm(tool), "{tool}");
+        // Whatever the client wrote is replaced, not trusted.
+        let with = json!({"items": ["platform-tools"], "item": "platform-tools", "confirm": false});
+        let Verdict::Confirm(_, prepared) = open.check(&TwoSets, "agent", tool, &with) else { panic!("{tool}") };
+        assert_eq!(prepared.args(&with)["confirm"], json!(true));
+    }
+    let read_only = Safety::new(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"), None);
+    for tool in ["tooling_stage", "tooling_apply", "tooling_rollback"] {
+        assert!(matches!(read_only.check(&TwoSets, "agent", tool, &json!({"item": "platform-tools"})), Verdict::Refuse(_)), "{tool}");
+    }
 }
 
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops

@@ -60,6 +60,8 @@ widestring.workspace = true
 
 [dev-dependencies]
 sim-android = { workspace = true, features = ["testing"] }
+# `tooling_stage` and `tooling_apply` tests build local archives.
+emu-sdk = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

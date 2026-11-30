@@ -500,7 +500,7 @@ and no downloads. "needs-local" needs this Mac (Xcode, simctl, real SDK).
 3. **emu-sdk: split install into stage and apply, keep the replaced copy for rollback** adds
    `staged/` and `previous/`, `staged.json`, `history.jsonl`, and stops deleting older renderer
    revisions at install. **cloud-ready.**
-4. **tooling: `tooling_stage`/`tooling_apply`/`tooling_rollback` for Android with the in-use check and `when: idle`**
+4. **tooling: `tooling_stage`/`tooling_apply`/`tooling_rollback` for Android with the in-use check and `when: idle`** (implemented, #862: `crates/sim-api/src/tooling/change.rs`, `crates/sim-core/src/tooling_apply.rs`, docs/api.md; `when: idle` waits inside the call, as a cancellable task, rather than queueing; no download byte budget yet)
    adds the disk-space check, progress and cancel, and MCP confirm and LONG_RUNNING entries.
    **cloud-ready** (fakes); a device check follows post-merge.
 5. **tooling: approval policy (`tooling_policy`, `tooling_pin`, lock file)** adds the
