@@ -684,6 +684,7 @@ impl Device {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
     }
 
@@ -705,6 +706,7 @@ impl Device {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
         .with_kind(kind)
     }
@@ -1174,6 +1176,22 @@ impl Device {
         }
     }
 
+    /// A send right to the Mach service `name` in the device's launchd_sim namespace
+    /// (`-[SimDevice lookup:error:]`): a name the device's own processes registered or checked in,
+    /// which the host's bootstrap can't see. The caller owns the right (release it, or hand it to
+    /// [`crate::SurfaceOutbox::from_send_right`]).
+    pub fn look_up_port(&self, name: &str) -> Result<u32> {
+        let sel = sel!(lookup:error:);
+        rt::require(&self.obj, sel)?;
+        let mut error: *mut NSError = std::ptr::null_mut();
+        // SAFETY: `lookup:error:` takes (NSString, NSError**) and returns a mach_port_t (0 on failure).
+        let port: u32 = unsafe { msg_send![&*self.obj, lookup: &*rt::nsstring(name), error: &mut error] };
+        if port == 0 {
+            return Err(rt::raw_error("look up a device service", error));
+        }
+        Ok(port)
+    }
+
     /// The device's orientation as backboardd holds it: whatever last rotated it (simee, another
     /// simee process, Simulator.app), read from the `com.apple.backboardd.orientation` Darwin
     /// notification state in the device. One call to the service, no process in the device.
@@ -1203,14 +1221,7 @@ impl Device {
         if !matches!(info.form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable) | None) {
             return Err(Error::Invalid(format!("only an iPhone or iPad rotates; {} is {}", info.name, info.label())));
         }
-        let sel = sel!(lookup:error:);
-        rt::require(&self.obj, sel)?;
-        let mut error: *mut NSError = std::ptr::null_mut();
-        // SAFETY: `lookup:error:` takes (NSString, NSError**) and returns a mach_port_t (0 on failure).
-        let port: u32 = unsafe { msg_send![&*self.obj, lookup: &*rt::nsstring("PurpleWorkspacePort"), error: &mut error] };
-        if port == 0 {
-            return Err(rt::raw_error("look up PurpleWorkspacePort", error));
-        }
+        let port = self.look_up_port("PurpleWorkspacePort")?;
         let mut message = orientation.purple_message(port);
         // SAFETY: `message` is a complete 108-byte mach message (header included) in a 112-byte
         // buffer; a send-only call with a timeout doesn't touch receive arguments.

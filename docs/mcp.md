@@ -37,6 +37,13 @@ Give `command` the full path of the binary if `simee` isn't on the agent's `PATH
 (`cargo run -p simee -- mcp` works too). The SDK and AVD home come from the environment
 (`ANDROID_HOME`, `ANDROID_AVD_HOME`), as for the CLI; add them under `"env"` to pin them.
 
+What the server keeps on disk (its audit log, the HTTP token and a development certificate) lives
+in simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS
+and `$XDG_STATE_HOME/simee` or `~/.local/state/simee` elsewhere. `SIMEE_MCP_AUDIT_DIR` moves only
+the audit log; `--audit-log PATH` comes before both ([mcp-safety.md](mcp-safety.md#the-audit-log)).
+A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
+its calls stay out of the user's own log.
+
 To look at the protocol by hand, one line per message:
 
 ```bash
@@ -132,7 +139,7 @@ crate:
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
   `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
-  is refused it and any other confirms it ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
+  is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
 - `processes`, `logs`, `connections` and `devices_usage` (its `devices`) page: with `limit` (1 to
@@ -174,11 +181,11 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read`, `defaults_write`, `reset_keychain` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `certs`, `cert_install`, `cert_remove` |
+| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `certs`, `cert_install`, `cert_remove` |
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
-| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling` |
+| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `tooling_inventory` |
 | `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
 | `all` | Every tool |
 
@@ -203,14 +210,15 @@ reverse):
 | Tools | Platforms |
 | --- | --- |
 | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
-| `console`, `fold`, `xr`, `vehicle`, `touchpad` | Android |
+| `console`, `xr`, `vehicle`, `touchpad` | Android |
+| `fold` | Android, iOS (iOS: the iPhone Duo, through SpringBoard's display tool: a sweep with the real device's hand-fold timing and continuous profile by default, or `motion: "hand"` to replay SpringBoard's hand recording) |
 | `battery`, `cellular`, `phone_call`, `sms`, `sensor`, `shake` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back; a shake swings the accelerometer and restores it) |
 | `memory` | Android (emu's console `memory`: the emulator's host RSS and, with `-balloon`, the balloon's size and target and the guest's free memory; a target sizes the balloon) |
 | `export`, `import` | Android, iOS (Android: an AVD's simee disks; iOS: a simulator's data directory, without its caches; `import` follows the bundle's platform) |
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
 | `frames`, `frame_stats` | Android, iOS (`frames`: the host-side frame monitor, emu's on Android, the frame callback on iOS; `frame_stats`: Android's `dumpsys gfxinfo`, iOS unavailable until #676) |
-| `network_inspect`, `network_flows` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms) |
+| `network_inspect`, `network_flows`, `network_har` | Android, iOS (HTTPS inspection, in a build with `--features inspect`: the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms; `network_har` writes a HAR 1.2 file, without bodies or credentials unless `bodies: true` or `reveal: true`, either of which confirms) |
 | `certs`, `cert_install`, `cert_remove` | Android, iOS (the device's trusted CAs, system and user, and whether it trusts the host's simee inspection CA. Android: the system store apps read and, with root (a google_apis image), the user store; `cert_install` puts a CA in the system store until reboot or in the user store. iOS: the trust store's added roots and the runtime's own; `cert_install` through `simctl keychain add-root-cert` on a booted device. `cert_remove` takes away only what was added; both always confirm, and a read-only client is refused them) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
@@ -226,6 +234,7 @@ reverse):
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` overwrites a baseline of the same name; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
+| `tooling_inventory` | Android (the host's SDK packages, simee's renderer, AVD homes, orphan `.avd` directories and goldens, with sizes, references and in-use state; read-only; Apple's tools with [#865](https://github.com/kaeawc/simee/issues/865); design in [#834](https://github.com/kaeawc/simee/issues/834)) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
@@ -335,7 +344,7 @@ context.
 | --- | --- | --- | --- |
 | `boot-and-install` | `platform` (`ios` or `android`), `form_factor`, `app_path` | `devices`; if none, `form_factors`, `runtimes`, `device_types` (iOS), `create`; `boot` with `admission: "wait"`; `install`, `apps`, `launch`; `screenshot` | A booted device of that form factor running the app in front |
 | `reproduce-bug` | `device?`, `steps`, `capture` (`logs`, `recording` or `both`) | `devices` (no `device`); `screen`, `screenshot`; `logs` with `stream` (logs); `tap`, `swipe`, `type`, `key`, `button`, a `screenshot` after each step (recording); `logs`, `crash_reports` | Whether it reproduced, the steps as run, the screenshots and log lines |
-| `audit-contrast` | `device?`, `screen_description?` | `devices` (no `device`); `screenshot`, then `tap`, `swipe`, `button` to reach the screen; `contrast_check` with `appearance: "both"` | Each finding with its element, box, colours and ratio, worst first |
+| `audit-contrast` | `device?`, `screen_description?` | `devices` (no `device`); `screenshot`, then `tap`, `swipe`, `button` to reach the screen (at the screenshot's upright pixels); `contrast_check` with `appearance: "both"` | Each finding with its element, box (upright pixels, as the screenshot), colours and ratio, worst first |
 | `find-slowness` | `device` | `host`, `devices_usage`, `processes`, then `mem_vmmap`, `mem_heap`, `mem_leaks` on the app's process | The cause with its numbers: the host, the device's share, or a process |
 | `across-form-factors` | `app_path`, `form_factors` (separated by commas) | `form_factors`, `devices`, `create`; `boot_many` with `admission: "wait"`; per device `install`, `apps`, `launch`, `screenshot`; `shutdown` when done | A screenshot per form factor with its layout problems |
 

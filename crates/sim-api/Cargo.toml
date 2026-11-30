@@ -30,6 +30,10 @@ serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
 sim-android.workspace = true
+# `tooling_inventory` (#859): AVD homes, goldens and running emulators; the SDK's installed
+# packages and simee's renderer.
+emu-avd.workspace = true
+emu-sdk.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
 sim-bundle.workspace = true
 # `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu
@@ -55,7 +59,6 @@ sim-winpipe.workspace = true
 widestring.workspace = true
 
 [dev-dependencies]
-emu-avd.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
 
 [lints]

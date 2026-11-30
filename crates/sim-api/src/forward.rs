@@ -26,7 +26,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 ///   emulator booted from the CLI would be the server's child, in its process group (Ctrl-C on
 ///   `simee serve` would kill them all), never waited for (a crashed one stays a zombie that
 ///   reads as running), and started from the server's build of `emu`.
-/// - `network_shape`, `network_state`, `network_flows`, `network_inspect`, `network_clear`: the
+/// - `network_shape`, `network_state`, `network_flows`, `network_har`, `network_inspect`, `network_clear`: the
 ///   shaping proxy (which inspection decrypts in) is a thread of the process that started it, and
 ///   the others read or stop that process's proxy.
 /// - `audio_capture_start`, `audio_capture_stop`, `audio_mute`, `audio_state`: a capture or a mute
@@ -42,6 +42,7 @@ pub const IN_CALLER: &[&str] = &[
     "network_shape",
     "network_state",
     "network_flows",
+    "network_har",
     "network_inspect",
     "network_clear",
     "audio_capture_start",
@@ -233,7 +234,8 @@ impl Client {
 /// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
 fn connect_and_identify(path: &Path, timeout: Duration) -> Result<Client, String> {
     let start = Instant::now();
-    let stream = Stream::connect(path).map_err(|e| e.to_string())?;
+    transport::check_socket_path(path).map_err(|e| e.to_string())?;
+    let stream = Stream::connect(path).map_err(|e| crate::no_server_error(path, &e).unwrap_or_else(|| e.to_string()))?;
     let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     transport::set_timeouts(&stream, Some(left)).map_err(|e| e.to_string())?;
     let mut client = Client::from_stream(stream);
@@ -261,6 +263,7 @@ mod tests {
                 "network_shape",
                 "network_state",
                 "network_flows",
+                "network_har",
                 "network_inspect",
                 "network_clear",
                 "audio_capture_start",

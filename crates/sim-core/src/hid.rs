@@ -434,6 +434,22 @@ impl Orientation {
         }
     }
 
+    /// The device orientation a simulator screen's `uiOrientation` puts its interface in, as
+    /// SpringBoard tells the screen and `simctl io enumerate` names it: 1 portrait, 2 upside down,
+    /// 3 the interface's landscape-left (the device's landscape-right: its top on the right) and 4
+    /// its landscape-right (the device's landscape-left), the reverse of
+    /// [`Orientation::purple_value`]'s landscapes (checked on iOS 27.2 against simctl's
+    /// screenshots). 0 (ambiguous) and anything else are None.
+    pub fn from_ui(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Portrait),
+            2 => Some(Self::PortraitUpsideDown),
+            3 => Some(Self::LandscapeRight),
+            4 => Some(Self::LandscapeLeft),
+            _ => None,
+        }
+    }
+
     /// How far to turn the device's panel clockwise to show its picture upright: a device turned
     /// with its top on the right (landscape-right) draws its interface a quarter turn
     /// counter-clockwise on the panel, which a quarter turn clockwise undoes, as Simulator.app's
@@ -464,6 +480,18 @@ impl Orientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screen's `uiOrientation` numbers landscape the other way from the orientation event:
+    /// 3 is the device's landscape-right (simctl names it the interface's "Landscape Left").
+    #[test]
+    fn a_screens_ui_orientation_names_the_device_orientation() {
+        let read: Vec<Option<Orientation>> = (0..6).map(Orientation::from_ui).collect();
+        use Orientation::*;
+        assert_eq!(read, [None, Some(Portrait), Some(PortraitUpsideDown), Some(LandscapeRight), Some(LandscapeLeft), None]);
+        for o in [LandscapeLeft, LandscapeRight] {
+            assert_ne!(Orientation::from_ui(o.purple_value()), Some(o), "{o:?}");
+        }
+    }
 
     #[test]
     fn letters_digits_and_symbols() {

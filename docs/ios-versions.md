@@ -39,8 +39,9 @@ device type of the iOS 27.1 and `iOS-27-2-iPhone19-4` runtimes), `simee boot`, w
    requested operation" while the device's `apsd` is still starting; the same call passes once it
    has. Wait for the device to settle (`simee settle`).
 2. The guest connects the car display (SpringBoard logs `Car[2-3]` at 800×480) and taps and
-   screenshots reach it, but on this host it stays black on every runtime. Not yet compared with
-   Simulator.app's CarPlay window on the same host.
+   screenshots reach it, but on this host it stays black on every runtime: the guest never starts
+   the CarPlay dashboard, and `simctl io screenshot --display external` is black too. Not compared
+   with Simulator.app, which Xcode 27 no longer ships ([form-factors.md](form-factors.md#known-gaps), #831).
 3. `carplay` refuses iOS 27 runtimes: Apple renders CarPlay black there ([CarPlay, per Xcode
    release](#carplay-per-xcode-release)).
 

@@ -15,6 +15,10 @@
 //! haven't been measured yet are that script's list, not this table. docs/ios.md describes the
 //! method; docs/farm.md has the profile's measured effect as a whole.
 
+/// The iOS backend's profile names (`sim-api`'s `ios::PROFILES`, which a test keeps equal), so the
+/// Android backend can say a name it doesn't have is iOS-only.
+pub const IOS_PROFILES: &[&str] = &["slim", "automobile"];
+
 /// One launchd job a profile turns off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Job {

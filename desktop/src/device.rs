@@ -43,6 +43,13 @@ pub struct Shared {
     /// The capture thread presents the CarPlay display now (it follows [`Shared::carplay`] once
     /// that display has rendered): the size, touches and body are CarPlay's.
     pub showing_carplay: AtomicBool,
+    /// The window wants each frame's blank verdict ([`Shared::blank`]): set while a foldable's
+    /// posture change is under way in the 3D view (`sim_core::screen_hold`), so the capture
+    /// thread reads the screen's pixels only then.
+    pub watch_blank: AtomicBool,
+    /// The frame presented last shows nothing (the screen shown reads black on a sparse grid),
+    /// as read just before it was presented; false while [`Shared::watch_blank`] is clear.
+    pub blank: AtomicBool,
     /// The orientation this window just asked the device for, with when to stop waiting for the
     /// device to report it: reads that disagree until then are stale, not a turn back.
     pending: Mutex<Option<(Orientation, Instant)>>,
