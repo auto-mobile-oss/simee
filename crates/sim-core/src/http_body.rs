@@ -103,7 +103,10 @@ fn layout<'a>(content_type: Option<&str>, bytes: &'a [u8]) -> (Charset, &'a [u8]
         return (Charset::Utf16Be, rest);
     }
     let named = match content_type.and_then(charset).as_deref() {
-        Some("iso-8859-1" | "latin1" | "windows-1252" | "us-ascii" | "ascii") => Charset::Windows1252,
+        Some(
+            "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "l1" | "windows-1252" | "cp1252" | "x-cp1252" | "us-ascii"
+            | "ascii",
+        ) => Charset::Windows1252,
         Some("utf-16" | "utf-16le" | "ucs-2") => Charset::Utf16Le,
         Some("utf-16be") => Charset::Utf16Be,
         _ => Charset::Utf8,
@@ -131,20 +134,60 @@ fn from_utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
     char::decode_utf16(units).collect::<Result<String, _>>().ok()
 }
 
+/// `bytes` cut back to the last whole character of `layout`: a body cut short by a capture limit
+/// ends inside a character, which is no reason to call it binary.
+fn whole_characters(layout: Charset, bytes: &[u8]) -> &[u8] {
+    match layout {
+        Charset::Utf8 => match std::str::from_utf8(bytes) {
+            // An incomplete character at the very end; anything else is real invalid UTF-8.
+            Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
+            _ => bytes,
+        },
+        Charset::Windows1252 => bytes,
+        Charset::Utf16Le | Charset::Utf16Be => {
+            let mut end = bytes.len() & !1;
+            if let Some(last) = end.checked_sub(2).map(|i| [bytes[i], bytes[i + 1]]) {
+                let unit = if layout == Charset::Utf16Be { u16::from_be_bytes(last) } else { u16::from_le_bytes(last) };
+                // A high surrogate at the end waits for a low one that was cut off.
+                if (0xD800..0xDC00).contains(&unit) {
+                    end -= 2;
+                }
+            }
+            &bytes[..end]
+        }
+    }
+}
+
 /// `bytes` as text, or `None` when they are binary: by the content type's kind, then by the
-/// byte order mark or `charset` (UTF-8 and ASCII, ISO-8859-1 and Windows-1252 as Windows-1252,
-/// UTF-16 either way round; another charset is read as UTF-8), the mark dropped. Bytes that don't
-/// decode under their layout (invalid UTF-8, an odd UTF-16 length, an unpaired surrogate) are
-/// binary.
+/// byte order mark or `charset` (UTF-8, ISO-8859-1, Windows-1252 and ASCII (a subset of both) as
+/// UTF-8 or Windows-1252, UTF-16 either way round; another charset is read as UTF-8), the mark
+/// dropped. Bytes that don't decode under their layout (invalid UTF-8, an odd UTF-16 length, an
+/// unpaired surrogate) are binary.
 pub fn decode(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
+    decode_body(content_type, bytes, false)
+}
+
+/// [`decode`] for a body that may have been cut short (`truncated`): a cut inside a character
+/// (UTF-8 mid-sequence, UTF-16 at an odd byte or between surrogates) drops that partial character
+/// and decodes the rest, where [`decode`] would call the body binary. The caller says the body
+/// was cut.
+pub fn decode_body(content_type: Option<&str>, bytes: &[u8], truncated: bool) -> Option<String> {
     let kind = kind(content_type);
     if kind == Kind::Binary {
         return None;
     }
     let (layout, bytes) = layout(content_type, bytes);
+    let bytes = if truncated { whole_characters(layout, bytes) } else { bytes };
     let text = match layout {
         Charset::Utf8 => String::from_utf8(bytes.to_vec()).ok()?,
-        Charset::Windows1252 => from_windows_1252(bytes),
+        Charset::Windows1252 => {
+            // Any byte is a character in Windows-1252, so a body with no type of its own, named
+            // Windows-1252 or Latin-1 by a parameter alone, must be mostly ASCII to count as text.
+            if kind == Kind::Unknown && bytes.iter().filter(|&&b| b >= 0x80).count() * 10 > bytes.len() {
+                return None;
+            }
+            from_windows_1252(bytes)
+        }
         Charset::Utf16Le => from_utf16(bytes, false)?,
         Charset::Utf16Be => from_utf16(bytes, true)?,
     };
@@ -273,6 +316,48 @@ mod tests {
             Some("\u{201C}hi\u{201D}\u{20AC}\u{2122}")
         );
         assert_eq!(decode(Some("text/plain; charset=iso-8859-1"), &[0x85]).as_deref(), Some("\u{2026}"));
+    }
+
+    #[test]
+    fn more_charset_labels_read_as_windows_1252() {
+        for l in ["cp1252", "x-cp1252", "windows-1252", "iso8859-1", "iso_8859-1", "latin-1", "l1", "ISO-8859-1"] {
+            assert_eq!(decode(Some(&format!("text/plain; charset={l}")), &[0x93, b'a']).as_deref(), Some("\u{201C}a"), "{l}");
+        }
+    }
+
+    #[test]
+    fn truncated_bodies_drop_the_partial_character() {
+        let s = "aé\u{1F600}";
+        let ct = Some("text/plain; charset=utf-8");
+        // Every cut of a UTF-8 body decodes to a prefix; without the flag a mid-character cut is binary.
+        for n in 0..=s.len() {
+            let got = decode_body(ct, &s.as_bytes()[..n], true).expect("text");
+            assert!(s.starts_with(&got), "{n}: {got:?}");
+        }
+        assert_eq!(decode(ct, &s.as_bytes()[..2]), None);
+        assert_eq!(decode_body(ct, &s.as_bytes()[..2], true).as_deref(), Some("a"));
+        for big in [false, true] {
+            let all = utf16(s, big, true);
+            for n in 0..=all.len() {
+                let got = decode_body(None, &all[..n], true).unwrap_or_default();
+                assert!(s.starts_with(&got), "big={big} {n}: {got:?}");
+            }
+            // Cut inside the pair: the emoji is dropped, "aé" stays.
+            assert_eq!(decode_body(None, &all[..all.len() - 2], true).as_deref(), Some("aé"));
+            assert_eq!(decode_body(None, &all[..all.len() - 1], true).as_deref(), Some("aé"));
+        }
+        // Real corruption is still binary, cut or not.
+        assert_eq!(decode_body(Some("text/plain"), &[b'a', 0xff, b'b'], true), None);
+        assert_eq!(decode_body(Some("text/plain"), &[0xFF, 0xFE, 0x00, 0xD8, b'a', 0], true), None);
+    }
+
+    #[test]
+    fn latin1_label_does_not_make_binary_text() {
+        let blob: Vec<u8> = (0..64u8).map(|i| 0xa0 + i % 0x40).collect();
+        assert_eq!(decode(Some("application/octet-stream; charset=latin1"), &blob), None);
+        // Mostly-ASCII text with an accent is still text, and a text type is never second-guessed.
+        assert_eq!(decode(Some("application/octet-stream; charset=latin1"), b"caf\xe9 au lait").as_deref(), Some("café au lait"));
+        assert!(decode(Some("text/plain; charset=latin1"), &blob).is_some());
     }
 
     #[test]
