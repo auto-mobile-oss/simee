@@ -27,32 +27,48 @@ pub struct ListArgs {
     /// Skip the size walk (faster on a large SDK).
     #[arg(long)]
     pub no_sizes: bool,
+    /// List the AVD homes recorded earlier that are gone (by default they fold into one count).
+    #[arg(long)]
+    pub missing: bool,
     #[arg(long)]
     pub json: bool,
 }
 
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
     match command {
-        ToolingCmd::List(ListArgs { kind, no_sizes, json }) => {
+        ToolingCmd::List(ListArgs { kind, no_sizes, json, missing }) => {
             let r = call("tooling_inventory", json!({"kind": kind, "sizes": !no_sizes}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
             }
-            print_inventory(&r, out)?;
+            print_inventory(&r, missing, out)?;
         }
     }
     Ok(())
 }
 
-fn print_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
+fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> {
     let empty = Vec::new();
+    if r["stock_emulators_running"] == true {
+        writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
+    }
     for i in r["items"].as_array().unwrap_or(&empty) {
         writeln!(out, "{}", item_line(i))?;
     }
-    for h in r["avd_homes"].as_array().unwrap_or(&empty) {
-        let missing = if h["exists"] == false { " (missing)" } else { "" };
-        writeln!(out, "AVD home {}{missing}", text(&h["path"]))?;
+    let (gone, present): (Vec<&Value>, Vec<&Value>) =
+        r["avd_homes"].as_array().unwrap_or(&empty).iter().partition(|h| h["exists"] == false);
+    for h in present {
+        writeln!(out, "AVD home {}", text(&h["path"]))?;
+    }
+    if missing {
+        for h in &gone {
+            writeln!(out, "AVD home {} (missing)", text(&h["path"]))?;
+        }
+    } else if !gone.is_empty() {
+        let n = gone.len();
+        let (noun, verb) = if n == 1 { ("home", "is") } else { ("homes", "are") };
+        writeln!(out, "{n} AVD {noun} recorded earlier {verb} gone (`simee tooling list --missing` lists them)")?;
     }
     if let Some(sdk) = r["sdk_root"].as_str() {
         writeln!(out, "SDK {sdk}")?;
@@ -63,11 +79,16 @@ fn print_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     if let Some(note) = r["registry_note"].as_str() {
         writeln!(out, "registry: {note}")?;
     }
-    if r["stock_emulators_running"] == true {
-        writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
-    }
     if let Some(b) = r["bytes"].as_u64() {
-        writeln!(out, "total {}", size(b))?;
+        let unreferenced: u64 = r["items"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter(|i| matches!(i["kind"].as_str(), Some("system_image" | "golden" | "orphan_avd_dir")))
+            .filter(|i| i["referenced_by"].as_array().is_none_or(Vec::is_empty))
+            .filter_map(|i| i["bytes"].as_u64())
+            .sum();
+        writeln!(out, "total on disk: {}, of which unreferenced {}", size(b), size(unreferenced))?;
     }
     Ok(())
 }
@@ -154,7 +175,7 @@ mod tests {
             ],
             "bytes": 4_302_004_608u64
         });
-        let (out, calls) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: false, json: false }), reply);
+        let (out, calls) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: false, json: false, missing: false }), reply);
         assert_eq!(calls, [("tooling_inventory".to_owned(), json!({"kind": null, "sizes": true}))]);
         assert_eq!(
             out,
@@ -164,16 +185,33 @@ mod tests {
              platform_tools  platform-tools  rev 37.0.3  512 B  use unknown\n\
              orphan_avd_dir  gone.avd  4.1 kB  idle  empty\n\
              AVD home /home/.android/avd\n\
-             AVD home /lane (missing)\n\
+             1 AVD home recorded earlier is gone (`simee tooling list --missing` lists them)\n\
              SDK /sdk\n\
-             total 4.3 GB\n"
+             total on disk: 4.3 GB, of which unreferenced 2.0 MB\n"
         );
+    }
+
+    #[test]
+    fn missing_lists_gone_homes_and_the_stock_note_comes_first() {
+        let reply = json!({
+            "avd_homes": [{"path": "/a", "exists": false}, {"path": "/b", "exists": false}],
+            "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": null, "referenced_by": []}],
+            "stock_emulators_running": true
+        });
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply.clone());
+        assert!(out.starts_with("a stock emulator is running"), "{out}");
+        assert!(out.contains("2 AVD homes recorded earlier are gone"), "{out}");
+        assert!(!out.contains("(missing)"), "{out}");
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: true }), reply);
+        assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
+        assert!(!out.contains("recorded earlier"), "{out}");
     }
 
     #[test]
     fn list_passes_kind_and_no_sizes_and_prints_json() {
         let reply = json!({"items": [], "avd_homes": []});
-        let (out, calls) = printed(ToolingCmd::List(ListArgs { kind: Some("golden".into()), no_sizes: true, json: true }), reply.clone());
+        let (out, calls) =
+            printed(ToolingCmd::List(ListArgs { kind: Some("golden".into()), no_sizes: true, json: true, missing: false }), reply.clone());
         assert_eq!(calls[0].1, json!({"kind": "golden", "sizes": false}));
         assert_eq!(serde_json::from_str::<Value>(&out).expect("json"), reply);
     }
@@ -181,7 +219,7 @@ mod tests {
     #[test]
     fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
         let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
-        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false }), reply);
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply);
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
         assert!(out.contains("a stock emulator is running"), "{out}");
     }
