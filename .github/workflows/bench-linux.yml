@@ -253,7 +253,7 @@ jobs:
           if [ "$REGRESSED" = true ]; then
             {
               echo "The nightly Linux KVM benchmark (.github/workflows/bench-linux.yml) is worse than its history."
-              echo 'History: the `bench-data` branch, `history/linux-kvm.jsonl`. A hosted runner is a shared VM: confirm with the next run before acting.'
+              echo "History: the \`bench-data\` branch, \`history/linux-kvm.jsonl\`. A hosted runner is a shared VM: confirm with the next run before acting."
               echo
               cat report.md
             } > issue.md

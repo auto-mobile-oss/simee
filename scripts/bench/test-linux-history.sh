@@ -35,11 +35,13 @@ rec other "Xeon B" 60 0 9 >>"$hist"
 
 rec new_ok "Xeon A" 31 0 10 >"$work/new_ok.json"
 python3 -I "$py" compare "$hist" "$work/new_ok.json" >"$work/out_ok.txt"
-check "a boot inside the tolerance passes" "$([ $? = 0 ] && echo ok || echo no)"
+rc=$?
+check "a boot inside the tolerance passes" "$([ "$rc" = 0 ] && echo ok || echo no)"
 
 rec new_slow "Xeon A" 45 0 11 >"$work/new_slow.json"
 python3 -I "$py" compare "$hist" "$work/new_slow.json" >"$work/out_slow.txt"
-check "a boot 50% slower regresses (exit 3)" "$([ $? = 3 ] && echo ok || echo no)"
+rc=$?
+check "a boot 50% slower regresses (exit 3)" "$([ "$rc" = 3 ] && echo ok || echo no)"
 check "the report names the measure and its baseline" "$(grep -q 'cold boot.*| 30.00 | 45.00 | +50%' "$work/out_slow.txt" && echo ok || echo no)"
 check "the other CPU model's 60 s is not in the baseline" "$(grep -q 'median of the last 3 run' "$work/out_slow.txt" && echo ok || echo no)"
 check "a measure that did not move is not listed" "$(grep -q 'PSS' "$work/out_slow.txt" && echo no || echo ok)"
@@ -49,17 +51,18 @@ check "a noisy measure is not compared" "$(ok python3 -I "$py" compare "$hist" "
 
 rec new_cpu "Xeon C" 90 0 13 >"$work/new_cpu.json"
 python3 -I "$py" compare "$hist" "$work/new_cpu.json" >"$work/out_cpu.txt"
-check "a CPU model with no history has no baseline and passes" "$([ $? = 0 ] && grep -q 'are needed' "$work/out_cpu.txt" && echo ok || echo no)"
+rc=$?
+check "a CPU model with no history has no baseline and passes" "$([ "$rc" = 0 ] && grep -q 'are needed' "$work/out_cpu.txt" && echo ok || echo no)"
 
 check "a missing history file is an empty one" "$(ok python3 -I "$py" compare "$work/none.jsonl" "$work/new_slow.json")"
-check "a count (frames rendered) is never a regression" "$(python3 -I - "$py" <<'PY' && echo ok || echo no
+cat >"$work/count.py" <<'PY'
 import importlib.util, sys
 s = importlib.util.spec_from_file_location('h', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 h = [{'cpu_model': 'x', 'run': str(i), 'medians': {'emu': {'frames rendered': 100}}, 'noisy': []} for i in range(3)]
 new = {'cpu_model': 'x', 'run': 'n', 'medians': {'emu': {'frames rendered': 900}}, 'noisy': []}
 sys.exit(1 if m.compare(h, new)[0] else 0)
 PY
-)"
+check "a count (frames rendered) is never a regression" "$(ok python3 -I "$work/count.py" "$py")"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"
