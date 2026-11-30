@@ -436,6 +436,10 @@ impl crate::requests::Streams for Window {
     fn stream(&self) -> &crate::requests::Stream {
         &self.debug.requests
     }
+
+    fn ask_first(&mut self, tool: crate::tools::Tool) {
+        self.confirm = Some(tool);
+    }
 }
 
 impl Window {

@@ -474,8 +474,14 @@ Its rows and columns follow AutoMobile's desktop network table:
   Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
   other text as it is with a copy button (UTF-16 by its mark or charset, Windows-1252 by its charset; the first 64 KB laid out, the copy button takes all, the decoded text kept across redraws, #940; any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
   undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
-  Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
-  request to inspect headers and timing".
+  Run (replay, #648) sends a decrypted or plain HTTP request again through `network_replay`, from
+  the host through the device's proxy (so its shaping applies); a method that isn't safe to repeat
+  (anything but GET, HEAD, OPTIONS and TRACE: a POST, PUT, PATCH or DELETE) asks first with the
+  window's confirmation sheet, as the server may act on it twice. It shows a Replay Result above the
+  original's detail: status, duration, time to first byte, error, response headers and body (or why
+  it couldn't be sent: a body cut at the inspector's limit, a request the log no longer has). It is
+  dimmed, with the reason, for a tunnel inspection didn't decrypt and for a socket. With no row
+  selected it says "Select a request to inspect headers and timing".
 - **Inspect HTTPS** (#182) is a chip at the top of the Network pane, beside the shaping presets (its help says
   whether it is on and how many hosts are pinned; while on, or when left over, a line under the
   presets says so). It calls `network_inspect`: the device
@@ -505,12 +511,12 @@ field simee can't fill: "—", with a tooltip saying why. What fills each row:
 | Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a start, so no row has it yet, #649) | the same |
 | App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
 | Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
-| Run (replay) | dimmed (#648) | dimmed (#648) |
+| Run (replay) | a decrypted or plain HTTP request, sent again from the host through the device's proxy (`network_replay`); dimmed for a tunnel or a socket | the same |
 
 A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
 Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
 decrypted requests and sockets of every category, an HTTPS tunnel selected), `network-inspected`
-(a decrypted request's JSON response) and `network-android` (an Android phone's rows, the same
+(a decrypted request's JSON response), `network-replay` (that request run again, its Replay Result) and `network-android` (an Android phone's rows, the same
 ones, a DNS lookup selected) show it.
 
 ### Tools pane

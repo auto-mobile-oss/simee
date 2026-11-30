@@ -432,6 +432,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
     ),
     (
+        "network_replay",
+        "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
+            error: string|null, millis: number, ttfb_ms: number|null, request_body_size: number, response_headers: [[string]],
+            response_body_size: number|null, content_type: string|null, response_body: @body|null, trailers_dropped: number}",
+    ),
+    (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,

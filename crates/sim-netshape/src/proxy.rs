@@ -63,6 +63,10 @@ pub struct Flow {
     /// method, path and status instead).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_headers: Vec<(String, String)>,
+    /// How many of `request_headers`' last fields came as trailers (after the body), not in the
+    /// head: a replay leaves them out (0 from a proxy that predates it).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub request_trailers: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_headers: Vec<(String, String)>,
     /// Body bytes each way (after chunking is undone), whether or not the body is kept.
@@ -91,6 +95,10 @@ pub struct Flow {
     pub inspect_note: Option<String>,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl Flow {
     /// A connection's flow before anything is known of it but its target.
     pub fn connection(method: &str, host: &str, port: u16) -> Flow {
@@ -112,6 +120,7 @@ impl Flow {
             url: None,
             protocol: None,
             request_headers: Vec::new(),
+            request_trailers: 0,
             response_headers: Vec::new(),
             request_body_size: None,
             response_body_size: None,

@@ -54,6 +54,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             Ok(out)
         }
         "network_flows" => crate::inspect::flows(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_replay" => crate::inspect::replay(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_har" => {
             crate::inspect::har(&key(d), &d.info.udid, p, "no inspection proxy for this device; call network_inspect {on: true}")
         }

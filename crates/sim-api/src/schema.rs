@@ -123,6 +123,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "quiet_ms" | "timeout_ms" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" => Int,
+        // network_replay (#648): the seq of the flow to send again.
+        "flow" => Int,
         "bodies" | "reveal" => Bool,
         // network_inspect on Android without root: "manual" (#873).
         "trust" => Str,
@@ -655,6 +657,7 @@ mod tests {
                 p["item"] = json!("platform-tools");
                 p
             })),
+            (_, "network_replay") => text(crate::inspect::replay_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

@@ -271,9 +271,38 @@ impl Gap {
             (Gap::Headers, Source::Socket) => "A socket, not a request: Inspect HTTPS (the Network pane) captures requests' headers",
             (Gap::Body, Source::Proxy) => "Not decrypted: Inspect HTTPS (the Network pane) keeps each request's bodies",
             (Gap::Body, Source::Socket) => "A socket, not a request: Inspect HTTPS (the Network pane) keeps requests' bodies",
-            (Gap::Replay, _) => "Replay isn't built yet (#648): it will re-send a captured request",
+            (Gap::Replay, Source::Proxy) => {
+                "Not decrypted: Run re-sends a captured request, and Inspect HTTPS (the Network pane) captures them"
+            }
+            (Gap::Replay, Source::Socket) => "A socket, not a request: Run re-sends requests Inspect HTTPS (the Network pane) captured",
         }
     }
+}
+
+/// Whether Run can send `r` again: a request inspection decoded (decrypted HTTPS or plain HTTP)
+/// that the proxy logged, as its sequence number; else why not. Whether its body was kept whole
+/// only the API knows: it says so in the result.
+pub fn replayable(r: &Request) -> Result<u64, &'static str> {
+    match (r.source, r.seq(), r.inspect.as_deref(), &r.full_url) {
+        (Source::Proxy, Some(seq), Some("decrypted" | "plain"), Some(_)) => Ok(seq),
+        (source, ..) => Err(Gap::Replay.why(source, false)),
+    }
+}
+
+/// Whether sending `method` twice is the same as sending it once (RFC 9110 §9.2.2's safe methods):
+/// Run sends these at once, and asks before any other.
+pub fn safe_to_repeat(method: &str) -> bool {
+    matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE")
+}
+
+/// The question Run asks before sending `r` again when its method isn't safe to repeat: the
+/// method and URL, and that the server may act on it twice. Its Run is [`DebugAction::Replay`].
+pub fn replay_tool(r: &Request) -> crate::tools::Tool {
+    let mut tool = crate::tools::Tool::new("network_replay", "detail-run", format!("{} {}", r.method, r.path.as_deref().unwrap_or("/")))
+        .about(format!("Send {} {} again through the device's proxy, with its headers as captured", r.method, r.url()))
+        .acts(DebugAction::Replay(r.id));
+    (tool.destructive, tool.consequence) = (true, crate::tools::RESENDS);
+    tool
 }
 
 /// The detail's tabs.
@@ -339,6 +368,28 @@ pub struct Stream {
     pixels: Vec<(u64, bool, Pixels)>,
     /// The proxy sequence number whose bodies the next poll asks for.
     want_bodies: Option<u64>,
+    /// The last Run (`network_replay`, #648): which row, and how it went.
+    pub replay: Option<Replay>,
+    /// The proxy sequence number the next poll sends again.
+    want_replay: Option<u64>,
+}
+
+/// A Run of a captured request, shown under the original in its detail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replay {
+    /// The row it was run from.
+    pub id: u64,
+    pub seq: u64,
+    pub state: ReplayState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReplayState {
+    Running,
+    /// `network_replay`'s answer.
+    Done(Value),
+    /// Why it couldn't be sent (not captured whole, no proxy).
+    Failed(String),
 }
 
 /// The rows the filter and search leave, as indexes, for one state of the stream.
@@ -352,6 +403,8 @@ struct ShownCache {
 /// A window whose Network requests stream can be pressed: the main window and each pop-out.
 pub trait Streams: Queue {
     fn requests(&mut self) -> &mut Stream;
+    /// Asks before `tool` runs, with the window's confirmation sheet ([`crate::palette::sheet`]).
+    fn ask_first(&mut self, tool: crate::tools::Tool);
     /// The same stream, read-only: what the table's rows are built from.
     fn stream(&self) -> &Stream;
 }
@@ -431,6 +484,8 @@ impl Stream {
         self.rev += 1;
         self.primed = false;
         self.error = None;
+        self.replay = None;
+        self.want_replay = None;
     }
 
     fn next(&mut self) -> u64 {
@@ -699,6 +754,33 @@ impl Stream {
     /// Wakes the window when an image body finishes decoding.
     pub fn connect_images(&mut self, waker: rune::Waker) {
         self.images = Some(ImageCache::new(waker));
+    }
+
+    /// Run on row `id`: asks the next poll to send its captured request again
+    /// ([`Stream::take_replay_request`]); a row that can't be (a tunnel, a socket) is left alone.
+    pub fn run(&mut self, id: u64) {
+        let Some(seq) = self.rows.iter().find(|r| r.id == id).and_then(|r| replayable(r).ok()) else { return };
+        if self.replay.as_ref().is_some_and(|r| r.id == id && r.state == ReplayState::Running) {
+            return;
+        }
+        self.replay = Some(Replay { id, seq, state: ReplayState::Running });
+        self.want_replay = Some(seq);
+        self.rev += 1;
+    }
+
+    /// The flow the window should send again now (`network_replay {flow}`), once.
+    pub fn take_replay_request(&mut self) -> Option<u64> {
+        self.want_replay.take()
+    }
+
+    /// `network_replay`'s answer for flow `seq`, shown under the row it was run from.
+    pub fn attach_replay(&mut self, seq: u64, result: Result<Value, String>) {
+        let Some(r) = self.replay.as_mut().filter(|r| r.seq == seq) else { return };
+        r.state = match result {
+            Ok(v) => ReplayState::Done(v),
+            Err(e) => ReplayState::Failed(e),
+        };
+        self.rev += 1;
     }
 
     /// The flow whose bodies the window should ask for now (`network_flows {seq}`), once.
@@ -1309,7 +1391,10 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
             .scroll_xy(),
     );
     let below = match st.selection() {
-        Some(r) => detail::<S>(r, st.detail, st.utc_offset, android, [st.image(r.id, true), st.image(r.id, false)], t),
+        Some(r) => {
+            let replay = st.replay.as_ref().filter(|x| x.id == r.id).map(|x| &x.state);
+            detail::<S>(r, st.detail, st.utc_offset, android, [st.image(r.id, true), st.image(r.id, false)], replay, t)
+        }
         None => note("requests-hint", "Select a request to inspect headers and timing", t).font(type_::LABEL),
     };
     c.child(el().w_full().h(1.0).fill(t.separator)).child(below)
@@ -1394,7 +1479,15 @@ fn body_view<S: Streams>(
     }
 }
 
-fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, images: [Option<&Pixels>; 2], t: Theme) -> El {
+fn detail<S: Streams>(
+    r: &Request,
+    tab: Detail,
+    utc_offset: i64,
+    android: bool,
+    images: [Option<&Pixels>; 2],
+    replay: Option<&ReplayState>,
+    t: Theme,
+) -> El {
     // The tabs wrap onto a second line rather than run past the sidebar's edge at its narrowest
     // (#662: 280 points in a 1000-point window); Run and Close keep their place at the end.
     let mut list =
@@ -1416,25 +1509,40 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
                 .child(text(d.label()).font(type_::LABEL).color(t.text)),
         );
     }
-    let replay = Gap::Replay.why(r.source, android);
-    let tabs = row()
-        .key("detail-tabs")
-        .w_full()
-        .gap(4.0)
-        .child(list)
-        .child(crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", false, Some(replay), t))
-        .child(
-            row()
-                .key("detail-close")
-                .role("button")
-                .label("Close the detail")
-                .size(24.0, 24.0)
-                .center()
-                .radius(radius::SM)
-                .hover(t.hover)
-                .on_press(|s: &mut S| s.requests().selected = None)
-                .child(icon(&icons::CLOSE, 12.0).color(t.text_secondary)),
-        );
+    let running = replay == Some(&ReplayState::Running);
+    let run = match replayable(r) {
+        Ok(_) => {
+            let id = r.id;
+            let safe = safe_to_repeat(&r.method);
+            let help = match (running, safe) {
+                (true, _) => "Sending it again…".to_owned(),
+                (false, true) => "Send this request again through the device's proxy, shaped as it was".to_owned(),
+                (false, false) => {
+                    format!("Send this {} again through the device's proxy: asks first, as the server may act on it twice", r.method)
+                }
+            };
+            let ask = (!safe).then(|| replay_tool(r));
+            crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", running, None, t).help(help).on_press(
+                move |s: &mut S| match &ask {
+                    Some(tool) => s.ask_first(tool.clone()),
+                    None => s.requests().run(id),
+                },
+            )
+        }
+        Err(why) => crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", false, Some(why), t),
+    };
+    let tabs = row().key("detail-tabs").w_full().gap(4.0).child(list).child(run).child(
+        row()
+            .key("detail-close")
+            .role("button")
+            .label("Close the detail")
+            .size(24.0, 24.0)
+            .center()
+            .radius(radius::SM)
+            .hover(t.hover)
+            .on_press(|s: &mut S| s.requests().selected = None)
+            .child(icon(&icons::CLOSE, 12.0).color(t.text_secondary)),
+    );
     let why = |g: Gap| g.why(r.source, android);
     let body = match tab {
         Detail::Overview => {
@@ -1499,9 +1607,60 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
             body_view::<S>(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
         }
     };
+    let body = match replay {
+        Some(state) => col().w_full().gap(6.0).child(replay_view(state, t)).child(body),
+        None => body,
+    };
     col().key("request-detail").w_full().h(DETAIL_H).shrink().min_h(DETAIL_MIN_H).gap(6.0).child(tabs).child(
         col().key("detail-body-scroll").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0),
     )
+}
+
+/// The Replay Result above the original's detail: the replay's status, duration, error, response
+/// headers and body (`network_replay`'s answer), or that it is running or couldn't be sent.
+fn replay_view(state: &ReplayState, t: Theme) -> El {
+    let c = col()
+        .key("detail-replay")
+        .w_full()
+        .gap(3.0)
+        .padding(6.0)
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("REPLAY RESULT").font(type_::SECTION).color(t.text_secondary));
+    let v = match state {
+        ReplayState::Running => return c.child(note("detail-replay-running", "Sending it again through the device's proxy…", t)),
+        ReplayState::Failed(e) => {
+            return c.child(text(format!("Couldn't replay: {e}")).key("detail-replay-error").font(type_::BODY).color(red()).wrap());
+        }
+        ReplayState::Done(v) => v,
+    };
+    let status = v["status"].as_u64().map(|s| match v["status_text"].as_str().filter(|t| !t.is_empty()) {
+        Some(text_) => format!("{s} {text_}"),
+        None => s.to_string(),
+    });
+    let headers: Vec<(String, String)> = serde_json::from_value(v["response_headers"].clone()).unwrap_or_default();
+    let body: Option<Body> = serde_json::from_value(v["response_body"].clone()).ok();
+    let mut c = c
+        .child(field("replay-status", "Status", status, "No response", t))
+        .child(field("replay-duration", "Duration", v["millis"].as_u64().map(duration), "", t))
+        .child(field("replay-ttfb", "First byte", v["ttfb_ms"].as_u64().map(duration), "No response", t))
+        .child(field("replay-error", "Error", v["error"].as_str().map(str::to_owned), "No error", t))
+        .child(text("RESPONSE HEADERS").font(type_::SECTION).color(t.text_secondary).pt(4.0))
+        .child(header_list("detail-replay-headers", &headers, "The replay got no response", t))
+        .child(text("RESPONSE BODY").font(type_::SECTION).color(t.text_secondary).pt(4.0));
+    c = match body {
+        Some(b) => {
+            let c = c.child(note("detail-replay-body-summary", &body_summary(&b), t).font(type_::LABEL));
+            match body_text(&b) {
+                Some(text_) => {
+                    c.child(text(text_).key("detail-replay-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap())
+                }
+                None => c.child(note("detail-replay-body", &format!("{} of binary data", bytes(b.bytes().len() as u64)), t)),
+            }
+        }
+        None => c.child(note("detail-replay-body", "No body", t)),
+    };
+    c
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -2055,7 +2214,7 @@ mod tests {
                 assert!(rt.find(&format!("request-{}", id(i))).is_some(), "row {i}");
             }
             assert!(rt.find("requests-header").is_some() && rt.find("request-detail").is_some());
-            assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("Replay")), "Run says why it can't");
+            assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("Run re-sends")), "Run says why it can't (a tunnel)");
             assert!(help(&rt, "detail-status").is_some_and(|h| h.contains("HTTPS")), "Status says why it's empty");
             assert!(rt.find("detail-url").is_some() && rt.find("detail-request-size").is_some());
             press(&mut rt, "detail-tab-headers");
@@ -2357,6 +2516,77 @@ mod tests {
                 press(&mut rt, "requests-export");
                 assert_eq!(rt.state.actions, [crate::Action::Debug(crate::debug::DebugAction::ExportHar)]);
             }
+        }
+
+        /// Run (#648) on a decrypted request: no longer dimmed, it queues `network_replay` for the
+        /// row's flow, and the answer shows under the original as the Replay Result.
+        #[test]
+        fn run_replays_a_captured_request_and_shows_the_result() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            let seq = rt.state.debug.requests.selection().and_then(|r| r.seq()).expect("a decrypted request");
+            assert!(help(&rt, "detail-run").is_some_and(|h| h.starts_with("Send this request again")), "Run is live");
+            press(&mut rt, "detail-run");
+            assert_eq!(rt.state.debug.requests.take_replay_request(), Some(seq));
+            assert!(rt.find("detail-replay-running").is_some());
+            rt.update(|s, _| {
+                s.debug.requests.attach_replay(
+                    seq,
+                    Ok(serde_json::json!({"status": 201, "status_text": "Created", "millis": 312, "ttfb_ms": 200, "error": null,
+                        "response_headers": [["content-type", "application/json"]],
+                        "response_body": {"size": 7, "encoding": "utf8", "data": "{\"a\":1}", "content_type": "application/json"}})),
+                );
+            });
+            settle(&mut rt);
+            let text_of =
+                |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text);
+            assert!(rt.find("detail-replay").is_some() && rt.find("detail-replay-headers-0").is_some());
+            assert!(text_of(&rt, "detail-replay-body").is_some_and(|t| t.contains("\"a\": 1")), "{:?}", text_of(&rt, "detail-replay-body"));
+            // A failure says why, in place of the result.
+            rt.update(|s, _| {
+                s.debug.requests.run(s.debug.requests.selected.expect("selected"));
+                s.debug.requests.attach_replay(seq, Err("flow 4's request body was cut".into()));
+            });
+            settle(&mut rt);
+            assert!(text_of(&rt, "detail-replay-error").is_some_and(|t| t.contains("Couldn't replay: flow 4")));
+        }
+
+        /// Run on a POST asks first (the server may act on it twice): Cancel sends nothing, Run
+        /// queues the replay.
+        #[test]
+        fn run_asks_before_resending_a_request_that_isnt_safe_to_repeat() {
+            let mut rt = runtime(crate::network_scene);
+            let post = rt.state.debug.requests.rows.iter().find(|r| r.method == "POST").expect("post").id;
+            rt.update(|s, _| {
+                s.debug.requests.selected = None;
+                s.debug.requests.select(post);
+            });
+            settle(&mut rt);
+            rt.poll = None;
+            assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("asks first")));
+            press(&mut rt, "detail-run");
+            assert!(rt.find("tool-confirm-sheet").is_some(), "asked");
+            assert!(rt.state.actions.is_empty() && rt.state.debug.requests.take_replay_request().is_none(), "nothing sent yet");
+            let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tool-confirm-title")).and_then(|e| e.text);
+            assert_eq!(title.as_deref(), Some("Run “POST /v1/events”?"));
+            press(&mut rt, "tool-confirm-cancel");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "Cancel sends nothing");
+            press(&mut rt, "detail-run");
+            press(&mut rt, "tool-confirm-yes");
+            assert_eq!(rt.state.actions, [crate::Action::Debug(crate::debug::DebugAction::Replay(post))]);
+            assert!(!crate::requests::safe_to_repeat("DELETE") && !crate::requests::safe_to_repeat("patch"));
+            assert!(crate::requests::safe_to_repeat("head"));
+        }
+
+        /// A tunnel or a socket can't be sent again: Run stays dimmed and saying so, and a press
+        /// on it queues nothing.
+        #[test]
+        fn run_stays_dimmed_for_what_wasnt_captured() {
+            let mut rt = runtime(crate::network_scene);
+            assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("Not decrypted")));
+            press(&mut rt, "detail-run");
+            let id = rt.state.debug.requests.selected.expect("selected");
+            rt.update(|s, _| s.debug.requests.run(id));
+            assert_eq!(rt.state.debug.requests.take_replay_request(), None);
         }
 
         /// Nothing captured yet, and a listing that failed: each says so, the failure with Retry.

@@ -3308,6 +3308,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = s.device(p)?.info().udid;
             crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
+        "network_replay" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::replay(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
+        }
         "network_har" => {
             let udid = s.device(p)?.info().udid;
             crate::inspect::har(&udid, &udid, p, "no shaping proxy for this device; call network_shape or network_inspect")

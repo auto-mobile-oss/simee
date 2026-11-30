@@ -587,6 +587,41 @@ mod tests {
         CertificateDer::from(ca.der().to_vec())
     }
 
+    /// A decrypted request replayed (#648): sent again through the inspecting proxy (so the
+    /// client trusts the simee CA), answered by the origin, and logged as a new flow.
+    #[test]
+    fn a_decrypted_request_replays_through_the_inspecting_proxy() {
+        let r = rig("replay", 1 << 20, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.write_all(format!("GET /orig?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n\r\n").as_bytes())
+            .expect("request");
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.ends_with(b"\"}") {
+            let n = tls.read(&mut b).expect("response");
+            got.extend_from_slice(&b[..n]);
+        }
+        let flows = settle(&r.proxy, 1);
+        let req = crate::replay::Request::from_flow(&flows[0]).expect("replayable");
+        assert_eq!(req.url(), format!("https://127.0.0.1:{port}/orig?q=1"));
+        let opts = crate::replay::Options {
+            body_limit: 1 << 20,
+            timeout: Duration::from_secs(10),
+            tls: Some(crate::replay::tls_client(&[r.ca.der()]).expect("client")),
+        };
+        let replayed = crate::replay::send(r.proxy.port, &req, &opts);
+        assert_eq!((replayed.status, replayed.outcome.as_str()), (Some(200), "ok"), "{replayed:?}");
+        assert_eq!(replayed.response_body.expect("body").data, r#"{"path":"/orig?q=1"}"#);
+        let flows = settle(&r.proxy, 2);
+        assert_eq!((flows.len(), flows[1].path.as_deref()), (2, Some("/orig?q=1")), "the replay is logged too");
+        // A client that doesn't trust the simee CA is refused by TLS, and says so.
+        let strict = crate::replay::Options { tls: Some(crate::replay::tls_client(&[]).expect("client")), ..opts };
+        let refused = crate::replay::send(r.proxy.port, &req, &strict);
+        assert!(refused.status.is_none() && refused.outcome.contains("TLS"), "{refused:?}");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
     #[test]
     fn http1_requests_are_decrypted_one_by_one_and_still_shaped() {
         let r = rig("h1", 8, true);

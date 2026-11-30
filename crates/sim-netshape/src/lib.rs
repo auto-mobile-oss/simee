@@ -20,6 +20,7 @@ pub mod inspect;
 #[cfg(feature = "inspect")]
 mod mitm;
 pub mod proxy;
+pub mod replay;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

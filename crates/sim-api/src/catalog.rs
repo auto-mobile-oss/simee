@@ -131,13 +131,16 @@ pub fn effect(method: &str) -> Option<Effect> {
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
         // with arbitrary typed extras, sent as the shell user (who holds many development
         // permissions) to any exported receiver of any app: closer to `push` than to a tap.
-        // `network_inspect` changes what the device trusts (a root CA) and reads its HTTPS.
+        // `network_inspect` changes what the device trusts (a root CA) and reads its HTTPS;
+        // `network_replay` sends a captured request again, with the device's credentials, to a
+        // server that may act on it (a POST twice).
         "exec"
         | "launch"
         | "push"
         | "notify"
         | "network_shape"
         | "network_inspect"
+        | "network_replay"
         | "console"
         | "audio_capture_start"
         | "kill"
@@ -277,8 +280,8 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_inspect" | "network_clear" | "network_env"
-        | "cellular" => Network,
+        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_inspect" | "network_clear"
+        | "network_env" | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,

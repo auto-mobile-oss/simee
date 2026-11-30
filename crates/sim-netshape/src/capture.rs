@@ -561,6 +561,8 @@ pub struct Exchange {
     pub path: String,
     pub protocol: &'static str,
     pub request_headers: Vec<(String, String)>,
+    /// How many of `request_headers`' last fields are trailers.
+    pub request_trailers: usize,
     pub response_headers: Vec<(String, String)>,
     pub status: Option<u16>,
     pub request_body: BodyBuf,
@@ -591,6 +593,7 @@ impl Exchange {
             path: String::new(),
             protocol,
             request_headers: Vec::new(),
+            request_trailers: 0,
             response_headers: Vec::new(),
             status: None,
             request_body: BodyBuf::budgeted(limit, budget.cloned()),
@@ -607,6 +610,7 @@ impl Exchange {
     pub fn set_request_headers(&mut self, fields: Vec<(String, String)>) {
         self.headers_held.release(&self.request_headers);
         self.request_headers = self.headers_held.keep(fields);
+        self.request_trailers = 0;
     }
 
     /// Sets the response's header list (replacing one), the fields the budget has room for.
@@ -618,6 +622,7 @@ impl Exchange {
     /// Appends request trailers, those the budget has room for.
     pub fn add_request_headers(&mut self, fields: Vec<(String, String)>) {
         let kept = self.headers_held.keep(fields);
+        self.request_trailers += kept.len();
         self.request_headers.extend(kept);
     }
 
@@ -662,6 +667,7 @@ impl Exchange {
             url: Some(url),
             protocol: Some(self.protocol.to_owned()),
             request_headers: self.request_headers,
+            request_trailers: self.request_trailers,
             response_headers: self.response_headers,
             request_body_size: Some(req_size),
             response_body_size: self.status.map(|_| resp_size),

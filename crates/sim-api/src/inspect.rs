@@ -26,6 +26,11 @@
 //! `bodies: true`, credential headers only with `reveal: true` (both make the MCP server confirm),
 //! and the file is made only its owner can read (0600).
 //!
+//! **Replay.** `network_replay` (#648) sends a captured request again from the host through the
+//! device's proxy ([`sim_netshape::replay`]), so its shaping profile applies, and returns the
+//! answer: status, timings, headers (credentials redacted unless `reveal: true`) and the body cut
+//! at `body_limit`.
+//!
 //! Decrypting needs sim-netshape's `inspect` feature (this crate's `inspect`); a build without it
 //! answers `network_inspect {on: true}` with [`unavailable`], and still cleans up what a record
 //! says.
@@ -152,6 +157,69 @@ pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<V
         out["note"] = har.log.comment.clone().into();
     }
     Ok(out)
+}
+
+/// `network_replay` for the proxy at `key`: sends flow `flow` (its `seq`) again through that
+/// proxy and returns the answer. The proxy's lock is held only to read the flow, never while the
+/// request is out.
+pub(crate) fn replay(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
+    let o = replay_options(p)?;
+    let seq = crate::params::opt_u64(p, "flow")
+        .ok_or("missing number parameter `flow`: the seq of the request to send again (network_flows lists them)")?;
+    let (port, flow) = with_proxies(|m| m.get(key).map(|px| (px.port, px.flow(seq)))).ok_or_else(|| missing.to_owned())?;
+    let flow = flow.ok_or_else(|| format!("no flow {seq} in the device's log (it keeps the newest 500; network_flows lists them)"))?;
+    let req = sim_netshape::replay::Request::from_flow(&flow)?;
+    let opts = sim_netshape::replay::Options {
+        body_limit: o.body_limit,
+        timeout: std::time::Duration::from_secs(o.timeout_s),
+        #[cfg(feature = "inspect")]
+        tls: match req.scheme.as_str() {
+            "https" => Some(sim_netshape::replay::tls_client(&[on::ca()?.der()])?),
+            _ => None,
+        },
+    };
+    let got = sim_netshape::replay::send(port, &req, &opts);
+    Ok(replay_json(seq, &req, &got, o.reveal))
+}
+
+/// `network_replay`'s options: what it reveals, the body bytes it keeps, and how long it waits.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReplayOptions {
+    pub reveal: bool,
+    pub body_limit: usize,
+    pub timeout_s: u64,
+}
+
+/// Reads `network_replay`'s options: `reveal` (false), `body_limit` (1 MiB), `timeout_s` (30, from
+/// 1 to 300).
+pub(crate) fn replay_options(p: &Value) -> Result<ReplayOptions, String> {
+    let timeout_s = crate::params::opt_u64(p, "timeout_s").unwrap_or(30);
+    if !(1..=300).contains(&timeout_s) {
+        return Err("timeout_s must be from 1 to 300 seconds".into());
+    }
+    Ok(ReplayOptions { reveal: crate::params::opt_bool(p, "reveal")?.unwrap_or(false), body_limit: body_limit(p)?, timeout_s })
+}
+
+/// What `network_replay` returns of the answer `got` to `req` (replayed from flow `seq`):
+/// credential headers and secret query values redacted, and the body left out (its size stays),
+/// unless `reveal`, as a `network_flows` listing does.
+fn replay_json(seq: u64, req: &sim_netshape::replay::Request, got: &sim_netshape::proxy::Flow, reveal: bool) -> Value {
+    let url = req.url();
+    let (url, headers) = if reveal {
+        (url, got.response_headers.clone())
+    } else {
+        (sim_netshape::capture::redact_url(&url), sim_netshape::capture::redact(&got.response_headers))
+    };
+    let error = got.outcome.strip_prefix("failed: ").map(str::to_owned);
+    json!({
+        "flow": seq, "method": req.method, "url": url, "protocol": "http/1.1",
+        "status": got.status, "status_text": got.status.map(sim_netshape::har::reason),
+        "outcome": got.outcome, "error": error, "millis": got.millis, "ttfb_ms": got.ttfb_ms,
+        "request_body_size": req.body.len(), "response_headers": headers,
+        "response_body_size": got.response_body_size, "content_type": got.content_type,
+        "response_body": if reveal { got.response_body.clone() } else { None },
+        "trailers_dropped": req.trailers_dropped,
+    })
 }
 
 /// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
@@ -697,6 +765,67 @@ pub(crate) mod tests {
             std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
         super::with_proxies(|m| m.remove("har"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// `network_replay` sends a logged request again through the device's proxy and answers with
+    /// what came back; credentials in the answer are redacted unless revealed, and what can't be
+    /// replayed says why.
+    #[test]
+    fn replays_go_through_the_proxy_and_answer() {
+        use std::io::{Read as _, Write as _};
+
+        use serde_json::json;
+        use sim_netshape::capture::Body;
+        use sim_netshape::proxy::{Flow, Proxy};
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = origin.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut c in origin.incoming().flatten() {
+                let mut got = Vec::new();
+                let mut b = [0u8; 4096];
+                while !got.ends_with(b"ping") {
+                    match c.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&b[..n]),
+                    }
+                }
+                let auth = String::from_utf8_lossy(&got).contains("Authorization: Bearer s3cret");
+                let body = format!("pong auth={auth}");
+                let reply = format!("HTTP/1.1 200 OK\r\nSet-Cookie: sid=x\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = c.write_all(reply.as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sa-inspect-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut f = Flow::connection("POST", "127.0.0.1", port);
+        f.url = Some(format!("http://127.0.0.1:{port}/p?token=t0k"));
+        f.request_headers = vec![("Authorization".into(), "Bearer s3cret".into())];
+        f.request_body_size = Some(4);
+        f.request_body = Some(Body { size: 4, encoding: "utf8".into(), data: "ping".into(), ..Body::default() });
+        px.record_flow(f);
+        px.record_flow(Flow::connection("CONNECT", "tunnel.test", 443));
+        super::with_proxies(|m| m.insert("replay".into(), px));
+        let out = super::replay("replay", &json!({"flow": 1}), "none").expect("replay");
+        assert_eq!((out["status"].as_u64(), out["status_text"].as_str(), out["outcome"].as_str()), (Some(200), Some("OK"), Some("ok")));
+        assert!(out["response_body"].is_null(), "no body without reveal: {out}");
+        assert_eq!(out["response_body_size"], 14);
+        assert_eq!(out["response_headers"][0], json!(["Set-Cookie", "[redacted]"]));
+        assert_eq!(out["url"], format!("http://127.0.0.1:{port}/p?token=[redacted]"));
+        assert!(out["error"].is_null() && out["millis"].is_u64());
+        let shown = super::replay("replay", &json!({"flow": 1, "reveal": true}), "none").expect("replay");
+        assert_eq!(shown["response_headers"][0], json!(["Set-Cookie", "sid=x"]));
+        assert_eq!(shown["response_body"]["data"], "pong auth=true", "sent with the captured credentials");
+        // The replay itself went through the proxy: its log has it.
+        assert!(super::with_proxies(|m| m["replay"].flows().len()) >= 2);
+        let err = |p: serde_json::Value| super::replay("replay", &p, "no proxy").expect_err("refused");
+        assert!(err(json!({"flow": 2})).contains("tunnel"));
+        assert!(err(json!({"flow": 99})).contains("no flow 99"));
+        assert!(err(json!({})).contains("flow"));
+        assert!(err(json!({"flow": 1, "timeout_s": 0})).contains("timeout_s"));
+        assert_eq!(super::replay("none-such", &json!({"flow": 1}), "no proxy"), Err("no proxy".into()));
+        super::with_proxies(|m| m.remove("replay"));
         std::fs::remove_dir_all(dir).ok();
     }
 
