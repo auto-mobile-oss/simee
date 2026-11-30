@@ -22,7 +22,7 @@
 //! Listening sockets are left out: they aren't traffic.
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, GrowthSpec, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::Value;
 use sim_debug::net::Connection;
 use sim_netshape::capture::Body;
@@ -1006,17 +1006,16 @@ fn is_image(b: &Body) -> bool {
     b.content_type.as_deref().is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("image/"))
 }
 
-/// A body's text as shown: JSON pretty-printed, other text as it is; `None` for binary.
+/// A body's text as shown: JSON pretty-printed, other text as it is; `None` for binary
+/// ([`sim_core::http_body::decode`] says which bodies are text).
 pub fn body_text(b: &Body) -> Option<String> {
-    if b.encoding != "utf8" {
-        return None;
-    }
+    let data = sim_core::http_body::decode(b.content_type.as_deref(), &b.bytes())?;
     let json = b.content_type.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("json"))
-        || matches!(b.data.trim_start().chars().next(), Some('{' | '['));
-    if json && let Some(pretty) = pretty_json(&b.data) {
+        || matches!(data.trim_start().chars().next(), Some('{' | '['));
+    if json && let Some(pretty) = pretty_json(&data) {
         return Some(pretty);
     }
-    Some(b.data.clone())
+    Some(data)
 }
 
 /// `text` re-indented two spaces a level, its keys in the order the server sent them (a parsed
@@ -1109,7 +1108,7 @@ fn header_list(key: &str, headers: &[(String, String)], why: &'static str, t: Th
 
 fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
     let counts = st.counts();
-    let mut bar = row().key("requests-filters").w_full().gap(4.0).flex_wrap();
+    let mut bar = row().key("requests-filters").gap(4.0).flex_wrap();
     let tab = |key: String, label: String, on: bool, mark: bool| {
         let mut b = row()
             .key(key)
@@ -1141,6 +1140,35 @@ fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
     bar
 }
 
+/// Where Export saves a HAR file: `simee-network-<ms>.har` on the Desktop under `home`, or in the
+/// temp directory without one.
+pub fn har_path(home: Option<std::path::PathBuf>, ms: u64) -> std::path::PathBuf {
+    let dir = home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    dir.join(format!("simee-network-{ms}.har"))
+}
+
+/// The status line after an export: where the file went, how many requests it holds, and what it
+/// is missing (`network_har`'s `note`: flows the log had already dropped, bodies left out).
+pub fn har_saved(v: &Value) -> String {
+    let n = v["entries"].as_u64().unwrap_or(0);
+    let mut line = format!("HAR saved to {}: {n} request{}", v["path"].as_str().unwrap_or("?"), if n == 1 { "" } else { "s" });
+    if let Some(note) = v["note"].as_str() {
+        line.push_str(". ");
+        line.push_str(note);
+    }
+    line
+}
+
+/// The Export button: the proxied requests as a HAR file (`network_har`, #710), without bodies or
+/// credentials, which stay in memory unless asked for from the API.
+fn export_button<S: Streams>(t: Theme) -> El {
+    crate::debug::icon_button("requests-export", &icons::EXPORT, "Export HAR", false, t, act::<S>(DebugAction::ExportHar)).help(
+        "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
+         [redacted] and bodies are left out; `simee call network_har` with bodies: true or reveal: true writes them"
+            .to_owned(),
+    )
+}
+
 fn note(key: &str, line: &str, t: Theme) -> El {
     text(line.to_owned()).key(key.to_owned()).font(type_::BODY).color(t.text_secondary).wrap()
 }
@@ -1170,7 +1198,14 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
         .gap(6.0)
         .child(note("requests-coverage", coverage(android), t).font(type_::LABEL))
         .child(search)
-        .child(filter_tabs::<S>(st, t));
+        .child(
+            row()
+                .key("requests-toolbar")
+                .w_full()
+                .gap(4.0)
+                .child(filter_tabs::<S>(st, t).grow(1.0).min_w(0.0))
+                .child(export_button::<S>(t)),
+        );
     if let Some(e) = &st.error {
         return c.child(
             col()
@@ -1266,7 +1301,15 @@ fn field(key: &str, label: &str, value: Option<String>, why: &'static str, t: Th
 
 /// A body tab's contents under its title: the body (an image drawn, JSON pretty-printed, text,
 /// or what binary it is), loading, none, or why none was captured.
-fn body_view(c: El, r: &Request, body: Option<&Body>, size: Option<u64>, image: Option<&Pixels>, why: &'static str, t: Theme) -> El {
+fn body_view<S: Streams>(
+    c: El,
+    r: &Request,
+    body: Option<&Body>,
+    size: Option<u64>,
+    image: Option<&Pixels>,
+    why: &'static str,
+    t: Theme,
+) -> El {
     let Some(b) = body else {
         let line = match &r.bodies {
             Bodies::Loading | Bodies::Unloaded => "Loading the body…".to_owned(),
@@ -1285,7 +1328,23 @@ fn body_view(c: El, r: &Request, body: Option<&Body>, size: Option<u64>, image: 
         return c.child(el().key("detail-body-image").w_full().h(160.0).pixels_fit(px, SurfaceFit::Fit));
     }
     match body_text(b) {
-        Some(text_) => c.child(text(text_).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap()),
+        Some(text_) => {
+            let copied = text_.clone();
+            let copy = row()
+                .key("detail-body-copy")
+                .role("button")
+                .label("Copy the body")
+                .help("Copy the body to the clipboard".to_owned())
+                .size(24.0, 24.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .on_press_tx(move |_: &mut S, tx: &mut Tx| tx.copy(copied.clone()))
+                .child(icon(&icons::COPY, 14.0).color(t.text));
+            c.child(row().w_full().child(copy))
+                .child(text(text_).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap())
+        }
         None => c.child(note("detail-body", &format!("{} of binary data", bytes(b.bytes().len() as u64)), t)),
     }
 }
@@ -1392,7 +1451,7 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
             let (title, size, kept) =
                 if request { ("REQUEST BODY", r.sent, &r.request_body) } else { ("RESPONSE BODY", r.received, &r.response_body) };
             let c = col().w_full().gap(4.0).child(text(title).font(type_::SECTION).color(t.text_secondary));
-            body_view(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
+            body_view::<S>(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
         }
     };
     col().key("request-detail").w_full().h(DETAIL_H).shrink().min_h(DETAIL_MIN_H).gap(6.0).child(tabs).child(
@@ -1496,6 +1555,22 @@ pub fn demo(st: &mut Stream, android: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Export saves on the Desktop when there is one, and the status line says where, how many
+    /// requests and what the file is missing.
+    #[test]
+    fn har_paths_and_the_saved_line() {
+        let home = std::env::temp_dir().join(format!("simee-har-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("Desktop")).expect("desktop");
+        assert_eq!(super::har_path(Some(home.clone()), 42), home.join("Desktop").join("simee-network-42.har"));
+        assert_eq!(super::har_path(None, 42), std::env::temp_dir().join("simee-network-42.har"));
+        std::fs::remove_dir_all(&home).ok();
+        let line = super::har_saved(&serde_json::json!({"path": "/x/a.har", "entries": 1}));
+        assert_eq!(line, "HAR saved to /x/a.har: 1 request");
+        let line =
+            super::har_saved(&serde_json::json!({"path": "/x/a.har", "entries": 3, "note": "3 older flows had already left the log."}));
+        assert_eq!(line, "HAR saved to /x/a.har: 3 requests. 3 older flows had already left the log.");
+    }
 
     fn sock(pid: i32, protocol: &str, remote: &str) -> Connection {
         Connection {
@@ -2082,6 +2157,52 @@ mod tests {
             assert!(el(&rt, "detail-headers-why").is_none(), "nothing to explain");
         }
 
+        /// A text body that isn't JSON (#879) shows as text, with a button that copies it; a
+        /// body that is binary has neither.
+        #[test]
+        fn an_html_body_shows_as_text_and_copies() {
+            use sim_netshape::capture::Body;
+            let mut rt = runtime(crate::network_inspected_scene);
+            let html = "<!doctype html>\n<title>Example Domain</title>";
+            let set = |rt: &mut Runtime<State>, body: Body| {
+                rt.update(|s, _| {
+                    let st = &mut s.debug.requests;
+                    let id = st.selected.expect("a selection");
+                    st.rows.iter_mut().find(|r| r.id == id).expect("row").response_body = Some(body);
+                });
+                settle(rt);
+            };
+            let page = Body {
+                content_type: Some("text/html; charset=utf-8".into()),
+                size: html.len() as u64,
+                encoding: "utf8".into(),
+                data: html.into(),
+                ..Body::default()
+            };
+            set(&mut rt, page);
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            let el = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+            assert_eq!(el(&rt, "detail-body").and_then(|e| e.text).as_deref(), Some(html));
+            press(&mut rt, "detail-body-copy");
+            assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some(html));
+            // Base64 on the wire, text by its type: still text.
+            let b64 = Body { encoding: "base64".into(), data: "aGk=".into(), content_type: Some("text/plain".into()), ..Body::default() };
+            set(&mut rt, b64);
+            assert_eq!(el(&rt, "detail-body").and_then(|e| e.text).as_deref(), Some("hi"));
+            // A PNG stays binary: the note, no copy button.
+            let png = Body {
+                encoding: "base64".into(),
+                data: "iVBORw0KGgo=".into(),
+                content_type: Some("application/octet-stream".into()),
+                size: 8,
+                ..Body::default()
+            };
+            set(&mut rt, png);
+            assert!(el(&rt, "detail-body").and_then(|e| e.text).is_some_and(|t| t.contains("binary data")));
+            assert!(el(&rt, "detail-body-copy").is_none());
+        }
+
         /// Android: the same columns, tabs and controls, its gaps explained in the same words.
         #[test]
         fn android_has_the_same_view() {
@@ -2100,6 +2221,19 @@ mod tests {
                 assert!(rt.find(key).is_some(), "{key}");
             }
             assert!(help(&rt, "detail-path").is_some_and(|h| h.contains("Inspect HTTPS")));
+        }
+
+        /// Export (#710) sits beside the category tabs on both platforms, says what the file
+        /// leaves out, and queues `network_har`.
+        #[test]
+        fn export_queues_a_har_on_both_platforms() {
+            for scene in [crate::network_scene as fn(&mut State), crate::network_android_scene] {
+                let mut rt = runtime(scene);
+                assert!(help(&rt, "requests-export").is_some_and(|h| h.contains("HAR") && h.contains("[redacted]")));
+                rt.poll = None;
+                press(&mut rt, "requests-export");
+                assert_eq!(rt.state.actions, [crate::Action::Debug(crate::debug::DebugAction::ExportHar)]);
+            }
         }
 
         /// Nothing captured yet, and a listing that failed: each says so, the failure with Retry.

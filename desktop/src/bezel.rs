@@ -174,14 +174,15 @@ pub fn to_device(screen: [f32; 4], p: (f32, f32), size: (u32, u32)) -> (f32, f32
     (along(p.0, x, w, size.0), along(p.1, y, h, size.1))
 }
 
-/// The API's `touch` for one sample at `at` (device pixels), from `edge` if it is an edge touch.
+/// The API's `touch` for one sample at `at` (device pixels: the unturned panel, as `live_point`
+/// maps them, so `panel: true`), from `edge` if it is an edge touch.
 pub fn touch_params(udid: &str, at: (f32, f32), phase: Phase, edge: Option<ScreenEdge>) -> Value {
     let phase = match phase {
         Phase::Down => "down",
         Phase::Move => "move",
         Phase::Up => "up",
     };
-    let mut params = json!({"device": udid, "x": at.0.round(), "y": at.1.round(), "phase": phase});
+    let mut params = json!({"device": udid, "x": at.0.round(), "y": at.1.round(), "phase": phase, "panel": true});
     if let Some(edge) = edge {
         params["edge"] = edge.as_str().into();
     }
@@ -257,7 +258,11 @@ mod tests {
     #[test]
     fn edge_touches_are_the_apis_touch_with_edge() {
         let p = touch_params("U1", (1032.4, 2751.0), Phase::Down, Some(ScreenEdge::Bottom));
-        assert_eq!(p, json!({"device": "U1", "x": 1032.0, "y": 2751.0, "phase": "down", "edge": "bottom"}));
+        assert_eq!(
+            p,
+            json!({"device": "U1", "x": 1032.0, "y": 2751.0, "phase": "down", "panel": true, "edge": "bottom"}),
+            "panel pixels, as live_point maps them"
+        );
         assert_eq!(touch_params("U1", (5.0, 6.0), Phase::Move, Some(ScreenEdge::Top))["phase"], "move");
         assert_eq!(touch_params("U1", (5.0, 6.0), Phase::Up, Some(ScreenEdge::Left))["edge"], "left");
         // The method and its parameters are the API's own.

@@ -81,12 +81,16 @@ pub fn effect(method: &str) -> Option<Effect> {
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
         "perf_check" | "perf_baselines" => Read,
+        // The host's SDK, AVD homes and goldens, listed (#859).
+        "tooling_inventory" => Read,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
         | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"
         | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
         | "link_status" => Read,
+        // Writes the proxy's log to a host file; with bodies or reveal, secrets too (`call_effect`).
+        "network_har" => Act,
         // A device parked (or unparked) again changes nothing more (#653).
         "park" | "unpark" => Set,
         // Saved with the device and applied live: linking the same source again changes nothing.
@@ -131,8 +135,8 @@ pub fn effect(method: &str) -> Option<Effect> {
 
 /// The effect of one call, which some arguments raise above its method's [`effect`]: a
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
-/// (bearer tokens, cookies), so it is `Danger`, not a read; a read-only client can't make it and
-/// any other confirms it.
+/// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file,
+/// so each is `Danger`; a read-only client can't make it and any other confirms it.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
@@ -231,7 +235,7 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -248,7 +252,8 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
+        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_inspect" | "network_clear" | "network_env"
+        | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,

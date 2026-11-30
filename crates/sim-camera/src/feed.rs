@@ -12,11 +12,24 @@
 //!
 //! The wire format, little-endian:
 //!
-//! - reader to feed, once after connecting: a [`Hello`], 20 bytes: `SIMC`, the version (1), and the
-//!   width, height and frame rate it wants (0 for the feed's default).
+//! - reader to feed, once after connecting: a [`Hello`], 20 bytes: `SIMC`, the version (1, or 2
+//!   below), and the width, height and frame rate it wants (0 for the feed's default).
 //! - feed to reader, per frame: a [`FrameHeader`], 32 bytes: `SIMF`, width, height, the link's
 //!   generation (bumped by every relink), the source's frame number and its time since the capture
 //!   started in nanoseconds; then `width * height * 4` bytes of BGRA, top row first.
+//!
+//! Version 2 ([`SURFACE_VERSION`], #679) hands the frame's pixels across as an IOSurface instead of
+//! socket bytes: the iOS shim checks a Mach name in to its simulator's launchd_sim and sends it
+//! after the hello (a u32 length, then 1 to [`MAX_NAME`] bytes of printable ASCII). The feed answers
+//! with a [`Reply`], 8 bytes: `SIMA` and the transport it chose. [`TRANSPORT_SURFACES`]: each frame
+//! is a Mach message to that name, id [`SURFACE_MSG_ID`], carrying the surface's port and the
+//! frame's 32-byte header, and the socket carries nothing more (it stays open: closing it is how
+//! either side says it's done). [`TRANSPORT_BYTES`]: frames come on the socket as in version 1;
+//! the feed answers that when it has no [`SurfaceLink`] (a host that can't reach the device's
+//! namespace) or the link can't find the name. A feed of version 1 only closes the connection on a
+//! version-2 hello, before any reply, and the shim connects again with version 1. The surfaces come
+//! from platform code this crate doesn't link (it's emu's too): the caller's [`SurfaceLink`], on
+//! macOS `sim_coresim::SurfaceRing` and `SurfaceOutbox` behind `sim-api`'s iOS backend.
 //!
 //! A reader that stops reading for [`WRITE_TIMEOUT`] is dropped; the shim reconnects. A reader
 //! that goes away while its source is failing to open or silent is noticed within [`POLL`]. A
@@ -47,8 +60,28 @@ use crate::source::Source;
 /// The environment variable that names the feed's socket to the shim.
 pub const SOCKET_ENV: &str = "SIMEE_CAMERA_SOCKET";
 
-/// The protocol version a [`Hello`] carries.
+/// The protocol version a [`Hello`] carries: frames as bytes on the socket.
 pub const VERSION: u32 = 1;
+
+/// The protocol version that asks for frames as IOSurfaces handed across ([`SurfaceLink`]).
+pub const SURFACE_VERSION: u32 = 2;
+
+/// The longest Mach name a version-2 reader sends.
+pub const MAX_NAME: usize = 128;
+
+/// The prefix of every name the shim checks in. The feed sends surface messages only to a name
+/// with it: any process in the device can connect to the feed's socket, and it mustn't be able to
+/// point the feed at another process's service. A reader that names anything else gets bytes.
+pub const SURFACE_NAME_PREFIX: &str = "dev.simee.camera.";
+
+/// A [`Reply`]'s transport: frames as bytes on the socket (version 1's framing).
+pub const TRANSPORT_BYTES: u32 = 1;
+
+/// A [`Reply`]'s transport: frames as surface messages to the reader's Mach name.
+pub const TRANSPORT_SURFACES: u32 = 2;
+
+/// The Mach message id of a surface frame (`SIMF` read as a big-endian number).
+pub const SURFACE_MSG_ID: i32 = i32::from_be_bytes(*b"SIMF");
 
 /// How often a reader's thread checks for a relink or a stop while it waits for a frame.
 pub const POLL: Duration = Duration::from_millis(50);
@@ -183,25 +216,34 @@ impl Hello {
     pub const LEN: usize = 20;
     const MAGIC: &'static [u8; 4] = b"SIMC";
 
+    /// The hello of a version-1 reader (frames as bytes).
     pub fn to_bytes(self) -> [u8; Self::LEN] {
+        self.to_bytes_version(VERSION)
+    }
+
+    /// The hello with `version` in it ([`VERSION`] or [`SURFACE_VERSION`]).
+    pub fn to_bytes_version(self, version: u32) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
         b[0..4].copy_from_slice(Self::MAGIC);
-        b[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        b[4..8].copy_from_slice(&version.to_le_bytes());
         b[8..12].copy_from_slice(&self.width.to_le_bytes());
         b[12..16].copy_from_slice(&self.height.to_le_bytes());
         b[16..20].copy_from_slice(&self.fps.to_le_bytes());
         b
     }
 
-    pub fn parse(b: &[u8; Self::LEN]) -> Result<Hello> {
+    /// A hello and the protocol version it asks for ([`VERSION`] or [`SURFACE_VERSION`]).
+    pub fn parse(b: &[u8; Self::LEN]) -> Result<(Hello, u32)> {
         if &b[0..4] != Self::MAGIC {
             return Err(Error::Invalid("camera feed: not a hello (bad magic)".into()));
         }
         let version = u32_at(b, 4);
-        if version != VERSION {
-            return Err(Error::Invalid(format!("camera feed: protocol version {version}, this feed speaks {VERSION}")));
+        if version != VERSION && version != SURFACE_VERSION {
+            return Err(Error::Invalid(format!(
+                "camera feed: protocol version {version}, this feed speaks {VERSION} and {SURFACE_VERSION}"
+            )));
         }
-        Ok(Hello { width: u32_at(b, 8), height: u32_at(b, 12), fps: u32_at(b, 16) })
+        Ok((Hello { width: u32_at(b, 8), height: u32_at(b, 12), fps: u32_at(b, 16) }, version))
     }
 
     /// The spec this hello asks for: `default`'s fields where it says 0, and `default` itself when
@@ -265,6 +307,83 @@ impl FrameHeader {
     }
 }
 
+/// The feed's answer to a version-2 hello: the transport its frames come by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// [`TRANSPORT_BYTES`] or [`TRANSPORT_SURFACES`].
+    pub transport: u32,
+}
+
+impl Reply {
+    pub const LEN: usize = 8;
+    const MAGIC: &'static [u8; 4] = b"SIMA";
+
+    pub fn to_bytes(self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..4].copy_from_slice(Self::MAGIC);
+        b[4..8].copy_from_slice(&self.transport.to_le_bytes());
+        b
+    }
+
+    pub fn parse(b: &[u8; Self::LEN]) -> Result<Reply> {
+        if &b[0..4] != Self::MAGIC {
+            return Err(Error::Invalid("camera feed: not a reply (bad magic)".into()));
+        }
+        match u32_at(b, 4) {
+            t @ (TRANSPORT_BYTES | TRANSPORT_SURFACES) => Ok(Reply { transport: t }),
+            t => Err(Error::Invalid(format!("camera feed: unknown transport {t}"))),
+        }
+    }
+}
+
+/// A version-2 reader's Mach name, as it follows the hello: a little-endian u32 length, then the
+/// name.
+pub fn name_bytes(name: &str) -> Result<Vec<u8>> {
+    check_name(name.as_bytes())?;
+    let mut b = (name.len() as u32).to_le_bytes().to_vec();
+    b.extend_from_slice(name.as_bytes());
+    Ok(b)
+}
+
+/// A Mach name is 1 to [`MAX_NAME`] bytes of printable ASCII.
+fn check_name(b: &[u8]) -> Result<()> {
+    if b.is_empty() || b.len() > MAX_NAME || !b.iter().all(|c| c.is_ascii_graphic()) {
+        return Err(Error::Invalid(format!("camera feed: a surface name is 1 to {MAX_NAME} printable ASCII bytes")));
+    }
+    Ok(())
+}
+
+/// Reads a version-2 reader's name off `r`.
+fn read_name(r: &mut impl Read) -> Result<String> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).map_err(|e| Error::Io(format!("camera feed: reading a surface name: {e}")))?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len == 0 || len > MAX_NAME {
+        return Err(Error::Invalid(format!("camera feed: a surface name of {len} bytes")));
+    }
+    let mut name = vec![0u8; len];
+    r.read_exact(&mut name).map_err(|e| Error::Io(format!("camera feed: reading a surface name: {e}")))?;
+    check_name(&name)?;
+    String::from_utf8(name).map_err(|e| Error::Invalid(e.to_string()))
+}
+
+/// How a version-2 reader's frames are handed across as surfaces: platform code this crate doesn't
+/// link (on macOS, `sim-api`'s iOS backend finds the name in the device's launchd_sim and sends
+/// surfaces from a `sim_coresim::SurfaceRing`).
+pub trait SurfaceLink: Send + Sync {
+    /// A sink for the reader that checked `name` in. An error: the reader gets its frames as
+    /// bytes on its socket instead.
+    fn open(&self, name: &str) -> Result<Box<dyn SurfaceSink>>;
+}
+
+/// One reader's surface handoff.
+pub trait SurfaceSink: Send {
+    /// Hands one frame (packed BGRA, `header`'s size) across: `Ok(true)` sent, `Ok(false)` dropped
+    /// because the reader still holds every surface or its queue is full, an error when the reader
+    /// is gone.
+    fn send(&mut self, header: &FrameHeader, bgra: &[u8]) -> Result<bool>;
+}
+
 fn u32_at(b: &[u8], at: usize) -> u32 {
     let mut v = [0u8; 4];
     v.copy_from_slice(&b[at..at + 4]);
@@ -285,6 +404,8 @@ struct Link {
 
 struct Shared {
     hub: Arc<Hub>,
+    /// How version-2 readers get surfaces; `None`: they get bytes.
+    surfaces: Option<Arc<dyn SurfaceLink>>,
     default_spec: FrameSpec,
     link: Mutex<Link>,
     stop: AtomicBool,
@@ -309,6 +430,17 @@ impl Feed {
     /// size and rate each asks for (`default_spec` where it doesn't say). A stale socket file at
     /// `path` (nothing accepting) is replaced; a live one is an error.
     pub fn serve(hub: Arc<Hub>, path: impl Into<PathBuf>, source: SourceSpec, default_spec: FrameSpec) -> Result<Feed> {
+        Feed::serve_with(hub, path, source, default_spec, None)
+    }
+
+    /// [`Feed::serve`], handing version-2 readers their frames as surfaces through `surfaces`.
+    pub fn serve_with(
+        hub: Arc<Hub>,
+        path: impl Into<PathBuf>,
+        source: SourceSpec,
+        default_spec: FrameSpec,
+        surfaces: Option<Arc<dyn SurfaceLink>>,
+    ) -> Result<Feed> {
         let path = path.into();
         if path.as_os_str().len() > MAX_SOCKET_PATH {
             return Err(Error::Invalid(format!("camera feed: socket path {} is longer than {MAX_SOCKET_PATH} bytes", path.display())));
@@ -328,6 +460,7 @@ impl Feed {
         }
         let shared = Arc::new(Shared {
             hub,
+            surfaces,
             default_spec,
             link: Mutex::new(Link { source, generation: 0 }),
             stop: AtomicBool::new(false),
@@ -434,16 +567,28 @@ fn serve(shared: &Shared, stream: &mut UnixStream) {
     if stream.read_exact(&mut hello).is_err() {
         return;
     }
-    let Ok(hello) = Hello::parse(&hello) else { return };
+    let Ok((hello, version)) = Hello::parse(&hello) else { return };
     let spec = hello.spec(shared.default_spec);
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let mut out = Out::Socket;
+    if version == SURFACE_VERSION {
+        let Ok(name) = read_name(stream) else { return };
+        let sink = shared.surfaces.as_ref().filter(|_| name.starts_with(SURFACE_NAME_PREFIX)).and_then(|link| link.open(&name).ok());
+        let transport = if sink.is_some() { TRANSPORT_SURFACES } else { TRANSPORT_BYTES };
+        if stream.write_all(&Reply { transport }.to_bytes()).is_err() {
+            return;
+        }
+        if let Some(sink) = sink {
+            out = Out::Surfaces(sink);
+        }
+    }
     let mut backoff = RETRY_MIN;
     while !shared.stop.load(Ordering::SeqCst) {
         let (source, generation) = {
             let link = lock(&shared.link);
             (link.source.clone(), link.generation)
         };
-        match stream_source(shared, stream, &source, generation, spec) {
+        match stream_source(shared, stream, &mut out, &source, generation, spec) {
             // Relinked: subscribe to the new source.
             Ok(Streamed::Relinked) => backoff = RETRY_MIN,
             // The source didn't open, or its capture ended: try again after the backoff (at once
@@ -505,6 +650,14 @@ fn peer_gone(stream: &UnixStream) -> bool {
     gone
 }
 
+/// Where a reader's frames go.
+enum Out {
+    /// As bytes on its socket.
+    Socket,
+    /// As surfaces (version 2).
+    Surfaces(Box<dyn SurfaceSink>),
+}
+
 /// How streaming one source to a reader ended.
 enum Streamed {
     /// The link changed.
@@ -516,7 +669,14 @@ enum Streamed {
 
 /// Streams `source` to the reader until the link changes, the source fails or the feed stops, or
 /// a write fails (`Err`).
-fn stream_source(shared: &Shared, stream: &mut UnixStream, source: &SourceSpec, generation: u32, spec: FrameSpec) -> io::Result<Streamed> {
+fn stream_source(
+    shared: &Shared,
+    stream: &mut UnixStream,
+    out: &mut Out,
+    source: &SourceSpec,
+    generation: u32,
+    spec: FrameSpec,
+) -> io::Result<Streamed> {
     let Ok(sub) = shared.hub.subscribe(source, spec) else { return Ok(Streamed::Failed { delivered: false }) };
     let mut delivered = false;
     loop {
@@ -528,7 +688,16 @@ fn stream_source(shared: &Shared, stream: &mut UnixStream, source: &SourceSpec, 
         }
         match sub.recv_timeout(POLL) {
             Ok(Some(frame)) => {
-                write_frame(stream, &frame, generation)?;
+                match out {
+                    Out::Socket => write_frame(stream, &frame, generation)?,
+                    Out::Surfaces(sink) => {
+                        // Nothing is written to the socket, so a reader that closed it is seen here.
+                        sink.send(&FrameHeader::of(&frame, generation), &frame.bgra).map_err(io::Error::other)?;
+                        if peer_gone(stream) {
+                            return Err(io::Error::new(ErrorKind::BrokenPipe, "reader went away"));
+                        }
+                    }
+                }
                 delivered = true;
             }
             Ok(None) => {
@@ -796,7 +965,8 @@ mod tests {
         assert!(FrameHeader::parse(&huge.to_bytes()).is_err(), "a size no frame has is refused before allocating");
 
         let hello = Hello { width: 720, height: 960, fps: 30 };
-        assert_eq!(Hello::parse(&hello.to_bytes()), Ok(hello));
+        assert_eq!(Hello::parse(&hello.to_bytes()), Ok((hello, VERSION)));
+        assert_eq!(Hello::parse(&hello.to_bytes_version(SURFACE_VERSION)), Ok((hello, SURFACE_VERSION)));
         let mut old = hello.to_bytes();
         old[4] = 9;
         assert!(Hello::parse(&old).is_err_and(|e| e.to_string().contains("version 9")));
@@ -805,6 +975,185 @@ mod tests {
         assert_eq!(DEFAULT.spec(d), d);
         assert_eq!(Hello { width: 0, height: 0, fps: 15 }.spec(d), FrameSpec { fps: 15, ..d });
         assert_eq!(Hello { width: 10, height: 10, fps: 30 }.spec(d), d);
+    }
+
+    #[test]
+    fn replies_and_names_round_trip() {
+        for transport in [TRANSPORT_BYTES, TRANSPORT_SURFACES] {
+            assert_eq!(Reply::parse(&Reply { transport }.to_bytes()), Ok(Reply { transport }));
+        }
+        assert!(Reply::parse(&Reply { transport: 3 }.to_bytes()).is_err());
+        let mut bad = Reply { transport: 1 }.to_bytes();
+        bad[0] = b'X';
+        assert!(Reply::parse(&bad).is_err());
+        let wire = name_bytes("dev.simee.camera.42.1").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&wire[..4], &21u32.to_le_bytes());
+        assert_eq!(read_name(&mut wire.as_slice()).ok().as_deref(), Some("dev.simee.camera.42.1"));
+        for bad in ["", "a b", "na\u{ef}ve", &"n".repeat(MAX_NAME + 1)] {
+            assert!(name_bytes(bad).is_err(), "{bad:?}");
+        }
+        // A length over the cap is refused before reading (or allocating) the name.
+        let mut huge = u32::MAX.to_le_bytes().to_vec();
+        huge.extend_from_slice(b"x");
+        assert!(read_name(&mut huge.as_slice()).is_err());
+        assert_eq!(SURFACE_MSG_ID.to_be_bytes(), *b"SIMF");
+    }
+
+    /// What the fake surface link's sinks were sent: (name, header, the frame's first byte).
+    #[derive(Default)]
+    struct Handoffs {
+        sent: Mutex<Vec<(String, FrameHeader, u8)>>,
+        /// Sinks fail every send: the reader is gone.
+        broken: AtomicBool,
+        /// Sinks drop every frame: the reader holds every surface.
+        busy: AtomicBool,
+    }
+
+    /// A surface link that finds every name but those ending in `missing`.
+    struct FakeLink(Arc<Handoffs>);
+
+    struct FakeSink {
+        name: String,
+        handoffs: Arc<Handoffs>,
+    }
+
+    impl SurfaceLink for FakeLink {
+        fn open(&self, name: &str) -> Result<Box<dyn SurfaceSink>> {
+            if name.ends_with("missing") {
+                return Err(Error::Missing(format!("no {name} in the device")));
+            }
+            Ok(Box::new(FakeSink { name: name.into(), handoffs: self.0.clone() }))
+        }
+    }
+
+    impl SurfaceSink for FakeSink {
+        fn send(&mut self, header: &FrameHeader, bgra: &[u8]) -> Result<bool> {
+            if self.handoffs.broken.load(Ordering::SeqCst) {
+                return Err(Error::Io("the port is dead".into()));
+            }
+            assert_eq!(bgra.len(), header.pixel_len());
+            if self.handoffs.busy.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            lock(&self.handoffs.sent).push((self.name.clone(), *header, bgra[0]));
+            Ok(true)
+        }
+    }
+
+    fn surface_feed(tag: &str, source: SourceSpec) -> (Feed, Arc<Handoffs>) {
+        let handoffs = Arc::new(Handoffs::default());
+        let hub = Arc::new(Hub::new(Fake { opened: Arc::new(AtomicUsize::new(0)) }));
+        let spec = FrameSpec::new(64, 48, 30).unwrap_or_default();
+        let link: Arc<dyn SurfaceLink> = Arc::new(FakeLink(handoffs.clone()));
+        let feed = Feed::serve_with(hub, sock(tag), source, spec, Some(link)).unwrap_or_else(|e| panic!("{e}"));
+        (feed, handoffs)
+    }
+
+    /// Connects as a version-2 reader that checked `name` in: the socket and the feed's reply.
+    fn surface_reader(feed: &Feed, name: &str) -> (UnixStream, Reply) {
+        let mut s = UnixStream::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
+        s.write_all(&DEFAULT.to_bytes_version(SURFACE_VERSION)).unwrap_or_else(|e| panic!("{e}"));
+        s.write_all(&name_bytes(name).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"));
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap_or_else(|e| panic!("{e}"));
+        let mut r = [0u8; Reply::LEN];
+        s.read_exact(&mut r).unwrap_or_else(|e| panic!("{e}"));
+        (s, Reply::parse(&r).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_version_2_reader_gets_surfaces_and_nothing_on_its_socket() {
+        let (feed, handoffs) = surface_feed("v2", text("a"));
+        let (mut s, reply) = surface_reader(&feed, "dev.simee.camera.1");
+        assert_eq!(reply.transport, TRANSPORT_SURFACES);
+        wait_for("three frames handed across", || lock(&handoffs.sent).len() >= 3);
+        {
+            let sent = lock(&handoffs.sent);
+            let (name, header, byte) = &sent[0];
+            assert_eq!((name.as_str(), header.width, header.height, header.generation, *byte), ("dev.simee.camera.1", 64, 48, 0, b'a'));
+            assert!(sent.windows(2).all(|w| w[1].1.seq > w[0].1.seq), "in order");
+        }
+        // The socket carries nothing after the reply.
+        s.set_read_timeout(Some(Duration::from_millis(150))).unwrap_or_else(|e| panic!("{e}"));
+        let mut byte = [0u8; 1];
+        assert!(matches!(s.read(&mut byte), Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)));
+        // A relink reaches the surfaces too.
+        feed.set_source(text("b"));
+        wait_for("the new source's frames", || lock(&handoffs.sent).last().is_some_and(|(_, h, b)| h.generation == 1 && *b == b'b'));
+        // Closing the socket ends the reader.
+        drop(s);
+        wait_for("the reader is gone", || feed.readers() == 0);
+    }
+
+    #[test]
+    fn a_reader_that_holds_every_surface_misses_frames_but_stays() {
+        let (feed, handoffs) = surface_feed("busy", text("a"));
+        handoffs.busy.store(true, Ordering::SeqCst);
+        let (_s, reply) = surface_reader(&feed, "dev.simee.camera.busy");
+        assert_eq!(reply.transport, TRANSPORT_SURFACES);
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(feed.readers(), 1, "dropped frames don't drop the reader");
+        handoffs.busy.store(false, Ordering::SeqCst);
+        wait_for("frames once it lets go", || !lock(&handoffs.sent).is_empty());
+    }
+
+    #[test]
+    fn a_reader_whose_surfaces_cant_be_sent_is_dropped() {
+        let (feed, handoffs) = surface_feed("gone", text("a"));
+        handoffs.broken.store(true, Ordering::SeqCst);
+        let (mut s, reply) = surface_reader(&feed, "dev.simee.camera.gone");
+        assert_eq!(reply.transport, TRANSPORT_SURFACES);
+        let mut byte = [0u8; 1];
+        assert_eq!(s.read(&mut byte).ok(), Some(0), "the feed shut the socket down");
+        wait_for("the reader is gone", || feed.readers() == 0);
+    }
+
+    #[test]
+    fn a_version_2_reader_gets_bytes_when_surfaces_cant_reach_it() {
+        // No link at all (a feed served the version-1 way), a name the link can't find, and a name
+        // the link would find but that isn't one the shim checks in (another process's service).
+        let (plain, _) = feed("v2plain", text("c"), 30);
+        let (linked, handoffs) = surface_feed("v2missing", text("c"));
+        for (feed, name) in [(&plain, "dev.simee.camera.2"), (&linked, "dev.simee.camera.missing"), (&linked, "com.apple.springboard")] {
+            let (mut s, reply) = surface_reader(feed, name);
+            assert_eq!(reply.transport, TRANSPORT_BYTES, "{name}");
+            let (h, px) = read_frame(&mut s).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!((h.width, h.height), (64, 48));
+            assert!(px.iter().all(|&b| b == b'c'));
+        }
+        assert!(lock(&handoffs.sent).is_empty());
+    }
+
+    #[test]
+    fn a_bad_surface_name_closes_the_connection_without_a_reply() {
+        let (feed, handoffs) = surface_feed("badname", text("a"));
+        let long = (MAX_NAME as u32 + 1).to_le_bytes();
+        for tail in [&0u32.to_le_bytes()[..], &long[..], b"\x03\0\0\0a b"] {
+            let mut s = UnixStream::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
+            s.write_all(&DEFAULT.to_bytes_version(SURFACE_VERSION)).unwrap_or_else(|e| panic!("{e}"));
+            s.write_all(tail).unwrap_or_else(|e| panic!("{e}"));
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap_or_else(|e| panic!("{e}"));
+            let mut r = [0u8; Reply::LEN];
+            assert_eq!(s.read(&mut r).ok(), Some(0), "closed, no reply: {tail:?}");
+        }
+        assert!(lock(&handoffs.sent).is_empty());
+    }
+
+    #[test]
+    fn a_version_1_reader_of_a_surface_feed_still_gets_bytes() {
+        let (feed, handoffs) = surface_feed("v1", text("d"));
+        let mut r = reader(&feed, DEFAULT);
+        let (h, px) = next(&mut r);
+        assert_eq!((h.width, h.height), (64, 48));
+        assert!(px.iter().all(|&b| b == b'd'));
+        assert!(lock(&handoffs.sent).is_empty());
     }
 
     #[test]
