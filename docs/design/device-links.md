@@ -269,15 +269,22 @@ port listens in the guest (`/proc/net/tcp`, `tcp6`); a forward the adb server dr
 link `pending` until the reconciler or a new `link` makes it again. A glasses member (`ai-glasses`
 image) is refused naming #435. The reconciler (`records::reconcile_forwards`, run at server start
 and after every `boot` and `boot_many` with the Wear OS one) makes a dropped forward again when its
-member runs: the saved host port if the adb server can give it, else a new one saved with a higher
-`rev` in every member's copy; a copy that can't be written takes the new forwards back down.
+member runs, on its **saved host port** (`adb forward --no-rebind tcp:<saved> …`): the peer dials
+`10.0.2.2:<saved>`, so the port never moves. A port something else holds is not replaced: the
+reconciler says the link is broken, and `link_status` reports `broken` while the host port is
+taken (the probe binds it); `unlink` and `link` again for a new port. `link` on the same devices
+obeys the same rule (after an adb server restart, which doesn't run the reconciler): it forwards
+the saved port again, and refuses with `broken` when it is taken. A forward that never had a
+port (its member was shut down when linked) gets a new one, saved with a higher `rev` in every
+member's copy, and a copy that can't be written takes it back down. A link with a deleted member
+is said once per server process, not on every boot.
 Not yet: `create {companion}` and `boot {companions}` (they wait on #427's API).
 
 Device checks still owed (no device was available to the lanes that built this): a booted visionOS
 and iPhone simulator pair linked, one serving on a port and the other reaching `127.0.0.1:<port>`;
 an Android XR headset and a phone with a forward, the phone dialling `10.0.2.2:<host port>`, then
-a reboot of the headset (and a restart of the adb server) and `link_status` active again with no
-`link` call.
+a reboot of the headset (and a restart of the adb server): `link_status` active again with no
+`link` call and the phone still dialling the same `10.0.2.2:<saved host port>`.
 
 ### A shared virtual network (`network`)
 
