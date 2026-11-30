@@ -130,6 +130,10 @@ pub struct Debug {
     /// restarting, #821): the pane on screen reloads at the time this holds, set by the next
     /// [`Debug::due`], with nothing on the status line meanwhile.
     retry: Option<Option<f64>>,
+    /// How many times in a row [`Debug::retry_due`] has reloaded for a device not online yet;
+    /// at [`MAX_RETRIES`] the next such error is shown, so an adb that stays offline isn't
+    /// retried forever. A reload by hand or a new device starts again at 0.
+    retries: u32,
     /// The Preferences pane ([`crate::data`]).
     pub prefs: crate::data::Prefs,
     /// The Memory pane's last tool run.
@@ -193,6 +197,10 @@ type Results = Arc<Mutex<Vec<Finished>>>;
 
 type Jobs = mpsc::Sender<(Tag, u64, &'static str, Value)>;
 
+/// How many times in a row a pane reads again for a device adb doesn't have online yet (every
+/// [`crate::requests::INTERVAL`], so 30 s) before the error is shown.
+const MAX_RETRIES: u32 = 15;
+
 /// Three lanes, each a thread with its own API session, so a slow listing (container sizes,
 /// `nettop`, a log query) never holds up a toggle, and a long tool run never holds up a listing:
 /// commands and the reloads that must follow them go on `quick`, the panes' listings on `slow`,
@@ -205,7 +213,6 @@ struct Worker {
     results: Results,
 }
 
-/// Which lane a job goes on.
 /// Whether `error` is adb saying the device isn't online yet: offline, not listed or still
 /// connecting, as it is while an emulator boots or restarts (#821). An unauthorized device or
 /// any other failure is a real error.
@@ -217,6 +224,7 @@ fn adb_not_ready(error: &str) -> bool {
         || (e.contains("device '") && e.contains("' not found"))
 }
 
+/// Which lane a job goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Quick,
@@ -391,12 +399,19 @@ impl Debug {
             self.net_state = Value::Null;
             self.inspect_refusal = None;
             self.retry = None;
+            self.retries = 0;
         }
         self.android = android;
     }
 
     /// Loads what the pane on screen shows; nothing while no pane is.
     pub fn reload(&mut self, udid: &str) {
+        self.retries = 0;
+        self.load(udid);
+    }
+
+    /// [`Debug::reload`] without starting the retry count over.
+    fn load(&mut self, udid: &str) {
         // This is the retry a not-ready device was waiting for.
         self.retry = None;
         let Some(pane) = self.pane else { return };
@@ -540,7 +555,8 @@ impl Debug {
         if now < at {
             return Some(at - now);
         }
-        self.reload(udid);
+        self.retries += 1;
+        self.load(udid);
         None
     }
 
@@ -859,7 +875,7 @@ impl Debug {
                 }
                 // A device adb doesn't have online yet (booting, or back from a restart) has
                 // nothing to read: the pane reads again shortly, and the status line stays clear.
-                Err(e) if !matches!(tag, Tag::Done(_)) && self.android && adb_not_ready(&e) => {
+                Err(e) if !matches!(tag, Tag::Done(_)) && self.android && self.retries < MAX_RETRIES && adb_not_ready(&e) => {
                     self.retry.get_or_insert(None);
                     continue;
                 }
@@ -872,7 +888,12 @@ impl Debug {
                     {
                         self.inspect_refusal = Some((device.clone(), e.clone()));
                     }
-                    status = Some(format!("{}: {e}", tag.label()));
+                    let hint = if self.android && adb_not_ready(&e) {
+                        " (adb still doesn't have the device online: restart it, or run `adb kill-server`, then reload)"
+                    } else {
+                        ""
+                    };
+                    status = Some(format!("{}: {e}{hint}", tag.label()));
                     continue;
                 }
             };
@@ -1736,6 +1757,40 @@ mod tests {
         }
         assert_eq!(status.as_deref(), Some("Storage: adb: error: device unauthorized."));
         assert_eq!(d.retry, None);
+    }
+
+    /// A stand-in for an adb that never brings the device online.
+    fn offline_call(_: &mut Session, _: &str, _: &Value) -> Result<Value, String> {
+        Err("dumpsys audio failed: adb: device offline".into())
+    }
+
+    /// An adb that stays offline is retried [`MAX_RETRIES`] times, then the error is shown with
+    /// what to do, and nothing retries after it.
+    #[test]
+    fn an_offline_device_stops_retrying_and_shows_the_error() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), offline_call);
+        d.aim("restart-c", true);
+        d.pane = Some(PaneId::Tools);
+        d.reload("restart-c");
+        let start = std::time::Instant::now();
+        let mut now = 0.0;
+        let mut status = None;
+        while status.is_none() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20), "the error appears");
+            status = d.drain().1;
+            if d.retry.is_some() {
+                d.due("restart-c", now);
+                now += crate::requests::INTERVAL;
+                d.due("restart-c", now);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let status = status.expect("an error");
+        assert!(status.contains("adb: device offline"), "{status}");
+        assert!(status.contains("adb kill-server"), "says what to do: {status}");
+        assert_eq!(d.retries, MAX_RETRIES);
+        assert_eq!(d.retry, None, "no retry after the cap");
     }
 
     #[test]
