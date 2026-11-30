@@ -210,23 +210,44 @@ pub fn due(state: &Path) -> bool {
     last(state).and_then(|l| l["checked_at"].as_u64()).is_none_or(|t| now().saturating_sub(t) >= DAILY.as_secs())
 }
 
-/// Starts the daily background check on a thread of its own: at most one a day, from a day's manifest cache, nothing downloaded but manifests.
+/// Set once a process has its daily checker.
+static DAILY_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the caller is the first to ask on `flag`: only that one starts a checker.
+fn claim(flag: &std::sync::atomic::AtomicBool) -> bool {
+    !flag.swap(true, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Starts the daily background check on a thread of its own, once per process (a second call does
+/// nothing): at most one a day, from the manifest cache only (#834), nothing fetched. It only
+/// reports: `simee serve` calls it; a server a test starts doesn't.
 pub fn start_daily() {
-    if std::env::var_os("SIMEE_TOOLING_CHECK").is_some_and(|v| v == "0" || v == "off") {
+    if std::env::var_os("SIMEE_TOOLING_CHECK").is_some_and(|v| v == "0" || v == "off") || !claim(&DAILY_STARTED) {
         return;
     }
     let _ = std::thread::Builder::new().name("simee-tooling-check".into()).spawn(|| {
-        // Not at once: a short-lived process (a CLI call, a test's server) never gets here.
+        // Not at once: a short-lived process never gets here.
         std::thread::sleep(std::time::Duration::from_secs(60));
         loop {
             if let Some(state) = crate::state_dir()
                 && due(&state)
             {
                 let mut session = crate::methods::Session::default();
-                // Read-only: manifests only (a day's cache), no archive. A failure waits for the next lap.
-                let _ = crate::tooling::call(&mut session, "tooling_check", &json!({}));
+                // `offline`: no network at all. A failure waits for the next lap.
+                let _ = crate::tooling::call(&mut session, "tooling_check", &json!({"offline": true}));
             }
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
     });
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn two_starts_claim_one_checker() {
+        let flag = AtomicBool::new(false);
+        assert_eq!([super::claim(&flag), super::claim(&flag)], [true, false]);
+    }
 }

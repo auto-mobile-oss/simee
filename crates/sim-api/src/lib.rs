@@ -421,6 +421,8 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 /// caller's cancel is for its own call.
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
+    tooling::check::start_daily();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -430,6 +432,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 /// call in flight is cut off.
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    tooling::check::start_daily();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
@@ -548,8 +551,6 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
     // Devices parked before this server started (by a CLI command, or a server before it) are
     // swept from now on.
     park::start_sweeper();
-    // Updates to the Android tools are looked for once a day, and only reported (#860).
-    tooling::check::start_daily();
     // The host sampler is not started here: it starts at the first read (`host`, `devices_usage`,
     // an admission check) and parks again a minute after the last (`sim_host::LINGER`).
     // A socket file nobody listens on is stale. A pipe has no file: it goes with its server.

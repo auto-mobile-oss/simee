@@ -230,7 +230,13 @@ fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
             _ => format!("{id}  {have}  unknown: {}", i["reason"].as_str().unwrap_or("no reason given")),
         };
         let pinned = if i["pinned"] == true { "  pinned" } else { "" };
-        writeln!(out, "{line}{pinned}")?;
+        let from = match i["channel_from"].as_str() {
+            Some("install") => "installed from",
+            Some(_) => "set by --channel",
+            None => "",
+        };
+        let channel = if from.is_empty() { String::new() } else { format!("  channel: {} ({from})", text(&i["channel"])) };
+        writeln!(out, "{line}{channel}{pinned}")?;
     }
     let n = r["updates"].as_u64().unwrap_or(0);
     writeln!(out, "{n} update{} available", if n == 1 { "" } else { "s" })?;
@@ -381,17 +387,21 @@ mod tests {
     fn check_prints_each_package_and_what_it_cant_say() {
         let reply = json!({"updates": 1, "stale": true, "stale_reason": "the manifests are 50 h old", "errors": ["x isn't cached"],
             "items": [
-                {"id": "platform-tools", "installed": "37.0.1", "status": "update", "channel": "stable", "pinned": false,
+                {"id": "platform-tools", "installed": "37.0.1", "status": "update", "channel": "stable", "channel_from": "install", "pinned": false,
                     "newest": {"revision": "37.0.3", "channel": "stable", "archive_bytes": 17_000_000}},
-                {"id": "system-images;android-34;google-xr;arm64-v8a", "installed": "8", "status": "ahead", "channel": "stable", "pinned": true,
+                {"id": "system-images;android-34;google-xr;arm64-v8a", "installed": "8", "status": "ahead", "channel": "stable", "channel_from": "setting", "pinned": true,
                     "newest": {"revision": "7", "channel": "stable", "archive_bytes": 1}},
                 {"id": "system-images;android-36;default;arm64-v8a", "installed": "2", "status": "unknown", "channel": "stable", "pinned": false,
                     "reason": "no repository manifest lists it"}]});
         let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, json: false };
         let (text, calls) = printed(ToolingCmd::Check(args), reply);
         assert_eq!(calls, [("tooling_check".to_owned(), json!({"channel": "beta", "refresh": false, "offline": true}))]);
-        assert!(text.contains("platform-tools  37.0.1 -> 37.0.3 (stable, 17.0 MB)  update available"), "{text}");
-        assert!(text.contains("8  newer than 7 in stable: not downgraded  pinned"), "{text}");
+        assert!(
+            text.contains("platform-tools  37.0.1 -> 37.0.3 (stable, 17.0 MB)  update available  channel: stable (installed from)"),
+            "{text}"
+        );
+        assert!(text.contains("channel: stable (set by --channel)"), "{text}");
+        assert!(text.contains("8  newer than 7 in stable: not downgraded  channel: stable (set by --channel)  pinned"), "{text}");
         assert!(text.contains("2  unknown: no repository manifest lists it"), "{text}");
         assert!(text.contains("1 update available") && text.contains("stale: the manifests are 50 h old"), "{text}");
         assert!(text.contains("error: x isn't cached"), "{text}");
