@@ -26,7 +26,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 ///   emulator booted from the CLI would be the server's child, in its process group (Ctrl-C on
 ///   `simee serve` would kill them all), never waited for (a crashed one stays a zombie that
 ///   reads as running), and started from the server's build of `emu`.
-/// - `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_inspect`, `network_clear`: the
+/// - `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_inspect`, `network_clear`: the
 ///   shaping proxy (which inspection decrypts in) is a thread of the process that started it, and
 ///   the others read or stop that process's proxy.
 /// - `audio_capture_start`, `audio_capture_stop`, `audio_mute`, `audio_state`: a capture or a mute
@@ -44,6 +44,8 @@ pub const IN_CALLER: &[&str] = &[
     "network_flows",
     "network_har",
     "network_replay",
+    "network_mock",
+    "network_mocks",
     "network_inspect",
     "network_clear",
     "audio_capture_start",
@@ -321,6 +323,8 @@ mod tests {
                 "network_flows",
                 "network_har",
                 "network_replay",
+                "network_mock",
+                "network_mocks",
                 "network_inspect",
                 "network_clear",
                 "audio_capture_start",

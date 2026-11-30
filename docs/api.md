@@ -297,6 +297,8 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `network_flows` | Android, iOS | device, since?, seq?, bodies?, reveal?; iOS: set? | Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with status, url, headers, protocol and body sizes. Credential headers (Authorization, Cookie, Set-Cookie, API keys, tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them (needs reveal; Android: only while inspecting) |
 | `network_har` | Android, iOS | device, path, bodies?, reveal?; iOS: set? | Write the device's proxy log to path as a HAR 1.2 file (mode 0600; Windows has no modes) a browser's network panel imports: one entry per request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too |
 | `network_replay` | Android, iOS | device, flow(seq), reveal?, body_limit?(bytes, default 1048576), timeout_s?(30); iOS: set? | Send a request network_flows captured again, from the host through the device's proxy so its shaping profile applies, over HTTP/1.1 (HTTPS needs the `inspect` build feature). Returns status, status_text, outcome and error, millis and ttfb_ms, response_headers (credentials [redacted] unless reveal: true) and, only with reveal: true, response_body cut at body_limit. Refuses a tunnel inspection didn't decode, or a request whose body or headers weren't kept whole. The replay is logged as a new flow. It goes out from the host's address, not the device's (in MCP: confirmed every time) |
+| `network_mock` | Android, iOS | device, rules([{id, match?{method?, host?, path?, query?, headers?}, respond?{status?, headers?, body?, body_file?}, delay_ms?, rewrite_request?{path?, set_headers?, remove_headers?}, rewrite_response?{status?, set_headers?, remove_headers?, body?, body_file?}}]) \| file; iOS: set? | Mock rules in the device's inspecting proxy (rules act on what network_inspect decrypts or watches; HTTP/1.1 and HTTP/2). The first rule whose match fits a request decides it: match by method, host and path (`*` matches any run), query and headers ([name, pattern] pairs that must be there). respond: answer instead of the origin (status, headers, a body (a string as it is, other JSON as JSON) or a body_file read each time); delay_ms: wait first (up to 120000; on HTTP/2 a forwarded request's delay holds the connection's later requests too); rewrite_request: change the path or headers before the origin gets it; rewrite_response: change the origin's status or headers, or replace its body. rules are written to simee's file for the device ([] clears them); file instead names an absolute path to a JSON array of rules simee re-reads whenever it changes (relative body_files are found beside it). Connections open when rules are set close, so the app's next requests meet them. Each flow a rule decided carries mocked: its id. network_inspect {on: false} and network_clear drop the rules. Mocked hosts must still be reachable: the proxy connects to the origin first. Returns rules (how many), file and inspecting |
+| `network_mocks` | Android, iOS | device; iOS: set? | The mock rules the device's proxy follows (network_mock), the file they come from, and error: why the file's latest edit couldn't be read (the rules before it stay) |
 | `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); Android: trust?("manual"); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store image, is refused unless trust: "manual", which leaves the CA in Download for the person to install from Settings and says how in trust_note; trust: "manual" on an image with a root shell is refused: simee installs the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and its proxy setting, from any simee process (after one that crashed too); after trust: "manual" it removes only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off |
 | `network_clear` | Android, iOS | device; iOS: set? | Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
 | `certs` | Android, iOS | device; iOS: set? | The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, trusted (iOS: null, its per-root trust settings aren't read). Android: the store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); iOS: the roots added to the device's trust store, and its runtime's system roots |
@@ -628,7 +630,7 @@ The log is bounded (500 flows, 64 MiB), so an export can be missing what came be
 counts what the log had already dropped (`flows_dropped`, `bodies_dropped`, `headers_dropped`,
 since the proxy started) and a cut body (`bodies_truncated`), and `note` says it in a sentence;
 the file carries the same sentence as `log.comment`, which HAR viewers show, and the counts under
-`log._simee` (each entry's flow `seq`, `inspect` and outcome are under its `_simee`). simee's
+`log._simee` (each entry's flow `seq`, `inspect`, outcome and `mocked` rule are under its `_simee`). simee's
 fields start with `_`, as HAR requires of custom fields.
 
 **Replay.** `network_replay {device, flow}` (#648) sends the request flow `flow` (its `seq`)
@@ -669,6 +671,67 @@ device pointed at a proxy that ended with it; `network_state` says so (`stale`),
 `network_inspect {on: false}` (or `network_clear`) from any process undoes it from the record. In
 MCP it is destructive (it changes what the device trusts), so every client confirms it, on or off,
 and it is in the `network` toolset, not `core`.
+
+## Mock rules (`network_mock`)
+
+`network_mock {device, rules}` (#708) gives the device's inspecting proxy rules that answer,
+delay or rewrite matching requests: a test app shows a mocked error, an empty list or a slow
+backend without a server change. Rules act on what `network_inspect` decrypts or watches (HTTPS
+in a decrypted tunnel, plain HTTP), over HTTP/1.1 and HTTP/2, on iOS and Android alike: it is the
+same proxy. A pinned host passes through undecrypted, so its requests can't be mocked.
+
+```json
+[
+  {"id": "login-down", "match": {"method": "POST", "host": "api.example.com", "path": "/v1/login"},
+   "respond": {"status": 503, "headers": [["retry-after", "30"]], "body": {"error": "maintenance"}}},
+  {"id": "slow-feed", "match": {"path": "/v1/feed", "query": [["page", "*"]]}, "delay_ms": 3000,
+   "rewrite_response": {"set_headers": [["cache-control", "no-store"]]}},
+  {"id": "beta", "match": {"host": "*.example.com", "headers": [["x-client", "ios*"]]},
+   "rewrite_request": {"set_headers": [["x-beta", "1"]]}}
+]
+```
+
+- **Matching.** The first rule whose `match` fits decides a request; one no rule fits goes to the
+  origin untouched. `method` and `host` (no port) compare without case, `path` is the path without
+  its query, and `*` in a pattern matches any run of characters. `query` and `headers` are
+  `[name, pattern]` pairs that must all be there (a header name compares without case). An empty
+  `match` takes every request.
+- **Answering.** `respond` answers instead of the origin, which never sees the request (on HTTP/2
+  the stream is never opened there): `status` (200 by default, 200 to 599), `headers`, and `body`
+  (a string as it is; any other JSON value as JSON, with `content-type: application/json` unless
+  `headers` give one) or `body_file` (read each time the rule answers, at most 16 MiB; a file that
+  can't be read answers 500 saying why). simee sets the length. A `HEAD` request gets the head
+  only; a request that waits for `100 Continue` gets one, and its body is read and dropped.
+- **Delaying.** `delay_ms` (up to 120000) waits before the rule acts: before its answer, or
+  before the request goes on. An answer's delay holds only its own HTTP/2 stream; a forwarded
+  request's delay holds the device's frames to the origin on that connection (a later stream
+  can't be opened first). On HTTP/1.1 answers keep request order: a pipelined mock waits for the
+  origin's answers before it.
+- **Rewriting.** `rewrite_request` changes the `path` (and query) or the headers
+  (`set_headers`, replacing fields of the same name, and `remove_headers`) before the origin gets
+  the request. `rewrite_response` changes the origin's `status` or headers, or replaces its body
+  (`body` or `body_file`): the new body goes with its own length and no content encoding, and the
+  origin's is read and dropped. Neither touches what frames a message (`content-length`,
+  `transfer-encoding`, `host`, `connection`, `upgrade`).
+- **The file.** `rules` are checked (unknown fields, header names, line breaks in values,
+  statuses and duplicate ids are refused with the reason) and written to
+  `<state>/inspect/mocks/<device>.json`; `rules: []` clears them. `file` instead names a JSON
+  array of rules a person keeps: the proxy re-reads it at most every 250 ms when it changes, a
+  relative `body_file` is found beside it, and an edit that doesn't parse keeps the rules before
+  it while `network_mocks` reports `error`. Inline rules need an absolute `body_file`. simee's own
+  rules file is written owner-only (0600; answers can carry credentials). A rules file and each
+  `body_file` must be a regular file of at most 16 MiB: a device such as `/dev/zero`, a pipe or a
+  directory is refused (a body file that is refused answers 500, saying why).
+- **What it shows.** Each flow a rule decided carries `mocked: <id>` in `network_flows`, and its
+  log shows what the app got (the canned or rewritten answer). Setting rules closes the proxy's
+  open inspected connections, so the app's next requests, on new connections, meet them.
+- **Limits.** The proxy still connects (and, for HTTPS, does TLS) to the origin before it reads a
+  request, so a mocked host must be reachable. `network_inspect {on: false}` and `network_clear`
+  drop the rules (the file simee wrote stays until the next `network_mock`).
+  A mock's answer is paced by the shaping profile's rate; its latency is the rule's `delay_ms`.
+  On HTTP/2, simee re-encodes every header block on a connection opened while there are rules
+  (each field a literal), and it assumes the device's connection window has room for the
+  origin's data in flight plus a mock's (apps' HTTP/2 stacks open it to megabytes).
 
 ## Parking (`park`, `unpark`)
 

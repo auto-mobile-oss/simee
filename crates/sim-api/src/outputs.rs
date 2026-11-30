@@ -424,13 +424,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string}]"#,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string}]"#,
     ),
     (
         "network_har",
         "{path: string, bytes: number, entries: number, tunnels_skipped: number, flows_dropped: number, bodies_dropped: number,
             headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
     ),
+    ("network_mock", "{rules: number, file: string|null, inspecting: boolean, note?: string}"),
+    ("network_mocks", "{rules: [object], file: string|null, error: string|null, inspecting: boolean}"),
     (
         "network_replay",
         "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,

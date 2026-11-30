@@ -15,7 +15,7 @@ const MAX_HEAD: usize = 64 * 1024;
 pub const MAX_OPEN: usize = 64;
 
 #[derive(Debug)]
-enum Framing {
+pub(crate) enum Framing {
     /// No body follows.
     None,
     /// This many bytes more.
@@ -26,7 +26,7 @@ enum Framing {
 }
 
 #[derive(Debug)]
-enum Chunk {
+pub(crate) enum Chunk {
     /// Reading a chunk-size line.
     Size(Vec<u8>),
     /// This many data bytes left in the chunk.
@@ -57,7 +57,7 @@ impl Default for Side {
 
 /// Feeds `data` into a body's framing: returns the payload bytes it held and how many input bytes
 /// it used, and whether the body ended.
-fn body_step<'a>(framing: &mut Framing, data: &'a [u8], payload: &mut Vec<&'a [u8]>) -> Result<(usize, bool), &'static str> {
+pub(crate) fn body_step<'a>(framing: &mut Framing, data: &'a [u8], payload: &mut Vec<&'a [u8]>) -> Result<(usize, bool), &'static str> {
     match framing {
         Framing::None => Ok((0, true)),
         Framing::UntilClose => {
@@ -128,14 +128,14 @@ fn body_step<'a>(framing: &mut Framing, data: &'a [u8], payload: &mut Vec<&'a [u
 }
 
 /// A parsed head: its first line's words and its header fields.
-struct Head {
-    first: Vec<String>,
-    headers: Vec<(String, String)>,
-    len: usize,
+pub(crate) struct Head {
+    pub first: Vec<String>,
+    pub headers: Vec<(String, String)>,
+    pub len: usize,
 }
 
 /// Takes a head off the front of `buf` (through its blank line), if it is all there.
-fn take_head(buf: &mut Vec<u8>) -> Result<Option<Head>, &'static str> {
+pub(crate) fn take_head(buf: &mut Vec<u8>) -> Result<Option<Head>, &'static str> {
     // Blank lines before a request are allowed (RFC 9112 2.2).
     while buf.starts_with(b"\r\n") {
         buf.drain(..2);
@@ -152,7 +152,7 @@ fn take_head(buf: &mut Vec<u8>) -> Result<Option<Head>, &'static str> {
     Ok(Some(Head { first, headers, len: end + 4 }))
 }
 
-fn framing(headers: &[(String, String)], until_close: bool) -> Result<Framing, &'static str> {
+pub(crate) fn framing(headers: &[(String, String)], until_close: bool) -> Result<Framing, &'static str> {
     if header(headers, "transfer-encoding").is_some_and(|te| te.to_ascii_lowercase().contains("chunked")) {
         return Ok(Framing::Chunked(Chunk::Size(Vec::new())));
     }
@@ -179,6 +179,10 @@ pub struct H1 {
     sending: bool,
     /// Why watching stopped (a parse failure or an upgrade); the relay goes on.
     stopped: Option<&'static str>,
+    /// Requests seen on the connection.
+    seen: u32,
+    /// Mock rules' marks by request number, for requests not seen yet.
+    marks: std::collections::HashMap<u32, String>,
 }
 
 impl H1 {
@@ -194,6 +198,8 @@ impl H1 {
             open: VecDeque::new(),
             sending: false,
             stopped: None,
+            seen: 0,
+            marks: std::collections::HashMap::new(),
         }
     }
 
@@ -223,6 +229,8 @@ impl H1 {
                         return Err("too many requests waiting for responses");
                     }
                     let mut x = Exchange::budgeted("http/1.1", self.scheme, self.limit, self.budget.as_ref(), now);
+                    self.seen += 1;
+                    x.mocked = self.marks.remove(&self.seen);
                     x.method.clone_from(method);
                     x.bytes_up = head.len as u64;
                     // Absolute form (a plain request to the proxy) or origin form.
@@ -345,6 +353,18 @@ impl Watcher for H1 {
             self.stop(why);
         }
         done
+    }
+
+    fn mark(&mut self, key: u32, rule: &str) {
+        if key > self.seen {
+            self.marks.insert(key, rule.to_owned());
+            return;
+        }
+        // `open` holds the newest requests, numbers `seen - len + 1 ..= seen`, in order.
+        let first = self.seen + 1 - self.open.len() as u32;
+        if let Some(x) = key.checked_sub(first).and_then(|i| self.open.get_mut(i as usize)) {
+            x.mocked = Some(rule.to_owned());
+        }
     }
 
     fn close(&mut self, _now: Instant) -> Vec<Exchange> {

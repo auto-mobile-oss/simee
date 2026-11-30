@@ -2,6 +2,10 @@
 //! direction, fed every header block that direction carries, so its dynamic table stays the
 //! peer's. It only decodes; nothing it does changes what is relayed. Malformed input is an error,
 //! never a panic.
+//!
+//! [`encode`] is the other way, for a connection mock rules answer or rewrite (#708): every field
+//! a literal without indexing, so a block it makes never touches the receiver's dynamic table and
+//! can go out in any order among the peer's own.
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -314,6 +318,37 @@ fn integer(block: &[u8], prefix: u8) -> Result<(usize, &[u8]), Error> {
     }
 }
 
+/// Encodes `fields` as one header block of literals without indexing (new names, no Huffman):
+/// the receiver's dynamic table is left as it was.
+pub fn encode(fields: &[Field]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(list_size(fields));
+    for (name, value) in fields {
+        out.push(0x00);
+        put_integer(&mut out, 0, 7, name.len());
+        out.extend_from_slice(name.as_bytes());
+        put_integer(&mut out, 0, 7, value.len());
+        out.extend_from_slice(value.as_bytes());
+    }
+    out
+}
+
+/// Writes `n` as a prefixed integer (RFC 7541 5.1) whose first byte carries `flags` above the
+/// `prefix` bits.
+fn put_integer(out: &mut Vec<u8>, flags: u8, prefix: u8, mut n: usize) {
+    let max = (1usize << prefix) - 1;
+    if n < max {
+        out.push(flags | n as u8);
+        return;
+    }
+    out.push(flags | max as u8);
+    n -= max;
+    while n >= 0x80 {
+        out.push((n as u8 & 0x7f) | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
 /// A string literal (RFC 7541 5.2), Huffman-coded or not.
 fn string(block: &[u8]) -> Result<(String, &[u8]), Error> {
     let huffman = block.first().is_some_and(|b| b & 0x80 != 0);
@@ -394,6 +429,21 @@ mod tests {
         // Padding longer than 7 bits, or not all ones, is an error.
         assert!(huffman_decode(&hex("f1e3 c2e5 f23a 6ba0 ab90 f4ff ff")).is_err());
         assert!(huffman_decode(&hex("00")).is_err());
+    }
+
+    #[test]
+    fn encoded_blocks_decode_and_leave_the_table_alone() {
+        let long = "v".repeat(300);
+        let fields: Vec<Field> =
+            vec![(":status".into(), "200".into()), ("content-type".into(), "application/json".into()), ("x-long".into(), long)];
+        let block = encode(&fields);
+        let mut d = Decoder::default();
+        assert_eq!(d.decode(&block).expect("decode"), fields);
+        assert!(d.table.is_empty(), "nothing indexed");
+        let mut out = Vec::new();
+        put_integer(&mut out, 0, 5, 1337);
+        assert_eq!(out, [0x1f, 0x9a, 0x0a], "RFC 7541 C.1.2");
+        assert_eq!(integer(&out, 5).expect("int").0, 1337);
     }
 
     #[test]

@@ -31,6 +31,13 @@
 //! answer: status, timings, headers (credentials redacted unless `reveal: true`) and the body cut
 //! at `body_limit`.
 //!
+//! **Mock rules.** `network_mock` (#708) gives the device's proxy rules that answer matching
+//! requests with a canned response, delay them, or rewrite them on the way
+//! ([`sim_netshape::mock`]): written to `inspect/mocks/<device>.json`, or a file the caller keeps,
+//! which the proxy re-reads when it changes. They act on what inspection decrypts or watches, and
+//! inspection off (or `network_clear`) drops them.
+//! `network_mocks` lists them; each flow a rule decided says so (`mocked`).
+//!
 //! Decrypting needs sim-netshape's `inspect` feature (this crate's `inspect`); a build without it
 //! answers `network_inspect {on: true}` with [`unavailable`], and still cleans up what a record
 //! says.
@@ -222,6 +229,79 @@ fn replay_json(seq: u64, req: &sim_netshape::replay::Request, got: &sim_netshape
     })
 }
 
+/// `network_mock` for the proxy at `key`: `rules` (a list, `[]` clears) are checked and written
+/// to simee's own file for the device, or `file` names one the caller keeps; the proxy follows it
+/// from now on. Connections open now close when there are rules, so the app meets them.
+pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
+    let file = p.get("file").and_then(Value::as_str);
+    let rules = p.get("rules").filter(|v| !v.is_null());
+    let path = match (file, rules) {
+        (Some(_), Some(_)) => return Err("give `rules` or `file`, not both".into()),
+        (Some(f), None) => {
+            let path = PathBuf::from(f);
+            if !path.is_absolute() {
+                return Err(format!("file must be an absolute path: `{f}`"));
+            }
+            Some(path)
+        }
+        (None, Some(v)) => {
+            let list: Vec<sim_netshape::mock::Rule> =
+                serde_json::from_value(v.clone()).map_err(|e| format!("rules must be a list of mock rules: {e}"))?;
+            let checked = sim_netshape::mock::Rules::new(list, None)?;
+            if let Some(r) = checked.rules.iter().find(|r| mock_files(r).any(|f| f.is_relative())) {
+                return Err(format!("rule `{}`: a body_file given inline must be an absolute path", r.id));
+            }
+            if checked.is_empty() {
+                None
+            } else {
+                let path = mocks_path(key)?;
+                if let Some(d) = path.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                }
+                // Rules can carry credentials in their answers: owner-only, like a HAR file.
+                write_owner_only(&path, &checked.rules)?;
+                Some(path)
+            }
+        }
+        (None, None) => return Err("give `rules` (a list of mock rules; [] clears them) or `file` (a rules file simee follows)".into()),
+    };
+    with_proxies(|m| {
+        let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let rules = px.set_mocks(path.clone())?;
+        let mut out = json!({"rules": rules.rules.len(), "file": path, "inspecting": px.inspecting()});
+        if !px.inspecting() && !rules.is_empty() {
+            out["note"] = "the rules act on what inspection decrypts or watches: they apply once network_inspect is on".into();
+        }
+        Ok(out)
+    })
+}
+
+/// The files a rule reads its bodies from.
+fn mock_files(r: &sim_netshape::mock::Rule) -> impl Iterator<Item = &std::path::Path> {
+    r.respond
+        .as_ref()
+        .and_then(|x| x.body_file.as_deref())
+        .into_iter()
+        .chain(r.rewrite_response.as_ref().and_then(|x| x.body_file.as_deref()))
+}
+
+/// `network_mocks` for the proxy at `key`: its rules, the file they come from, and why the file's
+/// latest edit couldn't be read.
+pub(crate) fn mocks(key: &str, missing: &str) -> Result<Value, String> {
+    with_proxies(|m| {
+        let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let (rules, file, error) = px.mocks();
+        Ok(json!({"rules": rules.rules, "file": file, "error": error, "inspecting": px.inspecting()}))
+    })
+}
+
+/// simee's own rules file for a device: under `inspect/mocks/`, named as its record is.
+fn mocks_path(key: &str) -> Result<PathBuf, String> {
+    let record = record_path(key)?;
+    let name = record.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    Ok(dir()?.join("mocks").join(name))
+}
+
 /// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
 /// a file already at `path` is replaced, never written through with its own (wider) mode, and
 /// a reader never sees half a file. `value` is serialised straight into the file; the result is
@@ -231,9 +311,9 @@ fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Re
     use sim_core::hostfs::OpenOptionsExt as _;
     use std::io::Write as _;
     if path.is_dir() {
-        return Err(format!("{} is a directory: name the HAR file to write", path.display()));
+        return Err(format!("{} is a directory: name the file to write", path.display()));
     }
-    let mut name = path.file_name().ok_or_else(|| format!("{}: name the HAR file to write", path.display()))?.to_os_string();
+    let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     let _ = std::fs::remove_file(&tmp);
@@ -257,12 +337,13 @@ fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Re
     done.map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
-/// Stops inspecting on `key`'s proxy (its decrypted connections close and its bodies go);
-/// whether it was.
+/// Stops inspecting on `key`'s proxy (its decrypted connections close, its bodies and its mock
+/// rules go); whether it was.
 pub(crate) fn stop(key: &str) -> bool {
     with_proxies(|m| {
         let Some(px) = m.get(key) else { return false };
         let was = px.inspecting();
+        let _ = px.set_mocks(None);
         #[cfg(feature = "inspect")]
         px.set_inspector(None);
         was
@@ -673,6 +754,61 @@ pub(crate) mod tests {
         assert!(super::reveals_secrets("network_har", &json!({"bodies": true})));
         assert!(super::reveals_secrets("network_har", &json!({"reveal": true})));
         assert!(!super::reveals_secrets("network_har", &json!({"path": "/tmp/x.har", "bodies": false})));
+    }
+
+    /// `network_mock` checks rules, writes them where the proxy follows them, and `network_mocks`
+    /// lists them; a file the caller keeps works the same, and `[]` clears.
+    #[test]
+    fn mock_rules_are_set_listed_and_cleared() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("sa-inspect-mock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = sim_netshape::proxy::Proxy::start(dir.join("p.conf")).expect("proxy");
+        super::with_proxies(|m| m.insert("mock-dev".into(), px));
+        let err = |p: serde_json::Value| super::mock("mock-dev", &p, "no proxy").expect_err("refused");
+        assert!(err(json!({})).contains("`rules`"));
+        assert!(err(json!({"rules": [], "file": "/x"})).contains("not both"));
+        assert!(err(json!({"file": "rel.json"})).contains("absolute"));
+        assert!(err(json!({"rules": [{"id": "a"}]})).contains("say what it does"));
+        assert!(err(json!({"rules": [{"id": "a", "respond": {"body_file": "b.json"}}]})).contains("absolute"));
+        assert!(err(json!({"rules": "nope"})).contains("list of mock rules"));
+        assert_eq!(super::mock("none-such", &json!({"rules": []}), "no proxy"), Err("no proxy".into()));
+        let rules = json!([{"id": "a", "match": {"path": "/x"}, "respond": {"status": 503}}]);
+        let out = super::mock("mock-dev", &json!({"rules": rules}), "no proxy").expect("set");
+        assert_eq!((out["rules"].as_u64(), out["inspecting"].as_bool()), (Some(1), Some(false)));
+        assert!(out["note"].as_str().is_some_and(|n| n.contains("network_inspect")));
+        let file = std::path::PathBuf::from(out["file"].as_str().expect("file"));
+        assert!(file.ends_with("mocks/mock-dev.json") && file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |f: &std::path::Path| std::fs::metadata(f).expect("file").permissions().mode() & 0o777;
+            assert_eq!(mode(&file), 0o600, "answers can carry credentials");
+            // A file already there with a wider mode is replaced, not written through.
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+            super::mock("mock-dev", &json!({"rules": rules}), "no proxy").expect("again");
+            assert_eq!(mode(&file), 0o600);
+        }
+        let listed = super::mocks("mock-dev", "no proxy").expect("list");
+        assert_eq!(listed["rules"], rules);
+        assert!(listed["error"].is_null());
+        // A file the caller keeps.
+        let own = dir.join("mine.json");
+        std::fs::write(&own, json!([{"id": "b", "delay_ms": 5}]).to_string()).expect("write");
+        let out = super::mock("mock-dev", &json!({"file": own}), "no proxy").expect("file");
+        assert_eq!(out["rules"], 1);
+        assert_eq!(super::mocks("mock-dev", "no proxy").expect("list")["rules"][0]["id"], "b");
+        let out = super::mock("mock-dev", &json!({"rules": []}), "no proxy").expect("clear");
+        assert_eq!((out["rules"].as_u64(), out["file"].is_null()), (Some(0), true));
+        assert_eq!(super::mocks("mock-dev", "no proxy").expect("list")["rules"], json!([]));
+        // `/dev/zero` as the rules file is refused, not read without end.
+        #[cfg(unix)]
+        {
+            let err = err(json!({"file": "/dev/zero"}));
+            assert!(err.contains("not a regular file"), "{err}");
+        }
+        super::with_proxies(|m| m.remove("mock-dev"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A listing redacts credential headers and leaves bodies out; `reveal: true` returns them.

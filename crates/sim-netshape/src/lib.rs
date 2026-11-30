@@ -19,6 +19,10 @@ pub mod hpack;
 pub mod inspect;
 #[cfg(feature = "inspect")]
 mod mitm;
+pub mod mock;
+mod mock_h1;
+#[cfg(feature = "inspect")]
+mod mock_h2;
 pub mod proxy;
 pub mod replay;
 

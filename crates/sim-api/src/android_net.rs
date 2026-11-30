@@ -13,6 +13,7 @@
 //!   iOS's rows plus `uid`; `pid` is the app's own process, null when it isn't running or the uid
 //!   is shared.
 //!
+//! - `network_mock`, `network_mocks` (#708): mock rules in that proxy, as on iOS.
 //! - `network_inspect`, `network_flows` (#182): HTTPS inspection through a proxy on the host for
 //!   the AVD, which the guest reaches at 10.0.2.2 through its global HTTP proxy setting, with the
 //!   simee CA in its system, APEX and user stores (`sim_android::inspect`, #873). `network_flows` lists that proxy's
@@ -58,6 +59,8 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         "network_har" => {
             crate::inspect::har(&key(d), &d.info.udid, p, "no inspection proxy for this device; call network_inspect {on: true}")
         }
+        "network_mock" => crate::inspect::mock(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_mocks" => crate::inspect::mocks(&key(d), "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_inspect" => {
             if crate::params::need_bool(p, "on")? {
                 inspect_on(android, d, p)
@@ -411,8 +414,17 @@ mod tests {
     use crate::methods::{Session, call};
 
     /// The methods Android has, and the ones that stay iOS's (each says why in its help).
-    const SHARED: &[&str] =
-        &["network_shape", "network_state", "network_clear", "network_flows", "network_inspect", "connections", "traffic"];
+    const SHARED: &[&str] = &[
+        "network_shape",
+        "network_state",
+        "network_clear",
+        "network_flows",
+        "network_mock",
+        "network_mocks",
+        "network_inspect",
+        "connections",
+        "traffic",
+    ];
     const IOS_ONLY: &[&str] = &["network_env"];
 
     /// HTTPS inspection on an AVD (#182): the proxy starts on the host, the CA goes in the guest's
@@ -442,6 +454,10 @@ mod tests {
         assert_eq!((state["inspecting"].clone(), state["proxy_port"].clone()), (json!(true), json!(port)));
         assert!(state.get("trust_note").is_none(), "{state}");
         assert_eq!(run(&mut s, "network_flows", json!({})), Ok(json!([])));
+        // Mock rules (#708) go to the inspection proxy, and are listed while it runs.
+        let set = run(&mut s, "network_mock", json!({"rules": [{"id": "m", "respond": {"status": 503}}]})).expect("mock");
+        assert_eq!((set["rules"].clone(), set["inspecting"].clone()), (json!(1), json!(true)));
+        assert_eq!(run(&mut s, "network_mocks", json!({})).expect("mocks")["rules"][0]["id"], "m");
         let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
         assert_eq!(
             (off["inspecting"].clone(), off["was_inspecting"].clone(), off["ca_removed"].clone()),
@@ -449,6 +465,7 @@ mod tests {
         );
         assert!(!adb.ca_trusted() && adb.http_proxy().is_none() && adb.ca_names("ca.user").is_empty());
         assert!(run(&mut s, "network_flows", json!({})).is_err(), "the proxy stopped");
+        assert!(run(&mut s, "network_mocks", json!({})).is_err(), "its rules went with it");
         // network_clear ends inspection too.
         run(&mut s, "network_inspect", json!({"on": true})).expect("on again");
         assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
