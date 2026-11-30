@@ -30,6 +30,9 @@ pub struct FakeEmulator {
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// While true, `network loss` fails with `KO` (an emu that has the command but errs).
     pub loss_fails: Arc<std::sync::atomic::AtomicBool>,
+    /// When set, `memory` reports a balloon waiting for its driver (no statistics) until this
+    /// file exists, as a guest that hasn't loaded `virtio_balloon`; None: the driver runs.
+    pub balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 /// What the fake's `frames stats` answers: a scrolling list's last 5 s, with two long frames.
@@ -71,6 +74,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let loss_broken = loss_fails.clone();
     // The battery, radio, calls and sensors (`power`, `gsm`, `sensor`), shared as the emulator's are.
     let hardware: Arc<Mutex<Hardware>> = Arc::default();
+    let balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
+    let driver = balloon_driver.clone();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -90,7 +95,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             // A thread per connection, so concurrent clients are served concurrently.
             let (log, status, turned) = (log.clone(), status.clone(), turned.clone());
             let (links, fails, network) = (links.clone(), fails.clone(), network.clone());
-            let (loss_broken, hardware) = (loss_broken.clone(), hardware.clone());
+            let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -168,7 +173,10 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
-                        ["memory", ..] => hardware.lock().expect("hardware").memory(&line),
+                        ["memory", ..] => {
+                            let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
+                            hardware.lock().expect("hardware").memory(&line, waiting)
+                        }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -204,7 +212,17 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let emulator = if stock { "" } else { "emulator=simee\n" };
     let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{emulator}", port + 1);
     std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), ad).expect("advertise");
-    FakeEmulator { console, display, fold_status, rotation, cameras, camera_link_fails, network: shared_network, loss_fails }
+    FakeEmulator {
+        console,
+        display,
+        fold_status,
+        rotation,
+        cameras,
+        camera_link_fails,
+        network: shared_network,
+        loss_fails,
+        balloon_driver,
+    }
 }
 
 /// What the fake's `power`, `gsm` and `sensor` commands keep, answered as emu's console answers.
@@ -244,8 +262,8 @@ impl Default for Hardware {
 impl Hardware {
     /// emu's `memory` and `memory target <MiB>`, on a 2 GiB guest with a running balloon and
     /// free page reporting: what the balloon holds comes out of the guest's free memory and the
-    /// host's resident set.
-    fn memory(&mut self, line: &str) -> String {
+    /// host's resident set. `waiting`: no driver has the balloon yet (no statistics, nothing held).
+    fn memory(&mut self, line: &str, waiting: bool) -> String {
         use sim_core::memory::{Balloon, Report, target_refusal};
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["memory"] => {}
@@ -272,6 +290,10 @@ impl Hardware {
             guest_available_bytes: Some((1280 << 20) - held.min(1280 << 20)),
             guest_caches_bytes: Some(256 << 20),
         };
+        if waiting {
+            let report = Report { balloon: Balloon::Waiting, target_bytes: held, ..Report::without_balloon(Some(FAKE_HOST_RSS)) };
+            return format!("{}\r\nOK", report.to_line());
+        }
         format!("{}\r\nOK", report.to_line())
     }
 
@@ -1220,7 +1242,7 @@ case "$1 $2" in
   "shell getprop ro.build.version.sdk") cat "$d/sdk";;
   "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
   "shell dumpsys package "*) cat "$d/dumpsys";;
-  "shell am broadcast -a "*) a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
+  "shell am broadcast -a "*) [ -e "$d/slow" ] && sleep "$(cat "$d/slow")"; a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
   "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
   "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
   "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;

@@ -341,6 +341,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{...@mem, total_pss_bytes: number, total: object, categories: [object], dalvik_details?: [object], objects: {*: number}}",
     ),
     (
+        "ui_updates",
+        "{platform: string, framework: string, source: string, app: string, duration_ms: number, exact: boolean, frames: number|null,
+            passes: number|null, updates: number, skips: number|null, update_ms: number|null,
+            nodes: [{name: string, file: string|null, line: number|null, updates: number, skips: number|null, total_ms: number|null,
+            causes: [string]}], truncated: number, per_frame: [{t_ms: number, updates: number, update_ms: number}]|null,
+            record: string|null, limits: [string]}",
+    ),
+    (
         "mem_history",
         "{...@mem, events: [{event: string, start: string, end: string, size: number|null, stack: [@frame]}], address: string}",
     ),
@@ -450,7 +458,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("shake", "null"),
     (
         "memory",
-        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"active", reporting: boolean, balloon_bytes: number,
+        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"no_driver"|"active", reporting: boolean, balloon_bytes: number,
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),

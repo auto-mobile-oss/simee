@@ -266,6 +266,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `mem_vmmap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set? | A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed |
 | `mem_history` | iOS | device, bundle_id \| pid, address, raw?, timeout_s?(120) | The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds the report as printed |
 | `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120) | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed |
+| `ui_updates` | Android, iOS | device, app, source?, duration_s?(5), top?(50); iOS: set?; Android: mapping? | Which views (iOS, SwiftUI) or composables (Android, Compose) of a running app re-ran over a window (the caller drives the app meanwhile): totals, the nodes that re-ran most with file, line, updates, skips, time and causes where the source sees them, and `limits`. iOS: source trace (default; the app launched with ui_trace) or instruments. Android: source inspector (default, at most 300 s) or trace (at most 120 s). Each window is kept as a `ui_updates` record. See [UI updates](#ui-updates-ui_updates) |
 | `containers` | Android, iOS | device, sizes?; iOS: set?; Android: root? | App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts adbd and drops the device's adb forwards and open shells |
 | `ls` | Android, iOS | device, path?; iOS: set?; Android: root? | List a directory under the device data dir (Android: in an app's container) |
 | `read` | Android, iOS | device, path; iOS: set?; Android: root? | Read a file (base64; Android: at most 128 MiB) |
@@ -308,7 +309,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `cellular` | Android | device, rssi?(0-31), voice?(home\|roaming\|searching\|denied\|unregistered), data?(home\|roaming\|searching\|denied\|unregistered) | The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to 31 for -51 dBm or more, which the guest shows as bars) and the voice and data registrations (data unregistered drops cellular data only; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as `gsm status` reports them (null for a state it calls unknown) |
 | `phone_call` | Android | device, action?(incoming\|accept\|busy\|hold\|cancel\|list), number? | A call's far end (the console's `gsm`): incoming rings the device from number; accept answers the device's outgoing call to number (or takes it off hold), busy refuses one, hold holds the call and cancel hangs up. Returns the calls (`gsm list`): direction (inbound\|outbound), number and state (incoming, waiting, active, held, ringing, or unknown while dialing); list (the default) only lists |
 | `sms` | Android | device, from, text | Deliver an SMS to the device (the console's `sms send`), which the guest's SMS provider stores and the default SMS app shows: from is a phone number (digits, * and #, an optional leading +; at most 20) or a sender name of at most 11 letters and digits; text is one line (its runs of spaces arrive as one), sent in several parts when long |
-| `memory` | Android | device, target_mib? | The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, waiting for the guest's driver, or active), reporting (free page reporting on: pages the guest leaves free go back to the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused past the guest's RAM less 256 MiB or a tenth, whichever is more, from boot on; needs -balloon, which software mode lacks), then reports; the guest gives memory back under pressure on its own |
+| `memory` | Android | device, target_mib? | The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, waiting for the guest's driver, no_driver, or active; a booted guest without the driver gets virtio_balloon loaded over adb as root, since stock images never load it, and no_driver means it can't be: no su, or no module), reporting (free page reporting on: pages the guest leaves free go back to the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused past the guest's RAM less 256 MiB or a tenth, whichever is more, from boot on; needs -balloon, which software mode lacks), then reports; the guest gives memory back under pressure on its own |
 | `sensor` | Android | device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values? | The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. With no name, lists the sensors the device has ({sensors}) |
 | `shake` | Android | device, duration_ms?(1000), intensity?(30) | Shake the device: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails |
 | `rotate` | Android, iOS | device, orientation?(portrait\|landscape-right\|portrait-upside-down\|landscape-left; iOS); iOS: set? | Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, the orientation is sent with a sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too. That pose is, in order: where simee last left the hinge (about 1.5 s; dropped when the lit screen contradicts it, or a newer pose was logged), else the last pose SpringBoard logged in the past hour (about 3.5 s), else its whole log if it has been up longer (about 6 s per day of uptime), else the lit screen; refused when none says. A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once) |
@@ -884,7 +885,34 @@ alone.
   samples, tested on a fake adb, without an Android device or emulator: the timings, output sizes
   and the exact refusals of each image type are the research's open device checks (#698).
 
-## UI updates on iOS
+## UI updates (`ui_updates`)
+
+`ui_updates {device, app, source?, duration_s?, top?, mapping?}` measures a running app for
+`duration_s` seconds (5 by default, at most 300) and answers which parts of its UI updated: `frames`, `passes`
+(update passes), `updates`, `skips`, `update_ms`, the `top` nodes (50) that re-ran most,
+each `{name, file, line, updates, skips, total_ms, causes}`, `truncated` (nodes not listed),
+`per_frame` and `limits`, what the source couldn't see. A field the source can't measure is null,
+never 0. Every window is kept as a `ui_updates` record of the [performance store](#performance-store-perf_)
+over the time `[t0, t1]` the window covered; `record` is its id, or null with the reason in
+`limits`. The caller drives the app (`tap`, `swipe`) from another connection while the window
+is open. Each platform has its own sources and its own default.
+
+### UI updates on Android
+
+Both sources are for Compose:
+
+- **`inspector`** (the default; at most 300 s): simee's agent attached to the app's runtime counts
+  every restartable composable's updates and skips. It needs a debuggable app (or root). A
+  minified app is read through its R8 `mapping.txt`, given as `mapping`. No times or causes.
+  [research/compose-inspector.md](research/compose-inspector.md).
+- **`trace`** (at most 120 s): the Compose runtime's own trace sections in a Perfetto capture,
+  with nothing added to the app: passes, frames, per-frame work and update time from any Compose
+  app, and per-composable counts, times and causes when the app bundles `runtime-tracing`. No
+  skips. The window opens when `perfetto` starts, after the app's own tracer is turned on.
+  `SIMEE_TRACING_PERFETTO` names a `libtracing_perfetto.so` to push to an app that bundles
+  Compose up to 1.12's tracer without it. [research/compose-trace.md](research/compose-trace.md).
+
+### UI updates on iOS
 
 `ui_updates` counts SwiftUI view body evaluations of one running app over a window: the iOS
 counterpart of Compose recompositions, in the result Android's `ui_updates` answers with. How it

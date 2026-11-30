@@ -2636,6 +2636,39 @@ mod tests {
         }
     }
 
+    /// A pop-out's live turn itself (#903), as the main window's: the turn [`Popped::live_turn`]
+    /// gives ([`crate::live_turn_of`]), the size shown ([`live_size_on`]) and where a touch lands
+    /// ([`live_touch_on`]) follow the turn the capture thread recorded by the API's rule (#912),
+    /// for an iPhone, an iPad and a Duo's inner screen; a device reading CarPlay's display shows
+    /// upright.
+    #[test]
+    fn a_pop_outs_live_turn_follows_the_devices_orientation() {
+        use crate::device::Shared;
+        use sim_core::hid::Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let read = |s: &crate::State, udid: &str, raw, o, carplay| {
+            Shared::read_as(s.devices.iter().find(|d| d.udid == udid).expect("a demo device"), raw, o, carplay)
+        };
+        let phone = (1206, 2622);
+        let (w, h) = phone;
+        let iphone = read(&s, "A1", phone, LandscapeRight, false);
+        assert_eq!((crate::live_turn_of(Some(&iphone)), live_size_on(Some(&iphone))), (Rotation::Deg90, Some((h, w))), "an iPhone");
+        // The upright screen's top-left is the panel's bottom-left, a quarter turned.
+        assert_eq!(live_touch_on(Some(&iphone), (0.0, 0.0)), (0.0, (h - 1) as f32));
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "A1", phone, Portrait, false))), Rotation::Deg0);
+        assert_eq!(crate::live_turn_of(None), Rotation::Deg0, "no live device");
+        let car = (800, 480);
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "A1", car, LandscapeRight, true))), Rotation::Deg0, "CarPlay");
+        let pad = (1668, 2420);
+        let ipad = read(&s, "D4", pad, LandscapeLeft, false);
+        assert_eq!((crate::live_turn_of(Some(&ipad)), live_size_on(Some(&ipad))), (Rotation::Deg270, Some((2420, 1668))), "an iPad");
+        crate::duo_scene(&mut s);
+        let inner = sim_core::duo::INNER_PX;
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "H8", inner, LandscapeRight, false))), Rotation::Deg180, "the Duo");
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "H8", inner, Portrait, false))), crate::DUO_INNER_TURN);
+    }
+
     /// A popped-out iPhone Duo shows its inner screen upright, as the main window does (#880): the
     /// stored frame turns a quarter for display and the box is landscape. A live device's turn is
     /// the main window's (`crate::live_turn_of`, the API's turn the capture thread read, #912).

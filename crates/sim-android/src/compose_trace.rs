@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sim_core::compose_trace::{self as sections, SdkHandshake, Summary};
+use sim_core::perf::store::wall_ms;
 use sim_core::perfetto;
 
 use crate::apps::{Adb, capture, failure, package_name, shell_quote};
@@ -47,6 +48,9 @@ pub struct Captured {
     /// The app's process.
     pub pid: u32,
     pub summary: Summary,
+    /// When `perfetto` was started, in Unix ms on the host's clock: the window opens here, after
+    /// the app's tracer was turned on (and any library pushed).
+    pub started_ms: i64,
     /// The capture, as `perfetto` wrote it: opens in ui.perfetto.dev.
     pub trace: Vec<u8>,
     /// The trace the app wrote itself, when it has one.
@@ -72,7 +76,9 @@ impl Adb {
         let pid = self.pid(package)?.ok_or_else(|| format!("{package} isn't running: launch it, then measure"))?;
         let duration_ms = u64::try_from(request.duration.as_millis()).map_err(|_| "the window is too long")?.max(1);
         let names = self.start_names(package, request.tracing_lib);
-        let trace = self.perfetto(&sections::config(package, duration_ms, names == Names::Sdk), request.duration);
+        let config = sections::config(package, duration_ms, names == Names::Sdk);
+        let started_ms = wall_ms();
+        let trace = self.perfetto(&config, request.duration);
         // Whatever the capture did, the app's own tracer is stopped and its copy removed.
         let in_process = match &names {
             Names::InProcess { before } => Some(self.finish_in_process(package, before)),
@@ -100,7 +106,7 @@ impl Adb {
             }
             _ => {}
         }
-        Ok(Captured { pid, summary, trace, in_process })
+        Ok(Captured { pid, summary, started_ms, trace, in_process })
     }
 
     /// What it means that an app drew `frames` frames and wrote no Compose section: a limit, not a

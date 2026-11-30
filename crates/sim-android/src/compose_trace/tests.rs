@@ -112,6 +112,19 @@ fn a_release_app_without_runtime_tracing_gives_passes_and_frames_and_says_why_no
 }
 
 #[test]
+fn the_window_opens_when_perfetto_starts_not_before_the_tracers_are_asked() {
+    let rig = Rig::new("started");
+    rig.set("pid", "14293\n");
+    rig.set("slow", "0.2\n");
+    rig.fixture("trace", "sections-release-compose-1.13-api36.pftrace");
+    let called = wall_ms();
+    let got = rig.measure(PLAIN, 4, None).expect("measured");
+    let returned = wall_ms();
+    // Two broadcasts of 200 ms each come before perfetto: the window starts after them.
+    assert!(got.started_ms >= called + 400 && got.started_ms <= returned, "{called} {} {returned}", got.started_ms);
+}
+
+#[test]
 fn the_perfetto_sdk_tracer_names_composables_in_the_capture_itself() {
     let rig = Rig::new("sdk");
     rig.set("pid", "14347\n");

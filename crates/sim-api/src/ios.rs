@@ -4635,15 +4635,17 @@ mod tests {
             streams.window("UDID", key, last, predicate, source).unwrap_or_else(|| source.show(last, predicate).expect("shown"))
         }
 
-        /// Waits (up to 2 s) until `done`.
+        /// Waits (up to 2 s) until `done`, looking every millisecond: a subscription's test waits
+        /// on a line 240 times, and a 10 ms poll made that 11 to 14 s of sleeping (#795).
         fn until(mut done: impl FnMut() -> bool) {
-            for _ in 0..200 {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
                 if done() {
                     return;
                 }
-                sleep(Duration::from_millis(10));
+                sleep(Duration::from_millis(1));
             }
-            panic!("timed out");
+            assert!(done(), "timed out");
         }
 
         fn kept_lines(streams: &LogStreams) -> usize {

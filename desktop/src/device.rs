@@ -408,6 +408,24 @@ where
     }
 }
 
+#[cfg(test)]
+impl Shared {
+    /// A live device's capture state as the capture thread leaves it (for tests: no `Live` exists
+    /// without the simulator service): `device`'s `raw` framebuffer read with the device in
+    /// `orientation`, turned by the API's rule (`sim_core::rotation::ios_upright`, which
+    /// `sim_api::upright_turn` answers from when the screen doesn't say: the stored quarter, then
+    /// the device's turn), or CarPlay's display, which the thread never turns.
+    pub fn read_as(device: &sim_core::device::DeviceInfo, raw: (u32, u32), orientation: Orientation, carplay: bool) -> Self {
+        let shared = Self::default();
+        shared.carplay.store(carplay, Ordering::Relaxed);
+        shared.showing_carplay.store(carplay, Ordering::Relaxed);
+        let turn =
+            (!carplay).then(|| sim_core::rotation::ios_upright(&device.device_type_id, device.form_factor, raw, None, || orientation));
+        shared.follow_screen(turn, Some(raw), carplay);
+        shared
+    }
+}
+
 /// The iOS side on hosts without the simulator service: no devices, and no way to get one.
 #[cfg(not(target_os = "macos"))]
 mod unavailable {

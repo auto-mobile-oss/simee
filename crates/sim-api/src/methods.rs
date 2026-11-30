@@ -547,6 +547,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
          counts. raw adds the report as printed",
     ),
+    // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
+    (
+        "ui_updates",
+        "device, app, source?, duration_s?(5), top?(50); iOS: set?; Android: mapping?",
+        "Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and \
+         the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, \
+         and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's \
+         own AttributeGraph trace, launched with ui_trace) or instruments (xctrace's SwiftUI template, the default device \
+         set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's \
+         runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
+         mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, \
+         frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, \
+         at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits)",
+    ),
     (
         "containers",
         "device, sizes?; iOS: set?; Android: root?",
@@ -811,7 +825,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, target_mib?",
         "The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the \
          emulator process's resident memory on the host) and, when it runs with -balloon, the virtio-balloon: balloon (none, \
-         waiting for the guest's driver, or active), reporting (free page reporting on: pages the guest leaves free go back to \
+         waiting for the guest's driver, no_driver, or active; a booted guest without the driver gets virtio_balloon loaded \
+         over adb as root, since stock images never load it, and no_driver means it can't be: no su, or no module), reporting (free page reporting on: pages the guest leaves free go back to \
          the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what \
          the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, \
          caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks \
@@ -1069,6 +1084,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "unlink",
     "links",
     "link_status",
+    // iOS: SwiftUI's trace or Instruments; Android: the Compose inspector or Compose's trace sections.
+    "ui_updates",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
@@ -3186,6 +3203,8 @@ pub(crate) mod tests {
         fail: Option<String>,
         /// `(when, who)`: as `when` begins booting, another call brings `who` up.
         goes_live: Option<(&'static str, &'static str)>,
+        /// Boots that have returned (held ones once released).
+        returned: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeFleet {
@@ -3217,6 +3236,7 @@ pub(crate) mod tests {
             } else {
                 std::thread::sleep(Duration::from_millis(ms));
             }
+            self.returned.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -3421,11 +3441,17 @@ pub(crate) mod tests {
         hooks
     }
 
-    /// Waits until `fleet` has shut down `n` devices (or 10 s), then a little longer for any more.
+    /// Releases `fleet`'s held boots and waits until every boot begun has returned and `n`
+    /// devices are shut down (or 10 s), then a little longer for any more: the caller's thread
+    /// decides what to shut down just after its boot returns.
     fn shut_after_release(fleet: &FakeFleet, n: usize) -> Vec<String> {
         fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while fleet.shut.lock().expect("shut").len() < n && std::time::Instant::now() < deadline {
+        let waiting = || {
+            fleet.returned.load(std::sync::atomic::Ordering::Acquire) < fleet.begun.lock().expect("begun").len()
+                || fleet.shut.lock().expect("shut").len() < n
+        };
+        while waiting() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -3484,7 +3510,7 @@ pub(crate) mod tests {
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("cancelled");
         assert_eq!(err, "boot was cancelled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
         assert!(fleet.shut.lock().expect("shut").is_empty());
-        assert_eq!(shut_after_release(&fleet, 1), Vec::<String>::new());
+        assert_eq!(shut_after_release(&fleet, 0), Vec::<String>::new());
     }
 
     #[test]

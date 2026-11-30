@@ -413,10 +413,11 @@ cargo run -p simee-core --example compose_trace -- --sections capture.pftrace <p
 
 # Through simee's device code, on a running AVD
 cargo run -p simee-android --example compose_trace_device -- <avd> <package> <seconds>
-# The API's `ui_updates` through the Android backend, printing the result
+# The API's `ui_updates` with `source: "trace"` through the Android backend, printing the result
+# (`ui_updates_on_a_device` is the inspector's: `source` defaults to `inspector`)
 SIMEE_UI_UPDATES_AVD=<avd> SIMEE_UI_UPDATES_APP=<package> \
-  cargo test -p simee-api --lib ui_updates_on_a_device -- --ignored --nocapture
-# Once the method is in the API's table
+  cargo test -p simee-api --lib ui_updates_trace_on_a_device -- --ignored --nocapture
+# The same through the CLI (`source` defaults to `inspector` there too)
 simee ui-updates <device> <package> --source trace --duration 5
 ```
 
