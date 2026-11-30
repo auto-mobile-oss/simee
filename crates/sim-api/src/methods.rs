@@ -951,6 +951,11 @@ pub struct Session {
     /// The devices the farm counts as running, instead of the host's.
     #[cfg(test)]
     pub(crate) fake_running: Option<Vec<Value>>,
+    /// The state directory homes are recorded in. Under test the real one is never used, so a
+    /// test that creates devices can't append its temp homes to the user's tooling registry
+    /// (#951); `None` records nothing.
+    #[cfg(test)]
+    pub(crate) fake_state_dir: Option<std::path::PathBuf>,
 }
 
 impl Session {
@@ -1214,7 +1219,11 @@ fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
     if !matches!(method, "create" | "clone" | "import") {
         return;
     }
-    let Some(state) = crate::state_dir() else { return };
+    #[cfg(test)]
+    let state = s.fake_state_dir.clone();
+    #[cfg(not(test))]
+    let state = crate::state_dir();
+    let Some(state) = state else { return };
     match made.get("platform").and_then(Value::as_str) {
         Some("android") => {
             note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
@@ -2405,6 +2414,25 @@ pub(crate) mod tests {
         let mut android = sim_android::Android::new(env);
         android.running_dir = Some(root.join("running"));
         (Session::with_android(android), root)
+    }
+
+    /// #951: a created device's home goes to the session's state directory, and to none when the
+    /// test names none, never to the user's real one.
+    #[test]
+    fn created_homes_are_recorded_only_in_the_sessions_state_dir() {
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        let params = json!({"platform": "android", "name": "rec", "system_image": mobile});
+        let (mut s, root) = android_session("remember");
+        call(&mut s, "create", &params).expect("create without a state dir");
+        assert!(!root.join("state").exists(), "no state dir named: nothing recorded");
+
+        let state = root.join("state");
+        s.fake_state_dir = Some(state.clone());
+        call(&mut s, "create", &json!({"platform": "android", "name": "rec2", "system_image": mobile})).expect("create");
+        let reg = crate::tooling::registry::read(&state).expect("registry");
+        assert_eq!(reg.avd_homes.len(), 1);
+        assert_eq!(reg.avd_homes[0].path, root.join("avd"));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

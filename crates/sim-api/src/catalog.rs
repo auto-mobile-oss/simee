@@ -95,8 +95,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"
         | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
         | "link_status" => Read,
-        // Writes the proxy's log to a host file; with bodies or reveal, secrets too (`call_effect`).
-        "network_har" => Act,
+        // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
+        // it writes secrets too (`call_effect`).
+        "network_har" => Danger,
         // A device parked (or unparked) again changes nothing more (#653).
         "park" | "unpark" => Set,
         // Saved with the device and applied live: linking the same source again changes nothing.

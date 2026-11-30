@@ -84,6 +84,8 @@ use transport::{Listener, Stream};
 
 pub use camera::source_device;
 pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
+#[cfg(target_os = "macos")]
+pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
 pub use params::use_device_set;
 pub use park::sweep_parked;

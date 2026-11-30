@@ -192,6 +192,22 @@ pub fn ios_interface(form_factor: Option<FormFactor>, device: Orientation, last:
     device
 }
 
+/// The interface orientation [`ios_upright`]'s fallback takes when the screen doesn't say: from
+/// backboardd's `device` orientation through [`ios_interface`]; with none (the device lying face up
+/// or down, or unreadable) the interface stays where it was last known (`last`), else where this
+/// process last sent the device (`sent`), else portrait. Face up keeps the turn (#912 review).
+pub fn ios_fallback_interface(
+    form_factor: Option<FormFactor>,
+    device: Option<Orientation>,
+    last: Option<Orientation>,
+    sent: Option<Orientation>,
+) -> Orientation {
+    match device {
+        Some(d) => ios_interface(form_factor, d, last),
+        None => last.or_else(|| sent.map(|s| ios_interface(form_factor, s, None))).unwrap_or(Orientation::Portrait),
+    }
+}
+
 /// The logcat tags whose lines say the guest rotated its display ([`guest_rotation`]), and the
 /// priority they're logged at.
 pub const ROTATION_TAGS: [(&str, char); 2] = [("WindowManager", 'I'), ("ActivityTaskManager", 'I')];
@@ -441,6 +457,25 @@ mod tests {
         let iphone = (1206, 2622);
         let turn = ios_upright(IPHONE, phone, iphone, None, || ios_interface(phone, PortraitUpsideDown, Some(LandscapeRight)));
         assert_eq!((turn, turn.turned(iphone)), (Rotation::Deg90, (2622, 1206)));
+    }
+
+    /// A runtime whose screen doesn't say (no `screenProperties`): an iPhone turned landscape then
+    /// laid face up (backboardd reads no orientation) keeps its landscape turn, not portrait; with
+    /// nothing known it is the orientation last sent, else portrait.
+    #[test]
+    fn face_up_without_a_screen_orientation_keeps_the_turn() {
+        use Orientation::*;
+        let phone = Some(FormFactor::Phone);
+        assert_eq!(ios_fallback_interface(phone, None, Some(LandscapeRight), Some(Portrait)), LandscapeRight);
+        assert_eq!(ios_fallback_interface(phone, None, None, Some(LandscapeLeft)), LandscapeLeft);
+        assert_eq!(ios_fallback_interface(phone, None, None, Some(PortraitUpsideDown)), Portrait, "an iPhone never shows upside down");
+        assert_eq!(ios_fallback_interface(phone, None, None, None), Portrait);
+        // A reading wins, through the upside-down rule.
+        assert_eq!(ios_fallback_interface(phone, Some(LandscapeLeft), Some(LandscapeRight), None), LandscapeLeft);
+        assert_eq!(ios_fallback_interface(phone, Some(PortraitUpsideDown), Some(LandscapeRight), None), LandscapeRight);
+        let iphone = (1206, 2622);
+        let turn = ios_upright(IPHONE, phone, iphone, None, || ios_fallback_interface(phone, None, Some(LandscapeRight), None));
+        assert_eq!(turn, Rotation::Deg90, "face up stays a quarter turn");
     }
 
     /// Each screen edge maps to the panel edge whose middle shows there ([`Rotation::panel_to_screen`]).

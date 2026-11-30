@@ -178,7 +178,7 @@ pub fn boot(
             1
         }
     };
-    crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, advert, display })
+    crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &crate::Held::with_advert(advert), display })
 }
 
 #[cfg(test)]

@@ -66,6 +66,11 @@ const ADB_REANNOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg_attr(not(hv), allow(dead_code))]
 const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// What an overrun stop waits, past logcat's drain, for an orderly exit already writing out its
+/// logs.
+#[cfg(hv)]
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`).
 #[cfg_attr(not(hv), allow(dead_code))]
 const EXITING: &str = "exiting after the machine stopped";
@@ -120,11 +125,61 @@ fn exit_after_stop(code: i32, steps: &mut impl Exiting) -> ! {
     steps.exit(code)
 }
 
+/// A forced exit (a second signal, or a stop that overran [`SHUTDOWN_LIMIT`]) while the teardown
+/// may be stuck in native code: the logs written out and the advertisement removed, as
+/// [`exit_after_stop`] does first, then `_exit`. It leaves the display socket to whoever owns it
+/// (a front end finds it stale), and, like the orderly exit, runs no static destructor (the
+/// renderer's, while threads are stuck in it).
+#[cfg_attr(not(hv), allow(dead_code))]
+fn exit_forced(code: i32, steps: &mut impl Exiting) -> ! {
+    steps.flush_logs();
+    steps.remove_advertisement();
+    steps.exit(code)
+}
+
+/// What both exits share: the orderly one after the machine stops and the stop watcher's forced
+/// one. Whichever comes first removes the advertisement.
+#[cfg(boots)]
+#[derive(Default)]
+struct Held {
+    advert: std::sync::Mutex<Option<console::Advertisement>>,
+    /// The instance's logcat spool, once it has one (a hypervisor boot's forced exit drains it).
+    #[cfg_attr(not(hv), allow(dead_code))]
+    logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
+}
+
+#[cfg(boots)]
+impl Held {
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn with_advert(advert: Option<console::Advertisement>) -> Held {
+        Held { advert: std::sync::Mutex::new(advert), ..Held::default() }
+    }
+
+    fn take_advert(&self) -> Option<console::Advertisement> {
+        self.advert.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// Removes the advertisement when `boot` returns early (an error after it was written): the stop
+/// watcher keeps [`Held`] for the life of the process, so nothing else would. The exits
+/// (`exit_after_stop`, `exit_forced`) remove it in their own order and `_exit`, so this never
+/// runs on them.
+#[cfg(boots)]
+#[cfg_attr(not(hv), allow(dead_code))]
+struct AdvertGuard<'a>(&'a Held);
+
+#[cfg(boots)]
+impl Drop for AdvertGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take_advert());
+    }
+}
+
 /// What a booted instance holds until it exits.
 #[cfg(boots)]
 struct Shutdown<'a> {
     inst: &'a instance::Instance,
-    advert: Option<console::Advertisement>,
+    held: &'a Held,
     display: Option<display_server::DisplayServer>,
 }
 
@@ -136,10 +191,32 @@ impl Exiting for Shutdown<'_> {
     fn remove_advertisement(&mut self) {
         // Dropped, not only its file removed: its Drop stops whatever keeps the file current
         // before removing it, so nothing writes it back.
-        drop(self.advert.take());
+        drop(self.held.take_advert());
     }
     fn remove_display_socket(&mut self) {
         drop(self.display.take());
+    }
+    fn exit(&mut self, code: i32) -> ! {
+        emu_hvf::host::exit_now(code)
+    }
+}
+
+/// The stop watcher's side of [`Held`], for [`exit_forced`].
+#[cfg(hv)]
+struct Forced<'a>(&'a Held);
+
+#[cfg(hv)]
+impl Exiting for Forced<'_> {
+    fn flush_logs(&mut self) {
+        // console.log is written unbuffered; logcat's queue and stderr are what's held (stdout's
+        // lock may be held by a stuck logcat writer, and its lines already flushed).
+        instance::flush_output(self.0.logcat.get(), true);
+    }
+    fn remove_advertisement(&mut self) {
+        drop(self.0.take_advert());
+    }
+    fn remove_display_socket(&mut self) {
+        // Never called (`exit_forced`): the main thread owns the display server.
     }
     fn exit(&mut self, code: i32) -> ! {
         emu_hvf::host::exit_now(code)
@@ -393,9 +470,11 @@ fn boot(
     let stop = Arc::new(AtomicBool::new(false));
     // A foldable, once there is one: it resets a size it forced before the guest stops.
     let foldable: Arc<std::sync::OnceLock<Arc<fold::Foldable>>> = Arc::default();
+    let held = Arc::new(Held::default());
     {
         let stop = stop.clone();
         let foldable = foldable.clone();
+        let held = held.clone();
         // Without it a SIGINT/SIGTERM would never stop the machine: fail the launch instead.
         let verbose = opts.verbose;
         std::thread::Builder::new().name("stop-watch".into()).spawn(move || {
@@ -411,7 +490,12 @@ fn boot(
             let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping) else { return };
             if forced != on_signal::Forced::Overrun {
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
-                std::process::exit(on_signal::exit_code(sig));
+                exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
+            }
+            if emu_vmm::teardown_status().is_some_and(|(s, _)| s == EXITING) {
+                // The orderly exit is writing out its logs (a bounded drain) before its `_exit`:
+                // give it that long rather than racing it with a spurious overrun.
+                std::thread::sleep(instance::LOGCAT_DRAIN_LIMIT + EXIT_GRACE);
             }
             let step = emu_vmm::teardown_status();
             // The orderly path prints the counts once the machine is down; it didn't get there.
@@ -422,12 +506,15 @@ fn boot(
                     eprintln!("emu: {line}");
                 }
             }
-            std::process::exit(on_signal::exit_code(sig));
+            exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
         })?;
     }
 
     let avd = env.load(name)?;
     let inst = instance::Instance::prepare(&avd, opts)?;
+    if let Some(spool) = &inst.logcat {
+        let _ = held.logcat.set(spool.clone());
+    }
     opts.camera_links(|k| avd.get(k).map(str::to_string))
         .into_iter()
         .for_each(|(f, s)| emu_vmm::pipe::camera::Cameras::global().link(f, s));
@@ -474,7 +561,8 @@ fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;
-    let advert = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    let _advert_guard = AdvertGuard(&held);
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
@@ -530,7 +618,7 @@ fn boot(
             _ => break on_signal::stopped_code(),
         }
     };
-    exit_after_stop(code, &mut Shutdown { inst: &inst, advert, display })
+    exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, display })
 }
 
 #[cfg(test)]
@@ -605,6 +693,64 @@ mod tests {
             assert_eq!(*got, code);
             assert_eq!(steps.0, ["flush logs", "remove advertisement", "remove display socket", &format!("exit {code}")]);
         }
+    }
+
+    /// A forced exit (#933) writes the logs out and removes the advertisement before it exits,
+    /// with the signal's code, as the orderly exit does first; the display socket is the main
+    /// thread's.
+    #[test]
+    fn a_forced_exit_flushes_its_logs_and_removes_its_advertisement_before_exiting() {
+        #[derive(Default)]
+        struct Steps(Vec<String>);
+        impl Exiting for Steps {
+            fn flush_logs(&mut self) {
+                self.0.push("flush logs".into());
+            }
+            fn remove_advertisement(&mut self) {
+                self.0.push("remove advertisement".into());
+            }
+            fn remove_display_socket(&mut self) {
+                self.0.push("remove display socket".into());
+            }
+            fn exit(&mut self, code: i32) -> ! {
+                self.0.push(format!("exit {code}"));
+                std::panic::resume_unwind(Box::new(code))
+            }
+        }
+        for code in [130, 143] {
+            let mut steps = Steps::default();
+            let exited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exit_forced(code, &mut steps)));
+            assert_eq!(*exited.expect_err("it exits").downcast::<i32>().expect("the exit code"), code);
+            assert_eq!(steps.0, ["flush logs", "remove advertisement", &format!("exit {code}")]);
+        }
+    }
+
+    /// A `boot` that fails after writing the advertisement (#933's review: `machine_config` or
+    /// `emu_vmm::run` returning an error) removes it on the way out, though the stop watcher
+    /// still holds `Held`.
+    #[cfg(boots)]
+    #[test]
+    fn an_early_return_removes_the_advertisement() {
+        let dir = std::env::temp_dir().join(format!("emu-advert-guard-{}", std::process::id())).join("running");
+        let ad = console::Advertisement::write_in(
+            &dir,
+            "Guard_AVD",
+            std::path::Path::new("/avds/Guard_AVD.avd"),
+            5706,
+            Duration::from_secs(3600),
+        );
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(path.exists(), "written");
+        let held = std::sync::Arc::new(Held::with_advert(ad));
+        let watcher = held.clone();
+        let failed_boot = || -> anyhow::Result<()> {
+            let _guard = AdvertGuard(&held);
+            anyhow::bail!("the renderer didn't start")
+        };
+        assert!(failed_boot().is_err());
+        assert!(!path.exists(), "removed while the stop watcher still holds Held");
+        assert!(watcher.take_advert().is_none(), "taken, so a later exit can't remove it twice");
+        let _ = std::fs::remove_dir_all(dir.parent().expect("root"));
     }
 
     #[test]

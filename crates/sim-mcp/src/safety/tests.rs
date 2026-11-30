@@ -269,6 +269,8 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     // A HAR export writes a file: not a read, but asked about only when it writes secrets.
     let har = json!({"device": "phone", "path": "/tmp/x.har"});
     assert!(matches!(safety.check(&TwoSets, "agent", "network_har", &har), Verdict::Go(..)));
+    // It replaces a host file whatever it holds, so the method is `Danger` (the tool says destructive).
+    assert_eq!(sim_api::catalog::effect("network_har"), Some(sim_api::catalog::Effect::Danger));
     for (extra, says) in [("bodies", "bodies"), ("reveal", "bearer tokens")] {
         let mut args = har.clone();
         args[extra] = json!(true);

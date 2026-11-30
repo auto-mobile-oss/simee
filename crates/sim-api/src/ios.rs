@@ -1243,17 +1243,27 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
 /// by (whoever turned the device; an iPhone held upside down keeps its interface where it was; an
 /// iPhone Duo's inner screen's stored quarter counted). Where the screen doesn't say, its stored
 /// turn then backboardd's device orientation, else the last one this process sent, else portrait.
-pub(crate) fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+/// Lying face up or down with no screen value, it keeps the interface last known
+/// ([`sim_core::rotation::ios_fallback_interface`]). The desktop's window turns by this too
+/// (#912), so it and the API can't disagree.
+///
+/// Side effects: it records the interface orientation it settled on in this process's
+/// per-device map (`INTERFACES`, read by the next call's fallback), on every call. It makes
+/// blocking service calls (`Device::info`, `Display::ui_orientation`, and in the fallback
+/// `Device::orientation`), so call it off a UI thread, with a `device` and `display` the calling
+/// thread opened itself (service objects stay on the thread that made them).
+pub fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
     let info = device.info();
     let screen = display.ui_orientation();
     if let Some(ui) = screen {
         remember_interface(&info.udid, ui);
     }
     // backboardd's says where the device is, not where the interface is: an iPhone held upside
-    // down keeps the interface it had ([`sim_core::rotation::ios_interface`]).
+    // down keeps the interface it had, and one lying face up keeps its turn.
     let oriented = || {
-        let device = device.orientation().ok().flatten().or_else(|| known_orientation(&info.udid)).unwrap_or(Orientation::Portrait);
-        let interface = sim_core::rotation::ios_interface(info.form_factor, device, known_interface(&info.udid));
+        let read = device.orientation().ok().flatten();
+        let interface =
+            sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
         remember_interface(&info.udid, interface);
         interface
     };

@@ -462,14 +462,15 @@ Its rows and columns follow AutoMobile's desktop network table:
   on the Desktop (`simee-network-<ms>.har`, mode 0600) through `network_har`, which a browser's
   network panel opens; the status line says where, how many requests, and what the file is
   missing (flows the log had already dropped, tunnels it couldn't decode). Credential headers read
-  `[redacted]` and bodies are left out: `simee call network_har` with `bodies: true` or
-  `reveal: true` writes them.
+  `[redacted]` and bodies are left out. `network_har` with `bodies: true` or `reveal: true`
+  writes them, but only the process that holds the proxy answers it (`simee call` reaches the
+  default socket, not this window).
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
   process id, protocol, content type, time to first byte, how inspection saw it, category, local
   and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
   Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
-  other text as it is with a copy button (any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
+  other text as it is with a copy button (UTF-16 by its mark or charset, Windows-1252 by its charset; the first 64 KB laid out, the copy button takes all, the decoded text kept across redraws, #940; any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
   undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
   Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
   request to inspect headers and timing".

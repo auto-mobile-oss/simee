@@ -1018,6 +1018,44 @@ pub fn body_text(b: &Body) -> Option<String> {
     Some(data)
 }
 
+/// The most of a body's text laid out at once; the copy button still copies all of it.
+const BODY_SHOWN_MAX: usize = 64 * 1024;
+
+/// What a body's tab keeps between builds: its decoded text, or `None` for binary.
+type Shown = Option<std::sync::Arc<str>>;
+
+/// A body's identity for [`shown`]: a cheap hash of everything that decides its text.
+fn body_key(b: &Body) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&b.content_type, &b.encoding, b.data.len()).hash(&mut h);
+    b.data.hash(&mut h);
+    h.finish()
+}
+
+thread_local! {
+    /// The last bodies decoded (a request's and its response's), newest first, with the number of
+    /// decodes made (a test's evidence that a redraw reused one).
+    static SHOWN: std::cell::RefCell<(Vec<(u64, Shown)>, usize)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// [`body_text`] of `b`, kept across view builds: base64 decoding, the charset, the JSON layout
+/// and the copy of a megabyte body are done once per body, not once per build (#940).
+fn shown(b: &Body) -> Shown {
+    let key = body_key(b);
+    SHOWN.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(i) = c.0.iter().position(|(k, _)| *k == key) {
+            return c.0[i].1.clone();
+        }
+        let text: Shown = body_text(b).map(Into::into);
+        c.1 += 1;
+        c.0.insert(0, (key, text.clone()));
+        c.0.truncate(4);
+        text
+    })
+}
+
 /// `text` re-indented two spaces a level, its keys in the order the server sent them (a parsed
 /// `Value` would sort them); `None` when it isn't JSON.
 fn pretty_json(text: &str) -> Option<String> {
@@ -1164,7 +1202,8 @@ pub fn har_saved(v: &Value) -> String {
 fn export_button<S: Streams>(t: Theme) -> El {
     crate::debug::icon_button("requests-export", &icons::EXPORT, "Export HAR", false, t, act::<S>(DebugAction::ExportHar)).help(
         "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
-         [redacted] and bodies are left out; `simee call network_har` with bodies: true or reveal: true writes them"
+         [redacted] and bodies are left out. The API's `network_har` with bodies: true or reveal: true writes them, but only the \
+         process that holds the proxy (this window) can answer it"
             .to_owned(),
     )
 }
@@ -1327,9 +1366,10 @@ fn body_view<S: Streams>(
     if let Some(px) = image.filter(|_| is_image(b)) {
         return c.child(el().key("detail-body-image").w_full().h(160.0).pixels_fit(px, SurfaceFit::Fit));
     }
-    match body_text(b) {
-        Some(text_) => {
-            let copied = text_.clone();
+    match shown(b) {
+        Some(all) => {
+            let (head, cut) = sim_core::http_body::cap(&all, BODY_SHOWN_MAX);
+            let copied = std::sync::Arc::clone(&all);
             let copy = row()
                 .key("detail-body-copy")
                 .role("button")
@@ -1340,10 +1380,14 @@ fn body_view<S: Streams>(
                 .radius(radius::SM)
                 .fill(t.control_off)
                 .hover(t.hover)
-                .on_press_tx(move |_: &mut S, tx: &mut Tx| tx.copy(copied.clone()))
+                .on_press_tx(move |_: &mut S, tx: &mut Tx| tx.copy(copied.to_string()))
                 .child(icon(&icons::COPY, 14.0).color(t.text));
-            c.child(row().w_full().child(copy))
-                .child(text(text_).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap())
+            let mut c = c.child(row().w_full().gap(8.0).child(copy));
+            if cut {
+                let note_ = format!("Showing the first {} of {}; copy takes all of it", bytes(head.len() as u64), bytes(all.len() as u64));
+                c = c.child(note("detail-body-capped", &note_, t).font(type_::LABEL));
+            }
+            c.child(text(head.to_owned()).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap())
         }
         None => c.child(note("detail-body", &format!("{} of binary data", bytes(b.bytes().len() as u64)), t)),
     }
@@ -2201,6 +2245,79 @@ mod tests {
             set(&mut rt, png);
             assert!(el(&rt, "detail-body").and_then(|e| e.text).is_some_and(|t| t.contains("binary data")));
             assert!(el(&rt, "detail-body-copy").is_none());
+        }
+
+        /// #940: a body over the cap lays out its head with a note and copies all of it; a
+        /// redraw reuses the decoded text; UTF-16 decodes; a small UTF-8 body shows as it was.
+        #[test]
+        fn a_large_body_is_capped_and_cached_and_utf16_decodes() {
+            use crate::requests::{BODY_SHOWN_MAX, SHOWN, shown};
+            use sim_netshape::capture::Body;
+            let mut rt = runtime(crate::network_inspected_scene);
+            let el = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+            let set = |rt: &mut Runtime<State>, body: Body| {
+                rt.update(|s, _| {
+                    let st = &mut s.debug.requests;
+                    let id = st.selected.expect("a selection");
+                    st.rows.iter_mut().find(|r| r.id == id).expect("row").response_body = Some(body);
+                });
+                settle(rt);
+            };
+            let big = "0123456789abcdef\n".repeat(20_000);
+            let body = Body {
+                content_type: Some("text/plain".into()),
+                size: big.len() as u64,
+                encoding: "utf8".into(),
+                data: big.clone(),
+                ..Body::default()
+            };
+            let before = SHOWN.with(|c| c.borrow().1);
+            set(&mut rt, body.clone());
+            let shown_text = el(&rt, "detail-body").and_then(|e| e.text).expect("the body");
+            assert_eq!(shown_text.len(), BODY_SHOWN_MAX);
+            assert!(big.starts_with(&shown_text));
+            assert!(el(&rt, "detail-body-capped").and_then(|e| e.text).is_some_and(|t| t.starts_with("Showing the first 64 KB")));
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            press(&mut rt, "detail-body-copy");
+            assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some(big.as_str()));
+            // More builds of the same body decode it no more.
+            settle(&mut rt);
+            settle(&mut rt);
+            assert_eq!(SHOWN.with(|c| c.borrow().1) - before, 1);
+            let (a, b) = (shown(&body).expect("text"), shown(&body).expect("text"));
+            assert!(std::sync::Arc::ptr_eq(&a, &b));
+            // A different body is a different entry.
+            let other = Body { data: "other".into(), ..body.clone() };
+            assert_eq!(shown(&other).as_deref(), Some("other"));
+            // UTF-16, with a mark and by charset, shows without NULs.
+            let units: Vec<u8> = "hi \u{e9}".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let mut with_bom = vec![0xFF, 0xFE];
+            with_bom.extend(&units);
+            let b64 = |v: &[u8]| {
+                const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                v.chunks(3)
+                    .flat_map(|c| {
+                        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+                        (0..4).map(move |i| if i <= c.len() { char::from(A[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' })
+                    })
+                    .collect::<String>()
+            };
+            for (ct, raw) in [("text/plain", with_bom), ("text/plain; charset=utf-16le", units)] {
+                let wide = Body { content_type: Some(ct.into()), encoding: "base64".into(), data: b64(&raw), ..Body::default() };
+                set(&mut rt, wide);
+                assert_eq!(el(&rt, "detail-body").and_then(|e| e.text).as_deref(), Some("hi \u{e9}"), "{ct}");
+                assert!(el(&rt, "detail-body-capped").is_none());
+            }
+            // Undecodable under its charset: the binary note.
+            let odd = Body {
+                content_type: Some("text/plain; charset=utf-16le".into()),
+                encoding: "base64".into(),
+                data: b64(&[b'a', 0, b'b']),
+                ..Body::default()
+            };
+            set(&mut rt, odd);
+            assert!(el(&rt, "detail-body").and_then(|e| e.text).is_some_and(|t| t.contains("binary data")));
         }
 
         /// Android: the same columns, tabs and controls, its gaps explained in the same words.
