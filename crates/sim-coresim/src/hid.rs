@@ -19,6 +19,7 @@ use sim_core::geometry::Point;
 use sim_core::gesture::{Phase, ScreenEdge};
 use sim_core::hid::{Button, Direction, WatchGesture, crown_steps};
 use sim_core::indigo::{self, PointerButton};
+use sim_core::vision::{self, Hand, Pose, Ray};
 
 use crate::error::{Error, Result};
 use crate::rt::{self, CGPoint, Library, Obj};
@@ -77,6 +78,7 @@ unsafe extern "C" {
     #[link_name = "free"]
     fn libc_free(ptr: *mut c_void);
     fn clock_gettime_nsec_np(clock: u32) -> u64;
+    fn mach_absolute_time() -> u64;
 }
 
 /// `CLOCK_UPTIME_RAW`: the clock SimulatorKit stamps its messages with, in nanoseconds.
@@ -418,6 +420,24 @@ impl Hid {
             return Err(e);
         }
         self.send(message)
+    }
+
+    /// Moves the head of an Apple Vision Pro to `pose` (world metres): the camera message
+    /// Simulator.app's visionOS plugin sends for look-around, pan and orbit. Vision only.
+    pub fn vision_camera(&self, pose: Pose) -> Result<()> {
+        self.require(FormFactor::Vision, "the visionOS camera")?;
+        // SAFETY: no arguments or preconditions; the plugin stamps its messages with this clock.
+        let stamp = unsafe { mach_absolute_time() };
+        self.send_bytes(&vision::camera_message(pose, stamp))
+    }
+
+    /// Sends the gaze ray and both hands (world space) of an Apple Vision Pro: a hand that
+    /// pinches selects what the gaze rests on. Vision only.
+    pub fn vision_manipulator(&self, gaze: Ray, left: Hand, right: Hand) -> Result<()> {
+        self.require(FormFactor::Vision, "visionOS gaze and pinch")?;
+        // SAFETY: as in `vision_camera`.
+        let stamp = unsafe { mach_absolute_time() };
+        self.send_bytes(&vision::manipulator_message(gaze, left, right, stamp))
     }
 
     fn require(&self, form_factor: FormFactor, what: &str) -> Result<()> {
