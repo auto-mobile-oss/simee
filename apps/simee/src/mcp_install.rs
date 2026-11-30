@@ -117,6 +117,15 @@ impl Host {
         })
     }
 
+    /// Where Devin's tools keep config: `$XDG_CONFIG_HOME` or `~/.config` on macOS and Linux
+    /// (not `Library/Application Support`), `%AppData%` on Windows.
+    fn devin_config(&self) -> Result<PathBuf> {
+        match self.os {
+            Os::Windows => self.app_config(),
+            _ => Ok(self.xdg_config_home.clone().unwrap_or_else(|| self.home.join(".config"))),
+        }
+    }
+
     /// The per-user application config directory (`Code`, `Claude` live under it).
     fn app_config(&self) -> Result<PathBuf> {
         Ok(match self.os {
@@ -155,6 +164,15 @@ impl Client {
         }
     }
 
+    /// Files older builds read the same servers from. `install` also updates one that already
+    /// exists, and never creates one.
+    pub fn legacy_paths(self, scope: Scope, host: &Host) -> Vec<PathBuf> {
+        match (self, scope) {
+            (Client::Windsurf, Scope::User) => vec![host.home.join(".codeium/windsurf/mcp_config.json")],
+            _ => Vec::new(),
+        }
+    }
+
     /// The file the client reads its servers from.
     pub fn config_path(self, scope: Scope, host: &Host) -> Result<PathBuf> {
         let unsupported = |why: &str| bail!("{} has no {why}", self.label());
@@ -166,7 +184,7 @@ impl Client {
             (Client::Cursor, Scope::Project) => host.cwd.join(".cursor/mcp.json"),
             (Client::Vscode, Scope::User) => host.app_config()?.join("Code/User/mcp.json"),
             (Client::Vscode, Scope::Project) => host.cwd.join(".vscode/mcp.json"),
-            (Client::Windsurf, Scope::User) => host.home.join(".codeium/windsurf/mcp_config.json"),
+            (Client::Windsurf, Scope::User) => host.devin_config()?.join("devin/mcp_config.json"),
             (Client::Codex, Scope::User) => host.codex_home.clone().unwrap_or_else(|| host.home.join(".codex")).join("config.toml"),
             (Client::Codex, Scope::Project) => host.cwd.join(".codex/config.toml"),
             (Client::Gemini, Scope::User) => host.home.join(".gemini/settings.json"),
@@ -586,6 +604,9 @@ pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write) -> Result<()> {
             let entry = Entry::from_args(a)?;
             let path = a.client.config_path(a.scope, host)?;
             install_into(a, &path, &entry, *dry_run, *force, out, &mut || {})?;
+            for old in a.client.legacy_paths(a.scope, host).into_iter().filter(|p| p.is_file()) {
+                install_into(a, &old, &entry, *dry_run, *force, out, &mut || {})?;
+            }
         }
     }
     Ok(())
@@ -659,11 +680,35 @@ mod tests {
         assert_eq!(p(Client::Vscode, Scope::User, Os::Linux).expect("ok"), "/home/u/.config/Code/User/mcp.json");
         assert_eq!(p(Client::Vscode, Scope::User, Os::Windows).expect("ok"), "/appdata/Code/User/mcp.json");
         assert_eq!(p(Client::Vscode, Scope::Project, Os::Linux).expect("ok"), "/work/.vscode/mcp.json");
-        assert_eq!(p(Client::Windsurf, Scope::User, Os::Macos).expect("ok"), "/home/u/.codeium/windsurf/mcp_config.json");
+        assert_eq!(p(Client::Windsurf, Scope::User, Os::Macos).expect("ok"), "/home/u/.config/devin/mcp_config.json");
+        assert_eq!(p(Client::Windsurf, Scope::User, Os::Linux).expect("ok"), "/home/u/.config/devin/mcp_config.json");
+        assert_eq!(p(Client::Windsurf, Scope::User, Os::Windows).expect("ok"), "/appdata/devin/mcp_config.json");
         assert_eq!(p(Client::Codex, Scope::User, Os::Linux).expect("ok"), "/home/u/.codex/config.toml");
         assert_eq!(p(Client::Codex, Scope::Project, Os::Linux).expect("ok"), "/work/.codex/config.toml");
         assert_eq!(p(Client::Gemini, Scope::User, Os::Linux).expect("ok"), "/home/u/.gemini/settings.json");
         assert_eq!(p(Client::Gemini, Scope::Project, Os::Linux).expect("ok"), "/work/.gemini/settings.json");
+    }
+
+    #[test]
+    fn windsurf_honours_xdg_and_updates_only_an_existing_legacy_file() {
+        let mut h = host(Os::Linux);
+        h.xdg_config_home = Some(PathBuf::from("/xdg"));
+        assert_eq!(Client::Windsurf.config_path(Scope::User, &h).expect("ok"), PathBuf::from("/xdg/devin/mcp_config.json"));
+        assert_eq!(Client::Windsurf.legacy_paths(Scope::User, &h), vec![PathBuf::from("/home/u/.codeium/windsurf/mcp_config.json")]);
+        assert!(Client::Windsurf.legacy_paths(Scope::Project, &h).is_empty());
+        assert!(Client::Cursor.legacy_paths(Scope::User, &h).is_empty());
+
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let old = Client::Windsurf.legacy_paths(Scope::User, &host).remove(0);
+        let new = Client::Windsurf.config_path(Scope::User, &host).expect("ok");
+        let mut out = Vec::new();
+        run(&args("windsurf", &[]), &host, &mut out).expect("ok");
+        assert!(new.is_file() && !old.exists(), "no legacy file is created");
+        std::fs::create_dir_all(old.parent().expect("dir")).expect("ok");
+        std::fs::write(&old, "{}").expect("ok");
+        run(&args("windsurf", &[]), &host, &mut out).expect("ok");
+        assert!(std::fs::read_to_string(&old).expect("ok").contains("simee"), "an existing legacy file is updated");
     }
 
     /// A Windows host as `Host::current` builds it: home is `%USERPROFILE%`, app config `%APPDATA%`.
@@ -686,12 +731,12 @@ mod tests {
         // %USERPROFILE%-rooted user files.
         assert_eq!(p(Client::ClaudeCode, Scope::User), "C:/Users/u/.claude.json");
         assert_eq!(p(Client::Cursor, Scope::User), "C:/Users/u/.cursor/mcp.json");
-        assert_eq!(p(Client::Windsurf, Scope::User), "C:/Users/u/.codeium/windsurf/mcp_config.json");
         assert_eq!(p(Client::Codex, Scope::User), "C:/Users/u/.codex/config.toml");
         assert_eq!(p(Client::Gemini, Scope::User), "C:/Users/u/.gemini/settings.json");
         // %APPDATA%-rooted user files.
         assert_eq!(p(Client::ClaudeDesktop, Scope::User), "C:/Users/u/AppData/Roaming/Claude/claude_desktop_config.json");
         assert_eq!(p(Client::Vscode, Scope::User), "C:/Users/u/AppData/Roaming/Code/User/mcp.json");
+        assert_eq!(p(Client::Windsurf, Scope::User), "C:/Users/u/AppData/Roaming/devin/mcp_config.json");
         // Project files under the working directory.
         assert_eq!(p(Client::ClaudeCode, Scope::Project), "C:/work/.mcp.json");
         assert_eq!(p(Client::Cursor, Scope::Project), "C:/work/.cursor/mcp.json");

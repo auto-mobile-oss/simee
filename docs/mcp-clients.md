@@ -40,7 +40,7 @@ with your shell's `PATH`.
 | Claude Desktop | macOS `~/Library/Application Support/Claude/claude_desktop_config.json`; Windows `%APPDATA%\Claude\claude_desktop_config.json`; Linux `$XDG_CONFIG_HOME` or `~/.config`, then `Claude/claude_desktop_config.json` | none | `mcpServers` | [Connect to local servers][local] |
 | Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` | [Cursor MCP][cursor] |
 | VS Code | macOS `~/Library/Application Support/Code/User/mcp.json`; Windows `%APPDATA%\Code\User\mcp.json`; Linux `~/.config/Code/User/mcp.json` | `.vscode/mcp.json` | `servers` | [VS Code MCP][vscode] |
-| Windsurf | `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [Windsurf MCP][windsurf] |
+| Windsurf | macOS and Linux `$XDG_CONFIG_HOME` or `~/.config`, then `devin/mcp_config.json`; Windows `%APPDATA%\devin\mcp_config.json`. Also updated if it exists: `~/.codeium/windsurf/mcp_config.json` | none | `mcpServers` | [Windsurf MCP][windsurf] |
 | Codex | `$CODEX_HOME/config.toml`, else `~/.codex/config.toml` | `.codex/config.toml` (trusted projects) | `[mcp_servers.NAME]` | [Codex MCP][codex] |
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` | [Gemini CLI MCP][gemini] |
 
@@ -49,9 +49,7 @@ top-level `mcpServers` entry, which Claude Code treats as user scope. Claude Cod
 before using a project `.mcp.json` server the first time.
 
 Claude Desktop's Linux path is the one the MCP docs give; Anthropic ships Claude Desktop for macOS
-and Windows, so treat Linux as unverified. The VS Code and Windsurf paths are not on the pages cited (VS Code's page defers to its
-configuration reference); they are the clients' usual locations and were not checked by running
-each client. The table's per-OS entries are covered by unit tests.
+and Windows, so treat Linux as unverified. The VS Code path is not on the page cited (it defers to VS Code's configuration reference); it is the client's usual location and was not checked by running the client. The table's per-OS entries are covered by unit tests.
 
 ## Snippets
 
@@ -133,7 +131,7 @@ additive. Checked 2026-11-28 against the pages linked above.
 | Claude Desktop | yes | not documented | not documented | not documented | not documented | not documented | not documented |
 | Cursor | yes | yes | yes | not documented | yes (MCP Apps) | yes | yes |
 | VS Code | yes | not documented | not documented | not documented | yes, experimental | yes | not documented |
-| Windsurf | docs moved; not rechecked | not documented | not documented | not documented | not documented | not documented | not documented |
+| Windsurf | not rechecked | not documented | not documented | not documented | not documented | not documented | not documented |
 | Codex | yes (allow and deny lists) | not documented | not documented | not documented | not documented | not documented | not documented |
 | Gemini CLI | yes | yes (`@server://…`) | yes (slash commands) | not documented | not documented | not documented | not documented |
 
@@ -144,8 +142,11 @@ Notes from the sources:
 - Codex reads the server's `instructions` at initialization ([Codex MCP][codex]).
 - Gemini CLI names tools `mcp_{server}_{tool}`; keep the server name free of underscores
   ([Gemini CLI MCP][gemini]).
-- Windsurf's docs now sit under Devin's documentation, whose MCP page covers a different product;
-  the config path above is the long-standing one and was not re-confirmed against a current page.
+- Windsurf's docs now sit under Devin's ([Windsurf MCP][windsurf], read 2026-11-30). Cascade's own
+  file is `devin/mcp_config.json` (the file its "Open MCP config file" action opens), so `install`
+  writes it. `~/.codeium/windsurf/mcp_config.json` (and `windsurf-next`) is, per that page, only
+  for the editor's MCP discovery (`chat.mcp.discovery.enabled`), and older builds read it; `install`
+  updates it when it already exists and never creates it. Not checked by running Windsurf.
 - `simee`'s default `core` toolset keeps the tool count modest for clients that cap or search
   tools; widen it with `--toolsets` ([Toolsets](mcp.md#toolsets)).
 
@@ -175,7 +176,7 @@ that the `command` path exists, restart the client, and look at its MCP log (Cla
 [local]: https://modelcontextprotocol.io/docs/develop/connect-local-servers
 [cursor]: https://cursor.com/docs/context/mcp
 [vscode]: https://code.visualstudio.com/docs/copilot/customization/mcp-servers
-[windsurf]: https://docs.windsurf.com/windsurf/cascade/mcp
+[windsurf]: https://docs.devin.ai/windsurf/plugins/cascade/mcp
 [codex]: https://developers.openai.com/codex/mcp
 [gemini]: https://geminicli.com/docs/tools/mcp-server/
 [inspector]: https://modelcontextprotocol.io/docs/tools/inspector
