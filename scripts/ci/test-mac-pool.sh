@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tests for scripts/ci/mac-pool-routing.sh and scripts/ci/mac-queue-watchdog.sh against stub gh,
-# timeout, clock and sleep (jq is the real one), so they run on any host with bash and jq:
+# Tests for scripts/ci/mac-pool-routing.sh, scripts/ci/mac-queue-watchdog.sh and
+# scripts/ci/self-hosted-mac.sh against stub gh, timeout, clock, sleep and xcrun (jq is the real
+# one), plus checks of how ci.yml and the actions wire them, so they run on any host
+# with bash and jq:
 #
 #   bash scripts/ci/test-mac-pool.sh
 set -uo pipefail
@@ -39,6 +41,10 @@ while [[ $1 == -* ]]; do shift; done
 shift
 exec "$@"
 EOF
+cat >"$bin/xcrun" <<'EOF'
+#!/usr/bin/env bash
+echo 'Xcode 99.0'
+EOF
 cat >"$bin/fake-date" <<'EOF'
 #!/usr/bin/env bash
 cat "$FAKE_NOW"
@@ -65,74 +71,70 @@ runners() { # runner json...
   printf '{"total_count":%d,"runners":[%s]}\n' "$#" "$*" >"$work/runners.json"
 }
 
-# route [VAR=value...]: runs the router with every input set for an eligible, enabled run in
-# which both jobs run and the token is set; arguments override them. Output in $out, the
-# GITHUB_OUTPUT file in $work/output, the summary in $work/summary.
+# route [VAR=value...]: runs the router with every input set for an eligible, enabled run with
+# the token set; arguments override them. Output in $out, the GITHUB_OUTPUT file in
+# $work/output, the summary in $work/summary.
 route() {
   rm -f "$work/output" "$work/summary" "$FAKE_GH_LOG"
-  out=$(env SIMEE_MAC_POOL_ENABLED=true ELIGIBLE=true LINT_TEST_RUNS=true EMU_DESKTOP_RUNS=true \
+  out=$(env SIMEE_MAC_POOL_ENABLED=true ELIGIBLE=true \
     SIMEE_MAC_RUNNER_READ_TOKEN=secret GITHUB_REPOSITORY=kaeawc/simee \
     GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" \
     FAKE_GH_RESPONSE="$work/runners.json" "$@" bash "$here/mac-pool-routing.sh" 2>&1)
   status=$?
 }
-routes() { # expected lint_test, expected emu_desktop: what GITHUB_OUTPUT holds
-  [ "$status" -eq 0 ] && [ "$(cat "$work/output")" = "$(printf 'lint_test=%s\nemu_desktop=%s' "$1" "$2")" ]
+routes() { # expected lint_test, emu_desktop, emu_desktop_alone: what GITHUB_OUTPUT holds
+  [ "$status" -eq 0 ] &&
+    [ "$(cat "$work/output")" = "$(printf 'lint_test=%s\nemu_desktop=%s\nemu_desktop_alone=%s' "$1" "$2" "$3")" ]
 }
+all_hosted() { routes hosted hosted hosted; }
 
 runners "$(runner simee-mac-1 online false simee-mac)" "$(runner simee-mac-2 online false simee-mac)"
 route
-check "two idle runners take both jobs" "$(is routes self-hosted self-hosted)"
+check "two idle runners take both jobs" "$(is routes self-hosted self-hosted self-hosted)"
 check "the runners are listed with the token" "$(is grep -q 'api --paginate /repos/kaeawc/simee/actions/runners?per_page=100 token=secret' "$FAKE_GH_LOG")"
 # shellcheck disable=SC2016 # the backticks are Markdown, matched literally
-check "the summary has a row per job" "$(is grep -qF '| `emu-desktop` | yes | self-hosted |' "$work/summary")"
+check "the summary has a row per case" "$(is grep -qF '| `emu-desktop` alone | self-hosted |' "$work/summary")"
 
 runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 online false simee-mac)"
 route
-check "one idle runner: lint-test self-hosted, emu-desktop hosted" "$(is routes self-hosted hosted)"
-route LINT_TEST_RUNS=false
-check "one idle runner and no lint-test: emu-desktop takes it" "$(is routes hosted self-hosted)"
+check "one idle runner: lint-test self-hosted, emu-desktop beside it hosted, alone self-hosted" "$(is routes self-hosted hosted self-hosted)"
 
 runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 offline false simee-mac)"
 route
-check "busy and offline runners take nothing" "$(is routes hosted hosted)"
+check "busy and offline runners take nothing" "$(is all_hosted)"
 
 runners "$(runner mac-small-2 online false automobile-mac)" "$(runner simee-mac-1 online false simee-mac-other)"
 route
-check "only runners carrying exactly simee-mac count" "$(is routes hosted hosted)"
+check "only runners carrying exactly simee-mac count" "$(is all_hosted)"
 
 runners "$(runner simee-mac-1 online false simee-mac)" "$(runner simee-mac-2 online false simee-mac)"
 route SIMEE_MAC_POOL_ENABLED=
-check "the variable unset: both hosted" "$(is routes hosted hosted)"
+check "the variable unset: all hosted" "$(is all_hosted)"
 check "the variable unset: no API call" "$(is test ! -e "$FAKE_GH_LOG")"
 route SIMEE_MAC_POOL_ENABLED=false
-check "the variable false: both hosted" "$(is routes hosted hosted)"
+check "the variable false: all hosted" "$(is all_hosted)"
 route ELIGIBLE=false
-check "an ineligible run (a fork, another author) is hosted" "$(is routes hosted hosted)"
+check "an ineligible run (a push, a fork, another author) is hosted" "$(is all_hosted)"
 check "an ineligible run makes no API call" "$(is test ! -e "$FAKE_GH_LOG")"
 check "an ineligible run says why" "$(is grep -q "same-repository pull requests" "$work/summary")"
 
 route SIMEE_MAC_RUNNER_READ_TOKEN=
-check "no token: static split, lint-test self-hosted" "$(is routes self-hosted hosted)"
+check "no token: all hosted (a sleeping Mac can't hold the run)" "$(is all_hosted)"
 check "no token: no API call" "$(is test ! -e "$FAKE_GH_LOG")"
-check "no token: the summary says static split" "$(is grep -q 'static split' "$work/summary")"
-route SIMEE_MAC_RUNNER_READ_TOKEN= LINT_TEST_RUNS=false
-check "no token and no lint-test: emu-desktop self-hosted" "$(is routes hosted self-hosted)"
-route LINT_TEST_RUNS=false EMU_DESKTOP_RUNS=false
-check "jobs that don't run stay hosted" "$(is routes hosted hosted)"
+check "no token: the summary says why" "$(is grep -q 'no SIMEE_MAC_RUNNER_READ_TOKEN' "$work/summary")"
 
 route FAKE_GH_FAIL=1
-check "a failed API call sends both hosted" "$(is routes hosted hosted)"
+check "a failed API call sends all hosted" "$(is all_hosted)"
 check "a failed API call warns" "$(is grep -q '^::warning title=Mac pool routing::Listing the runners failed' <<<"$out")"
 echo 'not json' >"$work/runners.json"
 route
-check "an unreadable answer sends both hosted" "$(is routes hosted hosted)"
+check "an unreadable answer sends all hosted" "$(is all_hosted)"
 echo '{"runners":[{"name":"x","status":"online","labels":[{"name":"simee-mac"}]}]}' >"$work/runners.json"
 route
-check "a runner without busy is unreadable: both hosted" "$(is routes hosted hosted)"
+check "a runner without busy is unreadable: all hosted" "$(is all_hosted)"
 runners "$(runner simee-mac-1 online false simee-mac)"
 route MAC_POOL_ROUTING_TIMEOUT_SECONDS=soon
-check "a bad timeout sends both hosted" "$(is routes hosted hosted)"
+check "a bad timeout sends all hosted" "$(is all_hosted)"
 
 # Two pages, one idle runner on each (gh --paginate prints one object per page).
 {
@@ -140,7 +142,7 @@ check "a bad timeout sends both hosted" "$(is routes hosted hosted)"
   printf '{"runners":[%s]}\n' "$(runner simee-mac-2 online false simee-mac)"
 } >"$work/runners.json"
 route
-check "runners on two pages are counted" "$(is routes self-hosted self-hosted)"
+check "runners on two pages are counted" "$(is routes self-hosted self-hosted self-hosted)"
 
 # --- mac-queue-watchdog.sh ---
 
@@ -195,6 +197,112 @@ check "a bad interval: warns, exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 
 jobs_page "$(job 'evil %0A::error::x' queued 2026-11-29T09:00:00Z self-hosted simee-mac)"
 watch
 check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::error::x' <<<"$out")"
+
+# --- self-hosted-mac.sh ---
+
+shm="$here/self-hosted-mac.sh"
+# mac [VAR=value...] phase args...: runs it as the owner's eligible pull request would, in a fake
+# runner whose target root is $work/targets; GITHUB_ENV is $work/env.
+mac() {
+  local vars=()
+  while [[ ${1:-} == *=* ]]; do
+    vars+=("$1")
+    shift
+  done
+  rm -f "$work/env"
+  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=kaeawc/simee HEAD_REPO=kaeawc/simee \
+    PR_AUTHOR=kaeawc GITHUB_JOB=lint-test GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 \
+    RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 SIMEE_CI_TARGET_ROOT="$work/targets" \
+    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer RUSTUP_HOME="$work/rustup" \
+    ${vars[@]+"${vars[@]}"} bash "$shm" "$@" 2>&1)
+  status=$?
+}
+mkdir -p "$work/runner-temp"
+
+mac setup
+check "setup: the owner's same-repository pull request is accepted" "$(is test "$status" -eq 0)"
+check "setup: the target dir is per runner and per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/targets/simee-mac-1/target/lint-test" "$work/env")"
+check "setup: HOME moves under RUNNER_TEMP" "$(is grep -qx "HOME=$work/runner-temp/simee-job/home" "$work/env")"
+check "setup: rustup is read, never auto-installed into" "$(is grep -qx 'RUSTUP_AUTO_INSTALL=0' "$work/env")"
+check "setup: Xcode is pinned for the job" "$(is grep -qx 'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer' "$work/env")"
+for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone GITHUB_REPOSITORY=someone/simee; do
+  mac "$refused" setup
+  check "setup: refuses $refused" "$(is test "$status" -ne 0 -a ! -e "$work/env")"
+done
+
+head -c 8192 /dev/zero >"$work/targets/simee-mac-1/target/lint-test/blob"
+mac SIMEE_CI_TARGET_MAX_GB=0 setup
+check "setup: a runner directory over its cap is emptied" "$(is test ! -e "$work/targets/simee-mac-1/target/lint-test/blob" -a -d "$work/targets/simee-mac-1/cargo-home")"
+mac SIMEE_CI_TARGET_MAX_GB=lots setup
+check "setup: a bad cap fails" "$(is test "$status" -ne 0)"
+
+# A toolchain in a fake RUSTUP_HOME, checked against this checkout's rust-toolchain.toml.
+root=$(cd "$here/../.." && pwd)
+channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$root/rust-toolchain.toml")
+tc="$work/rustup/toolchains/$channel-aarch64-apple-darwin/lib/rustlib"
+mkdir -p "$tc"
+printf '%s\n' cargo-aarch64-apple-darwin clippy-preview-aarch64-apple-darwin \
+  rustfmt-preview-aarch64-apple-darwin rustc-aarch64-apple-darwin >"$tc/components"
+toolchain() {
+  pushd "$root" >/dev/null || return
+  mac "$@"
+  popd >/dev/null || return
+}
+toolchain toolchain
+check "toolchain: present with its components" "$(is test "$status" -eq 0)"
+toolchain toolchain llvm-tools-preview
+check "toolchain: a missing component fails and says how to add it" "$(is test "$status" -ne 0 -a -n "$(grep 'rustup component add --toolchain' <<<"$out")")"
+printf '%s\n' llvm-tools-preview-aarch64-apple-darwin >>"$tc/components"
+toolchain toolchain llvm-tools-preview
+check "toolchain: an extra component that is there passes" "$(is test "$status" -eq 0)"
+toolchain RUSTUP_HOME="$work/no-rustup" toolchain
+check "toolchain: a missing toolchain fails and never installs" "$(is test "$status" -ne 0 -a ! -e "$work/no-rustup" -a -n "$(grep 'rustup toolchain install' <<<"$out")")"
+
+# cleanup, called as the step does: from a script in RUNNER_TEMP.
+target="$work/targets/simee-mac-1/target/lint-test"
+mkdir -p "$work/runner-temp/simee-job/home" "$target"
+printf '#!/usr/bin/env bash\nbash "%s" cleanup\n' "$shm" >"$work/runner-temp/step.sh"
+cleanup_step() { # [VAR=value...]
+  out=$(env RUNNER_TEMP="$work/runner-temp" CARGO_TARGET_DIR="$target" \
+    SIMEE_CI_RUNNER_ROOT="$work/targets/simee-mac-1" "$@" bash "$work/runner-temp/step.sh" 2>&1)
+  status=$?
+}
+cleanup_step
+check "cleanup: nothing left running, no warning (its own shells are left out)" "$(is test "$status" -eq 0 -a -z "$(grep '::warning' <<<"$out")")"
+check "cleanup: the job's home is removed" "$(is test ! -e "$work/runner-temp/simee-job")"
+printf '#!/usr/bin/env bash\nsleep 30\n' >"$target/left-behind.sh"
+bash "$target/left-behind.sh" &
+left=$!
+sleep 1
+cleanup_step
+check "cleanup: a process started from the target dir is listed" "$(is test -n "$(grep '::warning' <<<"$out")")"
+check "cleanup: it is listed, not signalled" "$(is kill -0 "$left")"
+pkill -P "$left" 2>/dev/null
+kill "$left" 2>/dev/null
+wait "$left" 2>/dev/null
+head -c 8192 /dev/zero >"$target/blob"
+cleanup_step SIMEE_CI_TARGET_MAX_GB=0
+check "cleanup: a job that grew the directory past its cap empties it" "$(is test ! -e "$work/targets/simee-mac-1")"
+
+# --- how ci.yml and the actions wire them ---
+
+ci="$root/.github/workflows/ci.yml"
+# The eligibility expression: the route step's `if`, repeated in both `mac_*` outputs.
+eligible=$(sed -n "s/^ *if: \(vars.SIMEE_MAC_POOL_ENABLED == 'true' .*\)$/\1/p" "$ci")
+check "ci.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$eligible")" = 1)"
+check "ci.yml: both mac_* outputs apply the same expression" "$(is test "$(grep -cF "\${{ ($eligible) && " "$ci")" = 2)"
+check "ci.yml: only the owner's same-repository pull requests are eligible" "$(is grep -qF "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
+check "ci.yml: pushes (main included) are never eligible" "$(is test -z "$(grep -F "'push'" <<<"$eligible")")"
+check "ci.yml: the runner-listing secret is named once" "$(is test "$(grep -c 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$ci")" = 1)"
+route_line=$(grep -n 'id: route$' "$ci" | cut -d: -f1)
+scope_line=$(grep -n 'id: scope$' "$ci" | cut -d: -f1)
+secret_line=$(grep -n 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$ci" | cut -d: -f1)
+check "ci.yml: the route runs before the pull request's scope script" "$(is test "${route_line:-0}" -gt 0 -a "${route_line:-0}" -lt "${scope_line:-0}")"
+check "ci.yml: the secret is only in the route step" "$(is test "${secret_line:-0}" -gt "${route_line:-0}" -a "${secret_line:-0}" -lt "${scope_line:-0}")"
+check "ci.yml: the route runs the base branch's script" "$(is grep -qF 'git show HEAD^1:scripts/ci/mac-pool-routing.sh' "$ci")"
+check "ci.yml: both macOS jobs read the gated outputs" "$(is test "$(grep -cE "runs-on: \\$\\{\\{ needs.changes.outputs.mac_(lint_test|emu_desktop) == 'self-hosted'" "$ci")" = 2)"
+action="$root/.github/actions/rust-toolchain/action.yml"
+check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"
 
 if [ "$fails" -gt 0 ]; then
   echo "test-mac-pool: $fails failure(s)"

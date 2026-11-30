@@ -1,29 +1,38 @@
 #!/usr/bin/env bash
 # Picks a runner for each of CI's two macOS jobs, `lint-test` and `emu-desktop`: the owner's Mac
-# (runners labelled `simee-mac`) or a GitHub-hosted `macos-26`. Run by the `changes` job; the
-# jobs' `runs-on` read its outputs, and anything but `self-hosted` (an empty output included)
-# means hosted. docs/development.md "Self-hosted macOS runners".
+# (runners labelled `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
+# macOS runners".
 #
-# A job goes self-hosted only when all of these hold:
-#   - SIMEE_MAC_POOL_ENABLED is `true` (the repository variable: the switch);
-#   - ELIGIBLE is `true` (the workflow's rule: a push to main, or a same-repository pull request
-#     by the owner; never a fork's);
-#   - the job runs in this run (LINT_TEST_RUNS / EMU_DESKTOP_RUNS are `true`);
-#   - a runner is free for it. With SIMEE_MAC_RUNNER_READ_TOKEN (fine-grained, Administration:
-#     read), free means `simee-mac` runners that are online and idle, handed out in job order
-#     (lint-test first). Without the token, one runner is assumed free: lint-test self-hosted,
-#     emu-desktop hosted (or emu-desktop self-hosted when lint-test doesn't run). A token whose
-#     API call fails, or an unreadable answer, sends both hosted: hosted never queues.
+# The `changes` job runs the base branch's copy of this script (`git show HEAD^1:...`), as its
+# first step after checkout, before any of the pull request's code has run, and only when the
+# workflow's own expression says the run may use the Mac (SIMEE_MAC_POOL_ENABLED is `true`, a
+# pull request from a branch of this repository, by the owner); the `changes` job's `mac_*`
+# outputs, which the jobs' `runs-on` read, apply that expression again. So a pull request can't
+# route itself to the Mac, and this script can only narrow the route: anything but `self-hosted`
+# (an empty output included) means hosted. A change to this script takes effect once it is on
+# main.
+#
+# A runner is free when, with SIMEE_MAC_RUNNER_READ_TOKEN (fine-grained, Administration: read),
+# a `simee-mac` runner is online and idle; they are handed out in job order (lint-test first).
+# Without the token every job is hosted, as is a token whose API call fails or an unreadable
+# answer: hosted never queues, so a sleeping Mac never holds a run. The script runs before
+# the pull request's scope is known, so it answers for both cases:
+#   lint_test            lint-test's route;
+#   emu_desktop          emu-desktop's route when lint-test runs too;
+#   emu_desktop_alone    emu-desktop's route when lint-test doesn't run.
 #
 # Usage: bash scripts/ci/mac-pool-routing.sh
-# Env:   the variables above; GITHUB_REPOSITORY, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY (Actions);
-#        MAC_POOL_LABEL (default simee-mac); MAC_POOL_ROUTING_TIMEOUT_SECONDS (default 30).
-# Outputs (stdout and GITHUB_OUTPUT): lint_test=<self-hosted|hosted>, emu_desktop=<...>.
+# Env:   SIMEE_MAC_POOL_ENABLED and ELIGIBLE (both `true`, or every job is hosted: a second check
+#        of the workflow's expression), SIMEE_MAC_RUNNER_READ_TOKEN; GITHUB_REPOSITORY,
+#        GITHUB_OUTPUT, GITHUB_STEP_SUMMARY (Actions); MAC_POOL_LABEL (default simee-mac);
+#        MAC_POOL_ROUTING_TIMEOUT_SECONDS (default 30).
+# Outputs (stdout and GITHUB_OUTPUT): lint_test=, emu_desktop=, emu_desktop_alone=
+#        <self-hosted|hosted>, written together at the end.
 set -euo pipefail
 
 label="${MAC_POOL_LABEL:-simee-mac}"
 timeout_seconds="${MAC_POOL_ROUTING_TIMEOUT_SECONDS:-30}"
-jobs=(lint_test emu_desktop)
+jobs=(lint_test emu_desktop emu_desktop_alone)
 
 summary() {
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -31,10 +40,11 @@ summary() {
   fi
 }
 
-emit() {
-  printf '%s=%s\n' "$1" "$2"
+# All outputs at once, so a step that fails midway leaves none (hosted) rather than some.
+emit() { # key=value...
+  printf '%s\n' "$@"
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"
+    printf '%s\n' "$@" >>"$GITHUB_OUTPUT"
   fi
 }
 
@@ -42,65 +52,54 @@ emit() {
 all_hosted() {
   echo "mac pool: every macOS job hosted: $1"
   summary '## Mac pool routing' '' "Every macOS job runs on hosted \`macos-26\`: $1"
+  local out=() job
   for job in "${jobs[@]}"; do
-    emit "$job" hosted
+    out+=("$job=hosted")
   done
+  emit "${out[@]}"
   exit 0
 }
 
-runs() { # job key: does it run in this run?
-  case $1 in
-    lint_test) [[ ${LINT_TEST_RUNS:-} == true ]] ;;
-    emu_desktop) [[ ${EMU_DESKTOP_RUNS:-} == true ]] ;;
-    *) false ;;
-  esac
-}
-
 [[ ${SIMEE_MAC_POOL_ENABLED:-} == true ]] || all_hosted 'the SIMEE_MAC_POOL_ENABLED variable is not "true".'
-[[ ${ELIGIBLE:-} == true ]] || all_hosted 'only pushes to main and the owner'\''s same-repository pull requests use the self-hosted runners.'
+[[ ${ELIGIBLE:-} == true ]] || all_hosted 'only the owner'\''s same-repository pull requests use the self-hosted runners (pushes to main, forks and other authors run hosted).'
 
-if [[ -z ${SIMEE_MAC_RUNNER_READ_TOKEN:-} ]]; then
-  free=1
-  source='static split: no SIMEE_MAC_RUNNER_READ_TOKEN secret, so one runner is assumed free'
-else
-  [[ -n ${GITHUB_REPOSITORY:-} ]] || all_hosted 'GITHUB_REPOSITORY is not set, so the runners could not be listed.'
-  [[ $timeout_seconds =~ ^[1-9][0-9]*$ ]] || all_hosted 'MAC_POOL_ROUTING_TIMEOUT_SECONDS is not a positive integer.'
-  for command in gh jq timeout; do
-    command -v "$command" >/dev/null 2>&1 || all_hosted "$command is not installed, so the runners could not be listed."
-  done
-  # timeout owns only this gh child.
-  if ! response="$(GH_TOKEN="$SIMEE_MAC_RUNNER_READ_TOKEN" timeout --foreground --signal=KILL \
-    "${timeout_seconds}s" gh api --paginate "/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" 2>/dev/null)"; then
-    printf '::warning title=Mac pool routing::%s\n' 'Listing the runners failed or timed out (can SIMEE_MAC_RUNNER_READ_TOKEN read repository runners?); every macOS job runs hosted.'
-    all_hosted 'listing the runners failed or timed out.'
-  fi
-  # --paginate prints one object per page: check every page and runner.
-  if ! free="$(jq -e -s --arg label "$label" '
-    if length > 0 and all(.[]; type == "object" and (.runners | type == "array")) then
-      [.[].runners[] | if type == "object" and (.status | type == "string") and
-        (.busy | type == "boolean") and (.labels | type == "array") and
-        all(.labels[]; (.name | type == "string"))
-        then select(([.labels[].name] | index($label)) != null and .status == "online" and (.busy | not))
-        else error("invalid runner") end] | length
-    else error("invalid runners response") end' <<<"$response" 2>/dev/null)"; then
-    printf '::warning title=Mac pool routing::%s\n' 'The runners API answered something unreadable; every macOS job runs hosted.'
-    all_hosted 'the runners API answered something unreadable.'
-  fi
-  source="$free idle \`$label\` runner(s) online"
+# No token, no route: without seeing the runners a job could wait on a Mac that is asleep or off.
+[[ -n ${SIMEE_MAC_RUNNER_READ_TOKEN:-} ]] || all_hosted 'there is no SIMEE_MAC_RUNNER_READ_TOKEN secret, so the runners could not be listed.'
+
+[[ -n ${GITHUB_REPOSITORY:-} ]] || all_hosted 'GITHUB_REPOSITORY is not set, so the runners could not be listed.'
+[[ $timeout_seconds =~ ^[1-9][0-9]*$ ]] || all_hosted 'MAC_POOL_ROUTING_TIMEOUT_SECONDS is not a positive integer.'
+for command in gh jq timeout; do
+  command -v "$command" >/dev/null 2>&1 || all_hosted "$command is not installed, so the runners could not be listed."
+done
+# timeout owns only this gh child.
+if ! response="$(GH_TOKEN="$SIMEE_MAC_RUNNER_READ_TOKEN" timeout --foreground --signal=KILL \
+  "${timeout_seconds}s" gh api --paginate "/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" 2>/dev/null)"; then
+  printf '::warning title=Mac pool routing::%s\n' 'Listing the runners failed or timed out (can SIMEE_MAC_RUNNER_READ_TOKEN read repository runners?); every macOS job runs hosted.'
+  all_hosted 'listing the runners failed or timed out.'
 fi
+# --paginate prints one object per page: check every page and runner.
+if ! free="$(jq -e -s --arg label "$label" '
+  if length > 0 and all(.[]; type == "object" and (.runners | type == "array")) then
+    [.[].runners[] | if type == "object" and (.status | type == "string") and
+      (.busy | type == "boolean") and (.labels | type == "array") and
+      all(.labels[]; (.name | type == "string"))
+      then select(([.labels[].name] | index($label)) != null and .status == "online" and (.busy | not))
+      else error("invalid runner") end] | length
+  else error("invalid runners response") end' <<<"$response" 2>/dev/null)"; then
+  printf '::warning title=Mac pool routing::%s\n' 'The runners API answered something unreadable; every macOS job runs hosted.'
+  all_hosted 'the runners API answered something unreadable.'
+fi
+source="$free idle \`$label\` runner(s) online"
 
 echo "mac pool: $source"
-summary '## Mac pool routing' '' "$source." '' '| Job | Runs | Route |' '| --- | ---- | ----- |'
-for job in "${jobs[@]}"; do
-  route=hosted
-  ran=no
-  if runs "$job"; then
-    ran=yes
-    if ((free > 0)); then
-      route=self-hosted
-      free=$((free - 1))
-    fi
-  fi
-  summary "| \`${job//_/-}\` | $ran | $route |"
-  emit "$job" "$route"
-done
+route() { # runners the job needs free: 1 for the first job, 2 for the second
+  if ((free >= $1)); then echo self-hosted; else echo hosted; fi
+}
+lint_test=$(route 1)
+emu_desktop=$(route 2)
+emu_desktop_alone=$(route 1)
+summary '## Mac pool routing' '' "$source." '' '| Job | Route |' '| --- | ----- |' \
+  "| \`lint-test\` | $lint_test |" \
+  "| \`emu-desktop\` beside lint-test | $emu_desktop |" \
+  "| \`emu-desktop\` alone | $emu_desktop_alone |"
+emit "lint_test=$lint_test" "emu_desktop=$emu_desktop" "emu_desktop_alone=$emu_desktop_alone"

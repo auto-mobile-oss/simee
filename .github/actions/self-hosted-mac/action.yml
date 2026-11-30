@@ -1,15 +1,17 @@
 name: Self-hosted Mac job
 description: >-
-  Readies a macOS job that the `changes` job routed to one of the owner's `simee-mac` runners
-  (scripts/ci/mac-pool-routing.sh), and cleans up after it. Callers run it only there
-  (`if: runner.environment == 'self-hosted'`). `setup` refuses a run that may not use the Mac (a
-  fork's pull request, another author's), then points everything the job writes away from the
-  owner's: HOME, TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and CARGO_TARGET_DIR in
-  a per-runner directory outside the runner's work dir that keeps dependencies built between
-  jobs, the owner's toolchains read through RUSTUP_HOME, and Xcode chosen for this job only
-  (DEVELOPER_DIR, never xcode-select). `cleanup` lists any process still running from this job's
-  directories, without signalling it (the runner stops what its job started), and removes the
-  job's home. docs/development.md "Self-hosted macOS runners".
+  Readies a macOS job that the `changes` job routed to one of the owner's `simee-mac` runners,
+  and cleans up after it (scripts/ci/self-hosted-mac.sh). Callers run it only there
+  (`if: runner.environment == 'self-hosted'`). `setup` refuses a run the routing doesn't allow,
+  as a second check against routing mistakes; it is not a control against a pull request, which
+  can edit this action. It then points everything the job writes away from the owner's: HOME,
+  TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and CARGO_TARGET_DIR in a per-runner
+  directory outside the runner's work dir that keeps dependencies built between jobs, the owner's
+  rustup read-only, and Xcode chosen for this job only (DEVELOPER_DIR, never xcode-select).
+  `cleanup` lists any process still running from the job's directories or its target directory,
+  without signalling it (the runner stops what its job started), removes the job's home and
+  empties the runner's directory if the job grew it past its cap. docs/development.md
+  "Self-hosted macOS runners".
 inputs:
   phase:
     description: "`setup` (after checkout) or `cleanup` (last, under `always()`)."
@@ -22,69 +24,7 @@ runs:
       env:
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-      run: |
-        # The same rule as the `changes` job's ELIGIBLE, checked again where it matters.
-        ok=no
-        case "$GITHUB_EVENT_NAME" in
-          push) [[ $GITHUB_REF != refs/heads/main ]] || ok=yes ;;
-          pull_request) [[ $HEAD_REPO != "$GITHUB_REPOSITORY" || $PR_AUTHOR != kaeawc ]] || ok=yes ;;
-          *) ;;
-        esac
-        if [[ $ok != yes || $GITHUB_REPOSITORY != kaeawc/simee ]]; then
-          echo "::error::$GITHUB_EVENT_NAME from ${HEAD_REPO:-$GITHUB_REPOSITORY} by ${PR_AUTHOR:-$GITHUB_ACTOR} may not run on a self-hosted runner"
-          exit 1
-        fi
-
-        # Dependencies stay built between this runner's jobs; one directory per job, as each
-        # builds its own profiles. Outside ~/ and its Spotlight index by default; the runner's
-        # .env can set SIMEE_CI_TARGET_ROOT, and SIMEE_CI_TARGET_MAX_GB (default 60) caps a
-        # runner's directory, which is emptied at the start of a job once it is larger.
-        root="${SIMEE_CI_TARGET_ROOT:-$HOME/worktrees.noindex/ci-targets}/$RUNNER_NAME"
-        max_gb="${SIMEE_CI_TARGET_MAX_GB:-60}"
-        if [[ -d $root ]]; then
-          used_gb=$(($(du -sk "$root" | cut -f1) / 1024 / 1024))
-          echo "$root: ${used_gb} GB (cap ${max_gb} GB)"
-          if ((used_gb > max_gb)); then
-            echo "::notice::$root is over ${max_gb} GB: emptying it, so this job builds from scratch"
-            rm -rf -- "$root"
-          fi
-        fi
-        mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB"
-
-        # Xcode for this job only: scripts/xcode-env.sh picks as simee does (an explicit
-        # DEVELOPER_DIR, else the selection if it can build for the simulator, else the newest
-        # installed Xcode); the selection is then pinned, so the owner switching Xcode mid-job
-        # doesn't change this job's.
-        # shellcheck source=/dev/null
-        . scripts/xcode-env.sh
-        DEVELOPER_DIR="${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}"
-
-        home="$RUNNER_TEMP/simee-job/home"
-        state="$RUNNER_TEMP/simee-job/state"
-        mkdir -p "$home" "$RUNNER_TEMP/simee-job/tmp" "$state"
-        {
-          echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
-          echo "CARGO_HOME=$root/cargo-home"
-          echo "CARGO_TARGET_DIR=$root/target/$GITHUB_JOB"
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR"
-          echo "HOME=$home"
-          echo "TMPDIR=$RUNNER_TEMP/simee-job/tmp"
-          echo "SIMEE_STATE_DIR=$state/state"
-          echo "SIMEE_PERF_DIR=$state/perf"
-          echo "SIMEE_SOCKET=$state/simee.sock"
-          echo "SIMEE_DESKTOP_SETTINGS=$state/desktop-settings.json"
-        } >> "$GITHUB_ENV"
-        xcrun xcodebuild -version | head -n 1
+      run: bash scripts/ci/self-hosted-mac.sh setup
     - if: inputs.phase == 'cleanup'
       shell: bash
-      run: |
-        # Report only: never signal a process by pattern. The runner stops the processes its job
-        # started when the job ends.
-        # Into a file, not $(...): a subshell would be one more copy of this step's shell, whose
-        # script is in $RUNNER_TEMP too. The shell itself is left out by its PID.
-        pgrep -fl -- "$RUNNER_TEMP/" > "$RUNNER_TEMP/simee-job-left.txt" 2>/dev/null || true
-        if grep -v "^$$ " "$RUNNER_TEMP/simee-job-left.txt"; then
-          echo "::warning::processes still running from this job's directories are listed above"
-        fi
-        rm -f -- "$RUNNER_TEMP/simee-job-left.txt"
-        rm -rf -- "$RUNNER_TEMP/simee-job"
+      run: bash scripts/ci/self-hosted-mac.sh cleanup
