@@ -269,3 +269,92 @@ Fix what a linter reports rather than silencing it. A word spelled that way on p
 in a config while another branch owns it carries a TODO naming that branch: drop the exclusion
 when it merges.
 
+
+## Self-hosted macOS runners
+
+CI's two macOS jobs, `lint-test` and `emu-desktop`, can run on the owner's Mac instead of GitHub's
+hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
+The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
+simee-mac`), installed in `~/actions-runner-simee-{1,2}` as LaunchAgents. The same Mac runs other
+projects' runners, local simee work and the owner's own, so a job there must leave the owner's
+files, devices and processes alone.
+
+**Where each job runs.** The `changes` job picks, per run (`scripts/ci/mac-pool-routing.sh`, tests
+in `scripts/ci/test-mac-pool.sh`). A job goes to `simee-mac` only when all of these hold;
+otherwise it runs hosted:
+
+- the repository variable `SIMEE_MAC_POOL_ENABLED` is `true` (unset or anything else: every
+  macOS job hosted, as before the pool existed);
+- the run is a push to main, or a pull request from a branch of this repository opened by
+  `kaeawc`. A fork's pull request, or another author's, always runs hosted;
+- a runner is free for it. With the secret `SIMEE_MAC_RUNNER_READ_TOKEN`, the routing lists the
+  repository's runners and gives each idle, online `simee-mac` runner to one job, `lint-test`
+  first: two free runners take both jobs, one takes `lint-test` (or `emu-desktop`, when
+  `lint-test` doesn't run), none sends both hosted. A failed or unreadable API call sends both
+  hosted. Without the secret, one runner is assumed free: `lint-test` on the Mac, `emu-desktop`
+  hosted.
+
+Runner status is read once, when the run starts: two runs routed at the same moment can both
+count the same idle runner, and the later job then waits for it. The advisory `mac-runner-queue`
+job (`scripts/ci/mac-queue-watchdog.sh`) warns, in its log and summary, when a job has waited
+more than 15 minutes for a self-hosted runner. It never cancels anything and always passes. The
+job summary of `changes` shows each run's routing.
+
+**On the Mac**, the `self-hosted-mac` action readies the job after checkout and cleans up at the
+end:
+
+- it refuses a run the rules above don't allow (a second check, in case the routing is wrong);
+- `CARGO_TARGET_DIR` and `CARGO_HOME` live in `~/worktrees.noindex/ci-targets/<runner>/` (outside
+  the runner's work dir and Spotlight's index; the runner's `.env` can set
+  `SIMEE_CI_TARGET_ROOT`), one target directory per job, kept between jobs so dependencies stay
+  built. A runner's directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job
+  starts;
+- `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),
+  `SIMEE_PERF_DIR`, `SIMEE_SOCKET` and `SIMEE_DESKTOP_SETTINGS` point under `$RUNNER_TEMP`, so
+  nothing reaches the owner's `~/.simee`, `~/Library` caches or default socket;
+- toolchains come from the owner's rustup (`RUSTUP_HOME`): the `rust-toolchain` action skips its
+  cache there, and installs the pinned toolchain only if it is missing. `cargo-nextest` installs
+  into the job's home, not `~/.cargo/bin`;
+- `DEVELOPER_DIR` is set for the job (`scripts/xcode-env.sh`, then the current selection, pinned),
+  never `xcode-select`;
+- rust-cache is skipped (the target directory is the cache), and so is the hosted runner's
+  simulator-service warm-up;
+- no `sudo`, and nothing signals a process by name. Chrome and MediaMTX run on temporary profiles
+  and free ports and are stopped by the tests that start them; the runner stops anything else
+  its job started. The cleanup step lists any process still running from the job's directories
+  (without signalling it) and removes the job's home.
+
+Hosted jobs keep restoring the `macos`, `macos-release` and `desktop` rust-cache entries, but a
+job on the Mac saves none, so a push to main that runs there doesn't refresh them. After a change
+to `rust-toolchain.toml` or `Cargo.lock`, refresh them with a manual run, which always runs hosted:
+`gh workflow run ci.yml --ref main`.
+
+**Owner steps.**
+
+1. Fork pull requests must not run workflows unapproved, since a fork can edit `ci.yml` to ask
+   for `simee-mac` itself: Settings, Actions, General, "Approval for running fork pull request
+   workflows from contributors": require approval for all external contributors. Never approve
+   a fork's run that changes `.github/` or `scripts/ci/`.
+2. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo kaeawc/simee --body true`.
+   Any other value (`false`) sends every macOS job hosted from the next run on; jobs already
+   queued for the Mac stay queued until their run is cancelled or re-run.
+3. For live routing, create a fine-grained personal access token for `kaeawc/simee` only, with
+   repository permission **Administration: read**, and store it:
+   `gh secret set SIMEE_MAC_RUNNER_READ_TOKEN --repo kaeawc/simee`. Check it with
+   `GH_TOKEN=<token> gh api repos/kaeawc/simee/actions/runners --jq .total_count`. Until it
+   exists the static split applies.
+
+**Adding a runner.** Get a registration token (valid for an hour):
+`gh api -X POST repos/kaeawc/simee/actions/runners/registration-token --jq .token`. Unpack the
+runner release into `~/actions-runner-simee-<n>`, copy `.path` and `.env` from
+`~/actions-runner-simee-1`, then
+`./config.sh --unattended --url https://github.com/kaeawc/simee --token <token> --name simee-mac-<n> --labels simee-mac --work _work`
+and `./svc.sh install && ./svc.sh start`. The routing counts any runner labelled exactly
+`simee-mac`. Check them all with
+`gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
+
+**Removing a runner.** `./svc.sh stop && ./svc.sh uninstall`, then
+`./config.sh remove --token <token>` with a removal token
+(`gh api -X POST repos/kaeawc/simee/actions/runners/remove-token --jq .token`), then delete its
+directory and `~/worktrees.noindex/ci-targets/simee-mac-<n>`. To take the Mac out of CI for a
+while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.
