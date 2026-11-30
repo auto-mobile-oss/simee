@@ -6,7 +6,8 @@ Claude cloud sessions). Such a VM has no `/dev/kvm` and no GPU, so Android runs 
 (QEMU's TCG with emu's devices and a software Vulkan renderer). This page says what one of those
 hosts is, what simee measured there, how noisy it was, and what it is good for.
 
-Two scripts produce everything below; nothing here was typed from memory.
+Two scripts produce everything below, and `scripts/bench/cloud-host.sh` runs them (with
+`encode-linux.sh`) as one command; nothing here was typed from memory.
 
 - `scripts/bench/host-profile.sh` writes the host fingerprint as one JSON object. Its first fields
   are the host record itself, taken from `scripts/bench/summarize.py host` (the record every
@@ -46,8 +47,8 @@ that started the runs waited for them).
 | Steal | 0.01% of CPU time over the whole benchmark; 0.0% in every 2 to 5 s window |
 | Network | the system image (1.7 GB on disk) and platform-tools came down in 82 s, with no credentials |
 
-The same fingerprint of a GitHub-hosted `ubuntu-latest` runner and of a Claude cloud session is not
-here: neither was reachable from this session (see Not measured).
+The same fingerprint of a GitHub-hosted `ubuntu-latest` runner is not here (see Not measured); a
+Claude Code cloud session's is in the next section.
 
 Compared with the host `docs/research/software-mode-profile.md` profiled the day before (also a
 Firecracker VM, 4 vCPUs at 2.2 GHz, but 7.8 GiB and a 9.8 GB disk): half the memory. That
@@ -111,6 +112,70 @@ The guest was a 720x1280 phone, API 36 `default` x86_64, 4 vCPUs and 1536 MB, bo
   published software-mode idle is 0.58 to 0.75 cores. A 300 s window did not reach it, so the
   idle row is "not reached within 5 minutes", not a measured idle.
 
+## The host measured: a Claude Code cloud session
+
+The session that ran `scripts/bench/cloud-host.sh`, 2026-11-30, twice: 3 rounds at simee f9a5f75
+(21:26 to 22:11 UTC) and 5 rounds at f79ff0c (22:11 to 23:18; the commit that adds the script, no
+other change). The agent started each run as one background command and did nothing else in the
+VM until it exited. The quiet gate passed before every phase; the 1-minute load was 0.21 to 0.95 at
+the ends of the runs.
+
+| | |
+| --- | --- |
+| VM | kernel 6.18.44-fc-v880; `systemd-detect-virt` says `docker`: the session is a container on that kernel. Ubuntu 24.04.5 |
+| CPU | 4 vCPUs of an Intel Xeon at 2.3 GHz (`hypervisor`, `sse4_2`, `avx2`, `avx512f`; no `vmx`/`svm`) |
+| Memory | 15.7 GB, no swap; the cgroup (v1) memory limit is 13.35 GB, no CPU quota |
+| Disk | 270.6 GB virtio-blk `vda`, ext4, 64.3 GB free at the start (`rotational=1` again) |
+| `/dev/kvm` | absent |
+| GPU | no render node, no PCI GPU, no Vulkan ICD: software rendering only |
+| Container backend (#210) | overlayfs, user namespaces and memfd present; cgroup v1, no binderfs, no `/dev/binder*`: the backend can't run |
+| Steal | 0.24 to 0.39% of CPU time over a run; up to 0.57% during a warm boot |
+| Network | the pinned QEMU 11.1.3 tarball (141.8 MB, SHA-256 matched): 4.19 s (33.9 MB/s), then 1.51 s (93.6 MB/s); image and platform-tools in 23.0 s. Outbound HTTPS goes through the session's proxy |
+| Session | 1 h 51 min of benchmarks, not stopped. The VM's uptime was 181 s when the first run began, though the session had been working for several minutes: uptime is not the session's age here |
+
+Software-mode results, the 5-round run (the 3-round run's medians are in parentheses after the
+rounds). Image API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 1536 MB, `emu -avd -accel off`,
+a new AVD each round.
+
+| Measure | Median | Rounds |
+| --- | --- | --- |
+| Cold `cargo build --release -p simee-emu`, wall / CPU | 33.1 s / 122.0 s | 33.1, 33.2, 33.0, 33.2, 32.5 (34.0 / 124.0) |
+| Then `-p simee` on top, wall | 68.7 s | 69.9, 68.7, 68.4, 68.4, 71.3 (69.7) |
+| Rebuild of `emu` after touching `main.rs` | 0.3 s | 0.3, 0.3, 0.5, 0.3, 0.4 (0.4) |
+| QEMU 11.1.3 from its tarball, wall / CPU | 138.7 s / 420.3 s | one run (the first) |
+| Cold boot (new userdata) to `sys.boot_completed` | 147.7 s | 147.9, 147.2, 143.7, 147.7, 154.5 (153.3) |
+| Peak RSS of emu and QEMU, cold / warm | 2765 / 2567 MB | (2765 / 2570) |
+| Warm boot, launch until adb lists the device | 28.7 s | 26.1, 28.7, 30.8, 29.5, 28.4 (29.8) |
+| Warm boot to `sys.boot_completed` | 73.4 s | 73.4, 70.5, 77.6, 72.0, 81.5 (79.4) |
+| Host CPU 60 to 120 s after the warm boot | 1.37 cores | 0.74, 1.48, 1.10, 1.37, 1.50 (1.77) |
+| Host CPU 240 to 300 s after the warm boot | 0.22 cores | 0.25, 0.21, 0.22, 0.29, 0.21 (0.28) |
+| RSS 300 s after the warm boot | 2872 MB | (2902) |
+| `simee` tap (the API's 60 ms hold) | 60.5 ms | 60.4, 60.8, 60.7, 60.5, 60.4 (60.6) |
+| `simee` screenshot, base64 / to a file | 6.5 / 4.5 ms | 12.1, 2.4, 8.1, 6.3, 6.5 / 8.2, 2.3, 3.7, 4.5, 5.4 (9.0 / 8.1) |
+| `simee` tap then screenshot | 63.5 ms | 69.0, 63.4, 63.5, 64.4, 63.2 (66.3) |
+| `adb exec-out screencap -p` | 1.9 s | 2.6, 1.9, 1.7, 3.5, 1.9 (2.5) |
+
+The encoder `stream_start` uses on Linux (OpenH264 with x86 assembly, `encode-linux.sh`, synthetic
+app drawer, 10 s per run), medians of the 5 rounds: a 1080x2400 phone screen capped at 1280 encodes
+at 30.0 fps with a p50 latency of 11.4 ms and 38.5% of a core for a 30 fps cap, and at 59.5 fps,
+9.1 ms and 56.1% for 60 fps; uncapped at full size, 60 fps is out of reach on one core (41.5 fps
+at 97.2% of a core). The full table is in the run's `summary.md`.
+
+### Why none of it is publishable
+
+`summarize.py check` refused both soft-host results and both encode results. Over budget in the
+5-round soft-host result: `adb exec-out screencap` (IQR/p50 0.40), `simee screenshot` base64 and
+file (0.28, 0.38: a median of 2 to 12 ms moves by milliseconds), the 0.3 s rebuild (0.33: one round
+at 0.5 s), steal during the boot (0.29) and the first idle window (0.28); in the 3-round result only
+the screencap (0.36). The encode results had 5 and 2 of 72 measures just over their 0.10 budgets,
+all at full size or the colour conversion. The boots, builds, RSS, settled idle and tap were inside
+their budgets in both runs.
+
+So the Claude session is a much better software-mode host than the Hive worker: a warm boot in
+about 75 s instead of 5 to 12 minutes, a cold boot in 2.5 minutes instead of 16, and an idle device at
+0.22 cores 4 to 5 minutes after boot where the Hive worker never went idle. Its 15.7 GB against
+3.8 GiB is the obvious candidate cause (the Hive section names memory pressure as one), not tested.
+
 ## What simee on such a host is good for
 
 - **Builds: yes.** A cold release build of `emu` is 46 s, and the rebuild after a source change
@@ -155,12 +220,10 @@ profile at the end shows the same steal and 2.8 GB of free disk.
 
 ## Not measured
 
-- **Claude cloud sessions and GitHub-hosted runners.** Neither was reachable from this session.
-  The scripts are written to run on both (they read standard `/proc` and `/sys` paths and need
-  only `python3`, `perl` and `curl`; `soft-host.sh` still boots with `-accel off` on a runner with
-  KVM), but they have not run on a hosted runner or in a Claude session, so no number or
-  fingerprint is claimed for either. Run `scripts/bench/host-profile.sh` and
-  `scripts/bench/soft-host.sh --build-qemu` there and add a column.
+- **GitHub-hosted runners.** Not reachable from either session. Run `scripts/bench/cloud-host.sh`
+  there (it detects `GITHUB_ACTIONS`) and add a column.
+- **A publishable Claude-session result.** Both runs were noisy (above); the screenshot and
+  screencap rows need more calls per round or budgets fitted to quiet runs (#451).
 - **The software-lite profile** ([#385](https://github.com/kaeawc/simee/pull/385)): not merged.
 - **`stream_start` through OpenH264 on this host** (#390, #263) and **the container backend**
   (#210): no binderfs here, so the backend can't run; the encoder was not exercised.
@@ -168,4 +231,4 @@ profile at the end shows the same steal and 2.8 GB of free disk.
   pin a boot that varies 2.5x. The warm-boot row should be re-run with 5 or more rounds.
 - **How long a session may run.** The runs lasted 1 h 43 min without being stopped; the limit is
   unknown.
-- Nothing here is in `docs/benchmarks.md`: it is owned by another lane and the numbers are one VM's.
+- `docs/benchmarks.md` "Cloud agent hosts" carries both fingerprints and links here; no number from this page is in its tables, because none of these results is publishable.
