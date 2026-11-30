@@ -102,6 +102,26 @@ pub fn min_size_for(shape: Option<(f32, f32)>) -> (f32, f32) {
     }
 }
 
+/// The largest a watch's pop-out gets (#849): its fit, the screen [`android::SCREEN_POINTS`]
+/// tall, already several times a real watch's size, and past it a few hundred pixels stretched
+/// over a window. With the sidebar showing (no shape lock) only its height is capped, so the
+/// sidebar can still widen. Other devices: no cap, the display bounds them.
+///
+/// The smallest is the shape lock's [`min_size_for`] for every device: a watch's screen is then
+/// about 230 points tall, a real watch's size, with its toolbar in the … menu.
+pub fn max_size_for(size: (u32, u32), open: bool, watch: bool) -> Option<(f32, f32)> {
+    watch.then(|| {
+        let fitted = fit(size);
+        if open { (MAX_W, fitted.1) } else { fitted }
+    })
+}
+
+/// `size` inside `min` and `max`, each axis on its own (a cap wins over a floor, as Rune's).
+fn within(size: (f32, f32), min: (f32, f32), max: Option<(f32, f32)>) -> (f32, f32) {
+    let (w, h) = (size.0.max(min.0), size.1.max(min.1));
+    max.map_or((w, h), |m| (w.min(m.0), h.min(m.1)))
+}
+
 /// `size` held to `room` (the usable area of the window's display, [`crate::room_on_display`]).
 /// Under a `shape` lock it scales down whole, so it opens on its shape rather than clamped one
 /// axis at a time (Rune clamps each axis to the usable area, and the lock snaps it back on the
@@ -269,6 +289,11 @@ impl Popped {
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size)
     }
 
+    /// Whether it is a watch (Wear OS or Apple Watch): its pop-out has a cap ([`max_size_for`]).
+    fn is_watch(&self) -> bool {
+        self.info.form_factor == Some(sim_core::form_factor::FormFactor::Watch)
+    }
+
     /// [`Popped::screen_size`] and the turn its pixels take, read together: a live iOS screen's
     /// from one snapshot ([`crate::live_view_of`]), as the main window's redraw reads them (#957).
     fn screen_view(&self) -> ((u32, u32), Rotation) {
@@ -351,6 +376,8 @@ pub struct Window {
     aspect: Option<(f32, f32)>,
     /// The minimum content size that agrees with it ([`min_size_for`]), as last asked of Rune.
     min_size: (f32, f32),
+    /// The maximum content size ([`max_size_for`]: a watch's), as last asked of Rune.
+    max_size: Option<(f32, f32)>,
     /// The size the last fit asked for, held to the display ([`fit_in_room`]); none when it kept
     /// the window's size.
     resized_to: Option<(f32, f32)>,
@@ -585,6 +612,7 @@ fn move_out(s: &mut State) -> bool {
     w.fitted_panel = w.panel.open;
     let fitted = fit_panel(device.screen_size(), w.fitted_panel);
     w.min_size = min_size_for(aspect_for(device.screen_size(), w.fitted_panel));
+    w.max_size = max_size_for(device.screen_size(), w.fitted_panel, device.is_watch());
     w.device = Some(device);
     let n = {
         let mut hub = s.popouts.hub.borrow_mut();
@@ -599,7 +627,7 @@ fn move_out(s: &mut State) -> bool {
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        let size = frame.map_or(fitted, |f| (f.width.max(w.min_size.0), f.height.max(w.min_size.1)));
+        let size = frame.map_or(fitted, |f| within((f.width, f.height), w.min_size, w.max_size));
         // Keyed by count too: the device's last window may still be closing this turn.
         let key = format!("popout-{udid}-{n}");
         let position = w.placed;
@@ -1487,11 +1515,13 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_panel != open))
     {
         // Resizes keep the device's shape (#850), which a turn or a fold changes, with a minimum
-        // that agrees with it (applied before the resize below, in the same turn).
+        // that agrees with it and a watch's cap (#849), applied before the resize below in the
+        // same turn.
         w.aspect = aspect_for(size, open);
         w.min_size = min_size_for(w.aspect);
+        w.max_size = max_size_for(size, open, w.device.as_ref().is_some_and(Popped::is_watch));
         tx.set_window_aspect_ratio(w.aspect);
-        tx.set_window_size_limits(Some(w.min_size), None);
+        tx.set_window_size_limits(Some(w.min_size), w.max_size);
         let placement = w.placement();
         let room = placement.as_ref().and_then(crate::room_on_display);
         let to = if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
@@ -1503,7 +1533,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
                 ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 || fit_in_room(to, w.aspect, room) != to).then_some(to)
             })
         };
-        w.resized_to = to.map(|to| fit_in_room(to, w.aspect, room));
+        w.resized_to = to.map(|to| within(fit_in_room(to, w.aspect, room), w.min_size, w.max_size));
         if let Some(to) = w.resized_to {
             tx.resize_window(to);
         }
@@ -2076,6 +2106,60 @@ mod tests {
         assert_eq!(fit_in_room(fit(phone), aspect_for(phone, false), Some((1440.0, 200.0))).1, MIN_H);
         // Unlocked (the sidebar shows): each axis on its own.
         assert_eq!(fit_in_room((1300.0, 1000.0), None, Some((1200.0, 800.0))), (1200.0, 800.0));
+    }
+
+    /// #849: a watch's pop-out is capped at its fit, on its shape, so it can't grow past a few
+    /// hundred pixels stretched over a large window; its floor is the shape lock's. Other devices
+    /// have no cap.
+    #[test]
+    fn a_watch_s_pop_out_is_capped_at_its_fit() {
+        for size in [(454, 454), (416, 496)] {
+            let shape = aspect_for(size, false).expect("a shape");
+            let max = max_size_for(size, false, true).expect("a watch's cap");
+            assert_eq!(max, fit(size));
+            assert!((max.0 / max.1 - shape.0 / shape.1).abs() < 1e-4, "the cap is on the lock's shape: {max:?}");
+            let min = min_size_for(Some(shape));
+            assert!(min.0 < max.0 && min.1 < max.1, "{min:?} below {max:?}");
+            assert!(min.1 - CHROME_H >= 200.0, "the smallest still shows a watch-sized screen: {min:?}");
+            // With the sidebar showing, only the height.
+            assert_eq!(max_size_for(size, true, true), Some((MAX_W, max.1)));
+            // A frame saved larger reopens at the cap; one smaller is kept.
+            assert_eq!(within((2000.0, 2000.0), min, Some(max)), max);
+            assert_eq!(within((400.0, 430.0), min, Some(max)), (400.0, 430.0));
+        }
+        assert_eq!(max_size_for((1080, 2400), false, false), None, "a phone has no cap");
+        assert_eq!(within((5000.0, 100.0), (MIN_W, MIN_H), None), (5000.0, MIN_H));
+    }
+
+    /// #849, in the window: a Wear OS watch's pop-out asks Rune for its cap with its floor, keeps
+    /// them through a refit, and drops the cap's width while its sidebar shows.
+    #[test]
+    fn a_watch_s_pop_out_asks_for_its_limits() {
+        let mut main = main_window(crate::watch_scene);
+        act(&mut main, Action::PopOut("wear_round".into()));
+        let mut win = take_window(&mut main, "wear_round");
+        win.frame(1.0 / 60.0);
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        assert!(win.state.device.as_ref().is_some_and(Popped::is_watch));
+        let shape = win.state.aspect.expect("a shape");
+        assert_eq!(win.state.min_size, min_size_for(Some(shape)));
+        assert_eq!(win.state.max_size, Some(fit(size)));
+        if let Some(to) = win.state.resized_to {
+            assert!(to.0 <= fit(size).0 + 0.01 && to.1 <= fit(size).1 + 0.01, "inside the cap: {to:?}");
+        }
+        // The window at its floor still lays out: the screen and the overflow menu.
+        win.set_viewport(win.state.min_size, 2.0);
+        settle_window(&mut win);
+        assert!(win.find("popout-more").is_some(), "the toolbar folds into its menu at the floor");
+        win.update(|w, _| w.panel.open = true);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.max_size, Some((MAX_W, fit(size).1)));
+        // A phone's pop-out has none.
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut phone = take_window(&mut main, "A1");
+        phone.frame(1.0 / 60.0);
+        assert_eq!(phone.state.max_size, None);
     }
 
     /// #850, in the window: its first fit is held to the usable area on its shape, the minimum it
