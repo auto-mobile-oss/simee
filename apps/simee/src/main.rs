@@ -634,17 +634,7 @@ enum Cmd {
         command: record_cli::RecordCmd,
     },
     /// The recordings on this host, newest first.
-    Recordings {
-        /// Only this device's (its id as the performance store names it).
-        device: Option<String>,
-        /// At most this many; the output names the cursor for the next page.
-        #[arg(long)]
-        limit: Option<u64>,
-        #[arg(long)]
-        cursor: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
+    Recordings(record_cli::ListArgs),
     /// One recording: show its manifest, delete it, pin or unpin it.
     Recording {
         #[command(subcommand)]
@@ -1677,7 +1667,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 None => record_cli::run(command, &mut api, &mut never, out)?,
             }
         }
-        Cmd::Recordings { device, limit, cursor, json } => record_cli::list(&mut RecordApi(transport), device, limit, cursor, json, out)?,
+        Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
         Cmd::Serve { .. } | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {

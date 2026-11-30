@@ -197,15 +197,23 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
     Ok(())
 }
 
-/// `simee recordings`.
-pub fn list(
-    api: &mut dyn Api,
+/// `simee recordings`'s arguments (their own type, so clap builds them in a frame of their own).
+#[derive(clap::Args, Debug)]
+pub struct ListArgs {
+    /// Only this device's (its id as the performance store names it).
     device: Option<String>,
+    /// At most this many; the output names the cursor for the next page.
+    #[arg(long)]
     limit: Option<u64>,
+    #[arg(long)]
     cursor: Option<String>,
+    #[arg(long)]
     json: bool,
-    out: &mut dyn Write,
-) -> Result<()> {
+}
+
+/// `simee recordings`.
+pub fn list(api: &mut dyn Api, args: ListArgs, out: &mut dyn Write) -> Result<()> {
+    let ListArgs { device, limit, cursor, json } = args;
     let mut params = json!({"device": device});
     if let Some(limit) = limit {
         params["limit"] = json!(limit);
@@ -446,7 +454,7 @@ mod tests {
     fn recordings_print_a_line_each_and_the_next_cursor() {
         let mut api = Fake::default();
         let mut out = Vec::new();
-        list(&mut api, Some("pixel".into()), Some(1), None, false, &mut out).unwrap();
+        list(&mut api, ListArgs { device: Some("pixel".into()), limit: Some(1), cursor: None, json: false }, &mut out).unwrap();
         assert_eq!(api.calls[0].2, json!({"device": "pixel", "limit": 1}));
         assert_eq!(
             String::from_utf8(out).unwrap(),
