@@ -12,6 +12,8 @@
 # times vCPU0 entered the guest by then, and `load1_start`/`load1_boot` the host's 1-minute load
 # at launch and at boot. A host with more runnable threads than CPUs starves the guest's vCPU
 # threads: `starved=yes` when either load is above the CPU count. Keep those runs out of medians.
+# A run can be starved at a load that looks fine: scripts/android-bench-summary.sh compares each
+# run's vcpu0_runs with the median of the others and marks the ones far below it.
 # `stop_s` is seconds from the console's `kill` to the process exiting (`stop_overran=yes` when
 # emu printed that its shutdown overran and it exited anyway).
 set -uo pipefail

@@ -140,7 +140,9 @@ a host record beside its results. `--no-quiet-gate` skips the gate for a smoke r
 --quiet` is the run whose numbers get published. The protocol, the record's fields and the noise
 budgets are in [research/bench-protocol.md](research/bench-protocol.md); its tests are
 `scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh` and `test-soft-host.sh`,
-which need no device.
+which need no device. `scripts/android-bench-summary.sh` reads `bench/*.result` and marks a run
+starved when its `vcpu0_runs` is under half (`VCPU0_FRACTION`) the median of the other runs, which
+catches a starved host the 1-minute load rule misses; `scripts/test-android-bench-summary.sh` tests it.
 
 ## Harness
 
