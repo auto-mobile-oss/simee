@@ -81,11 +81,67 @@ impl Config {
     }
 }
 
-/// The log's default place: [`FILE`] in simee's state directory.
+/// The environment variable naming the directory the log goes in, ahead of the state directory.
+pub const DIR_ENV: &str = "SIMEE_MCP_AUDIT_DIR";
+
+/// The log's default place: [`FILE`] in `$SIMEE_MCP_AUDIT_DIR`, else in simee's state directory
+/// (`$SIMEE_STATE_DIR`, else the platform's). `--audit-log` comes before all of them.
 pub fn default_path() -> io::Result<PathBuf> {
-    crate::http::state_dir()
-        .map(|d| d.join(FILE))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME or SIMEE_STATE_DIR, or pass --audit-log"))
+    let dir = std::env::var_os(DIR_ENV).filter(|d| !d.is_empty());
+    let path = path_in(dir.clone(), crate::http::state_dir)?;
+    if let Some(dir) = dir {
+        check_dir(Path::new(&dir))?;
+    }
+    Ok(path)
+}
+
+/// Refuses an existing audit directory another user owns or others can write to: they could
+/// pre-create the log's rotation files and stop the trail. A missing directory passes (the log
+/// creates it 0700). Windows has no such check.
+fn check_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = match std::fs::metadata(dir) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let bad = |why: &str| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{DIR_ENV} {} {why}: fix it with `chmod 700 {}` (owned by you), or point it elsewhere",
+                    dir.display(),
+                    dir.display()
+                ),
+            )
+        };
+        if meta.uid() != rustix::process::getuid().as_raw() {
+            return Err(bad("is not owned by the current user"));
+        }
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(bad("is writable by its group or others"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// [`default_path`] given the audit directory variable's value and the state directory: an empty
+/// value counts as unset, and the state directory is looked up only when it is needed.
+fn path_in(audit_dir: Option<std::ffi::OsString>, state_dir: impl FnOnce() -> Option<PathBuf>) -> io::Result<PathBuf> {
+    let audit_dir = audit_dir.filter(|d| !d.is_empty()).map(PathBuf::from);
+    if let Some(dir) = audit_dir.as_ref().filter(|d| !d.is_absolute()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{DIR_ENV} must be an absolute path, not {}: a relative one follows the MCP client's working directory", dir.display()),
+        ));
+    }
+    audit_dir.or_else(state_dir).map(|d| d.join(FILE)).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME, SIMEE_STATE_DIR or SIMEE_MCP_AUDIT_DIR, or pass --audit-log")
+    })
 }
 
 /// The open log.
