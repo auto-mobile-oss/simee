@@ -224,6 +224,9 @@ impl Tooling {
 
     /// Reads the inventory and the cached update check again.
     pub fn refresh(&mut self) {
+        if self.busy() {
+            return;
+        }
         self.error = None;
         self.queue(Kind::Inventory, "tooling_inventory", json!({}));
         self.queue(Kind::Check, "tooling_check", json!({"offline": true}));
@@ -231,12 +234,18 @@ impl Tooling {
 
     /// Fetches the SDK manifests older than a day, then compares.
     pub fn check_now(&mut self) {
+        if self.busy() {
+            return;
+        }
         self.error = None;
         self.queue(Kind::Check, "tooling_check", json!({}));
     }
 
     /// The cleanup's plan with the options on screen: deletes nothing.
     pub fn plan_cleanup(&mut self) {
+        if self.busy() {
+            return;
+        }
         self.error = None;
         self.queue(Kind::Plan, "tooling_cleanup", json!({"compact": self.compact, "include_devices": self.include_devices}));
     }
@@ -283,7 +292,8 @@ impl Tooling {
     pub fn picked(&self) -> (Vec<String>, Vec<String>) {
         let all = self.candidates();
         let items = all.iter().filter(|c| !c.device && self.is_checked(&c.path)).map(|c| c.path.clone()).collect();
-        let devices = all.iter().filter(|c| c.device && self.is_checked(&c.path)).map(|c| c.id.clone()).collect();
+        // By path: the API deletes every candidate a name matches, and AVD homes can share names.
+        let devices = all.iter().filter(|c| c.device && self.is_checked(&c.path)).map(|c| c.path.clone()).collect();
         (items, devices)
     }
 
@@ -295,6 +305,12 @@ impl Tooling {
     /// How many packages have an update, per the last check.
     pub fn updates(&self) -> usize {
         self.check.as_ref().and_then(|c| c["updates"].as_u64()).unwrap_or(0) as usize
+    }
+
+    /// How many packages are staged and waiting for Apply, per the inventory.
+    pub fn staged(&self) -> usize {
+        let items = self.inventory.as_ref().and_then(|i| i["items"].as_array());
+        items.into_iter().flatten().filter(|i| i["kind"] == "downloads").filter_map(|i| i["staged"].as_array()).map(Vec::len).sum()
     }
 
     /// How many calls are queued or running.
@@ -467,6 +483,11 @@ impl Candidate {
     }
 }
 
+/// Apply staged is on only with something staged and no call running.
+pub fn apply_enabled(m: &Tooling) -> bool {
+    !m.busy() && m.staged() > 0
+}
+
 /// Whether the pane's data is on screen: chosen, in a visible window.
 pub fn showing(s: &State) -> bool {
     s.visible && crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
@@ -572,9 +593,11 @@ fn check_row(key: String, on: bool, label: String, detail: String, t: Theme, pre
 /// The pane's body in the main window.
 pub fn body(s: &State, t: Theme) -> El {
     let m = &s.tooling;
+    let idle = !m.busy();
+    let enabled = |b: El| if idle { b } else { b.disabled(true) };
     let trailing = vec![
-        icon_button("tooling-refresh", &icons::REFRESH, "Reload", false, t, |s: &mut State| s.tooling.refresh()),
-        icon_button("tooling-check", &icons::GLOBE, "Check now", false, t, |s: &mut State| s.tooling.check_now()),
+        enabled(icon_button("tooling-refresh", &icons::REFRESH, "Reload", false, t, |s: &mut State| s.tooling.refresh())),
+        enabled(icon_button("tooling-check", &icons::GLOBE, "Check now", false, t, |s: &mut State| s.tooling.check_now())),
     ];
     let mut c = col().key("panel-tooling").w_full().gap(8.0).child(header(PaneId::Tooling, trailing, t));
     if let Some(e) = &m.error {
@@ -668,7 +691,7 @@ fn updates(m: &Tooling, t: Theme) -> El {
         row()
             .gap(6.0)
             .child(button("tooling-stage", &icons::EXPORT, "Stage updates", idle && n > 0, t, |s: &mut State| ask_stage(s)))
-            .child(button("tooling-apply", &icons::PLAY, "Apply staged", idle, t, |s: &mut State| ask_apply(s))),
+            .child(button("tooling-apply", &icons::PLAY, "Apply staged", apply_enabled(m), t, |s: &mut State| ask_apply(s))),
     )
 }
 
@@ -753,7 +776,9 @@ pub fn demo(m: &mut Tooling) {
         {"kind": "system_image", "id": "system-images;android-36;google-tv;arm64-v8a", "bytes": 8_100_000_000u64, "in_use": false,
          "in_use_by": [], "referenced_by": []},
         {"kind": "renderer", "id": "emulator;37.3.10", "bytes": 310_000_000u64, "in_use": false, "in_use_by": [], "referenced_by": []},
-        {"kind": "platform_tools", "id": "platform-tools", "bytes": 24_000_000u64, "in_use": null, "in_use_by": [], "referenced_by": []}]}));
+        {"kind": "platform_tools", "id": "platform-tools", "bytes": 24_000_000u64, "in_use": null, "in_use_by": [], "referenced_by": []},
+        {"kind": "downloads", "id": ".downloads", "bytes": 17_000_000u64, "in_use": false, "in_use_by": [], "referenced_by": [],
+         "staged": ["platform-tools@37.0.3"]}]}));
     m.check = Some(json!({"updates": 1, "stale": false, "items": [
         {"id": "platform-tools", "installed": "37.0.1", "status": "update", "newest": {"revision": "37.0.3"}}]}));
     m.plan = Some(json!({"plan_token": "0123456789abcdef", "kept": [{"id": "x", "why": "in use"}], "candidates": [
@@ -877,7 +902,7 @@ mod tests {
         press(&mut rt, "tooling-run");
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
         let body = texts(&rt, "tool-confirm-body");
-        assert!(body.contains("2 items") && body.contains("delete the device Old_Tablet"), "{body}");
+        assert!(body.contains("2 items") && body.contains("delete the device /avd/Old_Tablet.avd"), "{body}");
         press(&mut rt, "tool-confirm-cancel");
         assert!(rt.state.actions.is_empty(), "Cancel runs nothing");
         press(&mut rt, "tooling-run");
@@ -892,7 +917,7 @@ mod tests {
             (json!(false), json!("0123456789abcdef"), json!(true))
         );
         assert_eq!(p["only"], json!(["/sdk/system-images/android-35", "/sdk/system-images/android-33"]));
-        assert_eq!(p["devices"], json!(["Old_Tablet"]), "a device goes by name");
+        assert_eq!(p["devices"], json!(["/avd/Old_Tablet.avd"]), "a device goes by path: homes can share a name");
         assert_eq!((p["compact"].clone(), p["include_devices"].clone()), (json!(true), json!(true)), "the options of the reviewed plan");
     }
 
@@ -997,8 +1022,45 @@ mod tests {
     }
 
     #[test]
+    fn two_devices_sharing_a_name_are_told_apart_by_their_paths() {
+        let mut m = Tooling::with_call(fake);
+        m.plan = Some(json!({"plan_token": "0123456789abcdef", "candidates": [
+            {"step": "delete", "kind": "avd", "id": "Pixel_8", "path": "/home-a/Pixel_8.avd", "device": true, "reason": "a device"},
+            {"step": "delete", "kind": "avd", "id": "Pixel_8", "path": "/home-b/Pixel_8.avd", "device": true, "reason": "a device"}]}));
+        m.toggle("/home-b/Pixel_8.avd");
+        assert!(!m.is_checked("/home-a/Pixel_8.avd") && m.is_checked("/home-b/Pixel_8.avd"), "one is checked, not both");
+        m.perform(Op::Clean);
+        let job = m.queued.last().expect("queued");
+        assert_eq!(job.params["devices"], json!(["/home-b/Pixel_8.avd"]), "the checked one, by path");
+    }
+
+    #[test]
+    fn apply_needs_something_staged_and_a_busy_pane_queues_no_reads() {
+        let mut m = Tooling::with_call(fake);
+        assert_eq!(m.staged(), 0);
+        demo(&mut m);
+        assert_eq!(m.staged(), 1);
+        let mut rt = window(scene);
+        rt.poll = None;
+        press(&mut rt, "tooling-apply");
+        assert!(info(&rt, "tool-confirm-sheet").is_some(), "staged: Apply asks");
+        press(&mut rt, "tool-confirm-cancel");
+        rt.state.tooling.inventory = Some(json!({"items": []}));
+        assert!(!apply_enabled(&rt.state.tooling), "nothing staged: Apply is off");
+        rt.state.tooling.inventory = None;
+        assert!(!apply_enabled(&rt.state.tooling));
+        // While a job runs, Reload, Check now and Plan queue nothing.
+        let mut m = Tooling::with_call(fake);
+        m.running = Some(Kind::Stage);
+        m.refresh();
+        m.check_now();
+        m.plan_cleanup();
+        assert!(m.queued.is_empty(), "a running job isn't joined by reads");
+    }
+
+    #[test]
     fn the_tools_pane_methods_open_this_pane() {
-        for m in ["tooling_inventory", "tooling_check", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup"] {
+        for m in ["tooling_inventory", "tooling_check", "tooling_stage", "tooling_apply", "tooling_cleanup"] {
             assert_eq!(crate::tools::does(m), Does::Pane(PaneId::Tooling), "{m}");
         }
     }

@@ -945,6 +945,11 @@ fn downloads(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
     };
     item.extra.insert("entries".into(), json!(names.len()));
     item.extra.insert("partial".into(), json!(partial));
+    // Packages staged and waiting for `tooling_apply`, as `<package>@<revision>`.
+    let staged: Vec<String> = emu_sdk::Sdk::new(sdk.to_path_buf())
+        .map(|s| s.staged().into_iter().map(|st| format!("{}@{}", st.meta.package, st.meta.revision)).collect())
+        .unwrap_or_default();
+    item.extra.insert("staged".into(), json!(staged));
     Some(item)
 }
 
