@@ -28,8 +28,11 @@ mod android_notify;
 mod android_state;
 mod android_ui_updates;
 mod camera;
+// Only the iOS backend injects it; the injection is tested on every host.
 #[cfg_attr(not(unix), allow(dead_code))]
 mod camera_device;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod contrast;

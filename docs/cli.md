@@ -27,7 +27,7 @@ simee create "TV" "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv
 simee create "Vision" "Apple Vision Pro" "visionOS 26.0" --form-factor vision
 simee boot <device>                          # waits until the device finishes booting
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
-simee carplay Phone on                       # CarPlay display on a booted iPhone (iOS 26 runtimes)
+simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
 simee rotary Watch 3                         # the Digital Crown (--delta for raw crown units)
 simee watch-gesture Watch double-tap         # or wrist-flick

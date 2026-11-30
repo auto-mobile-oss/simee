@@ -1152,28 +1152,27 @@ impl Device {
     }
 
     /// Attaches (or detaches) the CarPlay display to this iPhone and creates (or removes) the
-    /// CarPlay HID service its touches go to. iOS 26 runtimes and earlier: iOS 27 renders it black.
-    pub fn set_carplay(&self, on: bool) -> Result<()> {
+    /// CarPlay HID service its touches go to, as the runtime's [`sim_core::carplay::plan`] says;
+    /// returns that plan. An iOS 27 runtime's CarPlayApp also needs its shim, which the caller
+    /// injects (`sim-api`).
+    pub fn set_carplay(&self, on: bool) -> Result<sim_core::carplay::Plan> {
         let info = self.info();
         use sim_core::form_factor::FormFactor;
         if !matches!(info.form_factor, Some(FormFactor::Phone | FormFactor::Foldable)) {
             return Err(Error::Invalid(format!("CarPlay attaches to an iPhone; {} is {}", info.name, info.label())));
         }
-        // `SIMEE_CARPLAY_UNGATED=1` lifts the runtime gate for scripts/bench/carplay-check.sh, which
-        // has to try an iOS 27 runtime to learn whether Apple restored CarPlay there (#441).
-        if std::env::var_os("SIMEE_CARPLAY_UNGATED").is_none_or(|v| v != "1") {
-            sim_core::carplay::runtime_supports(&info.runtime_id).map_err(Error::Invalid)?;
-        }
+        let plan = sim_core::carplay::plan(&info.runtime_id).map_err(Error::Invalid)?;
         let hid = self.hid()?;
         if on {
-            crate::carplay::set_display(&self.obj, &self.data_path(), true)?;
-            hid.carplay_service(true)
+            crate::carplay::set_display(&self.obj, &self.data_path(), Some(plan))?;
+            hid.carplay_service(true)?;
         } else {
             // The service may already be gone (a reboot removes it); detaching goes on regardless.
             let removed = hid.carplay_service(false);
-            crate::carplay::set_display(&self.obj, &self.data_path(), false)?;
-            removed
+            crate::carplay::set_display(&self.obj, &self.data_path(), None)?;
+            removed?;
         }
+        Ok(plan)
     }
 
     /// A send right to the Mach service `name` in the device's launchd_sim namespace

@@ -2969,12 +2969,12 @@ mod tests {
         let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
         assert!((w / h - 800.0 / 480.0).abs() < 0.01, "the car display's shape: {w}x{h}");
         assert!(rt.find("carplay-button").is_some());
-        // An iPhone on iOS 27 has no toggle: CarPlay renders black there.
+        // An iPhone on iOS 27 has the toggle too: CarPlay renders there through a shim (#831).
         let rt = runtime(|s| {
             demo(s);
             s.selected = Some("C3".into());
         });
-        assert!(rt.find("home-button").is_some() && rt.find("carplay-button").is_none());
+        assert!(rt.find("home-button").is_some() && rt.find("carplay-button").is_some());
     }
 
     /// While the CarPlay display shows, the 3D view draws the car head unit's body
