@@ -26,3 +26,7 @@ rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"
 
 [env]
 RUST_BACKTRACE = { value = "short", force = false }
+# Test threads get 8 MiB, as the main thread does above: a debug build's clap parser for every `simee`
+# command walks a frame that grows with each command (Windows' 2 MiB default overflowed it again at
+# the record commands, after `UiUpdatesArgs`). A thread's stack is reserved address space, not memory.
+RUST_MIN_STACK = { value = "8388608", force = false }
