@@ -70,6 +70,8 @@ impl Host {
 pub struct Tools {
     /// Linters from `scripts/lint.sh` that run (each needs bash, so none without it).
     pub linters: Vec<&'static str>,
+    /// Bash itself, which the stub tests need whether or not any linter is installed.
+    pub bash: bool,
     pub python: bool,
     pub nextest: bool,
     /// Rust targets installed with rustup.
@@ -107,6 +109,7 @@ impl Tools {
             output(root, "rustup", &["target", "list", "--installed"]).map(|o| o.lines().map(str::to_owned).collect()).unwrap_or_default();
         Tools {
             linters,
+            bash,
             python: works("python3", &["--version"]) || works("python", &["--version"]),
             nextest: works("cargo", &["nextest", "--version"]),
             targets,
@@ -182,12 +185,12 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         if have.linters.contains(&tool) {
             steps.push(step(tool, "bash", &["scripts/lint.sh", tool]));
         } else {
-            let why = if have.linters.is_empty() { format!("bash and {tool} not both installed") } else { format!("{tool} not installed") };
+            let why = if !have.bash { format!("bash and {tool} not both installed") } else { format!("{tool} not installed") };
             steps.push(skip(tool, &why));
         }
     }
-    // Bash and the stubs it runs against; the linters need bash too, so none installed means none.
-    if have.linters.is_empty() {
+    // The stub tests need bash only, not any linter.
+    if !have.bash {
         steps.push(skip("xcode-env test", "bash not installed"));
         steps.push(skip("desktop-app test", "bash not installed"));
     } else {
@@ -397,7 +400,7 @@ mod tests {
     }
 
     fn all_tools() -> Tools {
-        Tools { linters: LINTERS.to_vec(), python: true, nextest: true, targets: vec!["aarch64-apple-darwin".into()] }
+        Tools { linters: LINTERS.to_vec(), bash: true, python: true, nextest: true, targets: vec!["aarch64-apple-darwin".into()] }
     }
 
     fn files(list: &[&str]) -> Vec<String> {
@@ -431,7 +434,7 @@ mod tests {
 
     #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
-        let have = Tools { linters: vec![], python: true, nextest: false, targets: vec![] };
+        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![] };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(run, ["fmt", "fmt (desktop)", "clippy", "macOS test list", "tests"]);
@@ -446,6 +449,25 @@ mod tests {
         assert!(streams(&steps), "Windows streams the tests so a hung test shows in the log");
         let linux_steps = plan(Mode::Changed, &linux(), &Tools { nextest: false, ..all_tools() }, &files(&["crates/sim-core/src/lib.rs"]));
         assert!(!streams(&linux_steps), "Linux and macOS keep the buffered output");
+    }
+
+    #[test]
+    fn the_stub_tests_need_bash_and_no_linter() {
+        let stub_tests = |have: &Tools| -> Vec<bool> {
+            plan(Mode::Quick, &linux(), have, &[])
+                .iter()
+                .filter(|s| {
+                    matches!(s, Planned::Run(s) if s.label.ends_with(" test"))
+                        || matches!(s, Planned::Skip { label, .. } if label.ends_with(" test"))
+                })
+                .map(|s| matches!(s, Planned::Run(_)))
+                .collect()
+        };
+        // Bash with no linter installed still runs both; no bash skips both with the reason.
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true]);
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false]);
+        let steps = plan(Mode::Quick, &linux(), &Tools { linters: vec![], bash: true, ..all_tools() }, &[]);
+        assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "shellcheck not installed"));
     }
 
     #[test]
