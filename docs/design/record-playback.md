@@ -48,9 +48,13 @@ that is stopped with Ctrl-C would leave nobody to transcode.
 - **Which methods run where.** `record_start`, `record_ring`, `record_stop`, `record_save`,
   `record_mark` and `record_status` are **not** in `IN_CALLER` and **do not use the server
   forwarding path**: they always resolve the owner through the lock. A caller that is the owner runs
-  them locally; any other process sends them to `owner.sock`; with no owner, `record_start` and
-  `record_ring` make the caller the owner (a CLI that exits, or `simee mcp`, then stops the take or
-  ring when it exits, unless the caller is a long-lived front end: `simee serve`, the desktop).
+  them locally; any other process sends them to `owner.sock`; with no owner, `record_start` makes the caller the owner. A
+  **take** a short-lived caller starts is stopped when it exits (the foreground CLI blocks until
+  Ctrl-C; `simee mcp` has the lease). A **ring is never owned by a short-lived process**: a
+  `record_ring` from a one-shot CLI call or from `simee mcp` must reach a long-lived owner (`simee
+  serve` or the desktop, found through `owner.json` or a matching server), and with none it is
+  **refused** with `a ring needs a long-lived process: run \`simee serve\``. The one-shot caller
+  never becomes an owner that then exits and silently drops the ring.
   `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_attach` and
   `recording_export` read and write **files**, so they run in the caller and need no owner (a live
   recording is readable while it is written: tracks are append-only). `recording_delete` of a
@@ -74,6 +78,26 @@ that is stopped with Ctrl-C would leave nobody to transcode.
   drops the oldest and counts it as `gap:network`), or appends straight to the recorder's sink when
   it is the owner. A recorder started after the proxy picks up the same way at the proxy's next flow.
   Without a proxy the track is the socket rows, which the owner reads itself.
+- **Events and input from any process.** The dispatcher hook (`methods::dispatch`) runs in whatever
+  process executed the call: the desktop, `simee mcp`, `simee serve`, a CLI that did not forward. It
+  therefore does not append to a process-local recorder: it asks `OwnerCache::route(device)` (one
+  atomic load when no `owner.json` exists for the device, else a cached lookup refreshed when the
+  file changes) and either appends through the local `TrackSink` (this process owns it) or sends
+  `record_feed {device, track: "events", line}` to `owner.sock`, with the same bounded queue and
+  `gap:events` warning as flows. `note_input` takes the same route. An event stamped in another process
+  carries `mono_ns()` from there, which is the same host clock.
+- **Manifest writes.** Many processes rewrite `manifest.json`: `recording_attach`, `recording {keep}`,
+  the perf auto-attach, the transcode commit, quota pruning, the owner's own state changes. All of
+  them go through `RecordingStore::update(id, |m| ...)`: take the recording's `manifest.lock`
+  (`File::lock`), **re-read** the manifest, apply the closure to the fresh copy, write
+  atomically, release. No writer holds a copy across a slow step. The transcode commit therefore
+  sets `video.state: "webm"` through `update` *before* it deletes `video/`, and a concurrent writer
+  that started earlier cannot bring `segments` back, because it never writes a stale copy. A test
+  must cover that lost update.
+- **Leases.** Only a take's holder renews its lease. `record_start` returns a random `lease_token`
+  (kept in the owner's memory); `record_status {id, lease_token}` renews, and `record_status` with
+  `device`, or with an `id` and no token (the desktop's 1 Hz feed, any other reader), reads and never
+  renews. An abandoned take therefore ends when its holder stops asking, whoever else polls.
 - **Audio.** The recorder's owner starts its **own** capture (iOS: a second `sim-audio` tap
   helper, independent of `audio_capture_*`, which belong to their caller; Android: reads emu's tee
   file, which any process can). A user's `audio_capture_start` and a recording can run together.
@@ -189,7 +213,7 @@ stop. `schema_version` is 1; a reader refuses a higher version and says which si
                          "timebase": {"numer": 125, "denom": 3}}}
   },
   "video": {"state": "webm", "codec": "vp9", "file": "video.webm", "width": 1280, "height": 576,
-            "max_size": 1280, "max_size_requested": 1280, "offset_ns": 33000000,
+            "max_size": 1280, "max_size_requested": 1280, "offset_ns": 33000000, "tfdt_base_ns": 0,
             "fps_max": 30, "keyframe_interval_ms": 1000, "bytes": 4100000,
             "shared_encoder": false, "transcode": {"preset": "size", "tool": "ffmpeg 7.1", "seconds": 38}},
   "audio": {"state": "webm", "codec": "opus", "bitrate_bps": 48000},
@@ -390,7 +414,13 @@ against the trait once, and a ring save replays a `RingSink`'s deque into `DiskS
 already on disk): under the ring's lock, clone the
 segment `Arc`s and the track slices (cheap: no byte copy), release the lock, and write them to a
 new recording directory with the clock origin at the oldest retained segment's start. Capture goes
-on while it writes. It then writes the manifest (`origin.kind: "ring_save"`, `video.state:
+on while it writes. **Time base:** the retained segments' `tfdt` are on the hub's epoch (the ring's
+own origin, long before the saved clip), while the new recording's origin is the oldest retained
+segment's start. Patching `tfdt` would copy every segment, so the manifest records
+`video.tfdt_base_ns` (the epoch's offset from the new origin) and a reader of H.264 segments maps a
+sample's time as `tfdt - tfdt_base_ns`. `video/index.jsonl` is written at save in the new origin's time, and the
+event, log, flow and sample rows are rebased as they are written. Takes have `tfdt_base_ns: 0`. The transcode applies the same offset (`-itsoffset`
+equivalent) so the WebM still starts at 0. It then writes the manifest (`origin.kind: "ring_save"`, `video.state:
 "segments"`) and queues the transcode ([section 5](#5-transcode)). A save is therefore cheap in
 the hot path: no encode, no copy of video bytes beyond the write.
 
@@ -476,9 +506,9 @@ playable H.264 segments (`video.state: "segments"`), which is a correct, if larg
 | `fast` | single pass, `-cpu-used 5 -crf 38` | a farm that cannot spare the CPU; larger file |
 
 `-crf` and the keyframe interval are the first things the size benchmark tunes; the values above
-are starting points *(unmeasured)*. The video keeps its variable frame rate; the WebM's timestamps
-are the recording clock, so a `t` from the track files is a WebM presentation time with no
-conversion.
+are starting points *(unmeasured)*. The video keeps its variable frame rate. The WebM's timestamps are the recording clock **minus
+`video.offset_ns`** (section 2, "Video time"): a `t` from the track files is the WebM presentation
+time plus that one offset, applied in `sim_core::webm::time_of` and nowhere else.
 
 **Low priority.** The worker starts ffmpeg with `nice -n 19` and, on macOS, under `taskpolicy -b`
 (background QoS: low CPU, I/O and timer priority); on Linux `ionice -c3` when present. It runs one
@@ -507,12 +537,12 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 
 | Method | Platforms | Parameters | Answer | Effect |
 | --- | --- | --- | --- | --- |
-| `record_start` | Android, iOS | `device`, `video?` {`fps`, `max_size`, `bitrate`}, `audio?`, `logs?` (true), `network?` {`bodies?`}, `perf?` (true), `lease_s?`, `keep?` | `{id, state, shared_encoder, owner}` | `Act` (writes under the state dir; starts the encoder; becomes the device's owner or asks it) |
+| `record_start` | Android, iOS | `device`, `video?` {`fps`, `max_size`, `bitrate`}, `audio?`, `logs?` (true), `network?` {`bodies?`}, `perf?` (true), `lease_s?`, `keep?` | `{id, lease_token, state, shared_encoder, owner}` | `Act` (writes under the state dir; starts the encoder; becomes the device's owner or asks it) |
 | `record_ring` | same | `device`, `seconds?` (5–600; 0 disarms; omitted reads), `bytes?`, `logs?` | `{armed, seconds, bytes, fill, owner, note?}` | `Set` (arming twice changes nothing) |
 | `record_stop` | same | `id` (a take) | the manifest | `Set` (stopping a stopped recording changes nothing) |
 | `record_save` | same | `device` (its ring), `seconds?`, `label?`, `keep?` | `{id}` | `Act` |
 | `record_mark` | same | `id` or `device`, `label` | `{t_ns}` | `Act` (`device` marks every take and the ring on it, so a marker is in any clip saved later) |
-| `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; **renews the lease** | `Read` |
+| `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; renews the lease only with `id` and `lease_token` | `Read` |
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
 | `recording` | same | `id`, `keep?` | the full manifest | `Read`; `Set` when `keep` is given |
 | `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
@@ -521,8 +551,10 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `recording_export` | same | `id`, `format` (`bundle\|webm\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
 | `recording_delete` | same | `id` | `{deleted}` | `Destroy` |
 
-- **Leases.** `record_start` takes a lease like `stream_start` (default 120 s; `record_status`
-  renews it), so a client that crashed does not record forever. A recording with `lease_s: 0`
+- **Leases.** `record_start` takes a lease like `stream_start` (default 120 s) and answers with a
+  `lease_token`; **only `record_status {id, lease_token}` renews it** (`record_status {device}` and any
+  call without the token read and never renew; see Ownership), so a client that crashed does not record
+  forever and a poller cannot keep a take alive. A recording with `lease_s: 0`
   (the desktop's button, the CLI's foreground `simee record`) has no lease and ends on `record_stop`
   or the process's exit. A ring has no lease; it runs until `record_ring {seconds: 0}` or its owner exits.
 - **What `device` addresses.** A device can have a ring and any number of takes at once. Takes are
@@ -608,7 +640,7 @@ canvas into **playback mode**:
   decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
   software path) is the first thing the decoder issue checks; its fallback is a persistent ffmpeg
   decode pipe (the same provisioned tool), and a libvpx FFI crate only with the owner's approval of
-  a new `unsafe` crate. Linux: the ffmpeg pipe. The decoder keeps the decoded GOP, so scrubbing
+  a new `unsafe` crate. Linux: the ffmpeg pipe. The spike ([#1063](https://github.com/kaeawc/simee/issues/1063)) judges each decode path by its p95 click-to-frame at 1280 px: 100 ms or less passes, up to 250 ms passes with the nearest-earlier-frame rule, above that fails (one-shot `recording_frame`: 1 s). The decoder keeps the decoded GOP, so scrubbing
   within it is a copy, and steps forward decode only the next frame.
 - **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
   previous/next row of the focused track), jump to marker (M / ⇧M), loop a range. All driven by the
@@ -733,10 +765,10 @@ merge in; an issue lists what it needs.
 | 6 | [#1039](https://github.com/kaeawc/simee/issues/1039) record: one encoder per device, shared by WHIP streams and recorders (sim_encode::hub) | needs-local:device | - |
 | 7 | [#1040](https://github.com/kaeawc/simee/issues/1040) record: record_start, record_stop, record_status, record_mark, recordings, recording, recording_delete (video + manifest) (serialized) | cloud-ready | #1034, #1035, #1036, #1037, #1039 |
 | 8 | [#1064](https://github.com/kaeawc/simee/issues/1064) record: the owner process: owner.lock, owner.sock, record_feed, transcode lock and startup scan, quota (serialized) | cloud-ready | #1040 |
-| 9 | [#1041](https://github.com/kaeawc/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input | cloud-ready | #1040 |
+| 9 | [#1041](https://github.com/kaeawc/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input (serialized) | cloud-ready | #1040 |
 | 10 | [#1042](https://github.com/kaeawc/simee/issues/1042) record: log parsers (logcat monotonic, unified-log ndjson) and the log tap | cloud-ready | #1036, #1034 |
 | 11 | [#1043](https://github.com/kaeawc/simee/issues/1043) record: live log sources, the guest clock calibration and emu's published vtimer offset | needs-local:device | #1042, #1040 |
-| 12 | [#1044](https://github.com/kaeawc/simee/issues/1044) record: network flows track with monotonic stamps | cloud-ready | #1036, #1034, #1040, #1064 |
+| 12 | [#1044](https://github.com/kaeawc/simee/issues/1044) record: network flows track with monotonic stamps (serialized) | cloud-ready | #1036, #1034, #1040, #1064 |
 | 13 | [#1045](https://github.com/kaeawc/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) (serialized) | cloud-ready | #1040, #1034 |
 | 14 | [#1046](https://github.com/kaeawc/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
 | 15 | [#1047](https://github.com/kaeawc/simee/issues/1047) record: provision a pinned, LGPL-only ffmpeg through emu-sdk | cloud-ready | #1063 |
@@ -759,5 +791,5 @@ merge in; an issue lists what it needs.
 | 32 | [#1058](https://github.com/kaeawc/simee/issues/1058) record: Android device audio (virtio-snd tee in emu) | needs-local:device | #1040, #1048 |
 | 33 | [#1059](https://github.com/kaeawc/simee/issues/1059) record: benchmarks for the recorder and the ring, and the default-on decision | needs-local:device | #1049, #1048, #1055, #1063 |
 
-The ring's default stays off until the benchmarks issue's rows exist and the owner decides. Everything else merges in the order above, each on its own. The seven issues marked *serialized* edit `crates/sim-api/src/record/`, `catalog.rs`, `schema.rs` and the `docs/api.md` / `docs/mcp.md` tables together: they merge one at a time, each rebased on the last, with the tables and snapshots regenerated, never hand-merged.
+The ring's default stays off until the benchmarks issue's rows exist and the owner decides. Everything else merges in the order above, each on its own. The nine issues marked *serialized* edit `crates/sim-api/src/record/`, `catalog.rs`, `schema.rs` and the `docs/api.md` / `docs/mcp.md` tables together: they merge one at a time, each rebased on the last, with the tables and snapshots regenerated, never hand-merged.
 
