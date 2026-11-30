@@ -594,6 +594,8 @@ fn what_it_does(
     let on = targets.iter().map(|(q, r)| label(q, r)).collect::<Vec<_>>().join(", ");
     let on = if on.is_empty() { "the device".to_owned() } else { on };
     let text = |key: &str| args.get(key).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_else(|| "?".into());
+    // The app: `bundle_id`, or on Android its alias `package` (#802).
+    let app = || sim_api::app_param(args).map_or_else(|| text("bundle_id"), str::to_owned);
     match tool {
         "delete" => format!("delete the device {on} and everything on it"),
         "erase" => format!("erase {on}: its content and settings are deleted"),
@@ -623,7 +625,7 @@ fn what_it_does(
         "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
                              `records_gb: 0` deletes every record"
             .to_owned(),
-        "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
+        "uninstall" => format!("uninstall `{}` from {on}, with its data", app()),
         "farm_ceiling" => format!(
             "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
              only this client's devices",
@@ -651,8 +653,8 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
-        "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
-        "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
+        "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), app()),
+        "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", app(), text("store")),
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) && args.get("trust").and_then(Value::as_str) == Some("manual") => {
             format!(
                 "route {on}'s HTTPS through simee's proxy and leave its simee root CA in Download for you to install from \

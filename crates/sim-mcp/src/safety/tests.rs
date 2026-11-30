@@ -135,6 +135,21 @@ fn unlinking_a_kept_link_says_nothing_is_erased() {
     assert!(watch.ends_with("CoreSimulator may shut its watch down and erase it"), "{watch}");
 }
 
+#[test]
+fn a_confirmation_names_the_app_given_as_package() {
+    // `package` is Android's alias for `bundle_id` (#802): the user approves the app by its name, never `?`.
+    let target = [("ci-2".to_owned(), Ok(Resolved { udid: "ci-2".into(), name: "ci-2".into(), running: true }))];
+    let uninstall = what_it_does("uninstall", &json!({"device": "ci-2", "package": "com.example"}), &target, None, &[]);
+    assert_eq!(uninstall, "uninstall `com.example` from `ci-2`, with its data");
+    let by_id = what_it_does("uninstall", &json!({"device": "ci-2", "bundle_id": "com.example"}), &target, None, &[]);
+    assert_eq!(by_id, uninstall);
+    let delete = what_it_does("prefs_delete", &json!({"package": "com.example", "store": "s", "key": "k"}), &target, None, &[]);
+    assert_eq!(delete, "delete the preference `k` in `s` of `com.example` on `ci-2`");
+    let batch = what_it_does("prefs_batch", &json!({"package": "com.example", "store": "s"}), &target, None, &[]);
+    assert_eq!(batch, "delete preference keys of `com.example` in `s` on `ci-2`");
+    assert_eq!(what_it_does("uninstall", &json!({}), &target, None, &[]), "uninstall `?` from `ci-2`, with its data");
+}
+
 /// The device `phone` in two sets: `U-A-PHONE` in the default set, `U-B-PHONE` in set `B`.
 struct TwoSets;
 

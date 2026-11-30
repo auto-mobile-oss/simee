@@ -443,6 +443,11 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
 
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
+    let p = crate::params::package_alias(p)?;
+    dispatch(s, method, &p, udid).map_err(|e| crate::params::bundle_id_hint(e, &p))
+}
+
+fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
     match crate::params::display(p)? {
@@ -889,7 +894,42 @@ mod tests {
             run(&mut s, "kill", json!({"pid": 4321, "bundle_id": "com.example.app"})),
             Err("give `pid` or `bundle_id`, not both".into())
         );
-        assert_eq!(run(&mut s, "kill", json!({})), Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()));
+        let err = run(&mut s, "kill", json!({})).expect_err("nothing to kill");
+        assert!(
+            err.starts_with("give `pid` (a signal) or `bundle_id` (an app stop) (on Android, `bundle_id` is the package name"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn package_is_bundle_ids_android_alias() {
+        let (mut s, root, adb, _emulator) = session("package");
+        // `package`, as adb and the `mem_*` replies name it, reaches the app as `bundle_id` does.
+        assert_eq!(
+            run(&mut s, "launch", json!({"package": "com.example.app"})),
+            Ok(json!({"pid": 4321, "activity": "com.example.app/.MainActivity"}))
+        );
+        assert_eq!(run(&mut s, "terminate", json!({"package": "com.example.app"})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "kill", json!({"package": "com.example.app"})), Ok(Value::Null));
+        assert!(adb.calls().iter().filter(|c| *c == "shell am force-stop com.example.app").count() >= 2, "{:?}", adb.calls());
+        // Both at once is refused, even when they agree.
+        let both = json!({"package": "com.example.app", "bundle_id": "com.example.app"});
+        assert_eq!(run(&mut s, "launch", both), Err("give `bundle_id` or `package` (its Android alias), not both".into()));
+        // A null `package` is no `package`.
+        assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app", "package": null})), Ok(Value::Null));
+        // A missing `bundle_id` says what it is on Android, and names the key given instead.
+        let err = run(&mut s, "launch", json!({})).expect_err("no app");
+        assert_eq!(
+            err,
+            "missing string parameter `bundle_id` (on Android, `bundle_id` is the package name, e.g. com.android.settings; \
+             `package` is accepted too)"
+        );
+        let err = run(&mut s, "mem_meminfo", json!({"app": "com.android.settings"})).expect_err("app isn't bundle_id");
+        assert!(err.starts_with("give `bundle_id` or `pid`") && err.ends_with("; `app` isn't a parameter here)"), "{err}");
+        // An error that names `bundle_id` when one was given is left as it is.
+        let err = run(&mut s, "kill", json!({"pid": 4321, "package": "com.example.app"})).expect_err("both");
+        assert_eq!(err, "give `pid` or `bundle_id`, not both");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -1306,7 +1346,8 @@ mod tests {
         for (method, param) in
             [("install", "path"), ("uninstall", "bundle_id"), ("launch", "bundle_id"), ("terminate", "bundle_id"), ("open_url", "url")]
         {
-            assert_eq!(run(&mut s, method, json!({})), Err(format!("missing string parameter `{param}`")), "{method}");
+            let err = run(&mut s, method, json!({})).expect_err(method);
+            assert!(err.starts_with(&format!("missing string parameter `{param}`")), "{method}: {err}");
         }
         std::fs::remove_dir_all(root).ok();
     }

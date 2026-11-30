@@ -57,6 +57,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "tolerance" | "weight" => Num,
         "ttl_d" => Int,
         "id" | "app" => Str,
+        // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
+        "package" => Str,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
@@ -309,6 +311,10 @@ const IRREGULAR: &[(&str, &[&str])] = &[("xr", &["x", "y", "z", "environment", "
 const REQUIRED: &[(&str, &[&str])] =
     &[("touchpad", &["device", "x", "y"]), ("stylus", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
 
+/// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
+/// Android dispatcher reads `package` as `bundle_id` and refuses both at once.
+const PACKAGE_ALIAS: &str = "Android: or `package`";
+
 /// The JSON Schema (an object schema) of `method`'s parameters, or `None` for a name that isn't in
 /// [`METHODS`]. Choices, ranges and defaults become `enum`, `minimum`/`maximum` and `default`;
 /// parameters only one platform reads say so in their `description`.
@@ -342,6 +348,16 @@ pub fn input_schema(method: &str) -> Option<Value> {
             };
         }
         properties.insert(param.name.clone(), prop);
+    }
+    if properties.contains_key("bundle_id") && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android) {
+        if let Some(Value::Object(prop)) = properties.get_mut("bundle_id") {
+            let text = match prop.get("description").and_then(Value::as_str) {
+                Some(text) => format!("{text}; {}", PACKAGE_ALIAS),
+                None => PACKAGE_ALIAS.to_owned(),
+            };
+            prop.insert("description".into(), text.into());
+        }
+        properties.insert("package".into(), json!({"type": "string"}));
     }
     let mut schema = json!({"type": "object", "properties": properties});
     if !required.is_empty() {
@@ -443,6 +459,22 @@ mod tests {
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
+    }
+
+    #[test]
+    fn android_app_methods_advertise_package_as_bundle_ids_alias() {
+        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning"] {
+            let s = schema(method);
+            assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
+            let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
+            assert!(bundle.contains("or `package`"), "{method}: {bundle}");
+            assert!(!s["required"].as_array().is_some_and(|r| r.contains(&json!("package"))), "{method}");
+        }
+        // iOS-only methods keep `bundle_id` alone.
+        for method in ["privacy", "mem_history"] {
+            assert!(schema(method)["properties"].get("package").is_none(), "{method}");
+        }
+        assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 
     #[test]

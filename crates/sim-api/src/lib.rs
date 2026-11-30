@@ -91,7 +91,7 @@ pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity,
 #[cfg(target_os = "macos")]
 pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
-pub use params::use_device_set;
+pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host

@@ -946,6 +946,7 @@
       "inputSchema": {
         "properties": {
           "bundle_id": {
+            "description": "Android: or `package`",
             "type": "string"
           },
           "confirm": {
@@ -954,6 +955,9 @@
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
             "type": "string"
           },
           "set": {
@@ -998,6 +1002,7 @@
             "type": "array"
           },
           "bundle_id": {
+            "description": "Android: or `package`",
             "type": "string"
           },
           "device": {
@@ -1014,6 +1019,9 @@
           "malloc_stack_logging": {
             "description": "iOS only",
             "type": "boolean"
+          },
+          "package": {
+            "type": "string"
           },
           "restart": {
             "type": "boolean"
@@ -1069,10 +1077,14 @@
       "inputSchema": {
         "properties": {
           "bundle_id": {
+            "description": "Android: or `package`",
             "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
             "type": "string"
           },
           "set": {
