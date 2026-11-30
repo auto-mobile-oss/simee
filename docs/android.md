@@ -1200,6 +1200,43 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `sys.boot_completed` only after the first frame. Numbers in
   [benchmarks](benchmarks.md#emulator-internals).
 
+- **CPU profiling in the guest (simpleperf, #745).** The software clock events sample as they do
+  on stock; hardware events work on neither. Both emulators ran the same commands on two fresh
+  AVDs of the API 36 `google_apis` arm64 image (M3 Max, macOS 26.6.2, stock emulator 37.2.13,
+  2026-11-29, 1-minute host load about 11), with a debuggable Compose app scrolled by
+  `adb shell input swipe`:
+
+  | Command (`adb shell simpleperf ...`) | emu | stock |
+  |---|---|---|
+  | `record --app <pkg>` (default event `cpu-cycles`) | `Event type 'cpu-cycles' is not supported` | the same |
+  | `list hw` | empty | empty |
+  | `record --app <pkg> -e cpu-clock -f 1000 -g --duration 6`, app scrolling | 1,526 samples | 1,917 samples |
+  | the same, app idle on its first screen (`--duration 8`) | 0 samples | 0 samples |
+  | `record -e cpu-clock -f 1000 -p <busy loop> --duration 3` (root) | 3,009, 3,007 | 3,007, 3,005 |
+  | `record -e task-clock`, the same loop | 3,011, 3,008 | 3,005, 2,994 |
+  | `record -a -e cpu-clock -f 1000 --duration 3` (4 vCPUs, mostly idle) | 11,818, 11,064 | 12,032, 12,033 |
+
+  - `Samples recorded: 0` means the app used no CPU while recording: an idle Compose screen draws
+    nothing, and its process's `utime` and `stime` didn't move over 3 s. Sample counts follow how
+    long the app runs, so the scrolling rows differ by run, not by emulator. Under a 1-minute host
+    load near 60 both emulators got about a third of the 1 kHz rate for a busy loop (emu 1,168,
+    stock 971 in 3 s).
+  - `cpu-cycles` needs the guest's armv8 PMU driver, which binds only when `ID_AA64DFR0_EL1.PMUVer`
+    is non-zero. Hypervisor.framework's default vCPU reports `PMUVer` 0
+    (`hv_vcpu_config_get_feature_reg` gives `ID_AA64DFR0_EL1` = `0x10305006`). Stock's device
+    tree has a `pmu` node (`arm,armv8-pmuv3`, PPI 7) and its kernel has `CONFIG_ARM_PMUV3=y`, but
+    the driver never binds: `/sys/bus/platform/devices/pmu` has no `driver`, and
+    `/sys/bus/event_source/devices` lists no `armv8_pmuv3`. emu's board has no `pmu` node; adding
+    one would change nothing while `PMUVer` is 0.
+  - The framework emulates a PMU only for a VM with EL2 enabled (`hv_vm_config_set_el2_enabled`,
+    macOS 15 and later; this M3 Max's `hv_vm_config_get_el2_supported` says yes). With EL2
+    disabled, as both emulators run, PMU registers trap to the VMM, and emu reads them as zero and
+    ignores writes. Running guests at EL2 changes the boot contract and puts the guest kernel
+    under nested virtualization. Its cost, and whether the emulated counters raise the overflow
+    interrupts sampling needs, are not yet measured.
+  - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
+    callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
+
 ## Development
 
 ```bash
