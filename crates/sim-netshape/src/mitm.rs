@@ -171,8 +171,8 @@ pub(crate) fn intercept(
     };
     let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation);
     // Mock rules (#708) and breakpoints (#709) apply to connections opened while there are some.
-    let bps = s.breakpoints.rules();
-    let mocking = (!s.mocks.rules().is_empty() || !bps.is_empty()).then(|| {
+    let bps = crate::breakpoint::Source::Live(s.breakpoints.clone());
+    let mocking = (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty()).then(|| {
         Mocking::new(match chosen.as_deref() {
             Some(b"h2") => Box::new(crate::mock_h2::MockH2::with_breakpoints(bps)) as Box<dyn crate::mock::Mocker>,
             _ => Box::new(crate::mock_h1::MockH1::with_breakpoints(bps)),
@@ -336,8 +336,9 @@ fn relay(
     let later: &(dyn Fn(Later) + Sync) = &later;
     let mocked: Option<Mocked<'_, '_>> = mocking.map(|m| (m, &ends, later));
     std::thread::scope(|scope| {
+        let txr = &tx;
         if let Some((m, ends, _)) = mocked {
-            scope.spawn(move || timers(s, host, m, watch, rx, ends));
+            scope.spawn(move || timers(s, host, m, watch, rx, txr, ends));
         }
         let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch, mocked));
         let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch, mocked);
@@ -383,7 +384,15 @@ enum Tick {
 
 /// Sends each delayed answer when it is due, and goes on after each hold that ended (released, or
 /// past its timeout), until the channel closes.
-fn timers(s: &Shared, host: &str, m: &Mocking, watch: &Watch, rx: std::sync::mpsc::Receiver<Tick>, ends: &Ends<'_>) {
+fn timers(
+    s: &Shared,
+    host: &str,
+    m: &Mocking,
+    watch: &Watch,
+    rx: std::sync::mpsc::Receiver<Tick>,
+    tx: &Mutex<Option<std::sync::mpsc::Sender<Tick>>>,
+    ends: &Ends<'_>,
+) {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
     enum Item {
         Answer(u32),
@@ -425,7 +434,18 @@ fn timers(s: &Shared, host: &str, m: &Mocking, watch: &Watch, rx: std::sync::mps
             m.hold();
             match l {
                 Later::Answer(d, stream) => due.push((Instant::now() + d, Item::Answer(stream))),
-                Later::Hold(h) => due.push((h.deadline(), Item::Hold(h))),
+                Later::Hold(h) => {
+                    // A release ends its wait at once, as for a hold the pumps made.
+                    if let Ok(g) = tx.lock()
+                        && let Some(tx) = g.as_ref()
+                    {
+                        let wake = tx.clone();
+                        h.on_release(Box::new(move || {
+                            let _ = wake.send(Tick::Wake);
+                        }));
+                    }
+                    due.push((h.deadline(), Item::Hold(h)));
+                }
             }
         }
         let next = due.iter().map(|(t, _)| *t).min();
@@ -1354,6 +1374,70 @@ mod tests {
         drop(c);
         let flows = settle(&r.proxy, 1);
         assert!(flows[0].breakpoint.as_deref().is_some_and(|b| b.contains("breakpoints changed")), "{:?}", flows[0].breakpoint);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #709: clearing the breakpoints reaches connections already open: over HTTP/2, the next
+    /// request on the same connection isn't held.
+    #[test]
+    fn clearing_breakpoints_reaches_an_open_http2_connection() {
+        let r = rig("bp-clear-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(1, 0x5, 1, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/held")])));
+        tls.write_all(&out).expect("request");
+        wait_held(&r, 1);
+        breakpoints(&r, serde_json::json!([]));
+        // What was held goes on as it was, and the connection is still open for the next request.
+        read_until(&mut tls, |g| has(g, br#"{"h2":true}"#));
+        assert!(r.proxy.paused().is_empty());
+        let next = frame(1, 0x5, 3, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/next")]));
+        tls.write_all(&next).expect("next");
+        let got = read_until(&mut tls, |g| has(g, br#"{"h2":true}"#));
+        assert!(has(&got, br#"{"h2":true}"#));
+        assert!(r.proxy.paused().is_empty(), "the next request was not held by the cleared rules");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #709: over HTTP/2 a request held behind one the timer thread just released can be released
+    /// at once, not only at its own timeout.
+    #[test]
+    fn a_request_held_behind_a_released_one_can_be_released_too() {
+        let r = rig("bp-chain-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        for (id, path) in [(1, "/a"), (3, "/b")] {
+            out.extend(frame(
+                1,
+                0x5,
+                id,
+                &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", path)]),
+            ));
+        }
+        tls.write_all(&out).expect("requests");
+        let first = wait_held(&r, 1);
+        assert_eq!(first[0].key, 1);
+        let t = Instant::now();
+        r.proxy.release(&first[0].id, None).expect("release first");
+        // The second is held once the first is out; it is the timer thread that registered it.
+        let until = Instant::now() + Duration::from_secs(10);
+        let second = loop {
+            let held = r.proxy.paused();
+            if let Some(h) = held.iter().find(|h| h.key == 3) {
+                break h.clone();
+            }
+            assert!(Instant::now() < until, "stream 3 was never held");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        r.proxy.release(&second.id, None).expect("release second");
+        read_until(&mut tls, |g| g.windows(11).filter(|w| *w == br#"{"h2":true}"#.as_slice()).count() >= 2);
+        assert!(t.elapsed() < Duration::from_secs(20), "released at once, not at its 60 s timeout: {:?}", t.elapsed());
         std::fs::remove_dir_all(&r.dir).ok();
     }
 }

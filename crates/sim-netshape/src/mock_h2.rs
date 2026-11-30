@@ -15,12 +15,10 @@
 //! flight plus a mock's (apps' HTTP/2 stacks open it to megabytes); a mock body sent while the
 //! origin fills the window could overrun a peer that keeps the 64 KiB default.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use crate::breakpoint::{Breakpoints, Pause, RespBp, Stage};
+use crate::breakpoint::{Pause, RespBp, Source, Stage};
 use crate::hpack::{Decoder, Field};
 use crate::mock::{Mocker, Out, Request, Rewrite, Rule, Rules};
+use std::collections::HashMap;
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -277,7 +275,7 @@ pub(crate) struct MockH2 {
     held: Option<Vec<u8>>,
     failed: bool,
     /// Breakpoints (#709), as they were when the connection opened.
-    bps: Arc<Breakpoints>,
+    bps: Source,
     /// The request a breakpoint holds: the device's frames are not read further meanwhile, so no
     /// later stream opens at the origin first (stream ids only go up).
     hold: Option<HeldReq>,
@@ -293,7 +291,7 @@ impl Default for MockH2 {
             debt: 0,
             held: None,
             failed: false,
-            bps: Arc::default(),
+            bps: Source::default(),
             hold: None,
         }
     }
@@ -305,8 +303,8 @@ fn pseudo<'a>(fields: &'a [Field], name: &str) -> Option<&'a str> {
 
 impl MockH2 {
     /// A mocker for a connection that meets `bps` too.
-    pub fn with_breakpoints(bps: Arc<Breakpoints>) -> Self {
-        MockH2 { bps, ..MockH2::default() }
+    pub fn with_breakpoints(bps: impl Into<Source>) -> Self {
+        MockH2 { bps: bps.into(), ..MockH2::default() }
     }
 
     fn fail(&mut self, why: &'static str, out: &mut Out) {
@@ -450,7 +448,7 @@ impl MockH2 {
             .unwrap_or_default();
         let req = Request { method: &method, host: &host, target: &target, headers: &regular };
         let head = method.eq_ignore_ascii_case("HEAD");
-        let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(b, &host, &method, &target, &regular));
+        let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(&b, &host, &method, &target, &regular));
         let found = forced.or_else(|| rules.find(&req).cloned());
         let Some(rule) = found else {
             if bp.is_some() {
@@ -692,7 +690,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::breakpoint::Stage;
+    use std::sync::Arc;
+
+    use crate::breakpoint::{Breakpoints, Stage};
     use crate::h2::tests::block;
 
     fn rules(v: serde_json::Value) -> Rules {

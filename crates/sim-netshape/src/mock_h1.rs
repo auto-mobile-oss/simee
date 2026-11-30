@@ -8,9 +8,7 @@
 
 use std::collections::VecDeque;
 
-use std::sync::Arc;
-
-use crate::breakpoint::{Breakpoints, Pause, RespBp, Stage};
+use crate::breakpoint::{Pause, RespBp, Source, Stage};
 use crate::h1::{Framing, body_step, framing, take_head};
 use crate::mock::{Answer, Mocker, Out, Request, Rewrite, Rule, Rules};
 
@@ -69,7 +67,7 @@ pub(crate) struct MockH1 {
     /// Everything passes as it is from here on.
     raw: bool,
     /// Breakpoints (#709), as they were when the connection opened.
-    bps: Arc<Breakpoints>,
+    bps: Source,
     /// A request's head waits in `up_buf` for its breakpoint's hold to end.
     held_req: bool,
     /// What the hold said of the request that waited: its edit as a rule, if any.
@@ -89,7 +87,7 @@ impl Default for MockH1 {
             n: 0,
             pending: None,
             raw: false,
-            bps: Arc::default(),
+            bps: Source::default(),
             held_req: false,
             released: None,
             held_resp: false,
@@ -120,8 +118,8 @@ fn head_bytes(first: &str, headers: &[(String, String)]) -> Vec<u8> {
 
 impl MockH1 {
     /// A mocker for a connection that meets `bps` too.
-    pub fn with_breakpoints(bps: Arc<Breakpoints>) -> Self {
-        MockH1 { bps, ..MockH1::default() }
+    pub fn with_breakpoints(bps: impl Into<Source>) -> Self {
+        MockH1 { bps: bps.into(), ..MockH1::default() }
     }
 
     /// Hands the connection over: what is buffered goes on as it is.
@@ -233,7 +231,7 @@ impl MockH1 {
                         return;
                     }
                     self.n += 1;
-                    let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(b, &host, method, &path, &head.headers));
+                    let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(&b, &host, method, &path, &head.headers));
                     let found = match released {
                         Some(Some(edit)) => Some(edit),
                         _ => rules.find(&req).cloned(),
@@ -444,7 +442,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::breakpoint::Stage;
+    use std::sync::Arc;
+
+    use crate::breakpoint::{Breakpoints, Stage};
 
     fn rules(v: serde_json::Value) -> Rules {
         Rules::parse(&v.to_string(), None).expect("rules")

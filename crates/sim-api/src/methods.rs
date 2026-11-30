@@ -755,8 +755,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          ends) runs out and it goes on as it was. Matching is as network_mock's, the first breakpoint of each stage that fits. \
          On HTTP/1.1 a held request or response holds its connection; on HTTP/2 a held response holds its stream only, while \
          a held request holds the connection's later requests (stream ids only go up) but not the responses already coming. \
-         rules replace the old ones ([] clears them); what was held goes on as it was, and connections open when rules are set \
-         close, so the app's next requests meet them. Each exchange a breakpoint held carries breakpoint in network_flows: how \
+         rules replace the old ones ([] clears them, and open connections stop holding at once); what was held goes on as it \
+         was, and connections open when non-empty rules are set close, so the app's next requests meet them. Each exchange a breakpoint held carries breakpoint in network_flows: how \
          long, and whether it was edited, released as it was or timed out. network_inspect {on: false} and network_clear drop \
          the rules. Returns rules (how many) and inspecting",
     ),

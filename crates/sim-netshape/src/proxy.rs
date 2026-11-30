@@ -236,7 +236,7 @@ pub(crate) struct Shared {
     /// Mock rules (#708), applied to connections inspection decrypts or watches.
     pub(crate) mocks: crate::mock::File,
     /// Breakpoints (#709) and the exchanges they hold now.
-    pub(crate) breakpoints: crate::breakpoint::Registry,
+    pub(crate) breakpoints: Arc<crate::breakpoint::Registry>,
 }
 
 /// A connection in [`Shared::live`]; it leaves when this drops.
@@ -464,7 +464,7 @@ impl Proxy {
             live: Mutex::default(),
             live_seq: AtomicU64::new(0),
             mocks: crate::mock::File::default(),
-            breakpoints: crate::breakpoint::Registry::default(),
+            breakpoints: Arc::default(),
         });
         // A body arriving with the budget spent makes the log give up its oldest bodies.
         let weak = Arc::downgrade(&shared);
@@ -591,6 +591,8 @@ impl Proxy {
     /// what was held goes on as it was.
     pub fn set_breakpoints(&self, rules: crate::breakpoint::Breakpoints) -> Arc<crate::breakpoint::Breakpoints> {
         let rules = self.shared.breakpoints.set(rules);
+        // Connections read the rules afresh, so clearing or replacing them reaches the open ones;
+        // one opened while there were none has no relay for breakpoints, so it closes.
         if !rules.is_empty() {
             self.shared.end_live();
         }
@@ -819,8 +821,7 @@ fn connect_and_tunnel(
     // Mock rules act on a plain request only while inspection watches it: the mocker sends the
     // request on, or answers it.
     // Breakpoints (#709) do likewise.
-    let bps = s.breakpoints.rules();
-    let mocking = limit.is_some() && matches!(ask, Ask::Plain { .. }) && (!s.mocks.rules().is_empty() || !bps.is_empty());
+    let mocking = limit.is_some() && matches!(ask, Ask::Plain { .. }) && (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty());
     let ready = match &ask {
         Ask::Tunnel if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
         Ask::Tunnel => client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
@@ -859,7 +860,9 @@ fn connect_and_tunnel(
             let _ = w.client(&seen, started);
             let watch = Watch::new(Box::new(w), &host, port, "plain", generation);
             let (up, down) = if mocking {
-                let m = Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(bps.clone())));
+                let m = Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(crate::breakpoint::Source::Live(
+                    s.breakpoints.clone(),
+                ))));
                 tunnel_mocked(s, client, upstream, &host, &watch, &m, &forward)
             } else {
                 tunnel(s, client, upstream, &host, Some(&watch))

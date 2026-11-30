@@ -128,6 +128,43 @@ impl Breakpoints {
     }
 }
 
+/// Where a connection's relay reads its breakpoints: the proxy's registry, read afresh at each
+/// request or response (so clearing or replacing the rules reaches connections already open), or,
+/// in tests, a fixed list.
+#[derive(Clone)]
+pub(crate) enum Source {
+    Fixed(Arc<Breakpoints>),
+    Live(Arc<Registry>),
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Source")
+    }
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Source::Fixed(Arc::default())
+    }
+}
+
+impl From<Arc<Breakpoints>> for Source {
+    fn from(b: Arc<Breakpoints>) -> Self {
+        Source::Fixed(b)
+    }
+}
+
+impl Source {
+    /// The first breakpoint now on `stage` that matches `r`.
+    pub fn find(&self, stage: Stage, r: &Request<'_>) -> Option<Breakpoint> {
+        match self {
+            Source::Fixed(b) => b.find(stage, r).cloned(),
+            Source::Live(reg) => reg.rules().find(stage, r).cloned(),
+        }
+    }
+}
+
 /// What a release changes: a request is answered (`respond`) or changed (`rewrite_request`), a
 /// response is changed (`rewrite_response`). Bodies are given inline, never read from a file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
