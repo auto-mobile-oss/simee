@@ -1,6 +1,6 @@
 name: Self-hosted Mac job
 description: >-
-  Readies a macOS job that the `changes` job routed to one of the owner's `simee-mac` runners,
+  Readies a macOS job that the `mac-route` job routed to one of the owner's `simee-mac` runners,
   and cleans up after it (scripts/ci/self-hosted-mac.sh). Callers run it only there
   (`if: runner.environment == 'self-hosted'`). `setup` refuses a run the routing doesn't allow,
   as a second check against routing mistakes; it is not a control against a pull request, which

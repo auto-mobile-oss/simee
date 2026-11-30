@@ -3,10 +3,10 @@
 # (runners labelled `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
 # macOS runners".
 #
-# The `changes` job runs the base branch's copy of this script (`git show HEAD^1:...`), as its
-# first step after checkout, before any of the pull request's code has run, and only when the
-# workflow's own expression says the run may use the Mac (SIMEE_MAC_POOL_ENABLED is `true`, a
-# pull request from a branch of this repository, by the owner); the `changes` job's `mac_*`
+# CI's `mac-route` job runs the base branch's copy of this script (checked out alone, from the
+# base commit), in a job that runs none of the pull request's code, and only when the workflow's
+# own expression says the run may use the Mac (SIMEE_MAC_POOL_ENABLED is `true`, a pull request
+# from a branch of this repository, opened, pushed and started by the owner); that job's `mac_*`
 # outputs, which the jobs' `runs-on` read, apply that expression again. So a pull request can't
 # route itself to the Mac, and this script can only narrow the route: anything but `self-hosted`
 # (an empty output included) means hosted. A change to this script takes effect once it is on
@@ -15,8 +15,8 @@
 # A runner is free when, with SIMEE_MAC_RUNNER_READ_TOKEN (fine-grained, Administration: read),
 # a `simee-mac` runner is online and idle; they are handed out in job order (lint-test first).
 # Without the token every job is hosted, as is a token whose API call fails or an unreadable
-# answer: hosted never queues, so a sleeping Mac never holds a run. The script runs before
-# the pull request's scope is known, so it answers for both cases:
+# answer: hosted never queues, so a sleeping Mac never holds a run. The script doesn't read the
+# pull request's scope (its job's outputs apply it), so it answers for both cases:
 #   lint_test            lint-test's route;
 #   emu_desktop          emu-desktop's route when lint-test runs too;
 #   emu_desktop_alone    emu-desktop's route when lint-test doesn't run.

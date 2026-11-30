@@ -202,7 +202,7 @@ check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::er
 
 shm="$here/self-hosted-mac.sh"
 # mac [VAR=value...] phase args...: runs it as the owner's eligible pull request would, in a fake
-# runner whose target root is $work/targets; GITHUB_ENV is $work/env.
+# runner whose workspace is $work/runner-work; GITHUB_ENV is $work/env.
 mac() {
   local vars=()
   while [[ ${1:-} == *=* ]]; do
@@ -211,8 +211,9 @@ mac() {
   done
   rm -f "$work/env"
   out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=kaeawc/simee HEAD_REPO=kaeawc/simee \
-    PR_AUTHOR=kaeawc GITHUB_JOB=lint-test GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 \
-    RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 SIMEE_CI_TARGET_ROOT="$work/targets" \
+    PR_AUTHOR=kaeawc GITHUB_ACTOR=kaeawc GITHUB_TRIGGERING_ACTOR=kaeawc GITHUB_JOB=lint-test \
+    GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 \
+    RUNNER_WORKSPACE="$work/runner-work" \
     DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer RUSTUP_HOME="$work/rustup" \
     ${vars[@]+"${vars[@]}"} bash "$shm" "$@" 2>&1)
   status=$?
@@ -221,18 +222,19 @@ mkdir -p "$work/runner-temp"
 
 mac setup
 check "setup: the owner's same-repository pull request is accepted" "$(is test "$status" -eq 0)"
-check "setup: the target dir is per runner and per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/targets/simee-mac-1/target/lint-test" "$work/env")"
+check "setup: the target dir is the runner's, per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/runner-work/simee-ci.noindex/target/lint-test" "$work/env")"
 check "setup: HOME moves under RUNNER_TEMP" "$(is grep -qx "HOME=$work/runner-temp/simee-job/home" "$work/env")"
 check "setup: rustup is read, never auto-installed into" "$(is grep -qx 'RUSTUP_AUTO_INSTALL=0' "$work/env")"
 check "setup: Xcode is pinned for the job" "$(is grep -qx 'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer' "$work/env")"
-for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone GITHUB_REPOSITORY=someone/simee; do
+for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone GITHUB_REPOSITORY=someone/simee \
+  GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone; do
   mac "$refused" setup
   check "setup: refuses $refused" "$(is test "$status" -ne 0 -a ! -e "$work/env")"
 done
 
-head -c 8192 /dev/zero >"$work/targets/simee-mac-1/target/lint-test/blob"
+head -c 8192 /dev/zero >"$work/runner-work/simee-ci.noindex/target/lint-test/blob"
 mac SIMEE_CI_TARGET_MAX_GB=0 setup
-check "setup: a runner directory over its cap is emptied" "$(is test ! -e "$work/targets/simee-mac-1/target/lint-test/blob" -a -d "$work/targets/simee-mac-1/cargo-home")"
+check "setup: a runner directory over its cap is emptied" "$(is test ! -e "$work/runner-work/simee-ci.noindex/target/lint-test/blob" -a -d "$work/runner-work/simee-ci.noindex/cargo-home")"
 mac SIMEE_CI_TARGET_MAX_GB=lots setup
 check "setup: a bad cap fails" "$(is test "$status" -ne 0)"
 
@@ -259,12 +261,13 @@ toolchain RUSTUP_HOME="$work/no-rustup" toolchain
 check "toolchain: a missing toolchain fails and never installs" "$(is test "$status" -ne 0 -a ! -e "$work/no-rustup" -a -n "$(grep 'rustup toolchain install' <<<"$out")")"
 
 # cleanup, called as the step does: from a script in RUNNER_TEMP.
-target="$work/targets/simee-mac-1/target/lint-test"
+runner_dir="$work/runner-work/simee-ci.noindex"
+target="$runner_dir/target/lint-test"
 mkdir -p "$work/runner-temp/simee-job/home" "$target"
 printf '#!/usr/bin/env bash\nbash "%s" cleanup\n' "$shm" >"$work/runner-temp/step.sh"
 cleanup_step() { # [VAR=value...]
-  out=$(env RUNNER_TEMP="$work/runner-temp" CARGO_TARGET_DIR="$target" \
-    SIMEE_CI_RUNNER_ROOT="$work/targets/simee-mac-1" "$@" bash "$work/runner-temp/step.sh" 2>&1)
+  out=$(env RUNNER_TEMP="$work/runner-temp" RUNNER_WORKSPACE="$work/runner-work" \
+    CARGO_TARGET_DIR="$target" "$@" bash "$work/runner-temp/step.sh" 2>&1)
   status=$?
 }
 cleanup_step
@@ -280,27 +283,60 @@ check "cleanup: it is listed, not signalled" "$(is kill -0 "$left")"
 pkill -P "$left" 2>/dev/null
 kill "$left" 2>/dev/null
 wait "$left" 2>/dev/null
+# The cap's rm -rf takes its path only from RUNNER_WORKSPACE, which a step can't rewrite.
+victim="$work/victim"
+mkdir -p "$victim" "$work/runner-temp/simee-job"
+head -c 8192 /dev/zero >"$victim/blob"
+cleanup_step SIMEE_CI_TARGET_MAX_GB=0 SIMEE_CI_RUNNER_ROOT="$victim" SIMEE_CI_TARGET_ROOT="$victim" \
+  CARGO_TARGET_DIR="$victim" HOME="$victim"
+check "cleanup: no variable a step sets can point the cap elsewhere" "$(is test -f "$victim/blob")"
+mkdir -p "$target"
 head -c 8192 /dev/zero >"$target/blob"
 cleanup_step SIMEE_CI_TARGET_MAX_GB=0
-check "cleanup: a job that grew the directory past its cap empties it" "$(is test ! -e "$work/targets/simee-mac-1")"
+check "cleanup: a job that grew the directory past its cap empties it" "$(is test ! -e "$runner_dir" -a -f "$victim/blob")"
+ln -s "$victim" "$runner_dir"
+cleanup_step SIMEE_CI_TARGET_MAX_GB=0
+check "cleanup: a runner directory that is a link elsewhere is refused, not emptied" "$(is test "$status" -ne 0 -a -f "$victim/blob")"
+rm -f "$runner_dir"
+for bad in "runner-work" "$work/runner-work/../victim" "/"; do
+  cleanup_step SIMEE_CI_TARGET_MAX_GB=0 RUNNER_WORKSPACE="$bad"
+  check "cleanup: refuses RUNNER_WORKSPACE=$bad" "$(is test "$status" -ne 0 -a -f "$victim/blob")"
+done
 
 # --- how ci.yml and the actions wire them ---
 
 ci="$root/.github/workflows/ci.yml"
+# job NAME: one job's block of ci.yml, from its `  NAME:` line to the next job's.
+job() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci"; }
+route_job=$(job mac-route)
+changes_job=$(job changes)
 # The eligibility expression: the route step's `if`, repeated in both `mac_*` outputs.
 eligible=$(sed -n "s/^ *if: \(vars.SIMEE_MAC_POOL_ENABLED == 'true' .*\)$/\1/p" "$ci")
 check "ci.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$eligible")" = 1)"
 check "ci.yml: both mac_* outputs apply the same expression" "$(is test "$(grep -cF "\${{ ($eligible) && " "$ci")" = 2)"
 check "ci.yml: only the owner's same-repository pull requests are eligible" "$(is grep -qF "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
+check "ci.yml: only runs the owner pushed and started are eligible" "$(is grep -qF "github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'" <<<"$eligible")"
 check "ci.yml: pushes (main included) are never eligible" "$(is test -z "$(grep -F "'push'" <<<"$eligible")")"
 check "ci.yml: the runner-listing secret is named once" "$(is test "$(grep -c 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$ci")" = 1)"
-route_line=$(grep -n 'id: route$' "$ci" | cut -d: -f1)
-scope_line=$(grep -n 'id: scope$' "$ci" | cut -d: -f1)
-secret_line=$(grep -n 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$ci" | cut -d: -f1)
-check "ci.yml: the route runs before the pull request's scope script" "$(is test "${route_line:-0}" -gt 0 -a "${route_line:-0}" -lt "${scope_line:-0}")"
-check "ci.yml: the secret is only in the route step" "$(is test "${secret_line:-0}" -gt "${route_line:-0}" -a "${secret_line:-0}" -lt "${scope_line:-0}")"
-check "ci.yml: the route runs the base branch's script" "$(is grep -qF 'git show HEAD^1:scripts/ci/mac-pool-routing.sh' "$ci")"
-check "ci.yml: both macOS jobs read the gated outputs" "$(is test "$(grep -cE "runs-on: \\$\\{\\{ needs.changes.outputs.mac_(lint_test|emu_desktop) == 'self-hosted'" "$ci")" = 2)"
+check "ci.yml: the secret is in the mac-route job" "$(is grep -q 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' <<<"$route_job")"
+check "ci.yml: the pull request's scope script runs in another job" "$(is test -n "$(grep 'ci-scope.py' <<<"$changes_job")" -a -z "$(grep -e 'ci-scope' -e '^ *- id: scope$' <<<"$route_job")")"
+# The route job runs no pull request code: two steps, a checkout of the base commit's routing
+# script alone, then that script.
+steps=$(grep -E '^      - ' <<<"$route_job")
+check "ci.yml: mac-route has two steps, checkout then route" "$(is test "${steps// \# v7.0.1/}" = "$(printf '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - id: route')")"
+# shellcheck disable=SC2016 # a workflow expression, matched literally
+check "ci.yml: mac-route checks out the base commit" "$(is grep -qF 'ref: ${{ github.event.pull_request.base.sha || github.sha }}' <<<"$route_job")"
+check "ci.yml: mac-route checks out only the routing script" "$(is grep -qx '          sparse-checkout: scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
+check "ci.yml: mac-route runs the routing script" "$(is grep -qx '        run: bash scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
+# The mac_* outputs: in mac-route only, reading its route step (and `changes`' lint), never the
+# pull request's scope step.
+outputs=$(grep -E '^      mac_[a-z_]+:' "$ci")
+check "ci.yml: the mac_* outputs are mac-route's" "$(is test "$(grep -cE '^      mac_[a-z_]+:' <<<"$route_job")" = 2 -a "$(grep -c . <<<"$outputs")" = 2)"
+refs=$(grep -oE '(steps|needs)\.[a-z_-]+\.outputs\.[a-z_]+' <<<"$outputs" | sort -u | tr '\n' ' ')
+check "ci.yml: the mac_* outputs read only the route step (and changes' lint)" "$(is test "$refs" = 'needs.changes.outputs.lint steps.route.outputs.emu_desktop steps.route.outputs.emu_desktop_alone steps.route.outputs.lint_test ')"
+check "ci.yml: no mac_* output reads the scope step" "$(is test -z "$(grep 'steps.scope' <<<"$outputs")")"
+check "ci.yml: both macOS jobs read the gated outputs" "$(is test "$(grep -cE "runs-on: \\$\\{\\{ needs.mac-route.outputs.mac_(lint_test|emu_desktop) == 'self-hosted'" "$ci")" = 2)"
+check "ci.yml: ci-ok waits for mac-route" "$(is grep -qE '^    needs: \[changes, mac-route,' <<<"$(job ci-ok)")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"

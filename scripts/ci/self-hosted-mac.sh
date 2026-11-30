@@ -8,7 +8,8 @@
 #                       which can edit this file), empties the runner's directory when it is over
 #                       its cap, and points everything the job writes away from the owner's: HOME,
 #                       TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and
-#                       CARGO_TARGET_DIR in a per-runner directory kept between jobs, the owner's
+#                       CARGO_TARGET_DIR in the runner's directory ($RUNNER_WORKSPACE/simee-ci.noindex,
+#                       kept between jobs, out of Spotlight's index), the owner's
 #                       rustup read-only (RUSTUP_HOME, RUSTUP_AUTO_INSTALL=0), Xcode for this job
 #                       only (DEVELOPER_DIR, never xcode-select).
 #   toolchain [comp...] checks that rust-toolchain.toml's toolchain, its components and these are
@@ -18,10 +19,10 @@
 #                       directory, without signalling it (the runner stops what its job started),
 #                       removes the job's home, and checks the cap again.
 #
-# Env: GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GITHUB_JOB, GITHUB_ENV, RUNNER_NAME, RUNNER_TEMP,
-#      RUNNER_ARCH (Actions); HEAD_REPO, PR_AUTHOR (setup); SIMEE_CI_TARGET_ROOT (default
-#      ~/worktrees.noindex/ci-targets) and SIMEE_CI_TARGET_MAX_GB (default 60), from the runner's
-#      .env; RUSTUP_HOME (default ~/.rustup).
+# Env: GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR, GITHUB_JOB,
+#      GITHUB_ENV, RUNNER_WORKSPACE, RUNNER_TEMP, RUNNER_ARCH (Actions); HEAD_REPO, PR_AUTHOR
+#      (setup); SIMEE_CI_TARGET_MAX_GB (default 60), from the runner's .env; RUSTUP_HOME (default
+#      ~/.rustup).
 # shellcheck disable=SC2154 # RUNNER_*, GITHUB_JOB and GITHUB_ENV come from Actions
 set -euo pipefail
 
@@ -32,11 +33,28 @@ die() {
   exit 1
 }
 
-# Empties a runner's directory once it is over SIMEE_CI_TARGET_MAX_GB.
-enforce_cap() { # root, when (for the notice)
-  local root=$1 when=$2 max_gb="${SIMEE_CI_TARGET_MAX_GB:-60}" used_kb
+# The runner's directory: always $RUNNER_WORKSPACE/simee-ci.noindex, from the runner's own
+# variables and nothing a step sets. Actions won't let a step overwrite RUNNER_* through
+# GITHUB_ENV, so no step can point the cap's `rm -rf` anywhere else.
+readonly runner_dir_name=simee-ci.noindex
+runner_root() {
+  local ws=${RUNNER_WORKSPACE:-}
+  [[ $ws == /?* && /$ws/ != */../* && /$ws/ != */./* ]] ||
+    die "RUNNER_WORKSPACE is not a plain absolute path: '${ws}'"
+  echo "${ws%/}/$runner_dir_name"
+}
+
+# Empties the runner's directory once it is over SIMEE_CI_TARGET_MAX_GB. Refuses any other path,
+# a symbolic link included: it only ever removes $RUNNER_WORKSPACE/simee-ci.noindex.
+enforce_cap() { # when (for the notice)
+  local when=$1 max_gb="${SIMEE_CI_TARGET_MAX_GB:-60}" used_kb root real ws
   [[ $max_gb =~ ^[0-9]+$ ]] || die "SIMEE_CI_TARGET_MAX_GB is not a whole number of GB: $max_gb"
-  [[ -d $root ]] || return 0
+  root=$(runner_root)
+  [[ -e $root || -L $root ]] || return 0
+  ws=$(cd -P -- "$RUNNER_WORKSPACE" && pwd) || die "can't resolve RUNNER_WORKSPACE"
+  real=$(cd -P -- "$root" && pwd) || die "can't resolve $root"
+  [[ ! -L $root && $real == "$ws/$runner_dir_name" ]] ||
+    die "$root resolves to $real, outside $ws/$runner_dir_name: not emptying it"
   used_kb=$(du -sk "$root" | cut -f1)
   echo "$root: $((used_kb / 1048576)) GB (cap ${max_gb} GB)"
   if ((used_kb > max_gb * 1048576)); then
@@ -46,16 +64,19 @@ enforce_cap() { # root, when (for the notice)
 }
 
 setup() {
-  # Only the owner's same-repository pull requests (the workflow's expression).
+  # Only the owner's same-repository pull requests, pushed and started by the owner (the
+  # workflow's expression).
   if [[ ${GITHUB_EVENT_NAME:-} != pull_request || ${GITHUB_REPOSITORY:-} != kaeawc/simee ||
-    ${HEAD_REPO:-} != "${GITHUB_REPOSITORY:-}" || ${PR_AUTHOR:-} != kaeawc ]]; then
-    die "${GITHUB_EVENT_NAME:-?} from ${HEAD_REPO:-${GITHUB_REPOSITORY:-?}} by ${PR_AUTHOR:-${GITHUB_ACTOR:-?}} may not run on a self-hosted runner"
+    ${HEAD_REPO:-} != "${GITHUB_REPOSITORY:-}" || ${PR_AUTHOR:-} != kaeawc ||
+    ${GITHUB_ACTOR:-} != kaeawc || ${GITHUB_TRIGGERING_ACTOR:-} != kaeawc ]]; then
+    die "${GITHUB_EVENT_NAME:-?} from ${HEAD_REPO:-${GITHUB_REPOSITORY:-?}} opened by ${PR_AUTHOR:-?}, run by ${GITHUB_ACTOR:-?} (started by ${GITHUB_TRIGGERING_ACTOR:-?}) may not run on a self-hosted runner"
   fi
 
   # Dependencies stay built between this runner's jobs; one target directory per job, as each
-  # builds its own profiles. Outside ~/ and its Spotlight index by default.
-  local root="${SIMEE_CI_TARGET_ROOT:-$HOME/worktrees.noindex/ci-targets}/$RUNNER_NAME"
-  enforce_cap "$root" "as this job starts"
+  # builds its own profiles. Beside the checkout, outside Spotlight's index (`.noindex`).
+  local root
+  root=$(runner_root)
+  enforce_cap "as this job starts"
   mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB"
 
   # Xcode for this job only: scripts/xcode-env.sh picks as simee does (an explicit DEVELOPER_DIR,
@@ -73,7 +94,6 @@ setup() {
     # below) instead of installing, and rustup's proxies don't install a missing one.
     echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
     echo "RUSTUP_AUTO_INSTALL=0"
-    echo "SIMEE_CI_RUNNER_ROOT=$root"
     echo "CARGO_HOME=$root/cargo-home"
     echo "CARGO_TARGET_DIR=$root/target/$GITHUB_JOB"
     echo "DEVELOPER_DIR=$DEVELOPER_DIR"
@@ -118,9 +138,10 @@ cleanup() {
   # Report only: never signal a process by pattern. The runner stops the processes its job
   # started when the job ends. Into a file, not $(...): a subshell would be one more copy of this
   # script. This script and the step's shell (whose script is in $RUNNER_TEMP) are left out.
-  local left="$RUNNER_TEMP/simee-job-left.txt" dir
+  local left="$RUNNER_TEMP/simee-job-left.txt" dir root
+  root=$(runner_root)
   : >"$left"
-  for dir in "$RUNNER_TEMP" ${CARGO_TARGET_DIR:+"$CARGO_TARGET_DIR"}; do
+  for dir in "$RUNNER_TEMP" "$root"; do
     pgrep -fl -- "$dir/" >>"$left" 2>/dev/null || true
   done
   if grep -v -e "^$$ " -e "^$PPID " "$left" | sort -u | grep .; then
@@ -130,9 +151,7 @@ cleanup() {
   rm -rf -- "$RUNNER_TEMP/simee-job"
   # This job may have grown the directory past the cap: empty it now, not when the next job
   # starts, so two runners can't sit over their caps between jobs.
-  if [[ -n ${SIMEE_CI_RUNNER_ROOT:-} ]]; then
-    enforce_cap "$SIMEE_CI_RUNNER_ROOT" "after this job"
-  fi
+  enforce_cap "after this job"
 }
 
 case "${1:-}" in
