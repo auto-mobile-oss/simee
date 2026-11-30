@@ -23,10 +23,11 @@ fn the_guarded_child_dies_when_its_parent_does() {
         let start = if guarded { format!("{emu} __die-with-parent $$ -- sleep 300") } else { "sleep 300".to_string() };
         let script = format!(
             "{start} >/dev/null 2>&1 & pid=$!; n=0; \
-             while [ \"$(cat /proc/$pid/comm 2>/dev/null)\" != sleep ] && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done; echo $pid"
+             while [ \"$(cat /proc/$pid/comm 2>/dev/null)\" != sleep ] && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done; \
+             [ \"$(cat /proc/$pid/comm 2>/dev/null)\" = sleep ] && echo $pid"
         );
         let out = Command::new("/bin/sh").args(["-c", &script]).stdout(Stdio::piped()).output().expect("sh");
-        String::from_utf8_lossy(&out.stdout).trim().parse().expect("a pid")
+        String::from_utf8_lossy(&out.stdout).trim().parse().expect("the child never exec'd `sleep` within 10 s")
     };
     let kept = run(false);
     let guarded = run(true);

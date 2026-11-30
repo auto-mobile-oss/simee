@@ -375,6 +375,9 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
         let console_out = copy_console(child.stdout.take(), console.clone());
         let last_err = forward_stderr(child.stderr.take(), cfg.verbose);
         let exit = supervise(&mut child, &stop);
+        // `supervise` has reaped QEMU, so until this store a forced exit could signal a pid the
+        // kernel has reused. The window is a few instructions, and a forced exit is the process
+        // ending anyway; a lock around reap and store would cost every wait for no real gain.
         cfg.child_pid.store(0, Ordering::SeqCst);
         let guest_output = console_out.and_then(|t| t.join().ok()).unwrap_or(0) > 0;
         let err = last_err.and_then(|t| t.join().ok()).unwrap_or_default();
