@@ -277,7 +277,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Remove a link (link, an id) or every link of device (of kind). iOS watch pairs: CoreSimulator unpairs it (as `simctl \
          unpair`) and may shut the watch down and erase it while doing so. headset-phone: its forwards are removed and every \
          member's copy. Wear OS: the bridge is taken down; a stopped member keeps a tombstone its next boot applies. Returns unlinked (the ids) and teardown, one entry per link: id, and for a pair watch and shut_down (the \
-         watch ran and was shut down); error when a step failed",
+         watch ran and was shut down); error when a step failed; an `error` beside them when a lock timeout or another step stopped the rest of a `device` unlink (the links already unlinked are still listed)",
     ),
     (
         "links",

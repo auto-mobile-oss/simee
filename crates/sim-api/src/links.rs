@@ -380,7 +380,7 @@ fn unlink_any<H: PairHost + RecordHost>(h: &mut H, p: &Value, device: Option<&(P
     match (str_param(p, "link"), device) {
         (Some(id), _) if records::is_record_id(id) => {
             let r = records::find(h, id)?;
-            let (unlinked, teardown) = records::unlink(h, &[r])?;
+            let (unlinked, teardown) = records::unlink(h, &[r]).map_err(|p| p.error)?;
             Ok(json!({"unlinked": unlinked, "teardown": teardown}))
         }
         (None, Some(d)) => {
@@ -390,7 +390,10 @@ fn unlink_any<H: PairHost + RecordHost>(h: &mut H, p: &Value, device: Option<&(P
             };
             let targets: Vec<Record> =
                 records::of_device(h, &dev)?.into_iter().filter(|r| kind.is_none_or(|k| r.kind == k.as_str())).collect();
-            let (unlinked, teardown) = records::unlink(h, &targets)?;
+            let (unlinked, teardown) = records::unlink(h, &targets).unwrap_or_else(|p| {
+                out["error"] = json!(p.error);
+                (p.unlinked, p.teardown)
+            });
             for (key, more) in [("unlinked", unlinked), ("teardown", teardown)] {
                 if let Some(list) = out[key].as_array_mut() {
                     list.extend(more);
@@ -1347,6 +1350,22 @@ mod tests {
         assert_eq!(out["teardown"], json!([{"id": link["id"]}]), "no error for a forward already gone");
         assert_eq!(h.rec.changes().len(), calls, "the other forward on 41001 is left alone");
         assert_eq!(h.rec.forwards.len(), 1);
+    }
+
+    #[test]
+    fn a_lock_timeout_partway_through_an_unlink_keeps_what_was_unlinked() {
+        let mut h = both();
+        let first = on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("linked")["link"]["id"].clone();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel2"]})).expect("linked");
+        let targets = records::every(&mut h.rec).expect("records");
+        assert_eq!(targets.len(), 2);
+        h.rec.refuse_hold = vec!["pixel2".into()];
+        let partial = records::unlink(&mut h.rec, &targets).expect_err("the second record's lock times out");
+        assert_eq!(partial.unlinked, std::slice::from_ref(&first), "the first record was unlinked");
+        assert_eq!(partial.teardown, [json!({"id": first})]);
+        assert!(partial.error.contains("timed out waiting for the link lock"), "{}", partial.error);
+        let left = records::every(&mut h.rec).expect("records");
+        assert_eq!(left.len(), 1, "only the second record remains");
     }
 
     #[test]
