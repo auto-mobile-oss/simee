@@ -99,6 +99,23 @@ mod tests {
     }
 
     #[test]
+    fn every_control_character_with_a_key_stays_a_key_between_pastes() {
+        for c in (0u8..0x80).map(char::from).filter(|c| c.is_control()) {
+            let between = format!("\u{e9}{c}\u{e9}");
+            let runs = split_runs(&between);
+            if keystroke(c).is_some() {
+                assert_eq!(runs, [p("\u{e9}"), t(&c.to_string()), p("\u{e9}")], "{c:?} is a key");
+            } else {
+                assert_eq!(runs, [p(&between)], "{c:?} has no key, so it is pasted");
+            }
+        }
+        // Backspace, DEL, Escape, Tab, Return.
+        for c in ['\u{8}', '\u{7f}', '\u{1b}', '\t', '\r'] {
+            assert!(keystroke(c).is_some());
+        }
+    }
+
+    #[test]
     fn hex_round_trips_every_byte_and_rejects_bad_input() {
         let all: Vec<u8> = (0..=255).collect();
         assert_eq!(hex_decode(&hex_encode(&all)), Some(all));

@@ -77,12 +77,17 @@ impl Default for Android {
     }
 }
 
-/// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 /// Ctrl+V as one console command (KEY_LEFTCTRL 29, KEY_V 47).
 const PASTE_KEYS: &str = "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0";
-/// How long a paste gets to be read from the clipboard before the restore puts the old contents back.
-const PASTE_SETTLE: Duration = Duration::from_millis(150);
+/// How long [`Device::type_text`] waits for emu's clipboard to hold the text to paste before Ctrl+V.
+const CLIP_WAIT: Duration = Duration::from_secs(2);
+/// How often that wait reads the clipboard back.
+const CLIP_POLL: Duration = Duration::from_millis(20);
+/// The default wait between the last Ctrl+V and putting the old clipboard back. The guest gives the
+/// host no sign that the app read the clip, so this is a guess: raise it for a slow app.
+pub const PASTE_SETTLE: Duration = Duration::from_millis(500);
 
+/// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// How [`stop_child`] asks a child to stop before the backstop kills it.
@@ -1521,42 +1526,73 @@ impl Device {
     }
 
     /// Types text. What the US keyboard has keys for goes as key events; anything else (accents,
-    /// other scripts, emoji) is pasted: the guest's clipboard is set to the text byte for byte,
-    /// read back to confirm, and pasted with Ctrl+V. The clipboard keeps the pasted text, unless
-    /// `restore_clipboard`: then the contents from before are saved first and put back after the
-    /// paste has been read. Pasting needs simee's emu (stock has no clipboard command) and a
-    /// focused field that takes a paste.
-    pub fn type_text(&self, text: &str, restore_clipboard: bool) -> Result<(), String> {
+    /// other scripts, emoji) is pasted: the clipboard is set to the text byte for byte, read back
+    /// until emu holds it (at most [`CLIP_WAIT`]), and pasted with Ctrl+V. The clipboard keeps the
+    /// pasted text, unless `restore_clipboard`: then the contents from before are saved first and
+    /// put back `settle` after the last paste. Returns whether it restored the clipboard.
+    ///
+    /// Two races remain, because the guest tells the host nothing: emu's read-back proves its own
+    /// clipboard holds the text, not that the guest agent has applied it, and nothing says when the
+    /// app has read the clip, so a restore after `settle` can still beat a slow app (which then
+    /// pastes the old contents). Pasting needs simee's emu and a focused field that takes a paste.
+    pub fn type_text(&self, text: &str, restore_clipboard: bool, settle: Duration) -> Result<bool, String> {
         let runs = paste::split_runs(text);
         if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
-            return self.type_keys(text);
+            return self.type_keys(text).map(|()| false);
         }
-        let needs_emu = |e: String| format!("pasting needs simee's emu: {e}");
-        let saved = if restore_clipboard {
-            Some(self.console(&["clipboard get-hex".into()]).map_err(needs_emu)?.first().map_or("", |l| l.trim()).to_owned())
-        } else {
-            None
-        };
+        self.running_simee("pasting non-ASCII text")?;
+        let saved = if restore_clipboard { Some(self.clipboard_hex()?) } else { None };
         let result = runs.iter().try_for_each(|run| match run {
             Run::Typed(t) => self.type_keys(t),
             Run::Pasted(t) => {
                 let hex = paste::hex_encode(t.as_bytes());
-                self.console(&[format!("clipboard set-hex {hex}")]).map_err(needs_emu)?;
-                // Ctrl+V reads whatever the clipboard holds then: make sure it holds the text.
-                let held = self.console(&["clipboard get-hex".into()])?;
-                if held.first().map(|l| l.trim()) != Some(hex.as_str()) {
-                    return Err("the guest clipboard didn't take the text to paste".into());
-                }
+                self.console(&[format!("clipboard set-hex {hex}")]).map_err(|e| self.clipboard_error(e))?;
+                self.await_clipboard(&hex)?;
                 self.console(&[PASTE_KEYS.into()]).map(drop)
             }
         });
-        let Some(saved) = saved else { return result };
-        // The focused app reads the clipboard when it handles the key: give it time before the
-        // old contents go back.
-        sleep(PASTE_SETTLE);
-        let restored =
-            self.console(&[format!("clipboard set-hex {saved}")]).map(drop).map_err(|e| format!("the clipboard wasn't restored: {e}"));
-        result.and(restored)
+        let Some(saved) = saved else { return result.map(|()| false) };
+        sleep(settle);
+        let restored = self
+            .console(&[format!("clipboard set-hex {saved}")])
+            .map(drop)
+            .map_err(|e| format!("the clipboard wasn't restored: {}", self.clipboard_error(e)));
+        result.and(restored).map(|()| true)
+    }
+
+    /// The guest clipboard as hex (`clipboard get-hex`: exact, where `clipboard get` loses
+    /// newlines and spaces to the console's line format).
+    fn clipboard_hex(&self) -> Result<String, String> {
+        let lines = self.console(&["clipboard get-hex".into()]).map_err(|e| self.clipboard_error(e))?;
+        Ok(lines.first().map_or("", |l| l.trim()).to_owned())
+    }
+
+    fn await_clipboard(&self, hex: &str) -> Result<(), String> {
+        let deadline = Instant::now() + CLIP_WAIT;
+        loop {
+            let held = self.clipboard_hex()?;
+            if held == hex {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the clipboard didn't hold the text to paste within {} ms (it holds {} bytes, not {}); nothing was pasted",
+                    CLIP_WAIT.as_millis(),
+                    held.len() / 2,
+                    hex.len() / 2
+                ));
+            }
+            sleep(CLIP_POLL);
+        }
+    }
+
+    /// An emu from before `clipboard get-hex` answers with the old `clipboard` usage line.
+    fn clipboard_error(&self, e: String) -> String {
+        if e.contains("usage: clipboard") && !e.contains("set-hex") {
+            format!("{}'s emu predates exact clipboard text (`clipboard set-hex`): boot it with this build's emu", self.info.name)
+        } else {
+            e
+        }
     }
 
     fn type_keys(&self, text: &str) -> Result<(), String> {
@@ -2448,7 +2484,7 @@ mod tests {
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        d.type_text("a\u{e9}b", false).expect("type");
+        assert_eq!(d.type_text("a\u{e9}b", false, Duration::ZERO), Ok(false));
         let ctrl_v = "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0";
         assert_eq!(
             wait_for(&fake.console, 6),
@@ -2462,7 +2498,7 @@ mod tests {
             "the pasted text stays on the clipboard: no save, no restore"
         );
         // Plain ASCII never touches the clipboard.
-        d.type_text("a", true).expect("ascii");
+        assert_eq!(d.type_text("a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
         assert!(!wait_for(&fake.console, 6).last().expect("last").starts_with("clipboard"));
     }
 
@@ -2473,7 +2509,7 @@ mod tests {
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         d.console(&["clipboard set-hex 6869".into()]).expect("seed");
-        d.type_text("\u{e9}", true).expect("paste");
+        assert_eq!(d.type_text("\u{e9}", true, Duration::ZERO), Ok(true));
         let log = wait_for(&fake.console, 6);
         assert_eq!(
             log[1..],
@@ -2493,9 +2529,9 @@ mod tests {
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
         let _fake = fake_stock_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        assert!(d.type_text("\u{e9}", false).expect_err("refused").starts_with("pasting needs simee's emu"));
-        assert!(d.type_text("\u{e9}", true).expect_err("refused").starts_with("pasting needs simee's emu"));
-        d.type_text("ok", false).expect("ASCII needs no clipboard");
+        assert!(d.type_text("\u{e9}", false, Duration::ZERO).expect_err("refused").contains("pasting non-ASCII text needs simee's emu"));
+        assert!(d.type_text("\u{e9}", true, Duration::ZERO).expect_err("refused").contains("needs simee's emu"));
+        d.type_text("ok", false, Duration::ZERO).expect("ASCII needs no clipboard");
     }
 
     #[test]
@@ -2508,7 +2544,7 @@ mod tests {
         let r = d.running.clone().expect("running");
         assert!(booted(&r, None), "console answers and the display has frames");
 
-        d.type_text("Hi", false).expect("type");
+        d.type_text("Hi", false, Duration::ZERO).expect("type");
         d.button(Button::Home, Direction::Down).expect("home down");
         d.button(Button::Back, Direction::Up).expect("back up");
         d.key(0x28, Direction::Down).expect("return");

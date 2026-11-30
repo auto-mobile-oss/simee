@@ -237,6 +237,9 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 {"mcpServers": {"simee": {"command": "simee", "args": ["mcp"], "env": {"SIMEE_MCP_TOOLSETS": "core,debug,prefs"}}}}
 ```
 
+`type` pastes text the US keyboard lacks through the device's clipboard on Android, which then
+holds that text unless `restore_clipboard` is set (see `docs/api.md`).
+
 Every method is in one group (`sim_api::catalog::group`, a test fails for one that isn't), and
 `core` is a list there too. `tools/list` holds what was picked; a call to a tool that isn't served
 is refused (`-32602`) with the toolset that has it and the setting to add it, and never reaches the

@@ -449,8 +449,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text; Android: restore_clipboard?; iOS: set?",
-        "Type on the hardware keyboard (iOS: a key report every 3 ms; Android: text the US keyboard lacks is pasted through the guest clipboard, which then holds it unless restore_clipboard)",
+        "device, text; Android: restore_clipboard?, clipboard_settle_ms?; iOS: set?",
+        "Type on the hardware keyboard (iOS: a key report every 3 ms; Android: other text is pasted, replacing the clipboard unless restore_clipboard)",
     ),
     ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),

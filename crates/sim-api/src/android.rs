@@ -522,7 +522,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             sleep(hold);
             null(d.button(button, Direction::Up))
         }
-        "type" => null(d.type_text(need_str(p, "text")?, opt_bool(p, "restore_clipboard")?.unwrap_or(false))),
+        "type" => {
+            let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
+            let restored = d.type_text(need_str(p, "text")?, opt_bool(p, "restore_clipboard")?.unwrap_or(false), settle)?;
+            Ok(if restored {
+                json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old clipboard was put back after settle_ms; an app that reads the clip later would paste the old text"})
+            } else {
+                Value::Null
+            })
+        }
         "key" => {
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
             d.key(usage, Direction::Down)?;

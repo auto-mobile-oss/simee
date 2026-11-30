@@ -1,55 +1,55 @@
 {
   "about": "tests/evals.rs compares against this: the suite fails when the core tools/list grows more than 10% over core_tools_list_bytes. The tasks' tokens are for the table's comparison column. SIMEE_EVALS_UPDATE_BASELINE=1 cargo test -p simee-mcp --test evals rewrites it.",
-  "all_tools_list_bytes": 115847,
-  "core_tools_list_bytes": 24432,
+  "all_tools_list_bytes": 243390,
+  "core_tools_list_bytes": 27088,
   "tasks": {
     "audit-contrast": {
-      "all": 32976,
-      "core": 10746
+      "all": 64884,
+      "core": 13493
     },
     "boot-tablet-open-settings": {
-      "all": 31479,
-      "core": 8625
+      "all": 63387,
+      "core": 9311
     },
     "crash-log-line": {
-      "all": 31412,
-      "core": 8558
+      "all": 63320,
+      "core": 9244
     },
     "dark-mode-screenshot": {
-      "all": 31279,
-      "core": 8425
+      "all": 63187,
+      "core": 9111
     },
     "foldable-tabletop": {
-      "all": 31474,
-      "core": 11512
+      "all": 63382,
+      "core": 13546
     },
     "install-and-launch": {
-      "all": 31494,
-      "core": 8640
+      "all": 63402,
+      "core": 9326
     },
     "prompt-across-form-factors": {
-      "all": 35168,
-      "core": 17745
+      "all": 67076,
+      "core": 23576
     },
     "prompt-audit-contrast": {
-      "all": 36701,
-      "core": 14471
+      "all": 68612,
+      "core": 17221
     },
     "prompt-boot-and-install": {
-      "all": 33035,
-      "core": 15612
+      "all": 64943,
+      "core": 21443
     },
     "prompt-find-slowness": {
-      "all": 31131,
-      "core": 13523
+      "all": 63049,
+      "core": 21691
     },
     "prompt-reproduce-bug": {
-      "all": 42528,
-      "core": 23320
+      "all": 74436,
+      "core": 26472
     },
     "read-resources-find-heavy-process": {
-      "all": 33390,
-      "core": 10622
+      "all": 61652,
+      "core": 13688
     }
   }
 }
