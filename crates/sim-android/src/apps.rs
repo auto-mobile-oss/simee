@@ -49,6 +49,9 @@ pub struct Deadlines {
     pub query: Duration,
     /// How long `am dumpheap`'s file may sit unchanged before it counts as written (`mem`).
     pub dump_poll: Duration,
+    /// How long each process gets to answer the Compose inspector's `start` or `stop`. The agent runs
+    /// on the app's main thread, so a busy app answers late.
+    pub answer: Duration,
 }
 
 impl Default for Deadlines {
@@ -58,6 +61,7 @@ impl Default for Deadlines {
             start: Duration::from_secs(30),
             query: Duration::from_secs(10),
             dump_poll: Duration::from_millis(500),
+            answer: Duration::from_secs(5),
         }
     }
 }

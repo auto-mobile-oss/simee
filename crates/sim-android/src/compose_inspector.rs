@@ -29,9 +29,6 @@ pub const SOURCE: &str = include_str!("../native/compose_inspector.c");
 
 /// Where the agent's file lands on the device before it is copied into the app.
 const DEVICE_TMP: &str = "/data/local/tmp";
-/// How long every process gets to answer `start` or `stop`. The agent runs on the app's main
-/// thread, so a busy app answers late.
-const ANSWER: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(100);
 
 /// A guest ABI the agent builds for.
@@ -398,7 +395,8 @@ impl Adb {
                 Some(Ok(_)) => counted.push((*pid, process.clone())),
                 Some(Err(why)) => errors.push(format!("{process}: {why}")),
                 None => errors.push(format!(
-                    "{process}: no answer in {ANSWER:?} (its main thread is busy, the process is stopped in the background, or it could not load the agent: see `logcat`)"
+                    "{process}: no answer in {:?} (its main thread is busy, the process is stopped in the background, or it could not load the agent: see `logcat`)",
+                    self.deadlines.answer
                 )),
             }
         }
@@ -442,10 +440,10 @@ impl Adb {
     }
 
     /// Polls `read` (which prints `== <pid>` and then that process's report file) until every
-    /// process of `from` has a whole report or [`ANSWER`] has passed: each one's report, its
+    /// process of `from` has a whole report or `deadlines.answer` has passed: each one's report, its
     /// error, or `None` for no answer.
     fn answers(&self, read: &str, from: &[(u32, String)]) -> Result<Vec<Option<Result<Report, String>>>, String> {
-        let deadline = Instant::now() + ANSWER;
+        let deadline = Instant::now() + self.deadlines.answer;
         loop {
             let out = self.shell(read, self.deadlines.query)?;
             let texts = split_answers(&out, from);
@@ -662,12 +660,13 @@ mod tests {
 
     #[test]
     fn a_process_that_never_answers_is_named_and_the_rest_is_counted() {
-        let g = guest("insp-silent", &["silent"]);
+        let mut g = guest("insp-silent", &["silent"]);
+        g.adb.deadlines.answer = Duration::from_millis(300);
         let capture = g.adb.compose_inspect("com.example.app", Duration::ZERO, &mut fake_agent(&g.dir)).expect("capture");
         assert_eq!(capture.processes, ["com.example.app"]);
         assert_eq!(capture.report.nodes[0].starts, 5);
         assert_eq!(capture.notes.len(), 1);
-        assert!(capture.notes[0].starts_with("not counted: com.example.app:remote: no answer in 5s"), "{:?}", capture.notes);
+        assert!(capture.notes[0].starts_with("not counted: com.example.app:remote: no answer in 300ms"), "{:?}", capture.notes);
         // Only the process that started is stopped.
         assert!(
             g.rig
