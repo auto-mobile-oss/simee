@@ -118,7 +118,7 @@ enum Last {
 
 impl Mapping {
     /// Parses `mapping.txt`. A line that is neither a comment, a class nor a member is an error
-    /// naming its line number, as is a file with no class at all (not a mapping).
+    /// naming its line number (never its text: the file may be any host file), as is a file with no class at all (not a mapping).
     pub fn parse(text: &str) -> Result<Mapping, String> {
         let mut m = Mapping::default();
         let mut last = Last::None;
@@ -127,7 +127,7 @@ impl Mapping {
             if line.is_empty() {
                 continue;
             }
-            let at = || format!("mapping line {}: `{}`", i + 1, line);
+            let at = || format!("mapping line {}", i + 1);
             if line.starts_with('#') {
                 apply_metadata(&mut m, &last, line);
                 continue;
@@ -587,11 +587,8 @@ dev.simee.composesample.MainActivityKt$Screen$1 -> s00:
     fn what_is_not_a_mapping_is_refused_with_its_line() {
         assert_eq!(Mapping::parse("").expect_err("empty"), "not an R8 mapping file: it names no class (`original -> obfuscated:`)");
         assert!(Mapping::parse("# only comments\n").is_err());
-        assert_eq!(Mapping::parse("hello\n").expect_err("junk"), "mapping line 1: `hello`: not a class line");
-        assert_eq!(
-            Mapping::parse("    void f() -> a\n").expect_err("orphan"),
-            "mapping line 1: `void f() -> a`: a member before any class"
-        );
-        assert_eq!(Mapping::parse("a -> b:\n    nonsense\n").expect_err("member"), "mapping line 2: `nonsense`: not a member line");
+        assert_eq!(Mapping::parse("hello\n").expect_err("junk"), "mapping line 1: not a class line");
+        assert_eq!(Mapping::parse("    void f() -> a\n").expect_err("orphan"), "mapping line 1: a member before any class");
+        assert_eq!(Mapping::parse("a -> b:\n    nonsense\n").expect_err("member"), "mapping line 2: not a member line");
     }
 }

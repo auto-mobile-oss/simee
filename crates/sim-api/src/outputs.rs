@@ -29,7 +29,8 @@ const DEFS: &[(&str, &str)] = &[
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
-            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null"#,
+            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null,
+            runner: "stock"|"simee"|null"#,
     ),
     (
         "admission",
@@ -42,7 +43,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "usage",
         "{kind?: \"simulator\"|\"emu\"|\"emulator\", id: string, pid?: number, pids: number, cpu_pct: @rate, resident_bytes: number|null,
-            footprint_bytes: number|null, disk_read_bytes_per_s: @rate, disk_write_bytes_per_s: @rate, energy_w: @rate|null,
+            footprint_bytes: number|null, guest_ram_resident_bytes?: number|null, disk_read_bytes_per_s: @rate, disk_write_bytes_per_s: @rate, energy_w: @rate|null,
             name?: string, platform?: string, form_factor?: string|null, sub_platform?: string|null}",
     ),
     (
@@ -138,6 +139,35 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("devices", "[{...@device_fields, parked?: boolean, parked_since?: string|null}]"),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
+    (
+        "tooling_inventory",
+        r#"{platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+            running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
+            items: [{kind: "system_image"|"renderer"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
+                id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
+                in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
+                home?: string, image?: string|null, loaded?: boolean, image_installed?: boolean, empty?: boolean,
+                entries?: number, partial?: [string]}],
+            totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
+    ),
+    (
+        "tooling_check",
+        r#"{platform: "android", checked_at: number, host?: string, channel?: string, offline?: boolean, stale: boolean, stale_reason?: string,
+            updates: number, manifests?: [{url: string, age_secs: number|null}], errors?: [string],
+            items: [{kind: "system_image"|"platform_tools"|"renderer", id: string, installed: string|null, installed_by?: "simee"|"sdkmanager",
+                status: "up_to_date"|"update"|"ahead"|"unknown", channel: string, channel_from: "install"|"setting", pinned: boolean,
+                newest?: {revision: string, channel: string, archive_bytes: number}, license?: string, reason?: string, note?: string}],
+            note?: string}"#,
+    ),
+    (
+        "tooling_policy",
+        r#"{policy: {download: "ask"|"auto"|"never", apply: "ask"|"auto"|"never", delete: "ask"|"auto"|"never", window: string|null},
+            effective: {download: string, apply: string, delete: string},
+            lock: {path: string, exists: boolean, packages: number|null, error?: string,
+                drift?: [{id: string, locked: string, installed: string|null, kind: "missing"|"different"|"unknown"}]},
+            pins: [string], state_file: string, state_error?: string, window_error?: string, note?: string, notes?: [string]}"#,
+    ),
+    ("tooling_pin", "{pins: [string], item?: string, pinned?: boolean, changed?: boolean}"),
     (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
@@ -329,6 +359,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{...@mem, total_pss_bytes: number, total: object, categories: [object], dalvik_details?: [object], objects: {*: number}}",
     ),
     (
+        "ui_updates",
+        "{platform: string, framework: string, source: string, app: string, duration_ms: number, exact: boolean, frames: number|null,
+            passes: number|null, updates: number, skips: number|null, update_ms: number|null,
+            nodes: [{name: string, file: string|null, line: number|null, updates: number, skips: number|null, total_ms: number|null,
+            causes: [string]}], truncated: number, per_frame: [{t_ms: number, updates: number, update_ms: number}]|null,
+            record: string|null, limits: [string]}",
+    ),
+    (
         "mem_history",
         "{...@mem, events: [{event: string, start: string, end: string, size: number|null, stack: [@frame]}], address: string}",
     ),
@@ -438,14 +476,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("shake", "null"),
     (
         "memory",
-        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"active", reporting: boolean, balloon_bytes: number,
+        r#"{host_rss_bytes: number|null, guest_ram_resident_bytes: number|null, balloon: "none"|"waiting"|"no_driver"|"active", reporting: boolean, balloon_bytes: number,
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),
     ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
     (
         "fold",
-        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, folded?: boolean, display?: string, \
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
          duration?: number|null, orientation?: string|null, seconds?: number}",
     ),

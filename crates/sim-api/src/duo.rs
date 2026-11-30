@@ -77,7 +77,7 @@ fn tool(device: &Device) -> Result<Tool, String> {
 pub fn request(p: &Value) -> Result<duo::Fold, String> {
     let mut target = duo::target(opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture"))?;
     if let Some(o) = opt_orientation(p)? {
-        target.orientation = Some(o);
+        target = target.with_orientation(o);
     }
     let duration = match p.get("duration") {
         None | Some(Value::Null) => None,
@@ -88,7 +88,7 @@ pub fn request(p: &Value) -> Result<duo::Fold, String> {
 }
 
 /// `fold` for an iPhone Duo ([`request`]). Answers with the angle SpringBoard left the hinge at
-/// (`angle`; the one asked for, `target`, when it doesn't say) and its posture, whether the device
+/// (`angle`; the one asked for, `target`, when it doesn't say) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
 /// shows its outer screen, the screen in use (`display`) with its size, the space tap, swipe and
 /// touch then take, how the hinge moved, and how long the fold took (`seconds`).
 pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
@@ -155,13 +155,16 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         ));
     }
     let shown = if screen == Screen::Inner { &inner } else { &outer };
-    let (width, height) = shown.size().map_err(err)?;
+    // Upright, as `screen` reports it and touches take it (#943).
+    let raw = shown.size().map_err(err)?;
+    let (width, height) = crate::ios::upright_turn(device, shown, raw).turned(raw);
     let hand = fold.motion == duo::Motion::Hand;
     Ok(json!({
         "angle": angle,
         "angle_source": if logged.is_some() { "springboard" } else { "requested" },
         "target": fold.target.angle,
-        "posture": duo::posture(angle),
+        "posture": fold.target.posture_at(angle),
+        "springboard_posture": duo::posture(angle),
         "folded": screen == Screen::Outer,
         "display": screen.as_str(),
         "width": width,
@@ -264,11 +267,14 @@ fn turn(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), St
 /// 1. where simee last left it under this SpringBoard, unless the lit screen contradicts it
 ///    (another tool folded the device since: the entry is dropped) or SpringBoard logged a pose
 ///    since it was written (another tool moved the hinge without crossing a swap boundary: the
-///    newer line wins; `show` reads only the seconds since, which is short);
+///    newer line wins). `show` reads the time since it was written, at most the past hour; a pose
+///    kept longer ago than that, with no line in the hour, has the rest of that time read once,
+///    like step 3 (the turn then keeps it again, so the next read is short);
 /// 2. else the last pose in the past hour of the running SpringBoard's (`springboard`) log
 ///    (`show`, about a second; iOS 27.2 logs `fullyClosed` as SpringBoard starts);
 /// 3. else, for a SpringBoard up longer than that hour (`up_s`), its whole life once: slow on a
-///    long-running device (about six seconds a day of uptime), and certain to find a pose;
+///    long-running device (about six seconds a day of uptime). It finds the start-up pose unless
+///    the log no longer holds it (a device up long enough for retention to drop it);
 /// 4. else the lit screen (`lit`), only once the read covered the whole life: nothing has swept
 ///    the hinge off either end. Over a partial read it says nothing (a book at 100° lights the
 ///    inner screen, a tent the outer one).
@@ -285,8 +291,11 @@ fn rest(
 ) -> Result<f64, String> {
     let lit = lit();
     if let Some((angle, at)) = kept.filter(|&(a, _)| !duo::contradicts_lit(a, lit)) {
-        let newer = show(now_s.saturating_sub(at)).ok().and_then(|log| duo::resting_angle(log.lines(), springboard));
-        return Ok(newer.unwrap_or(angle));
+        let since = now_s.saturating_sub(at);
+        let mut newer = |secs| show(secs).ok().and_then(|log| duo::resting_angle(log.lines(), springboard));
+        let hour = newer(since.min(duo::REST_READ_MAX_S));
+        let older = || if since > duo::REST_READ_MAX_S { newer(since) } else { None };
+        return Ok(hour.or_else(older).unwrap_or(angle));
     }
     if let Some(angle) = duo::resting_angle(show(up_s.min(duo::REST_READ_MAX_S))?.lines(), springboard) {
         return Ok(angle);
@@ -475,6 +484,14 @@ mod tests {
         assert_eq!((fold.duration, fold.profile), (Some(1.25), Profile::Fade));
         let hand = request(&json!({"folded": false, "motion": "hand", "band": "slow", "orientation": "portrait"})).expect("hand");
         assert_eq!((hand.motion, hand.band, hand.target.orientation), (Motion::Hand, Band::Slow, Some(Orientation::Portrait)));
+        let upright = request(&json!({"posture": "laptop", "orientation": "portrait"})).expect("laptop upright");
+        assert_eq!(
+            upright.target.posture_at(sim_core::duo::BOOK),
+            "half-opened",
+            "an orientation override reports what the device ends up in"
+        );
+        let level = request(&json!({"posture": "laptop", "orientation": "landscape-right"})).expect("laptop level");
+        assert_eq!(level.target.posture_at(sim_core::duo::BOOK), "laptop");
         assert!(request(&json!({"folded": false, "duration": "fast"})).expect_err("type").contains("number of seconds"));
         assert!(request(&json!({"folded": false, "orientation": "sideways"})).expect_err("orientation").contains("unknown orientation"));
         assert!(request(&json!({"folded": false, "band": "fast"})).expect_err("band without hand").contains("motion `hand`"));
@@ -499,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_duo_rotate_rests_where_simee_left_the_hinge_then_where_springboard_logged_it() {
-        // Kept by the last fold or turn under this SpringBoard: no log read at all.
+        // Kept by the last fold or turn under this SpringBoard: only the seconds since are read.
         let kept = |a: f64| Some((a, NOW - 5));
         assert_eq!(rest(kept(BOOK), NOW, 600, quiet, 11248, || Some(OPEN)), Ok(BOOK));
         assert_eq!(rest(kept(BOOK), NOW, 600, quiet, 11248, || None), Ok(BOOK), "no lit verdict: the kept pose stands");
@@ -542,6 +559,33 @@ mod tests {
         assert_eq!(rest(Some((OPEN, NOW - 60)), NOW, 4000, |_| Err("log".to_owned()), 11248, || Some(OPEN)), Ok(OPEN));
         // Another SpringBoard's line is not newer news.
         assert_eq!(rest(Some((OPEN, NOW - 60)), NOW, 4000, |_| Ok(newer.clone()), 99, || Some(OPEN)), Ok(OPEN));
+    }
+
+    #[test]
+    fn a_pose_kept_long_ago_reads_the_hour_first_and_the_time_since_only_when_the_hour_is_quiet() {
+        let kept = Some((OPEN, NOW - DAYS_5));
+        let line = format!("{STALL_BOOK}\n");
+        // A pose in the past hour: that read answers, nothing older is read.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let show = |secs: u64| {
+            asked.borrow_mut().push(secs);
+            Ok(line.clone())
+        };
+        assert_eq!(rest(kept, NOW, DAYS_5 + 60, show, 11248, || Some(OPEN)), Ok(BOOK));
+        assert_eq!(*asked.borrow(), [3600], "capped at the hour");
+        // The line is older than the hour but newer than the kept pose: the time since is read once.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut log = log_from(3601, &line);
+        let show = |secs: u64| {
+            asked.borrow_mut().push(secs);
+            log(secs)
+        };
+        assert_eq!(rest(kept, NOW, DAYS_5 + 60, show, 11248, || Some(OPEN)), Ok(BOOK));
+        assert_eq!(*asked.borrow(), [3600, DAYS_5], "the hour, then since it was kept");
+        // Nothing since it was kept: it stands. A failed longer read leaves it standing too.
+        assert_eq!(rest(kept, NOW, DAYS_5 + 60, quiet, 11248, || Some(OPEN)), Ok(OPEN));
+        let failing = |secs: u64| if secs > 3600 { Err("log".to_owned()) } else { Ok(String::new()) };
+        assert_eq!(rest(kept, NOW, DAYS_5 + 60, failing, 11248, || Some(OPEN)), Ok(OPEN));
     }
 
     #[test]

@@ -54,7 +54,12 @@ const SLIM: &[&str] = &[
 pub fn profile(name: &str) -> Result<&'static Profile, String> {
     PROFILES.iter().find(|p| p.name == name).ok_or_else(|| {
         let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
-        format!("unknown profile `{name}` ({})", names.join(", "))
+        let names = names.join(", ");
+        if sim_core::launchd_profiles::IOS_PROFILES.contains(&name) {
+            format!("unknown profile `{name}` ({names}): `{name}` is an iOS profile; Android has only {names}")
+        } else {
+            format!("unknown profile `{name}` ({names})")
+        }
     })
 }
 
@@ -205,6 +210,10 @@ mod tests {
     fn profiles_are_found_by_name_and_hold_only_package_names() {
         let slim = profile("slim").expect("slim");
         assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim)");
+        assert_eq!(
+            profile("automobile").expect_err("iOS only"),
+            "unknown profile `automobile` (slim): `automobile` is an iOS profile; Android has only slim"
+        );
         for p in slim.disabled {
             crate::apps::package_name(p).expect("a package name: safe in the shell line");
         }

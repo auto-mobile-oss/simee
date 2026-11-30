@@ -440,8 +440,6 @@ struct Gpu {
     blit_module: wgpu::ShaderModule,
     blits: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     blit_u: wgpu::Buffer,
-    /// The blit's uniform for copying the live screen into its display's cache.
-    cache_blit_u: wgpu::Buffer,
     /// Each display's kept frame of the device on show, so a foldable's face whose display is
     /// off keeps its picture while the other display is live, and the live face keeps its
     /// picture through a posture change's blank frames (`Cached`).
@@ -460,10 +458,59 @@ struct Cached {
     format: wgpu::TextureFormat,
     /// The kept copy's own frame uniform: the scene's, sampling the whole texture.
     frame_u: wgpu::Buffer,
-    staged: Option<FrameCopy>,
-    kept: Option<FrameCopy>,
+    copies: Copies<FrameCopy>,
+}
+
+/// What a copy knows of the [`Hold`] generation it holds.
+trait Generation {
+    fn generation(&self) -> u64;
+}
+
+impl Generation for FrameCopy {
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// One display's staged, kept and spare copies, and how a [`Hold`]'s generations move them (#907:
+/// apart from the textures, so a test can walk the bookkeeping).
+struct Copies<T> {
+    staged: Option<T>,
+    kept: Option<T>,
     /// The copy the last keep replaced, reused by the next stage of the same size.
-    spare: Option<FrameCopy>,
+    spare: Option<T>,
+}
+
+impl<T> Default for Copies<T> {
+    fn default() -> Self {
+        Copies { staged: None, kept: None, spare: None }
+    }
+}
+
+impl<T: Generation> Copies<T> {
+    /// Keeps the staged copy when the hold says its generation (`keep`) is kept and it isn't yet:
+    /// it becomes the kept copy and the one it replaces the spare. A copy the hold asks to keep
+    /// that was never made keeps nothing.
+    fn keep(&mut self, keep: Option<u64>) {
+        let generation = |c: &Option<T>| c.as_ref().map(Generation::generation);
+        if let Some(keep) = keep
+            && generation(&self.kept) != Some(keep)
+            && generation(&self.staged) == Some(keep)
+        {
+            self.spare = std::mem::replace(&mut self.kept, self.staged.take());
+        }
+    }
+
+    /// Makes room for a new staged copy when the hold names a generation (`stage`) that isn't
+    /// staged: `None` when it is (nothing to copy), else `Some` of a texture to copy into again
+    /// (the staged copy, or the spare, whichever `fits`), if one does. The staged copy is gone
+    /// either way; the caller stores the new one.
+    fn restage(&mut self, stage: u64, fits: impl Fn(&T) -> bool) -> Option<Option<T>> {
+        if self.staged.as_ref().map(Generation::generation) == Some(stage) {
+            return None;
+        }
+        Some(self.staged.take().filter(&fits).or_else(|| self.spare.take().filter(&fits)))
+    }
 }
 
 /// One copy of a display's frame and the [`Hold`] generation it holds.
@@ -619,7 +666,6 @@ impl Gpu {
             blit_module,
             blits: Vec::new(),
             blit_u: uniform_buffer(device, "simee scene blit", 48),
-            cache_blit_u: uniform_buffer(device, "simee scene cache blit", 48),
             cache: Vec::new(),
             ready: false,
         }
@@ -733,7 +779,7 @@ impl Gpu {
         // A foldable keeps each display's last lit frame for its face while the other is live, and
         // for the live face through a posture change's blank frames.
         if job.body.fold.is_some() {
-            self.cache_live(device, queue, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
+            self.cache_live(device, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
         } else {
             // A body that doesn't fold keeps no last frames: a foldable's go with it.
             self.cache.clear();
@@ -786,7 +832,7 @@ impl Gpu {
             .cache
             .iter()
             .filter(|c| c.device == job.device && (c.display != live || held))
-            .filter_map(|c| c.kept.as_ref().map(|k| (c, k)))
+            .filter_map(|c| c.copies.kept.as_ref().map(|k| (c, k)))
             .collect();
         for (c, k) in &cached {
             queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters));
@@ -978,13 +1024,11 @@ impl Gpu {
     /// Makes the copies `job`'s [`Hold`] asks of the live display, for `job`'s device: keeps the
     /// staged copy of the generation it says is kept, and copies the live screen's rect of the
     /// backdrop (`rect`, backdrop pixels) into a new staged copy when it names a new generation,
-    /// as a render pass (Rune's backdrop copy can't be a copy source: no `COPY_SRC`). Drops the
-    /// caches of other devices. A copy the hold asks to keep that was never made keeps nothing.
-    #[allow(clippy::too_many_arguments)]
+    /// as a texture copy. Drops the caches of other devices. A copy the hold asks to keep that
+    /// was never made keeps nothing.
     fn cache_live(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         backdrop: &wgpu::TextureView,
         job: &Job,
@@ -1000,33 +1044,18 @@ impl Gpu {
                 display,
                 format,
                 frame_u: uniform_buffer(device, "simee scene display cache frame", FRAME_BYTES),
-                staged: None,
-                kept: None,
-                spare: None,
+                copies: Copies::default(),
             });
         }
-        self.blit_pipeline(device, format);
-        let (Some(c), Some((_, pipeline))) =
-            (self.cache.iter_mut().find(|c| c.display == display), self.blits.iter().find(|(f, _)| *f == format))
-        else {
-            return;
-        };
+        let Some(c) = self.cache.iter_mut().find(|c| c.display == display) else { return };
         if c.format != format {
-            (c.format, c.staged, c.kept, c.spare) = (format, None, None, None);
+            (c.format, c.copies) = (format, Copies::default());
         }
-        let generation = |copy: &Option<FrameCopy>| copy.as_ref().map(|k| k.generation);
-        if let Some(keep) = job.hold.kept(display)
-            && generation(&c.kept) != Some(keep)
-            && generation(&c.staged) == Some(keep)
-        {
-            c.spare = std::mem::replace(&mut c.kept, c.staged.take());
-        }
+        c.copies.keep(job.hold.kept(display));
         let Some(stage) = job.hold.staged(display) else { return };
-        if generation(&c.staged) == Some(stage) {
-            return;
-        }
         let fits = |k: &FrameCopy| (k.texture.width(), k.texture.height()) == size;
-        let (texture, view) = match c.staged.take().filter(fits).or_else(|| c.spare.take().filter(fits)) {
+        let Some(reuse) = c.copies.restage(stage, fits) else { return };
+        let (texture, view) = match reuse {
             Some(k) => (k.texture, k.view),
             None => {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1036,7 +1065,8 @@ impl Gpu {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    // A render target too, only to clear what a clipped copy leaves.
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
                 let view = texture.create_view(&Default::default());
@@ -1044,44 +1074,105 @@ impl Gpu {
             }
         };
         let bd = backdrop.texture();
-        // The whole backdrop drawn so that the screen's rect fills the copy: values copied as
-        // they are (no encoding), so the copy holds what the backdrop does.
-        let u = [0.0, 0.0, bd.width() as f32, bd.height() as f32, rect[0], rect[1], rect[2].max(1.0), rect[3].max(1.0), 0.0, 0.0, 0.0, 0.0];
-        queue.write_buffer(&self.cache_blit_u, 0, &bytes(&u));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("simee scene cache blit"),
-            layout: &self.blit_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.cache_blit_u.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(backdrop) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("simee scene display cache"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..4, 0..1);
-        drop(pass);
-        c.staged = Some(FrameCopy { texture, view, quarters: job.placement.quarters, generation: stage });
+        let crop = crop_of(rect, size, (bd.width(), bd.height()));
+        // A screen partly off the backdrop: what the copy doesn't reach is black, not an older
+        // frame's pixels (a reused texture still holds one).
+        if crop.as_ref().is_none_or(|k| !k.covers(size)) {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("simee scene display cache clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            drop(pass);
+        }
+        if let Some(crop) = crop {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: bd,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: crop.src.0, y: crop.src.1, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: crop.dst.0, y: crop.dst.1, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d { width: crop.extent.0, height: crop.extent.1, depth_or_array_layers: 1 },
+            );
+        }
+        c.copies.staged = Some(FrameCopy { texture, view, quarters: job.placement.quarters, generation: stage });
     }
+}
+
+/// The part of a screen's rect that lies on the backdrop, as a texel copy into the screen's
+/// cache texture (whose pixel (0, 0) is the rect's top-left corner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Crop {
+    /// Where the visible part starts on the backdrop.
+    src: (u32, u32),
+    /// Where it lands in the cache: past the rect's part off the left or top edge.
+    dst: (u32, u32),
+    extent: (u32, u32),
+}
+
+impl Crop {
+    /// Whether the copy fills a cache texture of `size`.
+    fn covers(&self, size: (u32, u32)) -> bool {
+        self.dst == (0, 0) && self.extent == size
+    }
+}
+
+/// The copy of `rect` (backdrop pixels: x, y, width, height) into a cache of `size` from a
+/// backdrop of `backdrop` pixels: only the visible sub-rect, at its own offset in the cache, so a
+/// screen past an edge is cropped rather than shifted. None when none of it is on the backdrop.
+fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Crop> {
+    let axis = |start: f32, len: u32, room: u32| {
+        let start = start.round() as i64;
+        let lo = start.max(0);
+        let hi = (start + i64::from(len)).min(i64::from(room));
+        (hi > lo).then(|| (lo as u32, (lo - start) as u32, (hi - lo) as u32))
+    };
+    let (sx, dx, w) = axis(rect[0], size.0, backdrop.0)?;
+    let (sy, dy, h) = axis(rect[1], size.1, backdrop.1)?;
+    Some(Crop { src: (sx, sy), dst: (dx, dy), extent: (w, h) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::camera::IDENTITY;
     use super::*;
+
+    /// #886: a screen past the backdrop's left or top edge is cropped into the cache at its own
+    /// offset, not shifted to the cache's corner; one past the right or bottom is cut short; both
+    /// leave the rest to be cleared. One inside is copied whole.
+    #[test]
+    fn a_clipped_screen_is_cropped_into_its_cache() {
+        let bd = (1000, 800);
+        let inside = crop_of([100.0, 50.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(inside, Crop { src: (100, 50), dst: (0, 0), extent: (300, 600) });
+        assert!(inside.covers((300, 600)));
+        let left_top = crop_of([-10.0, -20.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(left_top, Crop { src: (0, 0), dst: (10, 20), extent: (290, 580) });
+        assert!(!left_top.covers((300, 600)));
+        let right_bottom = crop_of([800.0, 500.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(right_bottom, Crop { src: (800, 500), dst: (0, 0), extent: (200, 300) });
+        assert!(!right_bottom.covers((300, 600)));
+        // Rounding past the edge by a pixel is cut, not copied out of bounds.
+        let by_one = crop_of([700.6, 0.0, 299.6, 800.0], (300, 800), bd).expect("on the backdrop");
+        assert_eq!(by_one.extent, (299, 800));
+        assert_eq!(crop_of([-400.0, 0.0, 300.0, 600.0], (300, 600), bd), None, "wholly off");
+        assert_eq!(crop_of([1000.0, 0.0, 300.0, 600.0], (300, 600), bd), None, "wholly off");
+    }
 
     #[test]
     fn the_duos_camera_half_holds_still_and_its_cover_faces_the_camera_shut() {
@@ -1173,6 +1264,49 @@ mod tests {
         assert!(f.foot[2] < 36.0 && f.foot[3] < 4.0 && f.foot[..2] == [10.0, -2.0]);
         // A body with no height still has a shadow of some width.
         assert!(Floor::under([0.0; 3], [1.0, 0.0, 1.0]).blur >= 1.0);
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Copy(u64, u32);
+
+    impl Generation for Copy {
+        fn generation(&self) -> u64 {
+            self.0
+        }
+    }
+
+    /// #907: a staged copy is kept only when the hold says its own generation is, the copy it
+    /// replaces is reused for the next stage of the same size, and a stage already made isn't
+    /// made again.
+    #[test]
+    fn the_copies_follow_the_holds_generations() {
+        let mut c = Copies::<Copy>::default();
+        // Nothing staged yet: a kept generation asks for a copy that was never made.
+        c.keep(Some(1));
+        assert!(c.kept.is_none(), "nothing to keep");
+        assert_eq!(c.restage(1, |_| true), Some(None), "a copy to make, nothing to reuse");
+        c.staged = Some(Copy(1, 100));
+        assert_eq!(c.restage(1, |_| true), None, "already staged");
+        // Staged is not kept until the hold says so.
+        c.keep(None);
+        c.keep(Some(7));
+        assert!(c.kept.is_none() && c.staged.is_some(), "another generation");
+        c.keep(Some(1));
+        assert_eq!((c.kept.as_ref(), c.staged.as_ref()), (Some(&Copy(1, 100)), None));
+        assert!(c.spare.is_none());
+        // A second stage and keep: the first kept copy becomes the spare.
+        assert_eq!(c.restage(2, |_| true), Some(None));
+        c.staged = Some(Copy(2, 200));
+        c.keep(Some(2));
+        assert_eq!((c.kept.as_ref(), c.spare.as_ref()), (Some(&Copy(2, 200)), Some(&Copy(1, 100))));
+        // The next stage reuses the spare when it fits, and drops it when it doesn't.
+        assert_eq!(c.restage(3, |k| k.1 == 100), Some(Some(Copy(1, 100))));
+        assert!(c.spare.is_none());
+        c.keep(Some(2));
+        assert_eq!(c.kept.as_ref(), Some(&Copy(2, 200)), "kept again: no change");
+        c.staged = Some(Copy(3, 300));
+        assert_eq!(c.restage(4, |k| k.1 == 999), Some(None), "nothing fits: made afresh");
+        assert!(c.staged.is_none() && c.spare.is_none());
     }
 
     /// An iPhone 17 showing its frame upright, with `camera` and `turn`.

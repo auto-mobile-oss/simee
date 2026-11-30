@@ -402,8 +402,9 @@ pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the 
 ///   view in the right panel (#641, [`crate::resources::toggle`]), and is pressed while it is
 ///   shown. ⌘⌥R does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
-///   window's devices through), with the socket in its tooltip. It is a status, not a switch:
-///   the window starts the server and has no way to stop it.
+///   window's devices through), with the socket in its tooltip, or, when it couldn't serve, a red
+///   dot and why in its tooltip (#725). It is a status, not a switch: the window starts the
+///   server and has no way to stop it.
 pub fn sidebar_bottom(s: &State, t: Theme) -> El {
     let resources = nav_item(
         NavItem { key: "resources-toggle", glyph: &icons::GAUGE, label: "Resources", hint: Some("⌘⌥R"), help: RESOURCES_HELP },
@@ -412,9 +413,11 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         t,
     )
     .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)));
-    let (dot, word, help) = match &s.socket {
-        Some(sock) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
-        None => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
+    let (dot, word, help) = match (&s.socket, &s.socket_error) {
+        (Some(sock), _) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
+        // It tried and couldn't (#725): red, and the reason with what to do about it.
+        (None, Some(why)) => (tok::accent(2, true), "off", format!("This window isn't serving the simee API: {why}")),
+        (None, None) => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
     };
     let api = row()
         .key("api-status")
@@ -588,7 +591,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
-        below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
+        // Wrapped, not cut short: at the minimum width it takes two lines (#725).
+        below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).wrap());
     }
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
@@ -638,14 +642,15 @@ fn device_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
 /// The live screen. Pointer positions are local to the element, which has exactly the device's
 /// aspect ratio, so they map to device pixels by scaling alone.
 fn screen(s: &State) -> El {
-    let (w, h) = s.screen_size();
+    // The size and the turn from one snapshot, so this redraw can't box one screen and turn
+    // another (#957).
+    let ((w, h), turn) = s.screen_view();
     let ratio = w as f32 / h.max(1) as f32;
     // Under the 3D view the flat screen is only the scene's texture: square, so its corners hold
     // no stage colour for the body's rounded screen to show.
     let scene = crate::scene::active(s).is_some();
     let corners = if scene { 0.0 } else { screen_radius(s.shape, 10_000.0) };
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
-    let turn = s.screen_rotation();
     let device = match (&s.live, &s.screen) {
         // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
         // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).
@@ -674,7 +679,7 @@ fn screen(s: &State) -> El {
         })
         // With the stylus on (Android tablets), the pointer over the screen is the pen hovering.
         .on_layout(|s: &mut State, r: [f32; 4]| {
-            s.screen_view = (r[2], r[3]);
+            s.screen_points = (r[2], r[3]);
             s.bezel.screen = r;
         })
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
@@ -783,8 +788,9 @@ pub fn turned_as(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, 
 
 /// A live iOS device's framebuffer, presented zero-copy (`crate::surface`), in `device`'s box:
 /// turned `turn` (the window's whole turn: an iPhone Duo's stored one, then the device's
-/// orientation, [`crate::live_turn_of`]), as an iPhone rotated from anywhere shows (#800). The
-/// turned picture is keyed `key`.
+/// orientation counted once, [`crate::live_turn_of`]), as an iPhone rotated from anywhere shows (#800). The
+/// turned picture is keyed `key`. A native surface turns with `El::rotate`, as Rune documents
+/// (anomalyco/rune#2829), so the framebuffer needs no turning of its own.
 pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ratio: f32, corners: f32, key: &str) -> El {
     match turn {
         Rotation::Deg0 => device.native_surface(native, SurfaceFit::Fill),
@@ -914,7 +920,7 @@ mod tests {
         use sim_core::hid::Orientation;
 
         let shared = std::sync::Arc::new(crate::device::Shared::default());
-        shared.size.store((1206 << 16) | 2622, std::sync::atomic::Ordering::Relaxed);
+        shared.set_panel_size((1206, 2622));
         let native = rune::NativeSurface::new();
         let frame = rune::native_surface::ByteFrame {
             width: 2,
@@ -930,7 +936,7 @@ mod tests {
         assert!(h > w * 2.0, "portrait: {w}x{h}");
         assert!(rt.find("device-surface").is_none(), "upright, the box shows the surface itself");
         // The capture thread's read of a rotation made elsewhere.
-        assert!(rt.update_if(|t, _| t.shared.follow(Some(Orientation::LandscapeRight), false)));
+        assert!(rt.update_if(|t, _| t.shared.follow(Some(Orientation::LandscapeRight.rotation()), false)));
         // The box springs to its new shape.
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
@@ -944,6 +950,38 @@ mod tests {
 
     fn info(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+    }
+
+    /// #725: at the window's minimum (420 pt) both panes are collapsed and the note saying why
+    /// wraps onto as many lines as it needs, whole and inside the window.
+    #[test]
+    fn the_narrow_note_wraps_at_the_minimum_width() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.set_viewport((420.0, 700.0), 2.0);
+        settle(&mut rt);
+        let note = info(&rt, "narrow-note").expect("the note");
+        assert_eq!(note.text.as_deref(), crate::panes::narrow_note(&rt.state));
+        assert!(!note.text_cut, "whole: {:?}", note.rect);
+        assert!(note.rect[0] >= 0.0 && note.rect[0] + note.rect[2] <= 420.5, "inside the window: {:?}", note.rect);
+    }
+
+    /// #725: a socket the window can't serve the API on says why, with sim-api's reason: in the
+    /// API row (its word, a red dot and its tooltip) and on the status line.
+    #[test]
+    fn an_api_socket_that_cant_be_served_says_why() {
+        let long = std::path::PathBuf::from(format!("/tmp/{}/simee.sock", "d".repeat(120)));
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        let at = long.clone();
+        rt.update(move |s, _| crate::serve_api(s, at));
+        settle(&mut rt);
+        assert_eq!(rt.state.socket, None);
+        let why = rt.state.socket_error.clone().expect("the reason is kept");
+        assert!(why.contains("bytes, longer than the") && why.contains("SIMEE_SOCKET"), "sim-api's reason: {why}");
+        let api = info(&rt, "api-status").expect("the API row");
+        assert_eq!(api.help, Some(format!("This window isn't serving the simee API: {why}")));
+        assert_eq!(info(&rt, "api-status-word").and_then(|w| w.text).as_deref(), Some("off"));
+        assert_eq!(info(&rt, "api-status-dot").map(|d| d.fill), Some(tok::accent(2, true)), "the app's red");
+        assert_eq!(rt.state.status, Some(format!("API socket {}: {why}", long.display())));
     }
 
     fn press(rt: &mut Runtime<State>, key: &str) {

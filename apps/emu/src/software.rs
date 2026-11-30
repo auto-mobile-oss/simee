@@ -112,8 +112,10 @@ pub fn boot(
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let held = Arc::new(crate::Held::default());
     {
         let stop = stop.clone();
+        let held = held.clone();
         std::thread::Builder::new().name("stop-watch".into()).spawn(move || {
             // QEMU gets 10 s to quit (`emu_vmm::soft`); don't outlive that by much, and a second
             // signal exits at once.
@@ -123,11 +125,16 @@ pub fn boot(
                 crate::on_signal::Forced::Second(_) => eprintln!("emu: a second signal: exiting without finishing the shutdown"),
                 crate::on_signal::Forced::Overrun => eprintln!("emu: shutdown took over 15 s; exiting"),
             }
-            std::process::exit(crate::on_signal::exit_code(sig));
+            // As a hypervisor boot's (#967): logcat's tail drained (bounded), the advertisement
+            // removed, then `_exit`.
+            crate::exit_forced(crate::on_signal::exit_code(sig), &mut crate::Forced(&held));
         })?;
     }
 
     let inst = instance::Instance::prepare(&avd, opts)?;
+    if let Some(spool) = &inst.logcat {
+        let _ = held.logcat.set(spool.clone());
+    }
     opts.camera_links(|k| avd.get(k).map(str::to_string))
         .into_iter()
         .for_each(|(f, s)| emu_vmm::pipe::camera::Cameras::global().link(f, s));
@@ -165,19 +172,23 @@ pub fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;
-    let _advert = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
-    let _display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
+    // The stop watcher holds `held` for the life of the process: an early return removes the
+    // advertisement through the guard.
+    let _advert_guard = crate::AdvertGuard(&held);
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
     let cfg = inst.soft_config(opts, qemu, accel)?;
-    match emu_vmm::soft::run(cfg, stop)? {
+    let code = match emu_vmm::soft::run(cfg, stop)? {
         // 130 or 143 when a signal stopped it.
-        emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => Ok(crate::on_signal::stopped()),
+        emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
         emu_vmm::soft::Exit::Failed(why) => {
             eprintln!("emu: {why}");
-            Ok(ExitCode::FAILURE)
+            1
         }
-    }
+    };
+    crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &held, display })
 }
 
 #[cfg(test)]

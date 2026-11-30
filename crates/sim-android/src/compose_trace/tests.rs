@@ -53,8 +53,18 @@ impl Rig {
             .collect()
     }
 
+    fn measure_in(&self, package: &str, tracing_root: &Path) -> Result<Captured, String> {
+        self.adb().compose_trace(&Request {
+            package,
+            duration: Duration::from_secs(4),
+            top: 5,
+            tracing_lib: None,
+            tracing_root: Some(tracing_root),
+        })
+    }
+
     fn measure(&self, package: &str, seconds: u64, tracing_lib: Option<&Path>) -> Result<Captured, String> {
-        self.adb().compose_trace(&Request { package, duration: Duration::from_secs(seconds), top: 5, tracing_lib })
+        self.adb().compose_trace(&Request { package, duration: Duration::from_secs(seconds), top: 5, tracing_lib, tracing_root: None })
     }
 }
 
@@ -112,6 +122,19 @@ fn a_release_app_without_runtime_tracing_gives_passes_and_frames_and_says_why_no
 }
 
 #[test]
+fn the_window_opens_when_perfetto_starts_not_before_the_tracers_are_asked() {
+    let rig = Rig::new("started");
+    rig.set("pid", "14293\n");
+    rig.set("slow", "0.2\n");
+    rig.fixture("trace", "sections-release-compose-1.13-api36.pftrace");
+    let called = wall_ms();
+    let got = rig.measure(PLAIN, 4, None).expect("measured");
+    let returned = wall_ms();
+    // Two broadcasts of 200 ms each come before perfetto: the window starts after them.
+    assert!(got.started_ms >= called + 400 && got.started_ms <= returned, "{called} {} {returned}", got.started_ms);
+}
+
+#[test]
 fn the_perfetto_sdk_tracer_names_composables_in_the_capture_itself() {
     let rig = Rig::new("sdk");
     rig.set("pid", "14347\n");
@@ -165,6 +188,33 @@ fn a_missing_native_library_is_pushed_when_given_and_explained_when_not() {
     rig.set("push-fails", "");
     let got = rig.measure(LEGACY, 4, Some(&lib.join("libtracing_perfetto.so"))).expect("measured");
     assert!(got.summary.limits.iter().any(|l| l.contains("pushing it failed: adb: error: failed to copy")), "{:?}", got.summary.limits);
+}
+
+/// The library `emu -provision-tracing` fetched is the one pushed, picked by the version the app
+/// asks for and the device's ABI; an unfetched version, and a version that isn't one, push nothing.
+#[test]
+fn a_fetched_native_library_is_pushed_by_the_version_the_app_asks_for() {
+    let rig = Rig::new("fetched");
+    rig.set("pid", "14347\n");
+    rig.set("ENABLE_TRACING", "Broadcast completed: result=11, data=\"{\"exitCode\":11,\"requiredVersion\":\"1.0.1\"}\"\n");
+    rig.fixture("trace", "sections-release-compose-1.13-api36.pftrace");
+    let root = rig.dir.join("tracing-perfetto");
+    std::fs::create_dir_all(root.join("1.0.1/arm64-v8a")).expect("dir");
+    std::fs::write(root.join("1.0.1/arm64-v8a/libtracing_perfetto.so"), b"\x7fELF").expect("lib");
+
+    let got = rig.measure_in(LEGACY, &root).expect("measured");
+    let calls = rig.calls();
+    assert!(calls.iter().any(|c| c.starts_with("push ") && c.contains("1.0.1/arm64-v8a/libtracing_perfetto.so")), "{calls:?}");
+    assert!(got.summary.limits.iter().any(|l| l.contains("wasn't accepted")), "{:?}", got.summary.limits);
+
+    // Another version was asked for: nothing fetched, and the limit says how to fetch it.
+    std::fs::remove_dir_all(root.join("1.0.1")).expect("rm");
+    let got = rig.measure_in(LEGACY, &root).expect("measured");
+    let limit = got.summary.limits.iter().find(|l| l.contains("per-composable")).expect("a limit");
+    assert!(limit.contains("none was fetched") && limit.contains("emu -provision-tracing 1.0.1"), "{limit}");
+
+    // The version is the app's word: one that climbs out of the directory is not looked up.
+    assert!(!super::is_version("../../x") && !super::is_version("") && super::is_version("1.0.0-rc01"));
 }
 
 #[test]

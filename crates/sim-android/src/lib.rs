@@ -47,7 +47,7 @@ pub use emu_avd::Env;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{Avd, NewAvd, Running};
-use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
 use sim_core::gesture::{Phase, Sample, pace, pace_samples};
@@ -237,7 +237,8 @@ impl Android {
     }
 
     /// Every running emulator: simee's (their advertisements), then the stock emulator's
-    /// ([`StockCache::instances`](listing::StockCache::instances)) for AVDs simee doesn't run.
+    /// ([`StockCache::instances`](listing::StockCache::instances): its own advertisement, checked,
+    /// else its locks) for AVDs simee doesn't run.
     fn running(&self) -> Vec<Running> {
         self.running_among(&self.listed())
     }
@@ -258,24 +259,36 @@ impl Android {
 
     /// [`Android::running`] for the AVDs `avds` ([`Android::listed`]).
     fn running_among(&self, avds: &[(String, Option<PathBuf>)]) -> Vec<Running> {
-        let mut all = self.simee_running();
-        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &all);
+        let advertised = self.advertised();
+        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &advertised);
+        let mut all: Vec<Running> = advertised.into_iter().filter(|r| r.simee).collect();
         all.extend(stock);
         all
     }
 
-    fn simee_running(&self) -> Vec<Running> {
+    /// Every live advertisement in the discovery directory: simee's `emu`, and stock 37.x run with
+    /// gRPC, whose ones are only checked candidates for [`listing::StockCache`] (#927).
+    fn advertised(&self) -> Vec<Running> {
         self.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default()
     }
 
     /// The emulator running AVD `name` alone (simee's, else the stock one's): reads that AVD's
     /// lock only, not every AVD's, which is what a call on one device needs.
     fn running_of(&self, name: &str) -> Option<Running> {
-        let simee = self.simee_running();
-        match simee.iter().find(|r| r.avd_name == name) {
+        let advertised = self.advertised();
+        match advertised.iter().find(|r| r.simee && r.avd_name == name) {
             Some(r) => Some(r.clone()),
-            None => self.stock.instance(&self.env, name, &simee),
+            None => self.stock.instance(&self.env, name, &advertised),
         }
+    }
+
+    /// How much of AVD `name`'s guest RAM the host holds resident, as its emu measures it over
+    /// its own mapping (console `memory resident`); `None` when it isn't running under simee's
+    /// emu, the emu predates the command, or the host can't say (#1004). One console round trip.
+    pub fn guest_ram_resident(&self, name: &str) -> Option<u64> {
+        let r = self.running_of(name).filter(|r| r.simee)?;
+        let lines = console::send(r.console_port, &["memory resident".to_owned()]).ok()?;
+        sim_core::memory::parse_resident_line(lines.first()?)
     }
 
     /// Each running emulator's AVD name (a device's UDID) and adb serial, for a caller that scopes
@@ -375,6 +388,7 @@ impl Android {
             platform: Platform::Android,
             form_factor: None,
             sub_platform: None,
+            runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
         };
         let avd = dir.and_then(|dir| self.env.load_in(name, dir.to_path_buf()).ok());
         if let Some(avd) = &avd {
@@ -637,7 +651,9 @@ impl Android {
         }
         device.stop_head_unit(self).map_err(|e| format!("{}'s head unit: {e}; not deleting it", device.info.name))?;
         // Also refuses one a stock emulator holds that hasn't advertised itself (its lock files).
-        self.env.delete_avd_in(&device.info.udid, self.running_dir.as_deref()).map_err(|e| e.to_string())
+        self.env
+            .delete_avd_with(&device.info.udid, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid))
+            .map_err(|e| e.to_string())
     }
 
     /// Shuts `device` down ([`Device::shutdown`]), stopping its head unit (`car_start`) and that
@@ -844,6 +860,9 @@ pub const ROTATE_SETTLE: Duration = Duration::from_secs(3);
 const ROTATE_POLL: Duration = Duration::from_millis(200);
 /// The most the read before the turn may take (within [`ROTATE_SETTLE`]): it delays the turn itself.
 const ROTATE_BEFORE: Duration = Duration::from_secs(1);
+/// How long `memory` waits for the balloon's driver it just loaded to start the device (the probe
+/// takes milliseconds; the rest covers a loaded host).
+pub const BALLOON_START: Duration = Duration::from_secs(3);
 
 /// What a [`Device::rotate`] did to the guest's display.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -930,11 +949,40 @@ impl Device {
     /// emu runs with `-balloon`, the balloon's size and target and the guest's free, available
     /// and total memory. `target_mib` first asks the balloon to hold that much (0 lets it all
     /// go). The console's `memory`; the stock emulator has no such command.
-    pub fn memory(&self, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
+    ///
+    /// A balloon still waiting for its driver gets one (#914): stock images never load
+    /// `virtio_balloon` themselves, so this loads it over adb as root
+    /// ([`sim_core::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
+    /// [`BALLOON_START`] for the driver to start the device. A guest that can't load it (no root
+    /// shell, no module) reports `no_driver` rather than waiting for good.
+    pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
+        use sim_core::memory::{Balloon, DriverLoad, LOAD_DRIVER};
         let command = match target_mib {
             Some(mib) => sim_core::memory::target_command(mib)?,
             None => "memory".to_owned(),
         };
+        let mut report = self.memory_report(command)?;
+        if report.balloon != Balloon::Waiting {
+            return Ok(report);
+        }
+        let Ok(adb) = self.adb(android) else { return Ok(report) };
+        let Ok((_, out)) = adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query) else { return Ok(report) };
+        match DriverLoad::parse(&out) {
+            Some(DriverLoad::Loaded | DriverLoad::Bound) => {
+                let deadline = Instant::now() + BALLOON_START;
+                while report.balloon == Balloon::Waiting && Instant::now() < deadline {
+                    sleep(Duration::from_millis(100));
+                    report = self.memory_report("memory".to_owned())?;
+                }
+            }
+            Some(load) => report.balloon = load.waiting_balloon(),
+            None => {}
+        }
+        Ok(report)
+    }
+
+    /// One console `memory` (or `memory target`) and its report.
+    fn memory_report(&self, command: String) -> Result<sim_core::memory::Report, String> {
         let port = self.running_simee("the memory report")?.console_port;
         let lines = console::send(port, &[command]).map_err(|e| {
             if e.contains("'memory' is not implemented") {
@@ -2082,6 +2130,15 @@ mod tests {
     }
 
     #[test]
+    fn running_devices_say_which_emulator_runs_them() {
+        let f = fixture("runner");
+        let run = |name: &str, simee| Running { pid: 1, avd_name: name.into(), console_port: 5750, adb_port: 5751, avd_dir: None, simee };
+        let running = [run("a", true), run("b", false)];
+        let runner = |n| f.android.describe_in(n, None, &running).info.runner;
+        assert_eq!((runner("a"), runner("b"), runner("c")), (Some(Runner::Simee), Some(Runner::Stock), None));
+    }
+
+    #[test]
     fn stock_shutdown_refuses_a_pid_that_is_no_longer_its_qemu() {
         let f = fixture("stockkill");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
@@ -2463,6 +2520,77 @@ esac
         std::fs::write(&adb, format!("#!/bin/sh\necho run >> {}/adb-runs\necho 1\n", f.root.display())).expect("adb");
         std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         f.root.join("adb-runs")
+    }
+
+    /// A fake `adb` that answers simee's balloon driver load with `<root>/balloon-mode`'s marker
+    /// (`loaded` also creates `<root>/balloon.loaded`, the fake guest's driver), logging each run
+    /// to `<root>/adb-log`.
+    fn balloon_adb(f: &Fixture, mode: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = f.root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&dir).expect("platform-tools");
+        let root = f.root.display();
+        std::fs::write(f.root.join("balloon-mode"), mode).expect("mode");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> {root}/adb-log\ncase \"$*\" in *@balloon:*) m=$(cat {root}/balloon-mode); \
+             [ \"$m\" = loaded ] && touch {root}/balloon.loaded; echo \"@balloon:$m\";; esac\n"
+        );
+        std::fs::write(dir.join("adb"), script).expect("adb");
+        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[test]
+    fn memory_loads_the_balloon_driver_a_stock_image_leaves_out() {
+        let f = fixture("balloonload");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        *fake.balloon_driver.lock().expect("driver") = Some(f.root.join("balloon.loaded"));
+        balloon_adb(&f, "loaded");
+        let d = f.android.device("phone").expect("running");
+        let r = d.memory(&f.android, None).expect("memory");
+        assert_eq!(r.balloon, sim_core::memory::Balloon::Active, "{r:?}");
+        assert_eq!(r.guest_total_bytes, Some(crate::testing::FAKE_GUEST_TOTAL), "the driver's statistics");
+        let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran");
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("shell ") && log.contains("modprobe -d $d virtio_balloon"), "{log}");
+        // Running now: no second load.
+        assert_eq!(d.memory(&f.android, Some(256)).expect("target").target_bytes, 256 << 20);
+        assert_eq!(std::fs::read_to_string(f.root.join("adb-log")).expect("log").lines().count(), 1);
+        let console = fake.console.lock().expect("console").clone();
+        assert_eq!(console.first().map(String::as_str), Some("memory"));
+        assert_eq!(console.last().map(String::as_str), Some("memory target 256"));
+    }
+
+    #[test]
+    fn memory_says_no_driver_when_the_guest_cant_load_one() {
+        use sim_core::memory::Balloon;
+        let f = fixture("balloonnone");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        *fake.balloon_driver.lock().expect("driver") = Some(f.root.join("balloon.loaded"));
+        let d = f.android.device("phone").expect("running");
+        for (mode, balloon) in
+            [("noroot", Balloon::NoDriver), ("nomodule", Balloon::NoDriver), ("failed", Balloon::NoDriver), ("booting", Balloon::Waiting)]
+        {
+            balloon_adb(&f, mode);
+            let r = d.memory(&f.android, None).expect("memory");
+            assert_eq!((r.balloon, r.guest_total_bytes), (balloon, None), "{mode}");
+            assert_eq!(r.host_rss_bytes, Some(crate::testing::FAKE_HOST_RSS), "{mode}: the host's side still reads");
+        }
+        // adb that answers nothing it knows: the console's word stands.
+        std::fs::write(f.root.join("balloon-mode"), "").expect("mode");
+        assert_eq!(d.memory(&f.android, None).expect("memory").balloon, Balloon::Waiting);
+    }
+
+    #[test]
+    fn memory_of_a_running_balloon_never_reaches_adb() {
+        let f = fixture("balloonup");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        balloon_adb(&f, "loaded");
+        let d = f.android.device("phone").expect("running");
+        assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
+        assert!(!f.root.join("adb-log").exists(), "adb isn't run for a balloon that runs");
     }
 
     fn adb_runs(counter: &Path) -> usize {
@@ -2872,10 +3000,14 @@ esac
         let ad = std::fs::read_to_string(&me).expect("fake ad");
         let console = Running::parse(&format!("pid_{}.ini", std::process::id()), &ad).expect("parse").console_port;
         let run = f.android.running_dir.clone().expect("running");
+        // Each fake advertises itself only as it prints its boot line. The four share one console
+        // and the fake adb says every device booted, so an advertisement up during the boot let
+        // adb's fallback (a second in) take `slow` as booted 0.5 s early: on a loaded runner that
+        // came before f3 started (#795).
         let launch = |d: &Device, _port: u16| {
             let took = if d.info.udid == "slow" { 1.5 } else { 0.2 };
             sh(&format!(
-                "printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; sleep {took}; \
+                "sleep {took}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
                  echo 'emu: boot completed in {took}s'; sleep 3",
                 d.info.udid,
                 run.display()

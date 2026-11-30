@@ -21,7 +21,10 @@ cargo run --release --features tooling -- --snap shot.png --scene demo   # the s
 ```
 
 `scripts/desktop-app.sh` builds the window as `simee.app`, a macOS bundle with simee's icon, so
-the Dock and Finder show the mark. The mark in the window ([brand.md](design/brand.md)) is the
+the Dock and Finder show the mark. It also builds the iOS camera shim (`shims/ios-camera/build.sh`,
+which needs Xcode's iOS simulator SDK) into `Contents/MacOS/ios-camera/`, beside the executable,
+where the Camera pane finds it as the CLI does (`SIMEE_CAMERA_SHIM` still overrides), and signs the
+bundle ad hoc with it inside; a shim that doesn't build fails the bundle. The mark in the window ([brand.md](design/brand.md)) is the
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 
@@ -175,7 +178,12 @@ for half a second), or the live frame until it has been shown; each fades over t
 travel to where it faces away. Through a posture change (a sweep, a `fold` call out, and 3 s after)
 a black live frame doesn't reach the faces: the iPhone Duo blanks both screens for about 1.5 s as
 it swaps them, and each face keeps its last lit frame until the device sends a lit one (#896,
-`sim_core::screen_hold`). Outside a change a black screen shows black. The angle goes to the device through the API's `fold`: an
+`sim_core::screen_hold`). The kept frame lags the screen by 0.2 to 0.4 s: a copy is kept only after the live frame has
+read lit for 0.2 s, so the face shows a picture a little older than the last lit frame the device
+sent. A `fold` call that never
+returns holds for 15 s at most, counted from the latest call (each new call restarts the count,
+so a run of folds holds as long as it runs). Outside a change a black screen
+shows black. The angle goes to the device through the API's `fold`: an
 Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
 iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
 nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its
@@ -459,14 +467,16 @@ Its rows and columns follow AutoMobile's desktop network table:
   on the Desktop (`simee-network-<ms>.har`, mode 0600) through `network_har`, which a browser's
   network panel opens; the status line says where, how many requests, and what the file is
   missing (flows the log had already dropped, tunnels it couldn't decode). Credential headers read
-  `[redacted]` and bodies are left out: `simee call network_har` with `bodies: true` or
-  `reveal: true` writes them.
+  `[redacted]` and bodies are left out. `network_har` with `bodies: true` or `reveal: true`
+  writes them, but only the process that holds the proxy answers it: `simee call` reaches the
+  default socket, not this window, so send it to the window's own socket, `$TMPDIR/simee-desktop.sock`
+  (or `$SIMEE_SOCKET`, which the window and `simee call` both read: set it the same for both, or pass `--socket`).
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
   process id, protocol, content type, time to first byte, how inspection saw it, category, local
   and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
   Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
-  other text as it is, binary as its size, with a line giving its type, size, a gzip or deflate
+  other text as it is with a copy button (UTF-16 by its mark or charset, Windows-1252 by its charset; the first 64 KB laid out, the copy button takes all, the decoded text kept across redraws, #940; any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
   undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
   Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
   request to inspect headers and timing".
@@ -678,7 +688,10 @@ there are. The bottom toggles are what isn't about one device:
 - **Resources** (⌘⌥R): shows and hides the [resource panel](#resource-panel) in the panel's
   place (showing the panel if it was hidden), and is pressed while it shows.
 - **API**: whether this window serves simee's API (on or off), with its socket in the tooltip.
-  It is a status, not a switch: the window starts the server and can't stop it.
+  When it couldn't serve (a `SIMEE_SOCKET` too long for a socket's path, #725) the dot is red and
+  the tooltip says why and what to set; the status line and the log (stderr) say it too (the
+  headless scene `api-unserved` shows it). It is a status, not a switch: the window starts the
+  server and can't stop it.
 
 **New device** opens the create-device window (`desktop/src/new_device.rs`, #835), four steps
 with Back and Next, filled from the API's `device_types` and `runtimes`:
@@ -799,7 +812,8 @@ its own, so it has no device list toggle: its menu bar holds its own items, so �
 pressed there change nothing in the main window, and ⌘⌥I, ⌘⌥L, ⌘⌥N and ⌘⌥1 to ⌘⌥9 work its own
 sidebar. A window too narrow for the panes beside the screen's 420 points first draws
 them narrower (down to their minimums, saving nothing), then collapses the panel, then the
-list, with a note on the stage, and brings each back once there's room again. A pane hidden by
+list, with a note on the stage (wrapped onto a second line at the narrowest), and brings each
+back once there's room again. A pane hidden by
 hand stays hidden. With both panes chosen, the panel collapses below 880 points (the stage's 420
 plus the list's 180 and the panel's 280 minimums) and the list below 600. The window narrows live
 to 420 points wide (560 tall), the stage alone with its toolbar's overflow menu
@@ -945,7 +959,10 @@ its device on API lanes of its own, and the other panes say they're the main win
 by device. Its Logs pane on an Android device reads the guest's log on its own lane too
 ([Logs](#logs)). It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside
-the traffic lights, with no bar or line of its own, and its empty parts move the window.
+the traffic lights, with no bar or line of its own, and its empty parts move the window. A
+portrait phone's pop-out drags narrower than its toolbar (it keeps the device's shape down to 320
+points tall): the buttons that don't fit move to a … menu at the toolbar's end, the dimmed 3D
+toggle first and Pop Back In last.
 
 A popped device that stops, shut down from the resource panel, the CLI or a script, or an
 emulator that went away, lets go of its connection at once: the pop-out says the device stopped

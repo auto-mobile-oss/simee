@@ -8,6 +8,7 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{class, msg_send, sel};
 use sim_core::frame::Frame;
 use sim_core::framebuffer::{self, Port};
+use sim_core::hid::Orientation;
 use sim_core::pixels::bgra_to_rgba;
 use sim_core::shot::{Stamp, hash_rows};
 
@@ -113,6 +114,22 @@ impl Display {
         let props = rt::object_prop(&self.descriptor, sel!(screenProperties)).ok()?;
         // SAFETY: `screenID` returns an unsigned 32-bit integer.
         unsafe { rt::send_scalar(&props, sel!(screenID)) }
+    }
+
+    /// The interface orientation the device last told this screen (`screenProperties.uiOrientation`,
+    /// what `simctl io enumerate` prints as "UI Orientation"): SpringBoard's, which stays put where
+    /// the interface doesn't follow the device (an iPhone held upside down). None where the
+    /// descriptor doesn't say, and for 0 (ambiguous: an external screen, or before SpringBoard said)
+    /// or anything unknown ([`Orientation::from_ui`]).
+    pub fn ui_orientation(&self) -> Option<Orientation> {
+        if !rt::responds(&self.descriptor, sel!(screenProperties)) {
+            return None;
+        }
+        let props = rt::object_prop(&self.descriptor, sel!(screenProperties)).ok()?;
+        // SAFETY: `uiOrientation` returns an unsigned 32-bit integer (SimFramebuffer's
+        // `SimDisplaySetCurrentUIOrientation` message carries it as one).
+        let value: u32 = unsafe { rt::send_scalar(&props, sel!(uiOrientation)) }?;
+        Orientation::from_ui(value)
     }
 
     /// Whether the screen shows anything ([`sim_core::duo::lit`] on a sparse grid): a built-in

@@ -15,7 +15,14 @@ use sim_core::form_factor::FormFactor;
 use sim_core::link::{self, Forward, LinkKind, LinkState, Member, Record, RecordMember, Role};
 use sim_core::platform::Platform;
 
+use sim_android::wear::{Handshake, Unbridged};
+use sim_core::wear::PairingProgress;
+
+use super::wear::{self, WearFacts, WearSeen};
 use crate::params::{opt_bool, str_param};
+
+/// What a host with no adb says of a Wear OS call.
+const NO_WEAR: &str = "Wear OS pairing runs adb on Android devices";
 
 /// Each member's copy of its links, in its state directory.
 pub const LINKS_FILE: &str = "links.json";
@@ -57,6 +64,27 @@ pub(crate) trait RecordHost {
     fn forwards(&mut self, dev: &Dev) -> Result<Vec<(u16, u16)>, String>;
     /// The TCP ports something in the running `dev` listens on.
     fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String>;
+    /// What the preflight reads of the running Android `dev` (Wear OS links, `wear.rs`).
+    fn wear_facts(&mut self, _: &Dev) -> Result<WearFacts, String> {
+        Err(NO_WEAR.into())
+    }
+    /// Bridges the running `watch` to the running `phone` (`sim_android::wear::bridge_with`): the
+    /// host port. `saved` is the pair's own, `taken` every other pair's.
+    fn wear_bridge(&mut self, _: &Dev, _: &Dev, _: Option<u16>, _: &[u16]) -> Result<u16, String> {
+        Err(NO_WEAR.into())
+    }
+    /// The companion's handshake on the phone for the watch, waiting at most `wait`.
+    fn wear_handshake(&mut self, _: &Dev, _: &Dev, _: std::time::Duration) -> Result<Handshake, String> {
+        Err(NO_WEAR.into())
+    }
+    /// What the guests say of a pair bridged on host port `port`.
+    fn wear_observe(&mut self, _: &Dev, _: &Dev, _: u16) -> Result<WearSeen, String> {
+        Err(NO_WEAR.into())
+    }
+    /// Takes a bridge down on the devices given (`sim_android::wear::unbridge`).
+    fn wear_unbridge(&mut self, _: Option<&Dev>, _: Option<&Dev>, _: u16, _: &str, _: &[u16]) -> Result<Unbridged, String> {
+        Err(NO_WEAR.into())
+    }
     /// A new link id: `lnk-` and 8 hex digits.
     fn new_id(&mut self) -> Result<String, String>;
     /// Now, ISO 8601 in UTC to the second.
@@ -142,12 +170,17 @@ fn copies(host: &mut dyn RecordHost, devs: &[Dev]) -> Vec<Record> {
 /// `dev`'s own copy lost (a write that failed, an iOS `erase` before simee kept the file).
 pub(crate) fn of_device(host: &mut dyn RecordHost, dev: &Dev) -> Result<Vec<Record>, String> {
     let mut all = host.read(dev)?;
-    all.extend(every(host)?);
-    Ok(link::merge(all).into_iter().filter(|r| r.has(dev.platform, &dev.id)).collect())
+    all.extend(all_records(host)?);
+    Ok(link::merge(all).into_iter().filter(|r| !r.is_tombstone() && r.has(dev.platform, &dev.id)).collect())
 }
 
-/// Every record any device holds.
+/// Every link any device holds.
 pub(crate) fn every(host: &mut dyn RecordHost) -> Result<Vec<Record>, String> {
+    Ok(all_records(host)?.into_iter().filter(|r| !r.is_tombstone()).collect())
+}
+
+/// Every record any device holds, tombstones too: what a bridge's port must stay clear of.
+pub(crate) fn all_records(host: &mut dyn RecordHost) -> Result<Vec<Record>, String> {
     let devs = host.all()?;
     Ok(copies(host, &devs))
 }
@@ -158,6 +191,10 @@ pub(crate) fn find(host: &mut dyn RecordHost, id: &str) -> Result<Record, String
 }
 
 /// The record's members as devices, `None` for one that no longer exists, in its order.
+pub(crate) fn members_for(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<(RecordMember, Option<Dev>)>, String> {
+    members_of(host, r)
+}
+
 fn members_of(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<(RecordMember, Option<Dev>)>, String> {
     let mut out = Vec::new();
     for m in &r.members {
@@ -187,6 +224,17 @@ fn phone_first(members: &mut [(RecordMember, Option<Dev>)]) {
 /// The record as the link object every method returns, its state derived from the members and the
 /// forwards saved (`override_state`: what a probe found instead).
 fn link_json(host: &mut dyn RecordHost, r: &Record, override_state: Option<(LinkState, String)>) -> Result<Value, String> {
+    link_json_with(host, r, override_state, None)
+}
+
+/// [`link_json`], with the companion's last state of a handshake this call ran (`progress`): a
+/// Wear OS pair's state is read from its guests ([`wear::state`]) and says what a person has to do.
+pub(crate) fn link_json_with(
+    host: &mut dyn RecordHost,
+    r: &Record,
+    override_state: Option<(LinkState, String)>,
+    progress: Option<&PairingProgress>,
+) -> Result<Value, String> {
     let mut members = members_of(host, r)?;
     phone_first(&mut members);
     let states: Vec<Member<'_>> = members
@@ -207,7 +255,16 @@ fn link_json(host: &mut dyn RecordHost, r: &Record, override_state: Option<(Link
             d.running.then(|| format!("{}'s port {}", d.name, f.port))
         })
         .collect();
-    let (state, reason) = override_state.unwrap_or_else(|| link::record_state(&states, &unforwarded));
+    let mut needs = None;
+    let (state, reason) = match override_state {
+        Some(o) => o,
+        None if r.mechanism == link::ADB_FORWARD => {
+            let (state, reason, n) = wear::state(host, r, &members, progress);
+            needs = n;
+            (state, reason)
+        }
+        None => link::record_state(&states, &unforwarded),
+    };
     let json_members: Vec<Value> = members
         .iter()
         .map(|(m, d)| {
@@ -233,6 +290,10 @@ fn link_json(host: &mut dyn RecordHost, r: &Record, override_state: Option<(Link
     });
     if r.mechanism == link::NET_FORWARD {
         out["forwards"] = json!(r.params.forwards);
+    }
+    if r.mechanism == link::ADB_FORWARD {
+        out["needs"] = json!(needs);
+        out["phone_port"] = json!(r.params.phone_port);
     }
     Ok(out)
 }
@@ -266,7 +327,9 @@ pub(crate) fn link(host: &mut dyn RecordHost, kind: LinkKind, devs: &[Dev], role
     for d in devs {
         each.push(host.read(d)?);
     }
-    let found = link::merge(each.iter().flatten().cloned()).into_iter().find(|r| r.kind == kind.as_str() && r.same_members(&ids));
+    let found = link::merge(each.iter().flatten().cloned())
+        .into_iter()
+        .find(|r| !r.is_tombstone() && r.kind == kind.as_str() && r.same_members(&ids));
     // A member whose copy is missing or older (a write that failed) gets the winner back.
     let in_step = found.as_ref().is_some_and(|f| each.iter().all(|copy| copy.iter().any(|r| r.id == f.id && r.rev == f.rev)));
     let before = found.clone();
@@ -374,7 +437,7 @@ fn establish(
 
 /// Writes `r` into every member's copy, in sorted member order (so two calls take the locks in
 /// the same order), replacing the one there. A failure says whether any copy was written.
-fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Result<(), (bool, String)> {
+pub(crate) fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Result<(), (bool, String)> {
     let (mut saved, mut failed) = (Vec::new(), Vec::new());
     for d in sorted(devs) {
         let mut change = |links: &mut Vec<Record>| {
@@ -400,7 +463,7 @@ fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Result<(), (bool
 type Live = Result<Vec<(u16, u16)>, String>;
 
 /// `devs` in the one order every call takes their locks in: platform, then id in any case.
-fn sorted(devs: &[Dev]) -> Vec<&Dev> {
+pub(crate) fn sorted(devs: &[Dev]) -> Vec<&Dev> {
     let mut order: Vec<&Dev> = devs.iter().collect();
     order.sort_by(|a, b| (a.platform.as_str(), a.id.to_ascii_lowercase()).cmp(&(b.platform.as_str(), b.id.to_ascii_lowercase())));
     order
@@ -412,6 +475,31 @@ pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(V
     let (mut unlinked, mut teardown) = (Vec::new(), Vec::new());
     for r in targets {
         let members = members_of(host, r)?;
+        // A reconcile rebuilding this record's bridge holds these locks too: hold them from here
+        // to the last copy removed, and read the record again, so an unlink after the reconcile
+        // takes down the bridge it made, on the port it kept.
+        let devs: Vec<Dev> = members.iter().filter_map(|(_, d)| d.clone()).collect();
+        let _held: Vec<_> = sorted(&devs).into_iter().map(|d| host.hold(d)).collect::<Result<_, _>>()?;
+        let Some(r) = every(host)?.into_iter().find(|c| c.id == r.id) else {
+            // Another unlink removed it first.
+            unlinked.push(json!(r.id));
+            teardown.push(json!({"id": r.id}));
+            continue;
+        };
+        let r = &r;
+        let members = members_of(host, r)?;
+        if r.mechanism == link::ADB_FORWARD {
+            let (done, errors) = wear::unlink(host, r, &members);
+            if done {
+                unlinked.push(json!(r.id));
+            }
+            let mut entry = json!({"id": r.id});
+            if !errors.is_empty() {
+                entry["error"] = json!(errors.join("; "));
+            }
+            teardown.push(entry);
+            continue;
+        }
         let mut errors = Vec::new();
         // Each running member's forwards, read once: a saved host port the adb server no longer
         // has as this forward (a reboot dropped it, maybe another forward has the port now) is
@@ -479,6 +567,9 @@ pub(crate) fn links(
 /// still the adb server's and something listens on its port. A forward gone, or a port nothing
 /// listens on yet, leaves the link `pending` with that as its reason.
 pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, String> {
+    if r.mechanism == link::ADB_FORWARD {
+        return wear::status(host, r);
+    }
     let mut members = members_of(host, r)?;
     phone_first(&mut members);
     let check = |name: String, ok: bool, detail: String| json!({"name": name, "ok": ok, "detail": detail});
@@ -562,6 +653,8 @@ pub(crate) fn opt_kind(p: &Value) -> Result<Option<LinkKind>, String> {
 pub(crate) mod fake {
     use std::collections::BTreeMap;
 
+    use sim_core::wear::COMPANION_PORT;
+
     use super::*;
 
     #[derive(Default)]
@@ -584,6 +677,18 @@ pub(crate) mod fake {
         pub refuse_read: Vec<String>,
         next_port: u16,
         next_id: u32,
+        /// Wear OS: the watches' reverses, (device id, host port).
+        pub reverses: Vec<(String, u16)>,
+        /// Wear OS: a device's preflight facts; devices not here are a fine API 34 with Play.
+        pub facts: BTreeMap<String, WearFacts>,
+        /// Wear OS: what the next handshake ends with; `None` is a pairing that succeeds.
+        pub handshake: Option<Result<(Vec<PairingProgress>, sim_android::wear::End), String>>,
+        /// Wear OS: (phone id, node) the phone's status lists connected.
+        pub connected: Vec<(String, String)>,
+        /// Wear OS: the watches' nodes, by device id (set by a handshake).
+        pub nodes: BTreeMap<String, String>,
+        /// Wear OS: every bridge, handshake and unbridge asked for, in order.
+        pub wear_calls: Vec<String>,
     }
 
     pub(crate) fn key(platform: Platform, id: &str) -> String {
@@ -604,6 +709,12 @@ pub(crate) mod fake {
                 })
                 .collect();
             FakeRecords { devs, ..FakeRecords::default() }
+        }
+
+        /// The same devices and files after a server restart: the adb server's forwards, the
+        /// guests' reverses and pairing state, and the call log are gone.
+        pub fn restarted(self) -> FakeRecords {
+            FakeRecords { devs: self.devs, files: self.files, ..FakeRecords::default() }
         }
 
         pub fn dev_mut(&mut self, id: &str) -> &mut Dev {
@@ -671,6 +782,70 @@ pub(crate) mod fake {
         }
         fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String> {
             Ok(self.listening.get(&dev.id).cloned().unwrap_or_default())
+        }
+        fn wear_facts(&mut self, dev: &Dev) -> Result<WearFacts, String> {
+            Ok(self.facts.get(&dev.id).cloned().unwrap_or(WearFacts { api: 34, play_store: true, gms: Some(244_000_000) }))
+        }
+        fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
+            let used: Vec<u16> = self.forwards.iter().map(|(_, h, _)| *h).collect();
+            let ours = |s: &Self, p: u16| s.forwards.contains(&(phone.id.clone(), p, COMPANION_PORT));
+            let port = match saved {
+                Some(p) if !taken.contains(&p) && (ours(self, p) || !used.contains(&p)) => p,
+                _ => (49152..).find(|p| !taken.contains(p) && !used.contains(p)).expect("a free port"),
+            };
+            if !ours(self, port) {
+                self.forwards.push((phone.id.clone(), port, COMPANION_PORT));
+            }
+            self.reverses.retain(|(d, _)| *d != watch.id);
+            self.reverses.push((watch.id.clone(), port));
+            self.wear_calls.push(format!("bridge {} {} {port}", phone.id, watch.id));
+            Ok(port)
+        }
+        fn wear_handshake(&mut self, phone: &Dev, watch: &Dev, _: std::time::Duration) -> Result<Handshake, String> {
+            self.wear_calls.push(format!("handshake {} {}", phone.id, watch.id));
+            let (progress, end) = self.handshake.take().unwrap_or_else(|| {
+                let done = vec![PairingProgress::Started, PairingProgress::Pairing, PairingProgress::Success];
+                Ok((done, sim_android::wear::End::Finished(PairingProgress::Success)))
+            })?;
+            let node = format!("{}-node", watch.id);
+            self.nodes.insert(watch.id.clone(), node.clone());
+            if end == sim_android::wear::End::Finished(PairingProgress::Success) {
+                self.connected.push((phone.id.clone(), node.clone()));
+            }
+            Ok(Handshake { companion: sim_core::wear::PIXEL_COMPANION.into(), node, progress, end })
+        }
+        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<WearSeen, String> {
+            let peers = self
+                .connected
+                .iter()
+                .filter(|(p, _)| *p == phone.id)
+                .map(|(_, n)| sim_core::wear::Peer { node: Some(n.clone()), connected: true, enabled: true })
+                .collect();
+            Ok(WearSeen {
+                forward: self.forwards.contains(&(phone.id.clone(), port, COMPANION_PORT)),
+                reverse: self.reverses.contains(&(watch.id.clone(), port)),
+                companion_installed: Some(true),
+                watch_node: self.nodes.get(&watch.id).cloned(),
+                status: Some(sim_core::wear::PairingStatus { local: Some("phone-node".into()), peers }),
+            })
+        }
+        fn wear_unbridge(
+            &mut self,
+            phone: Option<&Dev>,
+            watch: Option<&Dev>,
+            port: u16,
+            companion: &str,
+            others: &[u16],
+        ) -> Result<Unbridged, String> {
+            let name = |d: Option<&Dev>| d.map_or("-", |d| d.id.as_str()).to_owned();
+            self.wear_calls.push(format!("unbridge {} {} {port} {companion} {others:?}", name(phone), name(watch)));
+            if let Some(p) = phone {
+                self.forwards.retain(|(d, h, _)| !(*d == p.id && *h == port && !others.contains(&port)));
+            }
+            if let Some(w) = watch {
+                self.reverses.retain(|(d, _)| *d != w.id);
+            }
+            Ok(Unbridged::default())
         }
         fn new_id(&mut self) -> Result<String, String> {
             self.next_id += 1;

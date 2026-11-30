@@ -444,6 +444,11 @@ impl Throttle {
         false
     }
 
+    /// When an angle last went out (or was noted as sent another way): which call is the latest.
+    pub fn sent_at(&self) -> Option<f64> {
+        self.at
+    }
+
     /// A call is out.
     pub fn in_flight(&self) -> bool {
         self.in_flight

@@ -49,6 +49,9 @@ pub struct Deadlines {
     pub query: Duration,
     /// How long `am dumpheap`'s file may sit unchanged before it counts as written (`mem`).
     pub dump_poll: Duration,
+    /// How long each process gets to answer the Compose inspector's `start` or `stop`. The agent runs
+    /// on the app's main thread, so a busy app answers late.
+    pub answer: Duration,
 }
 
 impl Default for Deadlines {
@@ -58,6 +61,7 @@ impl Default for Deadlines {
             start: Duration::from_secs(30),
             query: Duration::from_secs(10),
             dump_poll: Duration::from_millis(500),
+            answer: Duration::from_secs(5),
         }
     }
 }
@@ -570,12 +574,15 @@ mod tests {
 
     #[test]
     fn a_process_that_never_shows_up_is_no_pid() {
-        // toybox `pidof` exits 1 when nothing matches: launch keeps looking, then says null.
+        // toybox `pidof` exits 1 when nothing matches: launch gives up at its deadline and says
+        // null rather than failing. How many polls fit before the deadline depends on the host's
+        // load, so only "at least one" is asserted; that it keeps polling is
+        // `a_process_that_shows_up_late_is_found`'s job (its pid appears on the third probe).
         let mut f = fixture("nopid");
         f.adb.pid_wait = Duration::from_millis(250);
         assert_eq!(f.adb.launch("com.example.svc", false).map(|l| l.pid), Ok(None));
         let probes = f.calls.calls().iter().filter(|c| *c == "shell pidof -s com.example.svc").count();
-        assert!(probes > 1, "it polled: {:?}", f.calls.calls());
+        assert!(probes >= 1, "it looked for the process: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 

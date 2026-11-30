@@ -63,6 +63,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         // record of simee's own (the perf store's, retention-capped): it observes the app and changes
         // nothing on the device, as `mem_leaks`' scan, which stops its threads for a moment, doesn't.
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" | "mem_meminfo" => Read,
+        // Observes an app over a window and keeps it as a record of simee's own, as `mem_heap` does.
+        // The inspector's agent is a debugger attached to the app for the window (its breakpoints
+        // cleared at the end, its file left in the app's code cache for the next one); the trace
+        // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
+        // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
+        "ui_updates" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -81,14 +87,21 @@ pub fn effect(method: &str) -> Option<Effect> {
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
         "perf_check" | "perf_baselines" => Read,
+        // The host's SDK, AVD homes and goldens, listed (#859).
+        "tooling_inventory" => Read,
+        // Reads the manifest cache and fetches manifests older than a day: no archive, no change to the SDK (#860).
+        "tooling_check" => Read,
+        // The approval policy and pins (#863): each reads with no parameters and sets with them.
+        "tooling_policy" | "tooling_pin" => Set,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
         | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"
         | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
         | "link_status" => Read,
-        // Writes the proxy's log to a host file; with bodies or reveal, secrets too (`call_effect`).
-        "network_har" => Act,
+        // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
+        // it writes secrets too (`call_effect`).
+        "network_har" => Danger,
         // A device parked (or unparked) again changes nothing more (#653).
         "park" | "unpark" => Set,
         // Saved with the device and applied live: linking the same source again changes nothing.
@@ -131,10 +144,11 @@ pub fn effect(method: &str) -> Option<Effect> {
     })
 }
 
-/// The effect of one call, which some arguments raise above its method's [`effect`]: a
+/// The effect of one call, which its arguments can move from its method's [`effect`]. Raised: a
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
-/// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file,
-/// so each is `Danger`; a read-only client can't make it and any other confirms it.
+/// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
+/// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
+/// other confirms it. Lowered: a `farm_ceiling` with no `ceiling` only reads.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
@@ -143,14 +157,22 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
+    // With nothing to change, the tooling policy and pins only read.
+    if method == "tooling_policy" && !crate::tooling::policy_sets(params) {
+        return Some(Effect::Read);
+    }
+    if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
+        return Some(Effect::Read);
+    }
     effect(method)
 }
 
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
-/// which may fetch it from anywhere, and `stream_start` sends the screen to a media server that
-/// relays it to any viewer. Everything else stays on this machine.
+/// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
+/// relays it to any viewer, and `tooling_check` fetches Google's SDK manifests. Everything else
+/// stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start")
+    matches!(method, "open_url" | "stream_start" | "tooling_check")
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -233,12 +255,13 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_check"
+        | "tooling_policy" | "tooling_pin" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
-        "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" => Observe,
+        "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" | "ui_updates" => Observe,
         "tap" | "swipe" | "touch" | "button" | "type" | "key" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
         | "watch_gesture" | "remote_swipe" | "pointer" | "biometric" | "sensor" | "shake" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
@@ -292,6 +315,18 @@ pub const CORE: &[&str] = &[
 mod tests {
     use super::*;
     use crate::METHODS;
+
+    /// The tooling policy and pins read with nothing to change and set otherwise (#863).
+    #[test]
+    fn tooling_policy_and_pin_read_until_they_set() {
+        use serde_json::json;
+        assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));
+        assert_eq!(call_effect("tooling_policy", &json!({"snapshot_lock": true})), Some(Effect::Set));
+        assert_eq!(call_effect("tooling_pin", &json!({})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_pin", &json!({"item": "platform-tools", "unpin": true})), Some(Effect::Set));
+    }
 
     #[test]
     fn every_method_has_an_effect_and_a_group() {
@@ -352,5 +387,6 @@ mod tests {
         }
         assert!(!effect("tap").expect("tap").idempotent() && effect("appearance").expect("appearance").idempotent());
         assert!(open_world("open_url") && open_world("stream_start") && !open_world("tap") && !open_world("stream_status"));
+        assert!(open_world("tooling_check") && !open_world("tooling_inventory"));
     }
 }

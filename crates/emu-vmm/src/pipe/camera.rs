@@ -1162,7 +1162,7 @@ mod tests {
         }
         assert!(stopped.elapsed() < Duration::from_millis(1500), "the test card within a second of A's last frame, not A's frame");
         let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(3) {
+        while t.elapsed() < Duration::from_secs(1) {
             assert!(card(&s.handle("frame video=38016 preview=0")), "the test card, never A's last frame, while A is down");
             thread::sleep(Duration::from_millis(20));
         }

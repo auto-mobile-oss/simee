@@ -115,6 +115,11 @@ pub const HOST_NETWORK: &str = "network";
 /// Android guest, 127.0.0.1 from the host).
 pub const NET_FORWARD: &str = "net-forward";
 
+/// The mechanism of an Android Wear OS watch-phone link: a forward on the phone to the companion's
+/// port and a reverse on the watch back to it (`adb`; docs/research/wearos-pairing.md). The adb
+/// server and the guests hold the bridge, so it is rebuilt when either device boots.
+pub const ADB_FORWARD: &str = "adb-forward";
+
 /// The issue whose netsimd bridge Android XR glasses wait for: they pair with their phone over
 /// Bluetooth (docs/research/headset-pairing.md).
 pub const GLASSES_ISSUE: &str = "#435";
@@ -159,6 +164,21 @@ pub struct RecordMember {
 pub struct Params {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<Forward>,
+    /// `adb-forward`: the host port the phone forwards to the companion's port, kept so a rebuilt
+    /// bridge takes the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_port: Option<u16>,
+    /// `adb-forward`: the watch's Data Layer node id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// `adb-forward`: the companion app package the pairing went through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<String>,
+    /// A tombstone: the link was removed while this member was shut down, and the member's guest
+    /// still holds its half of the bridge. The member's next boot takes that down and drops the
+    /// record. A tombstone is never a link.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 /// A link simee keeps itself (every kind but iOS's watch pairs, which are CoreSimulator's): each
@@ -201,6 +221,21 @@ impl Record {
         Ok(())
     }
 
+    /// Whether it is a tombstone ([`Params::removed`]) rather than a link.
+    pub fn is_tombstone(&self) -> bool {
+        self.params.removed
+    }
+
+    /// This record as the tombstone that outranks every copy of it: the next `rev`, no live parts.
+    pub fn tombstone(&self) -> Record {
+        Record { rev: self.rev + 1, params: Params { removed: true, ..self.params.clone() }, ..self.clone() }
+    }
+
+    /// The member id of its `role`, if it has one.
+    pub fn member_with_role(&self, role: Role) -> Option<&RecordMember> {
+        self.members.iter().find(|m| m.role == role.as_str())
+    }
+
     /// Whether `(platform, id)` is one of its members (ids in any case).
     pub fn has(&self, platform: Platform, id: &str) -> bool {
         self.members.iter().any(|m| m.platform == platform.as_str() && m.device.eq_ignore_ascii_case(id))
@@ -224,6 +259,32 @@ pub fn merge(copies: impl IntoIterator<Item = Record>) -> Vec<Record> {
         }
     }
     out
+}
+
+/// The host ports the `adb-forward` links in `records` use, except the link `except`'s own: what
+/// the adb server may not hand a new bridge. Server-wide on purpose: a phone that is shut down has
+/// no forward to show, and its bridge's port is still its own. Tombstones count too, until they
+/// are applied.
+pub fn bridge_ports(records: &[Record], except: &str) -> Vec<u16> {
+    let mut ports: Vec<u16> =
+        records.iter().filter(|r| r.mechanism == ADB_FORWARD && r.id != except).filter_map(|r| r.params.phone_port).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+/// [`bridge_ports`] of the links `phone` (an AVD name) is the phone of: what taking one bridge
+/// down must leave alone, because that phone's companion still serves those watches.
+pub fn phone_bridge_ports(records: &[Record], phone: &str, except: &str) -> Vec<u16> {
+    let ours: Vec<Record> = records
+        .iter()
+        .filter(|r| {
+            r.member_with_role(Role::Phone)
+                .is_some_and(|m| m.platform == Platform::Android.as_str() && m.device.eq_ignore_ascii_case(phone))
+        })
+        .cloned()
+        .collect();
+    bridge_ports(&ours, except)
 }
 
 /// A record link's state from its members alone (what `links` reads, no device I/O): `broken`
@@ -601,5 +662,55 @@ mod tests {
         )
         .expect("defaults");
         assert_eq!((bare.rev, bare.params, bare.since), (0, Params::default(), None));
+    }
+    fn wear_rec(id: &str, phone: &str, watch: &str, port: Option<u16>) -> Record {
+        Record {
+            id: id.into(),
+            kind: "watch-phone".into(),
+            mechanism: ADB_FORWARD.into(),
+            rev: 3,
+            members: vec![
+                RecordMember { platform: "android".into(), device: phone.into(), role: "phone".into() },
+                RecordMember { platform: "android".into(), device: watch.into(), role: "watch".into() },
+            ],
+            params: Params { phone_port: port, node: Some("n".into()), companion: Some("c.app".into()), ..Params::default() },
+            since: None,
+        }
+    }
+
+    #[test]
+    fn a_wear_record_round_trips_and_a_tombstone_outranks_it() {
+        let r = wear_rec("lnk-00000001", "pixel", "wear", Some(49152));
+        let text = serde_json::to_string(&r).expect("json");
+        assert!(text.contains("\"phone_port\":49152") && !text.contains("removed"), "{text}");
+        assert_eq!(serde_json::from_str::<Record>(&text).expect("back"), r);
+        // A record from before the fields existed still reads.
+        let old = r#"{"id":"lnk-00000002","kind":"headset-phone","mechanism":"net-forward","members":[]}"#;
+        assert_eq!(serde_json::from_str::<Record>(old).expect("old").params, Params::default());
+
+        let t = r.tombstone();
+        assert!(t.is_tombstone() && !r.is_tombstone());
+        assert_eq!((t.rev, t.id.as_str(), t.params.phone_port), (4, "lnk-00000001", Some(49152)), "keeps the port to take down");
+        let merged = merge([r.clone(), t.clone()]);
+        assert_eq!(merged, std::slice::from_ref(&t));
+        assert_eq!(merge([t.clone(), r]), [t]);
+    }
+
+    #[test]
+    fn bridge_ports_are_every_other_pairs_and_a_phones_own_pairs() {
+        let a = wear_rec("lnk-00000001", "pixel", "wear", Some(49152));
+        let b = wear_rec("lnk-00000002", "pixel", "wear2", Some(49153));
+        let c = wear_rec("lnk-00000003", "pixel2", "wear3", Some(49154));
+        let none = wear_rec("lnk-00000004", "pixel2", "wear4", None);
+        let headset = Record { mechanism: NET_FORWARD.into(), ..wear_rec("lnk-00000005", "pixel", "xr", Some(1)) };
+        let all = [a, b.clone(), c, none, headset];
+        assert_eq!(bridge_ports(&all, "lnk-00000001"), [49153, 49154], "server-wide, not its own, not other mechanisms");
+        assert_eq!(bridge_ports(&all, ""), [49152, 49153, 49154]);
+        assert_eq!(phone_bridge_ports(&all, "PIXEL", "lnk-00000001"), [49153], "this phone's other pairs only");
+        assert_eq!(phone_bridge_ports(&all, "pixel", "lnk-00000002"), [49152]);
+        assert_eq!(b.member_with_role(Role::Watch).map(|m| m.device.as_str()), Some("wear2"));
+        assert!(b.member_with_role(Role::Car).is_none());
+        let tomb = b.tombstone();
+        assert_eq!(bridge_ports(&[tomb], ""), [49153], "a tombstone keeps its port until it is applied");
     }
 }

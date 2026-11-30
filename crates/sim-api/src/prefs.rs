@@ -32,7 +32,7 @@
 //!   cfprefsd keeps a write in memory for up to about 10 s).
 
 pub mod ios;
-mod plist;
+pub(crate) mod plist;
 mod value;
 
 #[cfg(test)]

@@ -23,7 +23,13 @@ fn main() -> Result<(), String> {
     let lib = rest.first().map(PathBuf::from);
     let android = simee_android::Android::new(emu_avd::Env::from_env());
     let adb = android.device(avd)?.adb(&android)?;
-    let got = adb.compose_trace(&Request { package, duration: Duration::from_secs_f64(seconds), top: 12, tracing_lib: lib.as_deref() })?;
+    let got = adb.compose_trace(&Request {
+        package,
+        duration: Duration::from_secs_f64(seconds),
+        top: 12,
+        tracing_lib: lib.as_deref(),
+        tracing_root: None,
+    })?;
     if let Some(prefix) = std::env::var_os("SIMEE_COMPOSE_TRACE_SAVE") {
         let path = |extension: &str| std::path::PathBuf::from(&prefix).with_extension(extension);
         std::fs::write(path("pftrace"), &got.trace).map_err(|e| e.to_string())?;

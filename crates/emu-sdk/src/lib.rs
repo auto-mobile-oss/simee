@@ -10,9 +10,12 @@
 //! `unzip` on their `PATH`.
 
 pub mod dhu;
-mod manifest;
+pub mod local;
+pub(crate) mod manifest;
 pub mod renderer;
 pub mod stage;
+pub mod tracing;
+pub mod update;
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -21,7 +24,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 pub use manifest::{
-    Archive, Download, Host, License, Manifest, RemotePackage, Revision, SysImagePath, install_dir, parse_site_list, system_image_path,
+    Archive, CHANNELS, Download, Host, License, Manifest, RemotePackage, Revision, SysImagePath, channels_up_to, install_dir,
+    parse_site_list, system_image_path,
 };
 
 /// Google's SDK repository.
@@ -202,6 +206,11 @@ pub struct Sdk {
     /// ([`stage::HistoryEntry`]). `<sdk>/simee/tooling/history.jsonl` unless the caller (the API,
     /// with its own state directory) points it elsewhere.
     pub history: PathBuf,
+    /// Never run curl: read manifests from the cache whatever their age, and fail for one that
+    /// isn't cached.
+    pub offline: bool,
+    /// Fetch every manifest again, ignoring the cache's age (a failed fetch still falls back to it).
+    pub refresh: bool,
 }
 
 impl Sdk {
@@ -217,6 +226,8 @@ impl Sdk {
             curl: host_tool("curl"),
             unzip: host_tool("unzip"),
             history,
+            offline: false,
+            refresh: false,
         })
     }
 
@@ -272,13 +283,28 @@ impl Sdk {
         self.fetch_cached_as(url, "-sfL")
     }
 
+    /// Where the manifest at `url` is cached.
+    pub fn cache_path(&self, url: &str) -> PathBuf {
+        let name: String = url.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+        self.downloads().join(name)
+    }
+
+    /// How old the cached copy of the manifest at `url` is; `None` when there is none.
+    pub fn cache_age(&self, url: &str) -> Option<Duration> {
+        let modified = std::fs::metadata(self.cache_path(url)).and_then(|m| m.modified()).ok()?;
+        Some(SystemTime::now().duration_since(modified).unwrap_or_default())
+    }
+
     fn fetch_cached_as(&self, url: &str, curl_flags: &str) -> Result<String> {
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
-        let name: String = url.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-        let cache = dl.join(name);
-        let age = std::fs::metadata(&cache).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
-        if age.is_none_or(|a| a > self.manifest_max_age) {
+        let cache = self.cache_path(url);
+        if self.offline {
+            return std::fs::read_to_string(&cache)
+                .map_err(|_| Error::Command(format!("{url} isn't cached, and this is an offline check")));
+        }
+        let age = self.cache_age(url);
+        if self.refresh || age.is_none_or(|a| a > self.manifest_max_age) {
             let part = cache.with_extension("part");
             let status = self.run(Command::new(&self.curl).args([curl_flags, "--retry", "3", "-o"]).arg(&part).arg(url))?;
             if status.success() {

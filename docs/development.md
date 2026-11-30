@@ -31,7 +31,10 @@ Check it from any host, without Windows: `rustup target add x86_64-pc-windows-ms
 `cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 `cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
 which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
-cross-check can't see shows up there.
+cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
+on Linux and macOS (not with `--quick`) when the target and `cargo-xwin` are installed, and print a
+`skipped:` line saying what to install when not: dead code behind a `#[cfg(unix)]` test shows only
+on this target (#770).
 
 `scripts/check.sh` is bash and stays the macOS and Linux path. `cargo xtask check [--quick|--all]`
 (`xtask/`) runs the same steps with the same names on any host, with no bash: it is what the
@@ -140,7 +143,12 @@ a host record beside its results. `--no-quiet-gate` skips the gate for a smoke r
 --quiet` is the run whose numbers get published. The protocol, the record's fields and the noise
 budgets are in [research/bench-protocol.md](research/bench-protocol.md); its tests are
 `scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh` and `test-soft-host.sh`,
-which need no device.
+which need no device. `scripts/android-bench.sh` records `avd=`, `boot=` (first or warm, `BENCH_BOOT`) and `group=`
+(`BENCH_GROUP`) on each result line and marks a run `vcpu0_starved` (and `starved=yes`) when its
+`vcpu0_runs` is under half (`VCPU0_FRACTION`) the median of the other runs of the same kind, boot type
+and group, which catches a starved host the 1-minute load rule (`load_starved`) misses.
+`scripts/android-bench-summary.sh` applies the same rule to a set of `bench/*.result` files, and
+`scripts/test-android-bench-summary.sh` tests both.
 
 ## Harness
 

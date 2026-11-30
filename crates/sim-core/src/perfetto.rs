@@ -12,6 +12,7 @@
 //! (the Perfetto SDK writes deltas on a clock of its own and snapshots it against the boot clock).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// One field of a protobuf message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,9 +144,10 @@ pub struct TrackEvent {
     pub pid: Option<u32>,
     pub tid: Option<u32>,
     pub phase: Phase,
-    /// Empty on a slice's end, and on an event whose interned name the trace lost.
-    pub name: String,
-    pub categories: Vec<String>,
+    /// Empty on a slice's end, and on an event whose interned name the trace lost. An interned
+    /// name is shared by every event that names it, not copied into each.
+    pub name: Arc<str>,
+    pub categories: Vec<Arc<str>>,
     /// The call stack the writer attached (androidx.tracing 2 does, on instants).
     pub stack: Vec<StackFrame>,
 }
@@ -209,8 +211,10 @@ struct Sequence {
     started: bool,
     default_clock: Option<u64>,
     default_track: Option<u64>,
-    names: HashMap<u64, String>,
-    categories: HashMap<u64, String>,
+    names: HashMap<u64, Arc<str>>,
+    categories: HashMap<u64, Arc<str>>,
+    /// The name of an event that has none, shared by all of them.
+    empty: Arc<str>,
     clocks: HashMap<u64, SeqClock>,
 }
 
@@ -348,7 +352,7 @@ fn read_interned(body: &[u8], sequence: &mut Sequence) {
             }
         }
         if let (Some(iid), Some(name)) = (iid, name) {
-            if number == 1 { &mut sequence.categories } else { &mut sequence.names }.insert(iid, name);
+            if number == 1 { &mut sequence.categories } else { &mut sequence.names }.insert(iid, Arc::from(name));
         }
     }
 }
@@ -416,14 +420,14 @@ fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence) -> (u64, TrackEve
         pid: None,
         tid: None,
         phase: Phase::Instant,
-        name: String::new(),
+        name: Arc::clone(&sequence.empty),
         categories: Vec::new(),
         stack: Vec::new(),
     };
     let mut track = sequence.default_track.unwrap_or(0);
     for (number, value) in fields(body) {
         match (number, value) {
-            (3, Value::Int(iid)) => event.categories.extend(sequence.categories.get(&iid).cloned()),
+            (3, Value::Int(iid)) => event.categories.extend(sequence.categories.get(&iid).map(Arc::clone)),
             (9, Value::Int(kind)) => {
                 event.phase = match kind {
                     1 => Phase::Begin,
@@ -431,10 +435,10 @@ fn read_track_event(body: &[u8], ts: u64, sequence: &Sequence) -> (u64, TrackEve
                     _ => Phase::Instant,
                 }
             }
-            (10, Value::Int(iid)) => event.name = sequence.names.get(&iid).cloned().unwrap_or_default(),
+            (10, Value::Int(iid)) => event.name = Arc::clone(sequence.names.get(&iid).unwrap_or(&sequence.empty)),
             (11, Value::Int(uuid)) => track = uuid,
-            (22, Value::Bytes(_)) => event.categories.extend(value.text()),
-            (23, Value::Bytes(_)) => event.name = value.text().unwrap_or_default(),
+            (22, Value::Bytes(_)) => event.categories.extend(value.text().map(Arc::from)),
+            (23, Value::Bytes(_)) => event.name = value.text().map_or_else(|| Arc::clone(&sequence.empty), Arc::from),
             (55, Value::Bytes(stack)) => {
                 for (n, v) in fields(stack) {
                     let (1, Some(frame)) = (n, v.bytes()) else { continue };
@@ -623,8 +627,8 @@ mod tests {
         assert_eq!(t.track_events.len(), 2);
         let begin = &t.track_events[0];
         assert_eq!((begin.ts, begin.track, begin.pid, begin.tid, begin.phase), (100, 77, Some(40), Some(41), Phase::Begin));
-        assert_eq!((begin.name.as_str(), begin.categories.as_slice()), ("app.Screen (Main.kt:5)", &["androidx.compose".to_owned()][..]));
-        assert_eq!((t.track_events[1].phase, t.track_events[1].name.as_str()), (Phase::End, ""));
+        assert_eq!((&*begin.name, &*begin.categories), ("app.Screen (Main.kt:5)", &[Arc::from("androidx.compose")][..]));
+        assert_eq!((t.track_events[1].phase, &*t.track_events[1].name), (Phase::End, ""));
     }
 
     #[test]
@@ -644,7 +648,7 @@ mod tests {
             event(6, 7_000_000, &[(9, 3), (10, 5)], &[]),
         ];
         let t = read(&trace(&packets)).expect("trace");
-        let got: Vec<(u64, Phase, &str, Option<u32>)> = t.track_events.iter().map(|e| (e.ts, e.phase, e.name.as_str(), e.pid)).collect();
+        let got: Vec<(u64, Phase, &str, Option<u32>)> = t.track_events.iter().map(|e| (e.ts, e.phase, &*e.name, e.pid)).collect();
         assert_eq!(
             got,
             [
@@ -653,9 +657,25 @@ mod tests {
                 (7_000_000, Phase::Instant, "", None)
             ]
         );
-        assert_eq!(t.track_events[0].categories, ["rendering"]);
+        assert_eq!(t.track_events[0].categories, [Arc::from("rendering")]);
         // The sequence's snapshot isn't the service's: it says nothing of when the capture began.
         assert_eq!(t.start, None);
+    }
+
+    #[test]
+    fn events_that_name_one_interned_string_share_it() {
+        let name = message(&[(1, 5)], &[(2, b"app.Row (List.kt:9)")]);
+        let category = message(&[(1, 2)], &[(2, b"rendering")]);
+        let interned = message(&[], &[(2, &name), (1, &category)]);
+        let named = |ts| message(&[(8, ts), (10, 4)], &[(11, &message(&[(9, 3), (10, 5), (3, 2)], &[]))]);
+        let packets = [message(&[(8, 1), (10, 4), (13, 1)], &[(12, &interned)]), named(10), named(20), named(30)];
+        let t = read(&trace(&packets)).expect("trace");
+        assert_eq!(t.track_events.len(), 3);
+        let first = &t.track_events[0];
+        assert_eq!((&*first.name, &*first.categories[0]), ("app.Row (List.kt:9)", "rendering"));
+        for e in &t.track_events[1..] {
+            assert!(Arc::ptr_eq(&e.name, &first.name) && Arc::ptr_eq(&e.categories[0], &first.categories[0]), "copied into {e:?}");
+        }
     }
 
     #[test]

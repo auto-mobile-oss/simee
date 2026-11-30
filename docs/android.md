@@ -145,12 +145,24 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 `fastboot.forceColdBoot = yes`, which made every stock boot of such an AVD cold: 15 s instead of
 2.8 s. Delete that line from an older AVD's `config.ini` to get quick boots back.)
 
-AVDs the stock emulator runs list as `Booted`. The stock emulator (36.x, macOS) does not write the
-`pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`; it
-holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
-reads that PID, checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes
-the ports from `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port it
-listens on. The process facts come from the kernel for that one PID, with nothing spawned:
+AVDs the stock emulator runs list as `Booted`. simee's `emu` advertises itself in a
+`pid_<pid>.ini` in `~/Library/Caches/TemporaryItems/avd/running` (the stock discovery directory,
+which macOS or a cache cleaner may empty: `emu` checks every 200 ms and writes its file back, #832;
+a stock emulator run with `-grpc` removes it at its start and exit, keeping only entries whose
+executable path has `emulator` in it or is stock's qemu binary, #984).
+The stock emulator 36.x (macOS) writes none. Stock 37.x (checked on 37.2.13, macOS, #927) writes
+its own `pid_<pid>.ini` to the same directory, but only while its gRPC service runs (`-grpc
+<port>`): a plain `-no-window` run, with or without `-grpc-use-jwt`,
+writes none. Its keys are `port.serial`, `port.adb`, `avd.name`, `avd.id`, `avd.dir`, `cmdline`,
+`emulator.version`, `emulator.build`, `launcher.dir`, `grpc.port` and `grpc.allowlist`, with no
+`emulator=simee`. Setting `ANDROID_EMULATOR_DISCOVERY_DIR` didn't move it (the console's `avd
+discoverypath` still names the default path; the qemu binary lists that variable among those its
+crash reports record), so neither `emu` nor simee reads it. Every stock run holds
+`<avd>/multiinstance.lock` and, unless `-read-only`, writes the qemu PID to
+`<avd>/hardware-qemu.ini.lock`. simee takes a stock advertisement's PID first, else that lock's,
+checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes the ports from
+the advertisement, else `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port
+it listens on. The process facts come from the kernel for that one PID, with nothing spawned:
 `/proc/<pid>` on Linux, libproc on macOS (`sim-android`'s `host.rs`), where a host-wide `ps -axo`
 and `lsof` cost ~60 ms each. A call on one AVD reads only that AVD's lock. A server remembers a
 qemu's command line and ports by (PID, start time), so a PID the kernel hands to another program
@@ -218,6 +230,7 @@ emu -provision 34 -tag android-automotive               # no plain 34 image: pic
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
 emu -provision-dhu -accept-licenses [-dhu-beta]         # install it into <sdk>/extras/google/auto
+emu -provision-tracing 1.0.1 [-dry-run]                    # libtracing_perfetto.so for ui_updates trace: URL, size, SHA-256 pinned
 emu -create-avd NAME -sysdir system-images/android-36/google_apis/arm64-v8a -lcd 720x1280@320
 emu -create-avd NAME -sysdir ... -no-golden             # a pristine first boot: no golden user data
 emu -create-avd NAME -sysdir ... -profile software-lite # a phone for software mode: 540x960, 30 Hz (below)
@@ -240,6 +253,13 @@ that are absolute or contain `..` are refused, and so is a program that is a sym
 SDK's own `extras/google/auto`, so an install by Android Studio's SDK Manager is reused when it is
 the requested revision. simee records the revision and channel it installed in `.simee-dhu`; a
 newer revision, or `-dhu-beta` over a stable install (or the reverse), installs over it.
+
+`-provision-tracing VERSION` fetches `libtracing_perfetto.so` (Apache-2.0, from Google's Maven)
+only when asked, for `ui_updates {source: "trace"}` on apps that bundle Compose's runtime-tracing
+without it. Each pinned version carries the AAR's size and SHA-256 in `emu-sdk`'s `tracing.rs`; an
+archive that differs is deleted and never unpacked, and a version that isn't pinned is refused
+naming those that are. `jni/<abi>/` is unpacked into `<sdk>/simee/tracing-perfetto/<version>/` and
+moved in whole. `$SIMEE_MAVEN_BASE_URL` points at a mirror (the pin still applies).
 
 `crates/emu-sdk` reads Google's repository manifests (`repository2-3.xml`, and
 `sys-img/<tag>/sys-img2-3.xml` per tag), picks the newest stable archive for the host
@@ -829,6 +849,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
+     running-instance advertisement and the display socket, then calls `_exit` with the same code
+     (#829): the renderer's C++ static destructors no longer run beside threads the guest started
+     in it. It moved no time: SIGINT to process gone took 140, 162 and 162 ms before (median
+     162) and 140, 170 and 179 ms after (median 170), on an API 36 google_apis phone 20 s after
+     `sys.boot_completed` (M3 Max, 2026-11-29, host load 17 to 27, no quiet gate, so not a
+     `docs/benchmarks.md` row). Console `kill` and the guest's power-off still exit 0, SIGINT
+     130, and none left the advertisement or `display.sock` behind.
 - **Plain `fsync` for guest flushes.** `std`'s `sync_data` is `F_FULLFSYNC` on macOS, which
   drains the drive cache. It was 75% of the userdata disk thread's time, and APEX
   decompression on first boot took more than 270 s; with plain `fsync` it takes about 70 s.
@@ -1198,6 +1226,148 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   all-black test (0.3 s a screenshot) ran on every poll of the black screen, and it timed
   `sys.boot_completed` only after the first frame. Numbers in
   [benchmarks](benchmarks.md#emulator-internals).
+
+- **The balloon on stock images (#914).** With `-balloon`, an API 36 google_apis image
+  (BE2A.250530.026.F3) boots with the device present and no driver: the guest lists it as
+  `virtio:d00000005v554D4551` with no driver bound, and `virtio_balloon.ko` sits in
+  `/system_dlkm/lib/modules` with `alias virtio:d00000005v* virtio_balloon` in that directory's
+  `modules.alias`. The device id and features are right; nothing loads the module:
+  - First stage loads the ramdisk's `modules.load` (virtio_mmio, blk, console, rng, pci, vsock;
+    no balloon). The vendor's `dlkm_loader` (Cuttlefish's, started from `init.ranchu.rc` at
+    early-init) loads `/vendor/lib/modules/modules.load` (51 modules, no balloon), and
+    `/system_dlkm/lib/modules/modules.load` is empty. The ranchu rc's only other `modprobe` is
+    for `zram.ko`.
+  - ueventd's modalias loading is off: neither `/system/etc/ueventd.rc` nor the vendor's has
+    `modalias_handling`. It would only search `/vendor` and `/odm` anyway.
+  - The stock emulator never gets this far: its board has no balloon, so no image lists the
+    module. A device or device tree change can't make the guest load it.
+  So `sim-android`'s `memory` (the API's and MCP's `memory`) loads it. When emu's console says
+  `waiting` and the guest has booted, it runs `modprobe -d /system_dlkm/lib/modules
+  virtio_balloon` over adb as root (`sim_core::memory::LOAD_DRIVER`; adbd's uid 0 or `su 0`), then
+  waits up to 3 s for the device to start. A guest with no `su` (google_play images, user builds)
+  or no module reports `balloon: no_driver` instead of waiting for good. emu's console `memory`
+  (`adb emu memory`) keeps saying `waiting` until something loads the driver.
+- **Balloon statistics.** Linux queues its first statistics buffer and kicks the stats queue in
+  `virtballoon_probe`, before DRIVER_OK. The mmio transport ignores notifies until DRIVER_OK, so
+  the device never held a buffer to return and `guest_*` stayed `-` for good. The balloon now
+  serves every queue's pending buffers when it activates (QEMU re-polls the stats queue on
+  DRIVER_OK the same way). Checked on a lane AVD of the same image, 2026-11-29: `memory` went
+  `active` with no manual step, and its `guest` totals matched `/proc/meminfo` read right after.
+  `MemTotal` matched exactly (2,022,008 kB). On a guest still settling, `MemFree` and
+  `MemAvailable` were within 0.5% on two of three calls 5 s apart and within 18% and 4% on the
+  third, where free memory moved between the two reads.
+
+- **Where an idle emu's memory goes (#997).** `ps` and `phys_footprint` said about 4 GB for a
+  2 GB guest. About half of that is guest RAM counted twice. Measured on a throwaway API 36
+  `google_apis` AVD (720x1280, 2048 MB), each emulator about 160 s after `sys.boot_completed`,
+  one run each, Apple M3 Max, macOS 26.6.2, stock emulator 37.2.13, 2026-11-30. The host was
+  busy (1-minute load about 6, other lanes' emulators running; `scripts/bench/quiet.sh check`
+  failed), so these numbers can't be published and aren't in `docs/benchmarks.md`. Commands:
+  `emu -avd <avd> -port <p> -memory 2048 -no-audio [-balloon] [-gpu lavapipe]` and
+  `emulator -avd <avd> -port <p> -no-window -memory 2048 -no-audio -no-snapshot [-gpu host]`,
+  then `footprint <pid>`, `vmmap --summary <pid>` and `vmmap <pid>`. Guest RAM is the
+  `shared memory` regions of the guest RAM mapping (from `0x300000000`, 128 MiB each in `vmmap`;
+  `footprint` files the same pages under `untagged (VM_ALLOCATE)`). Graphics is
+  `IOAccelerator (graphics)` plus `Owned physical footprint (unmapped) (graphics)`, and heap is
+  the `MALLOC_*` rows. In MB, from `footprint`'s dirty column, which counts each page once:
+
+  | | emu (default: host GPU) | emu `-gpu lavapipe` | stock `-no-window` (picks lavapipe + SwANGLE) | stock `-no-window -gpu host` |
+  |---|---|---|---|---|
+  | Guest RAM resident | 1750 | 1708 | 2273 (of 2560) | 1940 (of 2560) |
+  | Graphics (Metal, IOAccelerator) | 214 | 0 | 0 | 73 |
+  | Heap (`MALLOC_*`) | 55 | 362 | 552 | 329 |
+  | The rest (page tables, stacks, `__DATA`, other) | 23 | 40 | 35 | 26 |
+  | `footprint` total | **2042** | 2110 | 2860 | 2368 |
+  | `ps` RSS | 3907 | 4266 | 5493 | 4894 |
+  | `phys_footprint` | 4078 | 4146 | 5421 | 4916 |
+
+  - `ps` RSS and `phys_footprint` count twice any guest page that both the host and the guest
+    have touched, once for each mapping. The discard table above found this in a test.
+    `phys_footprint` is also Activity Monitor's Memory and `devices_usage`'s `footprint_bytes`;
+    `memory`'s `host_rss_bytes` is the RSS. On a running guest that is most of guest RAM, since
+    every disk read reaches guest page cache through the host's mapping. Checked on a live
+    device: inflating the balloon by 1 GiB released 520 MB (`released_bytes`). `footprint`'s
+    total fell 403 MB, while `phys_footprint` fell 800 MB and RSS 838 MB. Stock's QEMU is
+    counted the same way. So the RSS comparisons in `docs/benchmarks.md` are like for like, but
+    both emulators' figures include their resident guest RAM twice. Not checked: whether the
+    host's free memory moved by the single amount (other lanes' noise on this host was larger
+    than the change).
+  - The stock emulator gives an API 36 guest 2560 MB whatever `-memory` says ("Increasing RAM
+    size to 2560MB"; `MemTotal` 2,531,868 kB against emu's 2,022,008 kB), so its guest RAM row
+    is larger by design. Without a window, stock picks software rendering (lavapipe and
+    SwANGLE). That mode's 552 MB of heap is most of what stock uses beyond emu's default mode.
+  - With no window, emu's host-GPU renderer holds 214 MB of Metal memory (stock with
+    `-gpu host`: 73 MB). Software rendering costs more in heap (362 MB with lavapipe), so the
+    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` draws
+    nothing, so neither works for a device someone has to see. Not yet measured: what fills the
+    140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
+    MoltenVK's heaps).
+  - Not in the process: the frame ring (`<avd>/simee/frames-*.ring`) is mapped only while a
+    client asks for it (none did in these runs). Disks are read and written with `preadv` and
+    `pwritev`, so their cache is the host's file cache, not emu's footprint.
+  - `-balloon` at idle: 2183 MB in total before the driver loaded (guest RAM 1875 MB, on a
+    different boot). Inflating to 1 GiB released only 520 MB. The guest gives back 4 KiB pages,
+    and a 16 KiB host page goes back only once all four of its frames are in the balloon.
+    After deflating, `footprint` read 1718 MB (guest RAM 1413 MB), 465 MB under the first
+    reading: the guest dropped page cache to fill the balloon and hasn't read it back yet.
+  - `reported_bytes` stays 0 on a settled guest because Linux has nothing to report. The queue
+    is served: the reporting queue is served on every notify (`virtio/balloon.rs`,
+    `Role::Report`), and the console and API pass the count through unchanged. This kernel
+    (6.6, 4 KiB pages) reports only free blocks of `pageblock_order` (`/proc/pagetypeinfo`:
+    "Page block order: 10", 4 MiB). `page_reporting_process_zone` reports nothing while a
+    zone's free memory is under its low watermark plus 32 such blocks (128 MiB). A settled
+    Android guest keeps its RAM in page cache: `MemFree` was 134 MB at idle, under that line,
+    and lower still while the balloon held memory. Deflating 1 GiB brought free memory to
+    971 MB, and `reported_bytes` rose to 172 MB within 30 s.
+  - For farm density, an idle emu device here takes about 2.0 GB, and stock takes 2.4 to
+    2.9 GB. Admission seeds Android at 2.8 GB and then moves toward the `footprint_bytes` of
+    the idle devices it sees, about 4 GB here, so it would admit fewer devices than the host
+    can hold. A figure that counts each page once needs the guest RAM's resident size. emu
+    takes it with `mincore` over its own mapping (#1004) and reports it as
+    `guest_ram_resident` in `memory` (and alone in `memory resident`, which skips the balloon's
+    statistics wait). `devices_usage` reads it for each `emu` row and subtracts it from
+    `footprint_bytes` (`sim_core::memory::single_count`), so admission's estimate counts each
+    device once, about 2.3 GB here instead of 4.1. It is the second count of the resident guest
+    pages, so it can sit a little above `footprint`'s own 2.0 GB. A process outside emu would
+    need the region walk that `vmmap` does. Not yet checked on a host: boot devices until memory
+    pressure and compare the admitted count with what the host holds.
+
+- **CPU profiling in the guest (simpleperf, #745).** The software clock events sample as they do
+  on stock; hardware events work on neither. Both emulators ran the same commands on two fresh
+  AVDs of the API 36 `google_apis` arm64 image (M3 Max, macOS 26.6.2, stock emulator 37.2.13,
+  2026-11-29, 1-minute host load about 11), with a debuggable Compose app scrolled by
+  `adb shell input swipe`:
+
+  | Command (`adb shell simpleperf ...`) | emu | stock |
+  |---|---|---|
+  | `record --app <pkg>` (default event `cpu-cycles`) | `Event type 'cpu-cycles' is not supported` | the same |
+  | `list hw` | empty | empty |
+  | `record --app <pkg> -e cpu-clock -f 1000 -g --duration 6`, app scrolling | 1,526 samples | 1,917 samples |
+  | the same, app idle on its first screen (`--duration 8`) | 0 samples | 0 samples |
+  | `record -e cpu-clock -f 1000 -p <busy loop> --duration 3` (root) | 3,009, 3,007 | 3,007, 3,005 |
+  | `record -e task-clock`, the same loop | 3,011, 3,008 | 3,005, 2,994 |
+  | `record -a -e cpu-clock -f 1000 --duration 3` (4 vCPUs, mostly idle) | 11,818, 11,064 | 12,032, 12,033 |
+
+  - `Samples recorded: 0` means the app used no CPU while recording: an idle Compose screen draws
+    nothing, and its process's `utime` and `stime` didn't move over 3 s. Sample counts follow how
+    long the app runs, so the scrolling rows differ by run, not by emulator. Under a 1-minute host
+    load near 60 both emulators got about a third of the 1 kHz rate for a busy loop (emu 1,168,
+    stock 971 in 3 s).
+  - `cpu-cycles` needs the guest's armv8 PMU driver, which binds only when `ID_AA64DFR0_EL1.PMUVer`
+    is non-zero. Hypervisor.framework's default vCPU reports `PMUVer` 0
+    (`hv_vcpu_config_get_feature_reg` gives `ID_AA64DFR0_EL1` = `0x10305006`). Stock's device
+    tree has a `pmu` node (`arm,armv8-pmuv3`, PPI 7) and its kernel has `CONFIG_ARM_PMUV3=y`, but
+    the driver never binds: `/sys/bus/platform/devices/pmu` has no `driver`, and
+    `/sys/bus/event_source/devices` lists no `armv8_pmuv3`. emu's board has no `pmu` node; adding
+    one would change nothing while `PMUVer` is 0.
+  - The framework emulates a PMU only for a VM with EL2 enabled (`hv_vm_config_set_el2_enabled`,
+    macOS 15 and later; this M3 Max's `hv_vm_config_get_el2_supported` says yes). With EL2
+    disabled, as both emulators run, PMU registers trap to the VMM, and emu reads them as zero and
+    ignores writes. Running guests at EL2 changes the boot contract and puts the guest kernel
+    under nested virtualization. Its cost, and whether the emulated counters raise the overflow
+    interrupts sampling needs, are not yet measured.
+  - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
+    callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
 ## Development
 

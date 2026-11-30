@@ -28,7 +28,7 @@
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
-//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
+//! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
 //! overlays-android); a release
 //! build needs `--features tooling` for it.
@@ -200,6 +200,8 @@ pub struct State {
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
+    /// Why the window doesn't serve the API, when it tried and couldn't.
+    pub socket_error: Option<String>,
     pub actions: Vec<Action>,
     pub inputs: Vec<Input>,
     /// No device service (headless scenes and tests).
@@ -257,7 +259,7 @@ pub struct State {
     /// coalesced; see [`stylus::Pen`]).
     pen: Option<stylus::Pen>,
     /// The screen element's size in points (pointer moves come in its own points).
-    pub screen_view: (f32, f32),
+    pub screen_points: (f32, f32),
     /// Where the screen and its bezel are, and the edge touch in progress.
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
@@ -317,8 +319,19 @@ impl State {
     /// The device screen in pixels, upright; the device's configured size (or a phone) until the
     /// first frame.
     pub fn screen_size(&self) -> (u32, u32) {
-        let live = self.live_raw().map(|raw| self.live_turn().turned(raw));
+        let live = self.live.as_ref().and_then(|l| l.shared.size());
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
+    }
+
+    /// [`State::screen_size`] and [`State::screen_rotation`] read together, as a redraw sizes and
+    /// turns the screen: a live iOS screen's from one snapshot ([`live_view_of`]), so a fold swap
+    /// or a turn between the two reads can't pair one screen's size with another's turn (#957).
+    pub fn screen_view(&self) -> ((u32, u32), Rotation) {
+        let (live, turn) = match &self.live {
+            Some(l) => live_view_of(Some(&l.shared)),
+            None => (None, self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)),
+        };
+        (live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size), turn)
     }
 
     /// How far to turn the screen's pixels (as a turned Android device's panel lies, as an iPhone
@@ -331,23 +344,18 @@ impl State {
         self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)
     }
 
-    /// How far a live iOS device's frames turn clockwise to show upright: an iPhone Duo's inner
-    /// screen's stored turn ([`DUO_INNER_TURN`]), then the orientation the device is in, whoever
-    /// turned it (#800; CarPlay's display never turns).
+    /// How far a live iOS device's frames turn clockwise to show upright: the API's turn for the
+    /// screen shown ([`live_turn_of`]).
     fn live_turn(&self) -> Rotation {
-        let oriented = self.live.as_ref().map_or(Rotation::Deg0, |l| l.shared.rotation());
-        live_turn_of(self.selected_info().map(|d| d.device_type_id.as_str()), self.live_raw(), self.carplay_shown()).then(oriented)
-    }
-
-    /// The live iOS framebuffer's size as stored (the panel's, before any turn).
-    fn live_raw(&self) -> Option<(u32, u32)> {
-        self.live.as_ref().and_then(|l| l.shared.panel_size())
+        live_turn_of(self.live.as_ref().map(|l| &*l.shared))
     }
 
     /// A point on the upright live screen as the device's panel takes it (its pixels as stored),
-    /// with the screen edge a drag from the bezel starts on.
+    /// with the screen edge a drag from the bezel starts on: by the turn and size of the screen
+    /// shown, read together ([`device::Shared::view`]).
     fn live_point(&self, p: (f32, f32), edge: Option<ScreenEdge>) -> ((f32, f32), Option<ScreenEdge>) {
-        live_point_of(self.live_turn(), self.live_raw(), p, edge)
+        let (turn, raw) = self.live.as_ref().map_or((Rotation::Deg0, None), |l| l.shared.view());
+        live_point_of(turn, raw, p, edge)
     }
 
     /// Whether a device screen is shown (live, or a headless scene's).
@@ -358,7 +366,12 @@ impl State {
     /// Whether the screen shown is the iPhone's CarPlay display: its size, touches and body
     /// ([`scene::body_for`]) are the car display's.
     pub fn carplay_shown(&self) -> bool {
-        self.offline_carplay.is_some() || self.live.as_ref().is_some_and(|l| l.shared.showing_carplay.load(Ordering::Relaxed))
+        self.carplay_shown_on(self.live.as_ref().map(|l| &*l.shared))
+    }
+
+    /// [`State::carplay_shown`] with the live device's capture state `shared`.
+    fn carplay_shown_on(&self, shared: Option<&device::Shared>) -> bool {
+        self.offline_carplay.is_some() || shared.is_some_and(|sh| sh.showing_carplay.load(Ordering::Relaxed))
     }
 
     /// Asks the scanner for a scan now; `poll` applies it when it arrives.
@@ -601,6 +614,7 @@ fn init() -> State {
         status: view3d_status,
         debug: debug::Debug::default(),
         socket: None,
+        socket_error: None,
         actions: vec![Action::Refresh],
         inputs: Vec::new(),
         offline: false,
@@ -629,7 +643,7 @@ fn init() -> State {
         focused: true,
         stylus: false,
         pen: None,
-        screen_view: (0.0, 0.0),
+        screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
         view3d,
         hinge: scene::Hinge::default(),
@@ -707,6 +721,7 @@ fn info(udid: &str, name: &str, device_type: &str, runtime: &str, state: DeviceS
         platform: Platform::Ios,
         form_factor: None,
         sub_platform: None,
+        runner: None,
     }
     .with_kind(kind)
 }
@@ -724,6 +739,7 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
         platform: Platform::Android,
         form_factor: None,
         sub_platform: None,
+        runner: None,
     }
     .with_kind(Kind::new(Platform::Android, form_factor).ok())
 }
@@ -1003,6 +1019,13 @@ fn empty(s: &mut State) {
     s.selected = None;
 }
 
+/// The headless `api-unserved` scene (#725): the demo with a `SIMEE_SOCKET` too long for a socket,
+/// so the API row is red and its tooltip, like the status line, says why.
+fn api_unserved_scene(s: &mut State) {
+    demo(s);
+    serve_api(s, std::path::PathBuf::from(format!("/tmp/{}/simee.sock", "lane".repeat(30))));
+}
+
 /// The headless `light` scene: the demo in the light theme, for the columns' tones and hairlines
 /// there (#607).
 fn light_scene(s: &mut State) {
@@ -1115,10 +1138,23 @@ fn setup(s: &mut State, waker: Waker) {
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
-    let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(|| std::env::temp_dir().join("simee-desktop.sock"), std::path::PathBuf::from);
+    let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(sim_api::desktop_socket, std::path::PathBuf::from);
+    serve_api(s, socket);
+}
+
+/// Serves the API on `socket`, or keeps why it can't (a path too long for a socket, #725) for the
+/// API row and its tooltip, and says so on the status line and in the log.
+pub fn serve_api(s: &mut State, socket: std::path::PathBuf) {
+    // The API's identity says this is the desktop: `simee serve` reaches its camera feeds by it.
+    sim_api::set_app(sim_api::DESKTOP_APP);
     match sim_api::serve_in_background(socket.clone()) {
         Ok(()) => s.socket = Some(socket.display().to_string()),
-        Err(e) => s.status = Some(format!("API socket {}: {e}", socket.display())),
+        Err(e) => {
+            let why = format!("API socket {}: {e}", socket.display());
+            eprintln!("simee-desktop: {why}");
+            s.socket_error = Some(e.to_string());
+            s.status = Some(why);
+        }
     }
 }
 
@@ -1799,28 +1835,47 @@ fn at_size(p: &rune::WindowPlacement, to: (f32, f32)) -> bool {
     (now.0 - f64::from(to.0)).abs() <= 1.0 && (now.1 - f64::from(to.1)).abs() <= 1.0
 }
 
-/// `size` held to its display, less room for the menu bar, the title bar and the dock: a fit
-/// grown by the 3D margin can't pass the screen's edge (Rune keeps a frame on its display but
-/// not its size). Rune reports the display's full size, not its visible frame, hence the room.
+/// `size` held to the usable area of its display (below the menu bar, above the Dock: Rune's
+/// work area), so a fit grown by the 3D margin can't pass the screen's edge. The window's
+/// titlebar is transparent over the content, so the content may take the whole area. A placement
+/// with no work area is held to the display's full size.
 fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -> (f32, f32) {
-    const ROOM: f64 = 120.0;
-    let Some(p) = placement.filter(|p| p.scale > 0.0) else { return size };
-    let Some((_, (dw, dh))) = p.display else { return size };
-    let max = |px: u32| ((f64::from(px) / p.scale - ROOM) as f32).max(420.0);
-    (size.0.min(max(dw)), size.1.min(max(dh)))
+    let Some(room) = placement.and_then(room_on_display) else { return size };
+    (size.0.min(room.0.max(420.0)), size.1.min(room.1.max(420.0)))
 }
 
-/// The quarter turn an iPhone Duo's inner screen's frames take to show upright (#880): the
-/// framebuffer holds the landscape panel a quarter turn counter-clockwise from upright (its home
-/// screen's dock is along the frame's bottom, its home edge the frame's right), checked on iOS 27.2.
-pub const DUO_INNER_TURN: Rotation = Rotation::Deg90;
+/// The room a window has on its display in points: the usable area (Rune's work area), else the
+/// whole display; none without a display or a scale to read. The main window and a pop-out fit
+/// to it.
+pub fn room_on_display(p: &rune::WindowPlacement) -> Option<(f32, f32)> {
+    if p.scale <= 0.0 {
+        return None;
+    }
+    match p.logical_work_area() {
+        Some((_, room)) => Some(room),
+        None => p.display.map(|(_, (dw, dh))| ((f64::from(dw) / p.scale) as f32, (f64::from(dh) / p.scale) as f32)),
+    }
+}
 
-/// How far a live iOS device's frames (`raw` pixels as stored) turn clockwise to show upright: an
-/// iPhone Duo's inner screen's ([`DUO_INNER_TURN`]) unless CarPlay's display is shown, else none.
+/// The quarter turn an iPhone Duo's inner screen's frames take to show upright in portrait (#880),
+/// what its headless scenes show.
+pub const DUO_INNER_TURN: Rotation = sim_core::duo::INNER_TURN;
+
+/// How far a live iOS device's frames turn clockwise to show upright: the whole turn the capture
+/// thread read for the screen shown (`device::Shared::turn`), the API's own (`sim_api::upright_turn`,
+/// #912): an iPhone Duo's inner screen's stored quarter and the device's orientation, whoever
+/// turned it (#800), counted once; CarPlay's display never turns. None before a device connects.
 /// The main window and a pop-out both ask this.
-pub fn live_turn_of(device_type_id: Option<&str>, raw: Option<(u32, u32)>, carplay: bool) -> Rotation {
-    let duo = device_type_id.is_some_and(sim_core::duo::folds);
-    if duo && raw == Some(sim_core::duo::INNER_PX) && !carplay { DUO_INNER_TURN } else { Rotation::Deg0 }
+pub fn live_turn_of(shared: Option<&device::Shared>) -> Rotation {
+    shared.map_or(Rotation::Deg0, device::Shared::rotation)
+}
+
+/// A live iOS screen's upright size (`None` before its first frame) and its turn
+/// ([`live_turn_of`]), from one snapshot of the screen shown (`device::Shared::view`): what a
+/// redraw sizes and turns the screen by, in the main window and a pop-out (#957).
+pub fn live_view_of(shared: Option<&device::Shared>) -> (Option<(u32, u32)>, Rotation) {
+    let (turn, raw) = shared.map_or((Rotation::Deg0, None), device::Shared::view);
+    (raw.map(|raw| turn.turned(raw)), turn)
 }
 
 /// A touch at `p` on a live screen shown upright as the `raw` panel turned `turn` takes it, with
@@ -1939,6 +1994,7 @@ static SCENES: &[Scene] = &[
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
+    ("api-unserved", api_unserved_scene),
     // The framerate HUD (#667).
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),
@@ -2317,6 +2373,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let (w, h) = sim_core::duo::INNER_PX;
         assert_eq!((rt.state.screen_size(), rt.state.screen_rotation()), ((h, w), DUO_INNER_TURN), "upright: landscape");
+        assert_eq!(rt.state.screen_view(), ((h, w), DUO_INNER_TURN), "read together, the same (#957)");
         let body = scene::body_for(&rt.state).expect("the Duo's body");
         let open = scene::place(&body, rt.state.screen_size(), rt.state.screen_rotation()).expect("placed");
         assert_eq!((open.display, open.quarters), (sim_core::body::Display::Inner, 0), "unfolded: the body unrolled");
@@ -2329,21 +2386,35 @@ mod tests {
         assert!(flat.find("device-pixels").is_some(), "the turned picture");
     }
 
+    /// #957 item 1: a redraw takes a live screen's size and turn from one snapshot of the screen
+    /// shown, so an iPhone Duo's fold swap between two reads can't box the cover and turn it as
+    /// the inner screen. Before a device connects or its first frame, as it was.
+    #[test]
+    fn a_redraw_reads_a_live_screens_size_and_turn_once() {
+        let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
+        let shared = device::Shared::default();
+        shared.follow_screen(Some(DUO_INNER_TURN), Some(inner), false);
+        let before = shared.view_reads.load(Ordering::Relaxed);
+        assert_eq!(live_view_of(Some(&shared)), (Some(DUO_INNER_TURN.turned(inner)), DUO_INNER_TURN), "the inner screen, upright");
+        assert_eq!(shared.view_reads.load(Ordering::Relaxed) - before, 1, "one snapshot");
+        shared.follow_screen(Some(Rotation::Deg0), Some(outer), false);
+        assert_eq!(live_view_of(Some(&shared)), (Some(outer), Rotation::Deg0), "folded: the cover, as it is");
+        // The same answers as the size and the turn read apart, once the screen rests (#958).
+        assert_eq!(live_view_of(Some(&shared)), (shared.size(), live_turn_of(Some(&shared))));
+        let unframed = device::Shared::default();
+        unframed.follow(Some(DUO_INNER_TURN), false);
+        assert_eq!(live_view_of(Some(&unframed)), (None, DUO_INNER_TURN), "before its first frame");
+        assert_eq!(live_view_of(None), (None, Rotation::Deg0), "before a device connects");
+    }
+
     /// The live touch path on an iPhone Duo (#880): `apply` and `edge_touch` send a live device
-    /// `live_point`'s answer, which turns only the Duo's inner screen (not its cover, not CarPlay,
-    /// not another iPhone) and lands an upright touch, and a bezel drag's edge, on the stored panel.
+    /// `live_point`'s answer for the window's turn, which lands an upright touch, and a bezel
+    /// drag's edge, on the stored panel of the Duo's inner screen in portrait (a quarter turn).
     #[test]
     fn live_touches_on_a_duos_inner_screen_land_on_its_stored_panel() {
         use ScreenEdge::{Bottom, Left, Right, Top};
         let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
-        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(inner), false), DUO_INNER_TURN);
-        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(outer), false), Rotation::Deg0, "the cover is upright");
-        assert_eq!(live_turn_of(Some("iPhone-Duo"), Some(inner), true), Rotation::Deg0, "CarPlay's display");
-        assert_eq!(live_turn_of(Some("iPhone-Duo"), None, false), Rotation::Deg0, "before the first frame");
-        assert_eq!(live_turn_of(Some("iPhone-17"), Some(inner), false), Rotation::Deg0);
-        assert_eq!(live_turn_of(None, Some(inner), false), Rotation::Deg0);
-        // The upright screen is landscape; its corners and edges land on the stored portrait panel.
-        let turn = live_turn_of(Some("iPhone-Duo"), Some(inner), false);
+        let turn = DUO_INNER_TURN;
         let (w, h) = inner;
         assert_eq!(turn.turned(inner), (h, w));
         let at = |p, edge| live_point_of(turn, Some(inner), p, edge);
@@ -2354,39 +2425,120 @@ mod tests {
         // Unturned (the cover), and before a frame: as they are.
         assert_eq!(live_point_of(Rotation::Deg0, Some(outer), (10.5, 20.5), Some(Bottom)), ((10.5, 20.5), Some(Bottom)));
         assert_eq!(live_point_of(turn, None, (10.5, 20.5), None), ((10.5, 20.5), None));
+        assert_eq!(live_turn_of(None), Rotation::Deg0, "before a device connects");
     }
 
-    /// The two turns compose (#800 on #880): a Duo's inner screen is stored a quarter from
-    /// upright and the device turned from anywhere adds its orientation on top, so the window's
-    /// turn, size, touches, bezel edges and saved frames all take the stored turn first, then the
-    /// device's. An ordinary iPhone takes the device's turn alone, and CarPlay's display neither.
+    /// #912: the window turns a live iOS screen by the API's own turn (`sim_api::upright_turn`,
+    /// which the capture thread reads into `Shared::turn`), counted once: on an iPhone, on an
+    /// iPhone Duo's inner screen (whose interface orientation already counts its stored quarter)
+    /// and on its cover, in every orientation, the window's turn, size, touches, bezel edges and
+    /// saved frames are the API's screenshot's and inputs'. A Rotate shows at once the turn the
+    /// API will read there; CarPlay's display never turns.
+    ///
+    /// The expected turns are written out (`expected`), not computed from the code under test:
+    /// what `sim_api::upright_turn` answers for each screen with the device at each orientation,
+    /// assuming the screen's `uiOrientation` is the device's orientation after its stored quarter
+    /// (the Duo's inner screen; the device shots of #912, `duo-2-r1`/`duo-4-r3`, show it so).
     #[test]
-    fn a_duo_turned_by_its_orientation_takes_both_turns() {
-        use ScreenEdge::{Bottom, Left, Right, Top};
+    fn the_window_turns_a_live_screen_as_the_api_does() {
+        use sim_core::form_factor::FormFactor;
         use sim_core::hid::Orientation;
+        use sim_core::rotation::{Rotation, ios_upright};
+        let iphone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        use Rotation::{Deg0, Deg90, Deg180, Deg270};
+        // Per screen, the API's turn with the device at portrait, landscape-right, upside down
+        // and landscape-left (`Orientation::ALL`'s order), and the size shown at each.
+        let (iw, ih) = sim_core::duo::INNER_PX;
+        let (ow, oh) = sim_core::duo::OUTER_PX;
+        let screens = [
+            (iphone, Some(FormFactor::Phone), (1206, 2622), [Deg0, Deg90, Deg180, Deg270], [(1206, 2622), (2622, 1206)]),
+            // The inner screen counts its stored quarter once, as `uiOrientation` already does.
+            (duo, Some(FormFactor::Foldable), (iw, ih), [Deg90, Deg180, Deg270, Deg0], [(ih, iw), (iw, ih)]),
+            (duo, Some(FormFactor::Foldable), (ow, oh), [Deg0, Deg90, Deg180, Deg270], [(ow, oh), (oh, ow)]),
+        ];
+        for (id, ff, raw, expected, shown_sizes) in screens {
+            let stored = sim_core::duo::stored_turn(id, raw);
+            for (i, o) in Orientation::ALL.into_iter().enumerate() {
+                // What the screen reports (`uiOrientation`) with the device at `o`.
+                let ui = Orientation::ALL[stored.then(o.rotation()).quarters() as usize];
+                let api = ios_upright(id, ff, raw, Some(ui), || unreachable!("the screen says"));
+                assert_eq!(api, expected[i], "{id} {raw:?} {o:?}: the API's turn");
+                // The capture thread records it; the window shows the written-out turn and size.
+                let shared = device::Shared::default();
+                shared.follow_screen(Some(api), Some(raw), false);
+                let turn = live_turn_of(Some(&shared));
+                assert_eq!(turn, expected[i], "{id} {raw:?} {o:?}");
+                assert_eq!(shared.size(), Some(shown_sizes[i % 2]), "{id} {raw:?} {o:?}");
+                // A touch lands in the panel pixel the API's touch at the same upright point does
+                // (the window's in whole pixels when turned; the API's keeps the fraction).
+                let (sw, sh) = api.turned(raw);
+                for p in [
+                    (0.5, 0.5),
+                    (f64::from(sw) - 0.5, 0.5),
+                    (10.5, f64::from(sh) - 20.5),
+                    (f64::from(sw / 2) + 0.5, f64::from(sh / 3) + 0.5),
+                ] {
+                    let (ax, ay) = api.upright_to_panel(p, raw);
+                    let ((dx, dy), _) = live_point_of(turn, shared.panel_size(), (p.0 as f32, p.1 as f32), None);
+                    assert_eq!((dx.floor(), dy.floor()), (ax.floor() as f32, ay.floor() as f32), "{id} {raw:?} {o:?} {p:?}");
+                }
+                // The home edge (the upright bottom) is the panel edge shown there.
+                assert_eq!(
+                    live_point_of(turn, Some(raw), (1.0, 1.0), Some(ScreenEdge::Bottom)).1,
+                    Some(api.panel_edge(ScreenEdge::Bottom))
+                );
+                // A saved frame (⌘S) is the API's screenshot: the same turn of the same frame.
+                let frame = sim_core::frame::Frame { width: 2, height: 3, rgba: (0..24).collect() };
+                assert_eq!(sim_core::overlay::upright(frame.clone(), turn).rgba, sim_core::overlay::upright(frame, api).rgba);
+                // A Rotate to `o` from anywhere shows the turn the API reads once the device is there
+                // (an iPhone's interface stays put upside down: the turn shown stays).
+                let from = Rotation::Deg270;
+                let expected = if ff == Some(FormFactor::Phone) && o == Orientation::PortraitUpsideDown { from } else { api };
+                assert_eq!(device::turn_at(id, ff, raw, o, from), expected, "{id} {raw:?} {o:?}");
+                // A Duo's next Rotate turns on from the interface orientation the turn shown stands for.
+                if id == duo {
+                    assert_eq!(device::interface_of(id, raw, api), o, "{raw:?} {o:?}");
+                }
+                // CarPlay's display never turns, whatever the iPhone's orientation.
+                shared.follow(Some(api), true);
+                assert_eq!((live_turn_of(Some(&shared)), shared.size()), (Rotation::Deg0, Some(raw)), "CarPlay");
+            }
+        }
+    }
+
+    /// The main window's live turn itself (#903), not a formula re-derived beside it: the turn
+    /// [`State::live_turn`] gives ([`live_turn_of`]) is the one the capture thread recorded by the
+    /// API's rule (#912), for the demo scene's own devices. A landscape iPhone or iPad shows
+    /// sideways if the orientation is dropped; a Duo's inner screen counts its stored quarter once,
+    /// with the device's turn on top; CarPlay's display never turns.
+    #[test]
+    fn the_main_windows_live_turn_follows_the_devices_orientation() {
+        use device::Shared;
+        use sim_core::hid::Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut s = init();
+        demo(&mut s);
+        let shown = |s: &State, udid: &str, raw, o, carplay| {
+            let d = s.devices.iter().find(|d| d.udid == udid).expect("a demo device");
+            let shared = Shared::read_as(d, raw, o, carplay);
+            (live_turn_of(Some(&shared)), shared.size(), s.carplay_shown_on(Some(&shared)))
+        };
+        let phone = (1206, 2622);
+        assert_eq!(shown(&s, "A1", phone, LandscapeRight, false), (Rotation::Deg90, Some((2622, 1206)), false), "an iPhone");
+        assert_eq!(shown(&s, "A1", phone, Portrait, false), (Rotation::Deg0, Some(phone), false));
+        assert_eq!(live_turn_of(None), Rotation::Deg0, "no live device");
+        // CarPlay's display, whatever the iPhone reads: upright.
+        let car = (800, 480);
+        assert_eq!(shown(&s, "A1", car, LandscapeRight, true), (Rotation::Deg0, Some(car), true), "CarPlay");
+        // An iPad in landscape-left: three quarters, a landscape screen.
+        let pad = (1668, 2420);
+        assert_eq!(shown(&s, "D4", pad, LandscapeLeft, false), (Rotation::Deg270, Some((2420, 1668)), false), "an iPad");
+        // A Duo's inner screen in landscape-right: its stored quarter, then the device's.
+        duo_scene(&mut s);
         let inner = sim_core::duo::INNER_PX;
-        let (w, h) = inner;
-        let shown = |id, oriented: Orientation, carplay| live_turn_of(Some(id), Some(inner), carplay).then(oriented.rotation());
-        // Landscape-right on a Duo's inner screen: a half turn from the stored frame, portrait.
-        let turn = shown("iPhone-Duo", Orientation::LandscapeRight, false);
-        assert_eq!(turn, DUO_INNER_TURN.then(Rotation::Deg90));
-        assert_eq!((turn, turn.turned(inner)), (Rotation::Deg180, (w, h)));
-        let at = |p, edge| live_point_of(turn, Some(inner), p, edge);
-        assert_eq!(at((0.0, 0.0), Some(Top)), (((w - 1) as f32, (h - 1) as f32), Some(Bottom)));
-        assert_eq!(at(((w - 1) as f32, 0.0), Some(Right)), ((0.0, (h - 1) as f32), Some(Left)));
-        // Turned back the other way, the stored turn is undone: the stored frame as it is.
-        assert_eq!(shown("iPhone-Duo", Orientation::LandscapeLeft, false), Rotation::Deg0);
-        // Another iPhone, and CarPlay's display (its orientation reads upright there).
-        assert_eq!(shown("iPhone-17", Orientation::LandscapeRight, false), Rotation::Deg90);
-        assert_eq!(shown("iPhone-Duo", Orientation::Portrait, true), Rotation::Deg0);
-        // A saved frame is turned by both: the stored frame's top-left pixel ends where the window
-        // shows it, the screen's bottom-right.
-        let (fw, fh) = (2, 3);
-        let mut rgba = [0, 0, 255, 255].repeat((fw * fh) as usize);
-        rgba[..4].copy_from_slice(&[255, 0, 0, 255]);
-        let shot = sim_core::overlay::upright(sim_core::frame::Frame { width: fw, height: fh, rgba }, turn);
-        assert_eq!((shot.width, shot.height), (fw, fh));
-        assert_eq!(&shot.rgba[shot.rgba.len() - 4..], &[255, 0, 0, 255]);
+        assert_eq!(shown(&s, "H8", inner, LandscapeRight, false).0, Rotation::Deg180, "the Duo");
+        assert_eq!(shown(&s, "H8", inner, Portrait, false).0, DUO_INNER_TURN);
+        assert_eq!(shown(&s, "H8", inner, LandscapeRight, true).0, Rotation::Deg0, "the Duo's CarPlay");
     }
 
     /// One body through the whole fold (#154, owner 2026-11-29): stepping the hinge 0 → 180 → 0
@@ -4298,17 +4450,48 @@ mod tests {
         panes::set_test_placement(None, DISPLAY);
     }
 
-    /// A refit window stays within its display (less the menu bar and dock) where it can.
+    /// A refit window stays within its display's usable area (below the menu bar, above the
+    /// Dock) where it can (#819).
     #[test]
     fn a_grown_window_is_held_to_its_display() {
         let (mut rt, flat) = fitted_runtime(turned_scene);
-        // A display 900 points tall: the 3D fit can't pass it.
+        // A display 900 points tall, less a 37-point menu bar and a 128-point Dock: 735 points
+        // the 3D fit can't pass.
         let small = (2880, 1800);
-        panes::set_test_placement(Some(flat), small);
+        panes::set_test_placement_in(Some(flat), small, Some(((0, 74), (2880, 1470))));
         toggle_3d(&mut rt);
         let to = rt.state.fitted_to.expect("refit");
-        assert!(to.1 <= 1800.0 / 2.0 - 120.0 + 0.01, "{to:?}");
+        assert!(to.1 <= 735.0 + 0.01, "{to:?}");
         panes::set_test_placement(None, DISPLAY);
+    }
+
+    /// #819: the fit is held to the work area Rune reports, wherever the Dock is, and to the
+    /// whole display where none is reported; never below the window's floor.
+    #[test]
+    fn a_fit_is_held_to_the_work_area() {
+        fn placement(work_area: Option<((i32, i32), (u32, u32))>) -> rune::WindowPlacement {
+            rune::WindowPlacement {
+                position: (0, 0),
+                content_position: (0, 0),
+                content_size: (1600, 1200),
+                scale: 2.0,
+                maximized: false,
+                minimized: false,
+                full_screen: false,
+                restore: None,
+                display: Some(((0, 0), (2880, 1800))),
+                work_area,
+            }
+        }
+        let big = (3000.0, 3000.0);
+        // A Dock on the left, 200 points wide, under a 37-point menu bar.
+        let left_dock = placement(Some(((400, 74), (2480, 1726))));
+        assert_eq!(fit_on_display(big, Some(&left_dock)), (1240.0, 863.0));
+        assert_eq!(fit_on_display(big, Some(&placement(None))), (1440.0, 900.0), "the whole display");
+        assert_eq!(fit_on_display((800.0, 600.0), Some(&left_dock)), (800.0, 600.0), "a fit that fits is kept");
+        let tiny = placement(Some(((0, 0), (400, 400))));
+        assert_eq!(fit_on_display(big, Some(&tiny)), (420.0, 420.0), "the floor");
+        assert_eq!(fit_on_display(big, None), big, "no window to read");
     }
 
     /// #809: a phone shown in landscape is fitted within a small display on its first fit, not
@@ -4328,11 +4511,12 @@ mod tests {
             assert!(size.0 > size.1, "{name}: landscape {size:?}");
             let unbounded = fit_window(size, Some(FormFactor::Phone), false, scene::fit_bleed(&rt.state), false);
             assert!(unbounded.0 > 1440.0, "{name}: the unbounded fit passes the display: {unbounded:?}");
-            panes::set_test_placement(Some((800.0, 600.0)), small);
+            // Its usable area: 1240 by 863 points, beside a Dock on the left (#819).
+            panes::set_test_placement_in(Some((800.0, 600.0)), small, Some(((400, 74), (2480, 1726))));
             rt.frame(1.0 / 60.0);
             let to = rt.state.fitted_to.expect("the first fit sized the window");
             panes::set_test_placement(None, DISPLAY);
-            assert!(to.0 <= 1440.0 - 120.0 + 0.01 && to.1 <= 900.0 - 120.0 + 0.01, "{name}: {to:?}");
+            assert!(to.0 <= 1240.0 + 0.01 && to.1 <= 863.0 + 0.01, "{name}: {to:?}");
         }
     }
 

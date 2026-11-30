@@ -205,7 +205,36 @@ fn environment() -> String {
 /// rebuild of its executable afterwards is seen as a different build).
 pub fn identity() -> &'static Value {
     static IDENTITY: OnceLock<Value> = OnceLock::new();
-    IDENTITY.get_or_init(|| json!({"build": build(), "exe": executable(), "env": environment()}))
+    IDENTITY.get_or_init(|| json!({"build": build(), "exe": executable(), "env": environment(), "app": APP.get()}))
+}
+
+/// What the desktop window names itself ([`set_app`]).
+pub const DESKTOP_APP: &str = "simee-desktop";
+
+static APP: OnceLock<&'static str> = OnceLock::new();
+
+/// Names the program that serves the API, before it serves ([`identity`] says it): the desktop
+/// calls this with [`DESKTOP_APP`]. Ignored once the identity is fixed.
+pub fn set_app(name: &'static str) {
+    let _ = APP.set(name);
+}
+
+/// Whether this process is the desktop window.
+pub(crate) fn is_desktop() -> bool {
+    APP.get() == Some(&DESKTOP_APP)
+}
+
+/// The sockets this process serves the API on.
+static OWN_SOCKETS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that this process serves on `path` ([`serves_on`]).
+pub(crate) fn note_own_socket(path: &Path) {
+    OWN_SOCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_owned());
+}
+
+/// Whether this process serves the API on `path`: a call to it would come back to this process.
+pub(crate) fn serves_on(path: &Path) -> bool {
+    OWN_SOCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|p| p == path)
 }
 
 impl Client {
@@ -214,6 +243,19 @@ impl Client {
     /// before the handshake), or when connecting and answering take longer than `timeout` (a
     /// suspended or wedged server: the kernel accepts the connection, nobody reads it).
     pub fn handshake(path: &Path, timeout: Duration) -> Result<Client, String> {
+        Client::handshake_as(path, timeout, false)
+    }
+
+    /// [`Client::handshake`] for another simee program of this build (the desktop window, `simee
+    /// serve`) that holds something this process can't: its executable and environment differ by
+    /// nature, so it must be this build (the same methods) with this environment (the same SDK,
+    /// AVD home and developer directory: its devices are ours), a simee server, and, on a Unix
+    /// socket, ours (owned by this user).
+    pub fn handshake_peer(path: &Path, timeout: Duration) -> Result<Client, String> {
+        Client::handshake_as(path, timeout, true)
+    }
+
+    fn handshake_as(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
         let ours = identity();
         if ours["exe"].is_null() {
             return Err("this process's executable is unknown".into());
@@ -225,21 +267,35 @@ impl Client {
         let target = path.to_owned();
         std::thread::Builder::new()
             .name("simee-connect".into())
-            .spawn(move || drop(tx.send(connect_and_identify(&target, timeout))))
+            .spawn(move || drop(tx.send(connect_and_identify(&target, timeout, peer))))
             .map_err(|e| e.to_string())?;
         rx.recv_timeout(timeout).map_err(|_| "connecting timed out".to_owned())?
     }
 }
 
 /// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
-fn connect_and_identify(path: &Path, timeout: Duration) -> Result<Client, String> {
+fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
     let start = Instant::now();
+    #[cfg(unix)]
+    if peer {
+        use std::os::unix::fs::MetadataExt as _;
+        let owner = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.uid();
+        if owner != rustix::process::geteuid().as_raw() {
+            return Err(format!("{} isn't owned by this user", path.display()));
+        }
+    }
+    transport::check_socket_path(path).map_err(|e| e.to_string())?;
     let stream = Stream::connect(path).map_err(|e| crate::no_server_error(path, &e).unwrap_or_else(|| e.to_string()))?;
     let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     transport::set_timeouts(&stream, Some(left)).map_err(|e| e.to_string())?;
     let mut client = Client::from_stream(stream);
     let theirs = client.call("identity", &Value::Null)?;
-    if theirs != *identity() {
+    let same = if peer {
+        theirs["build"] == identity()["build"] && theirs["env"] == identity()["env"] && !theirs["exe"].is_null()
+    } else {
+        theirs == *identity()
+    };
+    if !same {
         return Err(format!("the server is another build or environment: {theirs}"));
     }
     transport::set_timeouts(client.stream.get_ref(), None).map_err(|e| e.to_string())?;

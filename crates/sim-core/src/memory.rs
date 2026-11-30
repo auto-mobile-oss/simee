@@ -14,6 +14,10 @@ pub enum Balloon {
     None,
     /// The device is there but no driver has it running.
     Waiting,
+    /// The guest has booted with no balloon driver loaded, and simee couldn't load one (no root
+    /// shell, or no `virtio_balloon.ko` in the image): the balloon will wait for good. Only
+    /// `sim-android` says this, after [`LOAD_DRIVER`]; emu's console says `waiting`.
+    NoDriver,
     /// The guest's driver has the device running.
     Active,
 }
@@ -23,12 +27,69 @@ impl Balloon {
         match self {
             Balloon::None => "none",
             Balloon::Waiting => "waiting",
+            Balloon::NoDriver => "no_driver",
             Balloon::Active => "active",
         }
     }
 
     pub fn parse(s: &str) -> Option<Balloon> {
-        [Balloon::None, Balloon::Waiting, Balloon::Active].into_iter().find(|b| b.name() == s)
+        [Balloon::None, Balloon::Waiting, Balloon::NoDriver, Balloon::Active].into_iter().find(|b| b.name() == s)
+    }
+}
+
+/// The guest shell command (`adb shell`) that loads the balloon's driver when the guest has booted
+/// without it (#914). Stock images build `virtio_balloon` as a module in `system_dlkm` and never
+/// load it: their boot loads the modules `modules.load` lists (first stage's, then the vendor's
+/// `dlkm_loader`), the stock board has no balloon so none lists it, and ueventd's modalias
+/// loading is off. As root (adbd's uid 0, or `su 0`, which google_apis images have) it runs
+/// `modprobe -d <dir> virtio_balloon` from the first module directory that has it. Prints one
+/// `@balloon:` line that [`DriverLoad::parse`] reads.
+pub const LOAD_DRIVER: &str = "if [ -d /sys/bus/virtio/drivers/virtio_balloon ]; then echo @balloon:bound; \
+elif [ \"$(getprop sys.boot_completed)\" != 1 ]; then echo @balloon:booting; \
+else r=; if [ \"$(id -u)\" != 0 ]; then if su 0 true 2>/dev/null; then r='su 0'; else echo @balloon:noroot; exit 0; fi; fi; \
+$r sh -c 'for d in /system_dlkm/lib/modules /vendor/lib/modules /system/lib/modules; do \
+if [ -f $d/virtio_balloon.ko ]; then if modprobe -d $d virtio_balloon; then echo @balloon:loaded; else echo @balloon:failed; fi; exit 0; fi; \
+done; echo @balloon:nomodule'; fi";
+
+/// What [`LOAD_DRIVER`] found or did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverLoad {
+    /// The driver was there already (built in, or loaded before).
+    Bound,
+    /// The guest hasn't finished booting: try again later.
+    Booting,
+    /// `modprobe` loaded it just now.
+    Loaded,
+    /// No root shell to load it with (a google_play image, a user build).
+    NoRoot,
+    /// No `virtio_balloon.ko` in the module directories.
+    NoModule,
+    /// `modprobe` refused it.
+    Failed,
+}
+
+impl DriverLoad {
+    /// The `@balloon:` line in [`LOAD_DRIVER`]'s output; `None` when there is none (adb failed).
+    pub fn parse(out: &str) -> Option<DriverLoad> {
+        out.lines().find_map(|l| match l.trim().strip_prefix("@balloon:")? {
+            "bound" => Some(DriverLoad::Bound),
+            "booting" => Some(DriverLoad::Booting),
+            "loaded" => Some(DriverLoad::Loaded),
+            "noroot" => Some(DriverLoad::NoRoot),
+            "nomodule" => Some(DriverLoad::NoModule),
+            "failed" => Some(DriverLoad::Failed),
+            _ => None,
+        })
+    }
+
+    /// Where a balloon still waiting after this stands: the guest will never load a driver on
+    /// its own after one of the failures, so the balloon has no driver for good; a guest still
+    /// booting, or a driver that is there (its device may yet start), is still waiting.
+    pub fn waiting_balloon(self) -> Balloon {
+        match self {
+            DriverLoad::NoRoot | DriverLoad::NoModule | DriverLoad::Failed => Balloon::NoDriver,
+            DriverLoad::Bound | DriverLoad::Booting | DriverLoad::Loaded => Balloon::Waiting,
+        }
     }
 }
 
@@ -39,6 +100,11 @@ pub struct Report {
     /// The emu process's resident memory on the host: guest RAM it has touched and not given
     /// back, plus the VMM and renderer.
     pub host_rss_bytes: Option<u64>,
+    /// How much of the guest's RAM the host has resident, read over emu's own mapping of it
+    /// (`mincore`). On macOS `host_rss_bytes` and the footprint count these pages twice, once
+    /// for the host's mapping and once for the VM's ([`single_count`]). `None` when emu can't
+    /// read it (software mode has no mapping of its own; an older emu doesn't report it).
+    pub guest_ram_resident_bytes: Option<u64>,
     pub balloon: Balloon,
     /// Whether the guest's driver took free page reporting (pages it reports free go back to
     /// the host).
@@ -63,6 +129,7 @@ impl Report {
     pub fn without_balloon(host_rss_bytes: Option<u64>) -> Report {
         Report {
             host_rss_bytes,
+            guest_ram_resident_bytes: None,
             balloon: Balloon::None,
             reporting: false,
             balloon_bytes: 0,
@@ -76,14 +143,15 @@ impl Report {
         }
     }
 
-    /// One `key=value` line: `host_rss`, `balloon` (none, waiting or active), `reporting` (0 or
+    /// One `key=value` line: `host_rss`, `guest_ram_resident`, `balloon` (none, waiting or active), `reporting` (0 or
     /// 1), `balloon_bytes`, `target`, `reported`, `released`, `guest_total`, `guest_free`,
     /// `guest_available`, `guest_caches`; bytes, `-` when unknown.
     pub fn to_line(&self) -> String {
         format!(
-            "host_rss={} balloon={} reporting={} balloon_bytes={} target={} reported={} released={} guest_total={} guest_free={} \
+            "host_rss={} guest_ram_resident={} balloon={} reporting={} balloon_bytes={} target={} reported={} released={} guest_total={} guest_free={} \
              guest_available={} guest_caches={}",
             opt(self.host_rss_bytes),
+            opt(self.guest_ram_resident_bytes),
             self.balloon.name(),
             u8::from(self.reporting),
             self.balloon_bytes,
@@ -113,6 +181,8 @@ impl Report {
         let balloon = get("balloon")?;
         Ok(Report {
             host_rss_bytes: maybe("host_rss")?,
+            // Added after `host_rss`: an older emu's line has none, which reads as unknown.
+            guest_ram_resident_bytes: if get("guest_ram_resident").is_ok() { maybe("guest_ram_resident")? } else { None },
             balloon: Balloon::parse(balloon).ok_or_else(|| format!("memory: bad `balloon={balloon}`"))?,
             reporting: num("reporting")? != 0,
             balloon_bytes: num("balloon_bytes")?,
@@ -125,6 +195,38 @@ impl Report {
             guest_caches_bytes: maybe("guest_caches")?,
         })
     }
+}
+
+/// Whether `os` (a `std::env::consts::OS` name) reports a VM's resident guest RAM twice in a
+/// process's memory figure. Only macOS does: `phys_footprint` counts the pages once for the
+/// host's mapping and once for the VM's. Linux KVM maps the guest RAM once, so what a sampler
+/// reads there is already single-counted and nothing comes off (#1016).
+pub fn double_counts_guest_ram(os: &str) -> bool {
+    os == "macos"
+}
+
+/// A device's host memory with its guest RAM counted once. Where the host double-counts it
+/// ([`double_counts_guest_ram`]) the resident guest pages are in the process's footprint (and RSS)
+/// twice, once per mapping (docs/android.md "Where an idle emu's memory goes"); `guest_resident`
+/// is what emu measured over its own mapping, and the second count is subtracted. Without a
+/// measurement, or where the host counts once, the figure stands, and the subtraction never takes
+/// more than the footprint holds.
+pub fn single_count(footprint_bytes: u64, guest_resident: Option<u64>, host_double_counts: bool) -> u64 {
+    if !host_double_counts {
+        return footprint_bytes;
+    }
+    footprint_bytes.saturating_sub(guest_resident.unwrap_or(0))
+}
+
+/// `memory resident`'s reply line: `guest_ram_resident=<bytes>`, `-` when unknown.
+pub fn resident_line(guest_resident: Option<u64>) -> String {
+    format!("guest_ram_resident={}", opt(guest_resident))
+}
+
+/// The bytes in `memory resident`'s reply; `None` for `-` or anything else (an older emu answers
+/// with its usage error).
+pub fn parse_resident_line(line: &str) -> Option<u64> {
+    line.trim().strip_prefix("guest_ram_resident=")?.parse().ok()
 }
 
 fn opt(v: Option<u64>) -> String {
@@ -189,6 +291,7 @@ mod tests {
     fn active() -> Report {
         Report {
             host_rss_bytes: Some(1_500_000_000),
+            guest_ram_resident_bytes: Some(1_200_000_000),
             balloon: Balloon::Active,
             reporting: true,
             balloon_bytes: 256 << 20,
@@ -208,8 +311,38 @@ mod tests {
             assert_eq!(Report::parse_line(&r.to_line()), Ok(r.clone()), "{}", r.to_line());
         }
         let none = Report::without_balloon(None).to_line();
-        assert!(none.starts_with("host_rss=- balloon=none reporting=0 "), "{none}");
+        assert!(none.starts_with("host_rss=- guest_ram_resident=- balloon=none reporting=0 "), "{none}");
         assert!(none.ends_with("guest_caches=-"), "{none}");
+    }
+
+    #[test]
+    fn an_older_emus_line_has_no_guest_ram_resident() {
+        let old = active().to_line().replace("guest_ram_resident=1200000000 ", "");
+        assert_eq!(Report::parse_line(&old).map(|r| r.guest_ram_resident_bytes), Ok(None));
+    }
+
+    #[test]
+    fn the_resident_line_round_trips() {
+        assert_eq!(parse_resident_line(&resident_line(Some(1750 << 20))), Some(1750 << 20));
+        assert_eq!(parse_resident_line(&resident_line(None)), None);
+        assert_eq!(parse_resident_line("KO: usage: memory | memory target <MiB>"), None);
+    }
+
+    #[test]
+    fn the_second_count_of_guest_ram_comes_off_once() {
+        // #997's idle 2 GB emu: 4078 MB by phys_footprint, 1750 MB of guest RAM resident.
+        assert_eq!(single_count(4078, Some(1750), true), 2328);
+        assert_eq!(single_count(4078, None, true), 4078, "unmeasured: unchanged");
+        assert_eq!(single_count(1000, Some(1750), true), 0, "never below zero");
+    }
+
+    #[test]
+    fn a_linux_style_sample_is_not_reduced() {
+        assert!(double_counts_guest_ram("macos"));
+        assert!(!double_counts_guest_ram("linux"));
+        assert!(!double_counts_guest_ram("windows"));
+        // KVM maps guest RAM once: a reported resident size is already inside the footprint once.
+        assert_eq!(single_count(4078, Some(1750), double_counts_guest_ram("linux")), 4078);
     }
 
     #[test]
@@ -224,6 +357,52 @@ mod tests {
         assert!(Report::parse_line(&bad).expect_err("bad number").contains("bad `released="));
         // `balloon_bytes` is its own key: `balloon=` doesn't match it, nor it `balloon=`.
         assert_eq!(Report::parse_line(&active().to_line()).map(|r| r.balloon_bytes), Ok(256 << 20));
+    }
+
+    #[test]
+    fn no_driver_is_a_state_of_its_own() {
+        let mut r = active();
+        r.balloon = Balloon::NoDriver;
+        assert!(r.to_line().contains(" balloon=no_driver "), "{}", r.to_line());
+        assert_eq!(Report::parse_line(&r.to_line()), Ok(r));
+        assert_eq!(Balloon::parse("waiting"), Some(Balloon::Waiting));
+    }
+
+    #[test]
+    fn the_driver_load_reads_its_marker_line() {
+        for (out, load) in [
+            ("@balloon:bound\n", DriverLoad::Bound),
+            ("@balloon:booting\n", DriverLoad::Booting),
+            ("@balloon:loaded\n", DriverLoad::Loaded),
+            ("@balloon:noroot\n", DriverLoad::NoRoot),
+            ("@balloon:nomodule\n", DriverLoad::NoModule),
+            // modprobe's own complaint comes first, on stderr merged in.
+            ("modprobe: failed to load virtio_balloon\r\n@balloon:failed\r\n", DriverLoad::Failed),
+        ] {
+            assert_eq!(DriverLoad::parse(out), Some(load), "{out:?}");
+        }
+        assert_eq!(DriverLoad::parse("error: device offline\n"), None);
+        assert_eq!(DriverLoad::parse("@balloon:popped\n"), None);
+        // Failures leave no driver for good; the rest are still waiting.
+        assert_eq!(DriverLoad::NoRoot.waiting_balloon(), Balloon::NoDriver);
+        assert_eq!(DriverLoad::NoModule.waiting_balloon(), Balloon::NoDriver);
+        assert_eq!(DriverLoad::Failed.waiting_balloon(), Balloon::NoDriver);
+        assert_eq!(DriverLoad::Booting.waiting_balloon(), Balloon::Waiting);
+        assert_eq!(DriverLoad::Loaded.waiting_balloon(), Balloon::Waiting);
+    }
+
+    /// The command is one line for `adb shell`, looks in system_dlkm first (where API 36 keeps
+    /// the module), and has no single quote inside the part it hands `sh -c`.
+    #[test]
+    fn the_load_command_is_one_shell_line_rooted_at_system_dlkm() {
+        assert!(!LOAD_DRIVER.contains('\n'));
+        assert!(LOAD_DRIVER.contains("for d in /system_dlkm/lib/modules "));
+        assert!(LOAD_DRIVER.contains("modprobe -d $d virtio_balloon"));
+        let inner = LOAD_DRIVER.split("sh -c '").nth(1).expect("an inner script");
+        assert_eq!(inner.matches('\'').count(), 1, "only the closing quote: {inner}");
+        for marker in ["bound", "booting", "loaded", "noroot", "nomodule", "failed"] {
+            assert!(LOAD_DRIVER.contains(&format!("echo @balloon:{marker}")), "{marker}");
+        }
     }
 
     #[test]

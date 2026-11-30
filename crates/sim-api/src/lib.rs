@@ -61,6 +61,7 @@ pub mod settle;
 mod shrink;
 pub mod shutdown;
 mod stream;
+mod tooling;
 mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -81,8 +82,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::{Listener, Stream};
 
-pub use camera::source_device;
-pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
+pub use camera::{source_device, stop_feeds};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
+#[cfg(target_os = "macos")]
+pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
 pub use params::use_device_set;
 pub use park::sweep_parked;
@@ -116,12 +119,14 @@ pub fn state_dir() -> Option<PathBuf> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
+pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
@@ -137,6 +142,11 @@ pub fn default_socket() -> PathBuf {
     ));
     #[cfg(not(windows))]
     std::env::temp_dir().join("simee.sock")
+}
+
+/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`.
+pub fn desktop_socket() -> PathBuf {
+    std::env::temp_dir().join("simee-desktop.sock")
 }
 
 /// What [`no_server_error`] starts with.
@@ -416,6 +426,8 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 /// caller's cancel is for its own call.
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
+    tooling::check::start_daily();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -425,6 +437,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 /// call in flight is cut off.
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    tooling::check::start_daily();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
@@ -440,6 +453,14 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
             }
         }
     }
+}
+
+/// Rebuilds the bridges of saved pairs whose devices run, on a thread of its own: it asks adb, which
+/// the server's first connection shouldn't wait for.
+#[cfg(unix)]
+fn reconcile_pairs(make: &MakeSession) {
+    let make = Arc::clone(make);
+    std::thread::spawn(move || links::reconcile(&mut make()));
 }
 
 /// [`serve`]'s loop and shutdown, with each connection's session made by `make` and `drain` for
@@ -458,6 +479,8 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
         shut_down(drain);
         let _ = (&says_done).write_all(&[1]);
     })?;
+    // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
+    reconcile_pairs(&make);
     let threads = Threads::new(make);
     ready();
     let served = accept_until_done(&listener, &done, &threads);
@@ -535,8 +558,11 @@ pub(crate) fn serving() -> bool {
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {
+    // A path no socket can have is refused before anything starts, saying why (#725).
+    transport::check_socket_path(path)?;
     // Fix this server's identity now, before its executable can be rebuilt under it.
     identity();
+    forward::note_own_socket(path);
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     // Devices parked before this server started (by a CLI command, or a server before it) are
     // swept from now on.
@@ -574,8 +600,9 @@ struct Outgoing<'a> {
 
 impl Client {
     /// Connects to the server on `path`. A missing or stale socket (nothing listening) fails at
-    /// once rather than waiting.
+    /// once rather than waiting; a path too long for a socket says so, as the server does.
     pub fn connect(path: &Path) -> std::io::Result<Client> {
+        transport::check_socket_path(path)?;
         Ok(Client::from_stream(Stream::connect(path)?))
     }
 
@@ -658,6 +685,41 @@ mod tests {
         let result = call(&path, "help", Value::Null).expect("help");
         assert!(result.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         std::fs::remove_file(path).ok();
+    }
+
+    /// #725: a socket path too long for a `sockaddr_un` is refused up front, by the server (the
+    /// desktop, `simee serve`) and by every client (`simee call`, the CLI's handshake) with the
+    /// same message: its length, the limit and a shorter path to use.
+    #[cfg(unix)]
+    #[test]
+    fn an_over_long_socket_path_says_why_everywhere() {
+        let path = PathBuf::from(format!("/tmp/{}/simee.sock", "d".repeat(120)));
+        let (len, max) = (path.as_os_str().len(), if cfg!(any(target_os = "linux", target_os = "android")) { 107 } else { 103 });
+        let why = format!(
+            "the socket path is {len} bytes, longer than the {max} a Unix socket's path can have on this host: \
+             set SIMEE_SOCKET (or --socket) to a shorter path, such as /tmp/simee.sock"
+        );
+        let served = serve_in_background(path.clone()).expect_err("no socket can have this path");
+        assert_eq!((served.kind(), served.to_string()), (std::io::ErrorKind::InvalidInput, why.clone()));
+        assert_eq!(Client::connect(&path).err().map(|e| e.to_string()), Some(why.clone()));
+        assert_eq!(call(&path, "help", Value::Null), Err(format!("{}: {why}", path.display())));
+        assert_eq!(Client::handshake(&path, HANDSHAKE_TIMEOUT).err(), Some(why));
+    }
+
+    /// The longest path a socket can have still binds and serves; one byte more is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_path_at_the_limit_is_served() {
+        let name = format!("simee-api-limit-{}-", std::process::id());
+        let pad = transport::MAX_SOCKET_PATH - format!("/tmp/{name}.sock").len();
+        let path = PathBuf::from(format!("/tmp/{name}{}.sock", "x".repeat(pad)));
+        assert_eq!(path.as_os_str().len(), transport::MAX_SOCKET_PATH);
+        std::fs::remove_file(&path).ok();
+        serve_in_background(path.clone()).expect("the longest path binds");
+        assert!(call(&path, "help", Value::Null).is_ok());
+        std::fs::remove_file(&path).ok();
+        let over = PathBuf::from(format!("{}x", path.display()));
+        assert_eq!(transport::check_socket_path(&over).map_err(|e| e.kind()), Err(std::io::ErrorKind::InvalidInput));
     }
 
     /// The response line as it was built before: a `json!` object, then a string.
@@ -889,10 +951,20 @@ mod tests {
         // And nothing after them, where the stream can say where it ends.
         #[cfg(unix)]
         {
-            ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
+            half_close(&ours);
             let mut rest = Vec::new();
             std::io::Read::read_to_end(&mut ours, &mut rest).expect("read");
             assert!(rest.is_empty(), "stray bytes after the last reply: {rest:?}");
+        }
+    }
+
+    /// Half-close our write side. macOS answers `ENOTCONN` when the serve loop has already finished
+    /// and dropped its end; the peer being gone is what the caller wants, so only that is fine.
+    #[cfg(unix)]
+    fn half_close(stream: &transport::Stream) {
+        match stream.shutdown(std::net::Shutdown::Write) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {}
+            r => r.expect("shutdown"),
         }
     }
 
@@ -903,7 +975,7 @@ mod tests {
         let (mut ours, theirs) = transport::pair();
         std::thread::spawn(move || serve_stream(theirs, |m, _| if m == "fail" { Err("it failed".into()) } else { Ok(json!(m)) }));
         ours.write_all(input).expect("write");
-        ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
+        half_close(&ours);
         let mut wire = Vec::new();
         std::io::Read::read_to_end(&mut ours, &mut wire).expect("read");
         wire

@@ -39,6 +39,8 @@ simee pointer iPad 500 520                   # the iPad's pointer: hover there (
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
 simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
+simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
+simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
 simee fold Duo closed --motion hand          # a replay of SpringBoard's hand recording (--band); --duration, --profile, --orientation
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```
@@ -83,6 +85,7 @@ simee boot Pixel                             # starts emu; waits for sys.boot_co
 simee settle Pixel                           # then until the guest's processes are quiet
 simee profile Pixel slim                     # packages a farm doesn't need, off for good (--undo)
 simee frames Pixel --watch                   # fps, long frames and p95 each second, counted by emu
+simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
 simee rotary Wear 3                          # the rotary input (watches only)
@@ -94,6 +97,10 @@ simee camera link Pixel --back qr:hello      # live on a running device, else at
 simee camera link Pixel --front obs          # part of a camera's name: "OBS Virtual Camera"
 simee camera links                           # every link and its state (source missing, ...)
 simee camera unlink Pixel                    # both cameras back to the AVD's own (--back, --front)
+simee link Pixel Wear                        # pair a Wear OS watch with its phone (both running, phone first)
+simee links                                  # every link, its state and what a person has to do (`needs`)
+simee link-status Wear                       # probe the pair; a lost bridge is rebuilt first
+simee unlink Wear                            # take the bridge down and remove the pair from both AVDs
 simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
 ```

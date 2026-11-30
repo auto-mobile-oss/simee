@@ -70,10 +70,14 @@ impl Host {
 pub struct Tools {
     /// Linters from `scripts/lint.sh` that run (each needs bash, so none without it).
     pub linters: Vec<&'static str>,
+    /// Bash itself, which the stub tests need whether or not any linter is installed.
+    pub bash: bool,
     pub python: bool,
     pub nextest: bool,
     /// Rust targets installed with rustup.
     pub targets: Vec<String>,
+    /// `cargo xwin` (which cross-checks the Windows target without Visual Studio).
+    pub xwin: bool,
 }
 
 /// The linters `scripts/lint.sh` knows, in the order `scripts/check.sh` runs them.
@@ -107,9 +111,11 @@ impl Tools {
             output(root, "rustup", &["target", "list", "--installed"]).map(|o| o.lines().map(str::to_owned).collect()).unwrap_or_default();
         Tools {
             linters,
+            bash,
             python: works("python3", &["--version"]) || works("python", &["--version"]),
             nextest: works("cargo", &["nextest", "--version"]),
             targets,
+            xwin: works("cargo", &["xwin", "--version"]),
         }
     }
 }
@@ -158,8 +164,10 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 10] = [
+pub const SHARED_LABELS: [&str; 12] = [
     "xcode-env test",
+    "desktop-app test",
+    "bench-summary test",
     "fmt",
     "fmt (desktop)",
     "clippy",
@@ -171,6 +179,9 @@ pub const SHARED_LABELS: [&str; 10] = [
     "desktop tests",
 ];
 
+/// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
+const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+
 /// `cargo`'s own way to say `RUSTDOCFLAGS="-D warnings"`, which needs no environment on any host.
 const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
 
@@ -181,15 +192,19 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         if have.linters.contains(&tool) {
             steps.push(step(tool, "bash", &["scripts/lint.sh", tool]));
         } else {
-            let why = if have.linters.is_empty() { format!("bash and {tool} not both installed") } else { format!("{tool} not installed") };
+            let why = if !have.bash { format!("bash and {tool} not both installed") } else { format!("{tool} not installed") };
             steps.push(skip(tool, &why));
         }
     }
-    // Bash and the stubs it runs against; the linters need bash too, so none installed means none.
-    if have.linters.is_empty() {
+    // The stub tests need bash only, not any linter.
+    if !have.bash {
         steps.push(skip("xcode-env test", "bash not installed"));
+        steps.push(skip("desktop-app test", "bash not installed"));
+        steps.push(skip("bench-summary test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
+        steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
+        steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -222,6 +237,21 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             } else {
                 steps.push(skip(&label, &format!("rustup target add {target}")));
             }
+        }
+    }
+    // Windows code from here: dead code behind `#[cfg(unix)]` tests only shows on that target (#770).
+    if mode != Mode::Quick && host.os != "windows" {
+        let label = format!("clippy ({WINDOWS_TARGET})");
+        if !have.targets.iter().any(|t| t == WINDOWS_TARGET) {
+            steps.push(skip(&label, &format!("rustup target add {WINDOWS_TARGET}")));
+        } else if !have.xwin {
+            steps.push(skip(&label, "cargo install cargo-xwin"));
+        } else {
+            steps.push(step(
+                &label,
+                "cargo",
+                &["xwin", "clippy", "--workspace", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"],
+            ));
         }
     }
     if have.nextest {
@@ -394,7 +424,14 @@ mod tests {
     }
 
     fn all_tools() -> Tools {
-        Tools { linters: LINTERS.to_vec(), python: true, nextest: true, targets: vec!["aarch64-apple-darwin".into()] }
+        Tools {
+            linters: LINTERS.to_vec(),
+            bash: true,
+            python: true,
+            nextest: true,
+            targets: vec!["aarch64-apple-darwin".into(), WINDOWS_TARGET.into()],
+            xwin: true,
+        }
     }
 
     fn files(list: &[&str]) -> Vec<String> {
@@ -415,7 +452,21 @@ mod tests {
     #[test]
     fn a_docs_only_change_runs_the_linters_and_stops() {
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["README.md", "docs/windows.md", "assets/x.png"]));
-        assert_eq!(labels(&steps), ["shellcheck", "shfmt", "lychee", "typos", "actionlint", "yamllint", "xcode-env test", "build"]);
+        assert_eq!(
+            labels(&steps),
+            [
+                "shellcheck",
+                "shfmt",
+                "lychee",
+                "typos",
+                "actionlint",
+                "yamllint",
+                "xcode-env test",
+                "desktop-app test",
+                "bench-summary test",
+                "build",
+            ]
+        );
         assert!(matches!(steps.last(), Some(Planned::Skip { why, .. }) if why.contains("only docs changed")));
         // --all and --quick don't take the shortcut; an empty change list (git can't say) doesn't either.
         assert!(labels(&plan(Mode::All, &linux(), &all_tools(), &files(&["README.md"]))).contains(&"tests"));
@@ -425,7 +476,7 @@ mod tests {
 
     #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
-        let have = Tools { linters: vec![], python: true, nextest: false, targets: vec![] };
+        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(run, ["fmt", "fmt (desktop)", "clippy", "macOS test list", "tests"]);
@@ -440,6 +491,25 @@ mod tests {
         assert!(streams(&steps), "Windows streams the tests so a hung test shows in the log");
         let linux_steps = plan(Mode::Changed, &linux(), &Tools { nextest: false, ..all_tools() }, &files(&["crates/sim-core/src/lib.rs"]));
         assert!(!streams(&linux_steps), "Linux and macOS keep the buffered output");
+    }
+
+    #[test]
+    fn the_stub_tests_need_bash_and_no_linter() {
+        let stub_tests = |have: &Tools| -> Vec<bool> {
+            plan(Mode::Quick, &linux(), have, &[])
+                .iter()
+                .filter(|s| {
+                    matches!(s, Planned::Run(s) if s.label.ends_with(" test"))
+                        || matches!(s, Planned::Skip { label, .. } if label.ends_with(" test"))
+                })
+                .map(|s| matches!(s, Planned::Run(_)))
+                .collect()
+        };
+        // Bash with no linter installed still runs every stub test; no bash skips them all with the reason.
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true, true]);
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false, false]);
+        let steps = plan(Mode::Quick, &linux(), &Tools { linters: vec![], bash: true, ..all_tools() }, &[]);
+        assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "shellcheck not installed"));
     }
 
     #[test]
@@ -470,6 +540,29 @@ mod tests {
         let steps = plan(Mode::Changed, &mac, &mac_have, &files(&["a.rs"]));
         assert!(labels(&steps).contains(&"clippy (x86_64-unknown-linux-gnu)"));
         assert!(labels(&steps).contains(&"release imports"), "macOS also checks the release's imports");
+    }
+
+    #[test]
+    fn the_windows_clippy_needs_its_std_and_xwin_and_skips_loudly() {
+        let win = format!("clippy ({WINDOWS_TARGET})");
+        let skipped = |have: &Tools, mode| {
+            plan(mode, &linux(), have, &files(&["a.rs"])).into_iter().find_map(|s| match s {
+                Planned::Skip { label, why } if label == win => Some(why),
+                _ => None,
+            })
+        };
+        let runs = |have: &Tools, mode, host: &Host| labels(&plan(mode, host, have, &files(&["a.rs"]))).contains(&win.as_str());
+        assert!(runs(&all_tools(), Mode::Changed, &linux()));
+        assert!(runs(&all_tools(), Mode::Changed, &Host { os: "macos".into() }));
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
+            && s.args == ["xwin", "clippy", "--workspace", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
+        let no_xwin = Tools { xwin: false, ..all_tools() };
+        assert_eq!(skipped(&no_xwin, Mode::Changed).as_deref(), Some("cargo install cargo-xwin"));
+        let no_std = Tools { targets: vec![], ..all_tools() };
+        assert_eq!(skipped(&no_std, Mode::Changed), Some(format!("rustup target add {WINDOWS_TARGET}")));
+        assert!(!runs(&all_tools(), Mode::Quick, &linux()) && skipped(&all_tools(), Mode::Quick).is_none(), "--quick skips it silently");
+        assert!(!runs(&all_tools(), Mode::Changed, &windows()), "Windows' own clippy is the check there");
     }
 
     #[test]

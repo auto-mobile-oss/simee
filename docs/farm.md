@@ -383,6 +383,15 @@ same `DEVELOPER_DIR`, `HOME`, `TMPDIR` and `ANDROID_*`/`EMU_*`/`SIMEE_*` setting
 fails with the reason instead of silently running slower; `--verbose` prints where each command
 ran. See docs/api.md.
 
+### Linked cameras
+
+A simulator app reading a linked camera (`simee camera link`) takes its frames as IOSurfaces
+(feed protocol 2, docs/research/camera-feed-v2.md). The feed keeps up to 8 surfaces per reading
+app, so host memory per reader is bounded at 8 x width x height x 4 bytes: about 66 MB at 1080p,
+29 MB at 720p. In steady state 2 or 3 are in use (the newest frame the shim keeps and those in
+flight); the rest are made only while the app holds buffers. Count that per camera-reading app
+when sizing a farm, or have apps ask for a smaller size (`SIMEE_CAMERA_SIZE`, docs/ios.md).
+
 ### Benchmark
 
 ```bash

@@ -71,8 +71,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ui_trace" => Bool,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
-        // ui_updates on Android (#743): the app's R8 mapping.txt on the host
+        // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
+        // many nodes to list (#775)
         "mapping" => Str,
+        "duration_s" => Num,
+        "top" => Int,
         // link, unlink, links and link_status (docs/design/device-links.md)
         "link" => Str,
         "active" => Bool,
@@ -103,11 +106,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "resolution" => Str,
         "dpi" => Int,
         "headless" => Bool,
-        "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path" | "url" | "bundle_id"
-        | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command" | "predicate" | "last"
-        | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display" | "orientation"
-        | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode" | "operator"
-        | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
+        "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
+        | "url" | "bundle_id" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command"
+        | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
+        | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
+        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
         "scale" | "x" | "y" | "z" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y" | "latitude" | "longitude" | "delta" | "angle"
         | "passthrough" | "settle_cpu_pct" | "settle_window_s" | "cpu_pct" | "window_s" | "latency_ms" | "down_kbps" | "up_kbps"
         | "loss_pct" => Num,
@@ -131,6 +134,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh" | "bytes" => {
             Bool
         }
+        // iOS points in the framebuffer's pixels as stored, not upright (#943).
+        "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.
         "root" | "pm_clear" => Bool,
         "env" => StrMap,
@@ -147,6 +152,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "intensity" => Num,
         "values" => Numbers,
         "rules" => Objects,
+        // tooling_policy and tooling_pin (#863)
+        "download" | "apply" | "lock" | "item" => Str,
+        "snapshot_lock" | "unpin" => Bool,
+        // tooling_check (#860)
+        "refresh" => Bool,
+        "channel" => Str,
         _ => return None,
     })
 }
@@ -408,7 +419,7 @@ fn property(method: &str, param: &Param) -> Value {
     }
     let mut notes = Vec::new();
     if param.name == "device" {
-        notes.push("A device's UDID, name or `booted`".to_owned());
+        notes.push("UDID, name or `booted`".to_owned());
     }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
@@ -441,7 +452,7 @@ mod tests {
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
         assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
-        assert_eq!(tap["properties"]["device"]["description"], "A device's UDID, name or `booted`");
+        assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
     }
@@ -583,6 +594,8 @@ mod tests {
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
+            (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
+            (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| Ok((w, crate::ui_trace::top(p)?)))),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
@@ -595,6 +608,8 @@ mod tests {
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
+            (_, "tooling_inventory") => text(crate::tooling::options(p)),
+            (_, "tooling_check") => text(crate::tooling::check::options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

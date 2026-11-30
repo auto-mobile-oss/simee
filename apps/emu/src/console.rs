@@ -599,7 +599,8 @@ const HELP: &[(&str, &str)] = &[
 /// driver answers from a workqueue at once; a guest that doesn't leaves the last set standing.
 const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// simee extension: `memory` reports the emu process's resident memory and, with `-balloon`, the
+/// simee extension: `memory` reports the emu process's resident memory, how much of that is guest RAM (measured over
+/// emu's own mapping of it, for callers that count guest RAM once) and, with `-balloon`, the
 /// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
 /// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
 /// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
@@ -612,13 +613,19 @@ fn memory(
     software: bool,
     args: &[&str],
     host_rss: Option<u64>,
+    guest_resident: Option<u64>,
 ) -> String {
     use emu_vmm::virtio::balloon::stat;
     use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
-    const USAGE: &str = "KO: usage: memory | memory target <MiB>";
+    const USAGE: &str = "KO: usage: memory | memory resident | memory target <MiB>";
+    // The guest RAM figure alone: one `mincore` pass, without waiting for the balloon's statistics
+    // (what `devices_usage` reads for every device it lists).
+    if let ["resident"] = args {
+        return format!("{}\r\nOK", sim_core::memory::resident_line(guest_resident));
+    }
     let Some(b) = balloon else {
         return match args {
-            [] => format!("{}\r\nOK", Report::without_balloon(host_rss).to_line()),
+            [] => format!("{}\r\nOK", Report { guest_ram_resident_bytes: guest_resident, ..Report::without_balloon(host_rss) }.to_line()),
             ["target", ..] if software => "KO: no balloon: software mode has no balloon device (-balloon needs a hypervisor boot)".into(),
             ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
             _ => USAGE.into(),
@@ -649,6 +656,7 @@ fn memory(
     let snap = b.snapshot();
     let report = Report {
         host_rss_bytes: host_rss,
+        guest_ram_resident_bytes: guest_resident,
         balloon: if snap.active { Balloon::Active } else { Balloon::Waiting },
         reporting: snap.reporting,
         balloon_bytes: u64::from(snap.actual_pages) * PAGE_BYTES,
@@ -853,7 +861,14 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
-        "memory" => memory(info.balloon.as_deref(), info.guest_ram_bytes, info.software_mode, &words[1..], host_rss()),
+        "memory" => memory(
+            info.balloon.as_deref(),
+            info.guest_ram_bytes,
+            info.software_mode,
+            &words[1..],
+            host_rss(),
+            emu_vmm::guest_ram::resident_bytes(),
+        ),
         "fold" if words.get(1) == Some(&"status") => crate::fold::status(info.fold.as_deref()),
         "fold" | "unfold" | "posture" => crate::fold::console(info.fold.as_deref(), words),
         // Stock: rotate the device 90° clockwise. Gravity in device coordinates turns the
@@ -991,15 +1006,41 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
 }
 
 /// `<discovery dir>/avd/running/pid_<pid>.ini`, which tools read to find running instances.
+///
+/// The directory is the one the stock emulator and the SDK tools use
+/// (`~/Library/Caches/TemporaryItems/avd/running` on macOS), so it can't move; but something can
+/// empty it while emu runs (#832: macOS's temporary-items purge, a cache cleaner), and then
+/// discovery says the device isn't running. A stock emulator run with `-grpc` empties it too, at
+/// its start and at its exit (#984, stock 37.2.13): it keeps only entries whose process's
+/// executable path names an emulator (`emulator` anywhere in it, as in the SDK overlay's
+/// `emulator/emulator`, or stock's qemu binary name; never `emu`), whatever the file's contents or
+/// mode, so matching stock's format or its `-rw------T` doesn't help. While the advertisement lives, a thread checks every
+/// [`ADVERTISEMENT_REFRESH`] and writes it back when it is gone.
 pub struct Advertisement {
     path: PathBuf,
+    keeper: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 }
+
+/// How often a running emu checks that its advertisement is still there: one `stat`. It bounds how
+/// long a stock emulator's start or exit (#984) hides the device from tools that list running
+/// emulators; at 2 s (#930) that gap was 0.4 to 1.7 s on a device.
+const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Advertisement {
     pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16) -> Option<Advertisement> {
-        let dir = emu_avd::running_dir()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        prune_stale(&dir);
+        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, ADVERTISEMENT_REFRESH)
+    }
+
+    /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
+    pub(crate) fn write_in(
+        dir: &std::path::Path,
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        console_port: u16,
+        every: std::time::Duration,
+    ) -> Option<Advertisement> {
+        std::fs::create_dir_all(dir).ok()?;
+        prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
@@ -1008,9 +1049,32 @@ impl Advertisement {
             avd_dir.display(),
             cmdline.join("\" \"")
         );
-        std::fs::write(&path, body).ok()?;
-        Some(Advertisement { path })
+        write_atomically(&path, &body).ok()?;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let keeper = {
+            let path = path.clone();
+            std::thread::Builder::new()
+                .name("advertisement".into())
+                .spawn(move || {
+                    // Until the sender drops (or sends): `Drop` stops this before it removes the file.
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
+                        restore(&path, &body);
+                    }
+                })
+                .ok()
+                .map(|handle| (tx, handle))
+        };
+        Some(Advertisement { path, keeper })
     }
+}
+
+/// Writes the advertisement `body` back to `path` (and its directory) when something removed it;
+/// whether it did. One in place is left as it is.
+fn restore(path: &std::path::Path, body: &str) -> bool {
+    if path.symlink_metadata().is_ok() {
+        return false;
+    }
+    path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && write_atomically(path, body).is_ok()
 }
 
 /// Removes simee advertisements whose process is gone (a teardown that hit the hard-exit
@@ -1027,8 +1091,17 @@ fn prune_stale(dir: &std::path::Path) {
     }
 }
 
+/// Every way `run` ends (power-off, console `kill`, a signal, an error) drops this; a forced
+/// `process::exit` skips it, and the next start's [`prune_stale`] removes the file. Dropping the
+/// sender wakes the refresh thread out of its wait at once, so the join is bounded by one `stat`
+/// (or one rewrite), never by [`ADVERTISEMENT_REFRESH`]; the file goes only after the thread has
+/// stopped, so it can't be written back.
 impl Drop for Advertisement {
     fn drop(&mut self) {
+        if let Some((tx, handle)) = self.keeper.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -1301,34 +1374,42 @@ mod tests {
         let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
         // Without -balloon: the host's side only, and no target to set.
         const RAM: u64 = 2 << 30;
-        let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20)));
+        let measured = parse(&memory(None, RAM, false, &[], None, Some(1 << 30)));
+        assert_eq!(measured.guest_ram_resident_bytes, Some(1 << 30), "the full report carries it");
+        assert_eq!(memory(None, RAM, false, &["resident"], None, Some(1 << 30)), "guest_ram_resident=1073741824\r\nOK");
+        assert_eq!(memory(None, RAM, true, &["resident"], None, None), "guest_ram_resident=-\r\nOK", "software mode: unknown");
+        let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20), None));
         assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
-        assert!(memory(None, RAM, false, &["target", "256"], None).contains("start emu with -balloon"));
+        assert!(memory(None, RAM, false, &["target", "256"], None, None).contains("start emu with -balloon"));
         // Software mode takes -balloon but has no device: say so, not "start emu with -balloon".
-        let soft = memory(None, RAM, true, &["target", "256"], None);
+        let soft = memory(None, RAM, true, &["target", "256"], None, None);
         assert!(soft.starts_with("KO: ") && soft.contains("software mode has no balloon"), "{soft}");
-        assert_eq!(parse(&memory(None, RAM, true, &[], None)).balloon, Balloon::None);
+        assert_eq!(parse(&memory(None, RAM, true, &[], None, None)).balloon, Balloon::None);
         // A balloon no driver has taken yet: the target is kept for when one does.
         let b = emu_vmm::virtio::balloon::Control::default();
-        let r = parse(&memory(Some(&b), RAM, false, &[], None));
+        let r = parse(&memory(Some(&b), RAM, false, &[], None, None));
         assert_eq!((r.balloon, r.target_bytes, r.guest_free_bytes, r.host_rss_bytes), (Balloon::Waiting, 0, None, None));
-        let r = parse(&memory(Some(&b), RAM, false, &["target", "256"], Some(1 << 30)));
+        let r = parse(&memory(Some(&b), RAM, false, &["target", "256"], Some(1 << 30), None));
         assert_eq!((r.target_bytes, r.balloon_bytes, r.host_rss_bytes), (256 << 20, 0, Some(1 << 30)));
         assert_eq!(b.snapshot().target_pages, 65_536, "4 KiB pages");
-        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "0"], None)).target_bytes, 0, "0 lets it all go");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "0"], None, None)).target_bytes, 0, "0 lets it all go");
         for bad in [&["target"][..], &["target", "-1"], &["target", "lots"], &["size"], &["target", "1", "2"]] {
-            assert_eq!(memory(Some(&b), RAM, false, bad, None), "KO: usage: memory | memory target <MiB>", "{bad:?}");
+            assert_eq!(
+                memory(Some(&b), RAM, false, bad, None, None),
+                "KO: usage: memory | memory resident | memory target <MiB>",
+                "{bad:?}"
+            );
         }
-        assert!(memory(Some(&b), RAM, false, &["target", "99999999999"], None).contains("past the 16 TiB"));
+        assert!(memory(Some(&b), RAM, false, &["target", "99999999999"], None, None).contains("past the 16 TiB"));
         // Still waiting, so MemTotal is unknown: the booted RAM bounds the target, with headroom,
         // and a refused target leaves the one before it standing.
-        memory(Some(&b), RAM, false, &["target", "512"], None);
+        memory(Some(&b), RAM, false, &["target", "512"], None, None);
         for over in ["999999", "2048", "1793"] {
-            let r = memory(Some(&b), RAM, false, &["target", over], None);
+            let r = memory(Some(&b), RAM, false, &["target", over], None, None);
             assert!(r.starts_with("KO: ") && r.contains("give at most 1792 MiB"), "{over}: {r}");
         }
         assert_eq!((b.snapshot().active, b.snapshot().target_pages), (false, 512 * 256), "the refused targets weren't stored");
-        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "1792"], None)).target_bytes, 1792 << 20, "RAM less 256 MiB fits");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "1792"], None, None)).target_bytes, 1792 << 20, "RAM less 256 MiB fits");
         // The console's own command reads this process's memory.
         let info = console(FormFactor::Phone);
         let r = parse(&run(&info, "memory"));
@@ -1876,5 +1957,101 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(reply, format!("{} (1x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((1, 1)));
+    }
+
+    /// A fresh `avd/running` directory under the temp dir, named for `what`.
+    fn running_dir(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("emu-advert-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("avd/running")
+    }
+
+    /// Something empties the discovery directory while emu runs (#832): the advertisement comes
+    /// back, with the same contents, and an advertisement still in place is left alone.
+    #[test]
+    fn a_removed_advertisement_is_restored() {
+        let dir = running_dir("restore");
+        let path = dir.join("pid_42.ini");
+        let body = "port.serial=5700\navd.name=x\n";
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&path, body).expect("ad");
+        assert!(!restore(&path, body), "in place: not rewritten");
+        std::fs::remove_file(&path).expect("rm ad");
+        assert!(restore(&path, body), "file removed: rewritten");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), body);
+        let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("rm whole tree");
+        assert!(restore(&path, body), "whole tree removed: rewritten");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A running emu keeps its advertisement: removed, it is back within a few refresh periods;
+    /// dropped (emu stopping), it is gone and stays gone. Readers see it as a live simee instance.
+    #[test]
+    fn the_advertisement_is_kept_while_emu_runs() {
+        let dir = running_dir("keep");
+        let every = Duration::from_millis(20);
+        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, every).expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        let found = emu_avd::running_instances_in(&dir);
+        assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702 && r.simee), "{found:?}");
+        let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("clean the tree");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(every);
+        }
+        let found = emu_avd::running_instances_in(&dir);
+        assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702), "restored: {found:?}");
+        drop(ad);
+        assert!(!path.exists(), "dropped: removed");
+        std::thread::sleep(every * 5);
+        assert!(!path.exists(), "dropped: not restored");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stock emulator's start or exit with `-grpc` removes the advertisement (#984): at the
+    /// production period it is back within a few hundred milliseconds, not seconds.
+    #[test]
+    fn the_production_period_restores_the_advertisement_quickly() {
+        assert!(ADVERTISEMENT_REFRESH <= Duration::from_millis(250), "{ADVERTISEMENT_REFRESH:?}");
+        let dir = running_dir("period");
+        let ad = Advertisement::write_in(&dir, "Period_AVD", std::path::Path::new("/avds/Period_AVD.avd"), 5706, ADVERTISEMENT_REFRESH)
+            .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        // Past the thread's first wait, as a stock start would be.
+        std::thread::sleep(ADVERTISEMENT_REFRESH / 2);
+        std::fs::remove_file(&path).expect("rm ad");
+        let removed = std::time::Instant::now();
+        while !path.exists() && removed.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let gap = removed.elapsed();
+        assert!(path.exists(), "not restored");
+        assert!(gap < Duration::from_secs(1), "restored after {gap:?}");
+        drop(ad);
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
+    }
+
+    /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
+    /// thread is mid-wait on an hour-long period, the advertisement stops the thread, joins it and
+    /// removes the file at once.
+    #[test]
+    fn dropping_the_advertisement_mid_wait_returns_at_once() {
+        let dir = running_dir("drop");
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, Duration::from_secs(3600))
+            .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(ad.keeper.is_some(), "the refresh thread runs");
+        // Long enough for the thread to be parked in its wait.
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        drop(ad);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(100), "drop took {took:?}");
+        assert!(!path.exists(), "dropped: removed");
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 }

@@ -58,9 +58,19 @@ const BUTTON_HOLD_MS: (u64, u64) = (10, 10_000);
 
 /// Device calls one stream may have waiting; more are refused with `device busy`.
 const INPUT_QUEUE: usize = 32;
-/// Rotations and folds one stream may have waiting on its turns thread (each takes seconds on an
-/// iPhone Duo); more are refused with `device busy`.
+/// Rotations and folds one stream may have running or waiting on its turns thread (each takes
+/// seconds on an iPhone Duo); more are refused with `device busy`.
 const TURN_QUEUE: usize = 4;
+
+/// What a rotation or fold is told when the turns thread ended (a panic) before it was sent.
+fn turns_stopped() -> String {
+    "the turns thread stopped, so this rotation or fold did not run".to_owned()
+}
+
+/// The refusal past [`TURN_QUEUE`]: the count includes the one running.
+fn turns_busy() -> String {
+    format!("device busy: {TURN_QUEUE} rotations or folds are already running or waiting")
+}
 /// The most characters of `text` one device `type` call takes, so a message never holds the device
 /// for long (iOS paces a key report every 3 ms).
 const INPUT_CHUNK_CHARS: usize = 256;
@@ -315,8 +325,9 @@ fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target, String> {
     let screen = match screen && device.state == DeviceState::Booted {
         true => {
             let in_set = json!(set.clone().unwrap_or_default());
-            let size =
-                crate::methods::call(s, "screen", &json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set}))?;
+            let mut query = json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set});
+            panel_points(device.platform, &mut query);
+            let size = crate::methods::call(s, "screen", &query)?;
             let side = |k: &str| size[k].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("screen has no {k}: {size}"));
             Some((side("width")?, side("height")?))
         }
@@ -1029,7 +1040,7 @@ impl InputQueue {
     /// Only the sink's thread takes places, so the check and the increment don't race.
     fn reserve_turn(&self) -> Result<(), String> {
         if self.turns.load(Ordering::SeqCst) >= TURN_QUEUE {
-            return Err(format!("device busy: {TURN_QUEUE} rotations or folds are already waiting"));
+            return Err(turns_busy());
         }
         self.turns.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -1113,35 +1124,43 @@ fn spawn_input(
     shared: Arc<Shared>,
     target: &Target,
 ) -> Option<InputThread> {
-    let device = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.clone().unwrap_or_default()});
+    let mut device = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.clone().unwrap_or_default()});
+    // The size read after a turn ([`reread_size`]) is the stream's own frames' too.
+    panel_points(target.platform, &mut device);
     let (done_tx, done_rx) = sync_channel(1);
+    let target_platform = target.platform;
     let handle = std::thread::Builder::new()
         .name("simee-stream-input".into())
         .spawn(move || {
             let mut input = make();
-            let mut turns: Option<(SyncSender<Call>, JoinHandle<()>)> = None;
-            while let Some((method, mut params)) = queue.pop(&shared.stopping) {
+            let mut turns: Option<(TurnsTx, JoinHandle<()>)> = None;
+            while let Some((mut method, mut params)) = queue.pop(&shared.stopping) {
                 params["device"] = device["device"].clone();
                 params["platform"] = device["platform"].clone();
                 params["set"] = device["set"].clone();
+                if matches!(method, "touch" | "swipe") {
+                    panel_points(target_platform, &mut params);
+                }
                 if matches!(method, "rotate" | "fold") {
-                    if turns.is_none() {
-                        turns = spawn_turns(make.clone(), map.clone(), shared.clone(), queue.clone(), device.clone());
-                    }
-                    if let Some((tx, _)) = &turns {
-                        // In order, one at a time, on the turns thread; a few wait, like the input queue's bound.
-                        match tx.try_send((method, params)) {
-                            // The sink refuses before this; the channel's bound is the backstop.
-                            Err(TrySendError::Full(_)) => {
-                                queue.turn_done();
-                                shared.input_done(&Err(format!("device busy: {TURN_QUEUE} rotations or folds are already waiting")));
-                                continue;
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                queue.turn_done();
-                                continue;
-                            }
-                            Ok(()) => continue,
+                    let spawn = || spawn_turns(make.clone(), map.clone(), shared.clone(), queue.clone(), device.clone());
+                    match send_turn(&mut turns, (method, params), spawn) {
+                        // Sent, or refused.
+                        TurnSent::Sent => continue,
+                        TurnSent::Busy => {
+                            queue.turn_done();
+                            shared.input_done(&Err(turns_busy()));
+                            continue;
+                        }
+                        // Twice found gone: lost, and told so.
+                        TurnSent::Lost => {
+                            queue.turn_done();
+                            shared.input_done(&Err(turns_stopped()));
+                            continue;
+                        }
+                        // No thread could be started: this thread makes the call.
+                        TurnSent::Unsent((m, p)) => {
+                            method = m;
+                            params = p;
                         }
                     }
                 }
@@ -1155,13 +1174,99 @@ fn spawn_input(
                 }
             }
             if let Some((tx, handle)) = turns {
-                drop(tx);
+                lock_turns(&tx).take();
                 let _ = handle.join();
             }
             let _ = done_tx.send(());
         })
         .ok()?;
     Some((handle, done_rx))
+}
+
+/// What became of a turn handed to [`send_turn`].
+enum TurnSent {
+    Sent,
+    /// The turns thread's channel was full.
+    Busy,
+    /// Two turns threads in a row had ended before the turn was sent.
+    Lost,
+    /// No turns thread could be started.
+    Unsent(Call),
+}
+
+/// Sends `call` to the turns thread, starting one first when there is none. A thread that ended
+/// (a panic) is reaped and replaced once for this turn; if its replacement is also gone before
+/// the send, the turn is lost, not run on the caller's thread.
+fn send_turn(
+    turns: &mut Option<(TurnsTx, JoinHandle<()>)>,
+    call: Call,
+    mut spawn: impl FnMut() -> Option<(TurnsTx, JoinHandle<()>)>,
+) -> TurnSent {
+    let mut call = call;
+    for attempt in 0..2 {
+        if turns.is_none() {
+            *turns = spawn();
+        }
+        let Some((tx, _)) = &*turns else { return TurnSent::Unsent(call) };
+        // In order, one at a time, on the turns thread; a few wait, like the input queue's bound.
+        // Under the lock, so a turn either reaches the channel before a dying
+        // turns thread empties it, or finds the thread gone (`TurnsEnd`).
+        let sent = match &*lock_turns(tx) {
+            Some(tx) => tx.try_send(call),
+            None => Err(TrySendError::Disconnected(call)),
+        };
+        match sent {
+            Ok(()) => return TurnSent::Sent,
+            // The sink refuses before this; the channel's bound is the backstop.
+            Err(TrySendError::Full(_)) => return TurnSent::Busy,
+            Err(TrySendError::Disconnected(c)) => {
+                call = c;
+                if let Some((_, handle)) = turns.take() {
+                    let _ = handle.join();
+                }
+                if attempt == 1 {
+                    return TurnSent::Lost;
+                }
+            }
+        }
+    }
+    unreachable!("the second attempt returns")
+}
+
+/// The sending end of the turns thread's channel, shared with that thread so that, as it ends,
+/// it can drop the sender and empty the channel in one step ([`TurnsEnd`]).
+type TurnsTx = Arc<Mutex<Option<SyncSender<Call>>>>;
+
+fn lock_turns(tx: &TurnsTx) -> MutexGuard<'_, Option<SyncSender<Call>>> {
+    tx.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Frees, as the turns thread ends, a panic included, the queue places of the turns it will never
+/// finish: the one `running` and those still in its channel. Without it, a panic in a turn leaks
+/// those places and every later turn on the stream is refused as `device busy`.
+struct TurnsEnd {
+    queue: Arc<InputQueue>,
+    shared: Arc<Shared>,
+    tx: TurnsTx,
+    rx: Receiver<Call>,
+    running: bool,
+}
+
+impl Drop for TurnsEnd {
+    fn drop(&mut self) {
+        // Held while emptying: a turn sent after this finds no sender and goes to a new thread.
+        let mut tx = lock_turns(&self.tx);
+        tx.take();
+        // Each lost turn is told so: the caller saw its call accepted.
+        if self.running {
+            self.queue.turn_done();
+            self.shared.input_done(&Err(turns_stopped()));
+        }
+        for _ in self.rx.try_iter() {
+            self.queue.turn_done();
+            self.shared.input_done(&Err(turns_stopped()));
+        }
+    }
 }
 
 /// The thread that runs a stream's rotations and folds, in order, on a [`DeviceInput`] of its own;
@@ -1173,20 +1278,24 @@ fn spawn_turns(
     shared: Arc<Shared>,
     queue: Arc<InputQueue>,
     device: Value,
-) -> Option<(SyncSender<Call>, JoinHandle<()>)> {
+) -> Option<(TurnsTx, JoinHandle<()>)> {
     let (tx, rx) = sync_channel::<Call>(TURN_QUEUE);
+    let tx: TurnsTx = Arc::new(Mutex::new(Some(tx)));
+    let mut end = TurnsEnd { queue, shared: shared.clone(), tx: tx.clone(), rx, running: false };
     let handle = std::thread::Builder::new()
         .name("simee-stream-turns".into())
         .spawn(move || {
             let mut input = make();
-            for (method, params) in rx {
+            while let Ok((method, params)) = end.rx.recv() {
                 if shared.stopping.load(Ordering::SeqCst) {
-                    queue.turn_done();
+                    end.queue.turn_done();
                     continue;
                 }
+                end.running = true;
                 let result = input.call(method, &params);
+                end.running = false;
                 shared.input_done(&result);
-                queue.turn_done();
+                end.queue.turn_done();
                 if result.is_ok() {
                     reread_size(input.as_mut(), &device, &map);
                 }
@@ -1194,6 +1303,16 @@ fn spawn_turns(
         })
         .ok()?;
     Some((tx, handle))
+}
+
+/// Asks an iOS device for points in its framebuffer's pixels as stored (`panel`): the stream
+/// sends that framebuffer unturned, so a viewer's touches land on its pixels, not the upright
+/// screen's that `screen` and `touch` take by default (#943). Android's points are already its
+/// stream's.
+fn panel_points(platform: Platform, params: &mut Value) {
+    if platform == Platform::Ios {
+        params["panel"] = json!(true);
+    }
 }
 
 /// Reads the device's screen size into the map, after a rotation or a fold changed its shape.
@@ -1767,6 +1886,10 @@ pub(crate) mod tests {
                 let o = params.as_object_mut().expect("object");
                 assert_eq!((o.remove("device"), o.remove("platform")), (Some(json!("iphone")), Some(json!("ios"))), "{method}");
                 assert_eq!(o.remove("set"), Some(json!("")), "{method}: the default set, said so");
+                // The stream's frames are the framebuffer unturned: its size and its touches are
+                // the panel's, never the upright screen's (#943).
+                let points = matches!(method.as_str(), "screen" | "touch" | "swipe");
+                assert_eq!(o.remove("panel"), points.then_some(json!(true)), "{method}: panel pixels");
                 if method != "screen" {
                     got.push((method, params));
                 }
@@ -2099,6 +2222,183 @@ pub(crate) mod tests {
         sink.input(&InputEvent::Key { phase: KeyPhase::Down, usage: 4 }).expect("a key still fits");
         queue.turn_done();
         sink.input(&rotate).expect("a finished turn frees its place");
+    }
+
+    #[test]
+    fn a_panicking_turn_gives_back_every_place_it_and_the_turns_behind_it_held() {
+        /// Each call waits for the test's go, then panics, as a bug in `rotate` would.
+        struct PanicInput(Arc<Mutex<Receiver<()>>>);
+        impl DeviceInput for PanicInput {
+            fn call(&mut self, method: &str, _: &Value) -> Result<Value, String> {
+                let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                panic!("{method} panicked");
+            }
+        }
+        let (go, gate) = std::sync::mpsc::channel();
+        let gate = Arc::new(Mutex::new(gate));
+        let make: MakeInput = Arc::new(move || Box::new(PanicInput(gate.clone())));
+        let shared = Arc::new(Shared {
+            progress: Mutex::default(),
+            controls: Controls::default(),
+            clock: Arc::new(SystemClock),
+            stopping: AtomicBool::new(false),
+        });
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
+        let (tx, handle) = spawn_turns(make, map, shared, queue.clone(), json!({"device": "iphone"})).expect("turns thread");
+        // One running, three waiting in the channel: every place taken.
+        for _ in 0..TURN_QUEUE {
+            queue.reserve_turn().expect("a place");
+            lock_turns(&tx).as_ref().expect("sender").send(("rotate", json!({}))).expect("queued");
+        }
+        assert!(queue.reserve_turn().expect_err("full").contains("running or waiting"));
+        go.send(()).expect("go");
+        assert!(handle.join().is_err(), "the turn panicked");
+        assert_eq!(queue.turns.load(Ordering::SeqCst), 0, "the running turn's place and the queued ones' are free");
+        assert!(lock_turns(&tx).is_none(), "a later turn finds the thread gone and frees its own place");
+        for _ in 0..TURN_QUEUE {
+            queue.reserve_turn().expect("places again");
+        }
+    }
+
+    #[test]
+    fn a_panicking_turn_and_those_behind_it_report_the_loss_and_the_next_turn_runs() {
+        /// The first `rotate` waits for the test's go and panics, as a bug in it would; every
+        /// call after answers.
+        struct OncePanics(Arc<AtomicBool>, Arc<Mutex<Receiver<()>>>, std::sync::mpsc::Sender<String>);
+        impl DeviceInput for OncePanics {
+            fn call(&mut self, method: &str, _: &Value) -> Result<Value, String> {
+                if method == "rotate" && self.0.swap(false, Ordering::SeqCst) {
+                    let _ = self.1.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                    panic!("rotate panicked");
+                }
+                let _ = self.2.send(method.to_owned());
+                Ok(Value::Null)
+            }
+        }
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let (go, gate) = std::sync::mpsc::channel();
+        let gate = Arc::new(Mutex::new(gate));
+        let armed = Arc::new(AtomicBool::new(true));
+        let seen_tx = Mutex::new(seen_tx);
+        let make: MakeInput = Arc::new(move || {
+            let tx = seen_tx.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            Box::new(OncePanics(armed.clone(), gate.clone(), tx))
+        });
+        let shared = Arc::new(Shared {
+            progress: Mutex::default(),
+            controls: Controls::default(),
+            clock: Arc::new(SystemClock),
+            stopping: AtomicBool::new(false),
+        });
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
+        let target = device("iphone", Platform::Ios, DeviceState::Booted);
+        let (handle, done) = spawn_input(queue.clone(), make, map, shared.clone(), &target).expect("input thread");
+        let turn = || {
+            queue.reserve_turn().expect("a place");
+            queue.push(vec![Queued { call: ("rotate", json!({})), release: false }]).expect("queued");
+        };
+        let wait = |what: &str, cond: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !cond() {
+                assert!(began.elapsed() < Duration::from_secs(10), "timed out: {what}");
+                std::thread::sleep(ms(5));
+            }
+        };
+        // Turn 1 is running (held), turns 2 and 3 wait behind it in the turns thread's channel.
+        for _ in 0..3 {
+            turn();
+        }
+        wait("the input thread took the turns", &|| queue.lock().calls.is_empty());
+        // The input thread is in order: once it has made a plain call, it has sent the turns.
+        queue.push(vec![Queued { call: ("key", json!({})), release: false }]).expect("queued");
+        assert_eq!(seen.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("key"));
+        go.send(()).expect("go");
+        wait("all three lost turns were reported", &|| shared.lock().input_errors == 3);
+        let error = shared.lock().last_input_error.clone().expect("error");
+        assert!(error.contains("turns thread stopped"), "{error}");
+        wait("their places are free", &|| queue.turns.load(Ordering::SeqCst) == 0);
+        // A healthy turn after the panic goes to a new turns thread and runs.
+        turn();
+        assert_eq!(seen.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("rotate"));
+        queue.close();
+        done.recv_timeout(Duration::from_secs(10)).expect("input thread ended");
+        let _ = handle.join();
+        let p = shared.lock();
+        assert_eq!(p.input_errors, 3, "only the three lost turns failed");
+        assert_eq!(p.input_events, 5, "the key and the fourth turn ran");
+    }
+
+    #[test]
+    fn a_turn_finding_two_turns_threads_gone_is_lost() {
+        let dead = || {
+            let (tx, rx) = sync_channel::<Call>(1);
+            drop(rx);
+            let handle = std::thread::spawn(|| {});
+            Some((Arc::new(Mutex::new(Some(tx))), handle))
+        };
+        let mut spawned = 0;
+        let mut turns = dead();
+        let sent = send_turn(&mut turns, ("rotate", json!({})), || {
+            spawned += 1;
+            dead()
+        });
+        assert!(matches!(sent, TurnSent::Lost));
+        assert_eq!(spawned, 1, "replaced once");
+        assert!(turns.is_none(), "the dead thread was reaped");
+        // No thread to start: the caller makes the call.
+        let sent = send_turn(&mut turns, ("rotate", json!({})), || None);
+        assert!(matches!(sent, TurnSent::Unsent(("rotate", _))));
+    }
+
+    #[test]
+    fn a_turns_thread_that_dies_twice_reports_the_turn_lost_and_the_input_thread_stays_free() {
+        /// Records what the input thread is asked to make.
+        struct Records(std::sync::mpsc::Sender<String>);
+        impl DeviceInput for Records {
+            fn call(&mut self, method: &str, _: &Value) -> Result<Value, String> {
+                let _ = self.0.send(method.to_owned());
+                Ok(Value::Null)
+            }
+        }
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let seen_tx = Mutex::new(seen_tx);
+        let made = Arc::new(AtomicUsize::new(0));
+        // The input thread's input is made; every turns thread's `make` panics.
+        let make: MakeInput = Arc::new(move || {
+            if made.fetch_add(1, Ordering::SeqCst) > 0 {
+                panic!("make panicked");
+            }
+            Box::new(Records(seen_tx.lock().unwrap_or_else(|p| p.into_inner()).clone()))
+        });
+        let shared = Arc::new(Shared {
+            progress: Mutex::default(),
+            controls: Controls::default(),
+            clock: Arc::new(SystemClock),
+            stopping: AtomicBool::new(false),
+        });
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
+        let target = device("iphone", Platform::Ios, DeviceState::Booted);
+        let (handle, done) = spawn_input(queue.clone(), make, map, shared.clone(), &target).expect("input thread");
+        queue.reserve_turn().expect("a place");
+        queue.push(vec![Queued { call: ("rotate", json!({})), release: false }]).expect("queued");
+        // A plain call after it: when it has run, the turn has been dealt with.
+        queue.push(vec![Queued { call: ("key", json!({})), release: false }]).expect("queued");
+        assert_eq!(seen.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("key"), "the turn didn't run on the input thread");
+        let began = Instant::now();
+        while shared.lock().input_errors < 1 {
+            assert!(began.elapsed() < Duration::from_secs(10), "timed out: the lost turn was reported");
+            std::thread::sleep(ms(5));
+        }
+        let error = shared.lock().last_input_error.clone().expect("error");
+        assert!(error.contains("turns thread stopped"), "{error}");
+        assert_eq!(queue.turns.load(Ordering::SeqCst), 0, "its place is free");
+        queue.close();
+        done.recv_timeout(Duration::from_secs(10)).expect("input thread ended");
+        let _ = handle.join();
+        assert!(seen.try_recv().is_err(), "nothing else ran on the input thread");
     }
 
     #[test]

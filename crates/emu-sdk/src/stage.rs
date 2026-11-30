@@ -430,6 +430,7 @@ impl Sdk {
         std::fs::create_dir_all(&building.0).map_err(io(&building.0))?;
         let package = building.0.join(PACKAGE_DIR);
         std::fs::rename(&top, &package).map_err(io(&package))?;
+        crate::local::write_marker(&package, &d.channel, &d.revision.to_string())?;
         let meta = StagedMeta {
             package: d.path.clone(),
             revision: d.revision.to_string(),
