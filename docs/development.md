@@ -15,7 +15,7 @@
 - A C compiler: the default build includes HTTPS inspection and the MCP server's TLS (#714), rustls
   on the aws-lc-rs provider, whose aws-lc-sys builds C (cmake or NASM on some targets). The Linux
   cross-clippy from macOS has no cross C compiler, so `scripts/check.sh` and `cargo xtask check` run
-  it, and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
+  it, the macOS one from Linux and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
   Windows jobs build the default features.
 - On Linux the shared core, the API, the CLI and the desktop window build and test (CI runs them
   there); there are no devices to run, since both runtimes need macOS.

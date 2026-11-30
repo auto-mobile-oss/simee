@@ -115,7 +115,9 @@ the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` mak
 pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's Linux job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
 code (no linking needed): `rustup target add aarch64-apple-darwin` once, then
-`cargo clippy --target aarch64-apple-darwin --all-targets -- -D warnings`.
+`cargo clippy --target aarch64-apple-darwin --no-default-features --all-targets -- -D warnings`
+(`--no-default-features`: aws-lc's C, behind inspection and TLS, needs an Apple SDK a Linux host
+lacks; `scripts/check.sh` and `cargo xtask check` pass it for both cross targets and say so).
 
 Unit tests never need a device or the hypervisor. Against a real device (see
 docs/development.md):
@@ -272,8 +274,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
-  FFI; its one optional dependency set is the off-by-default `tls` feature: rustls on the ring
-  provider, rcgen, ring; `http/conn.rs` is what a connection reads and writes through, plain or
+  FFI; its one optional dependency set is the `tls` feature, on by default in `simee` (#714): rustls on the
+  aws-lc-rs provider, rcgen, aws-lc-rs; `http/conn.rs` is what a connection reads and writes through, plain or
   TLS, with reads bounded by one deadline, and `http/tls.rs` the certificates and handshake):
   `rpc.rs` (messages, versions, error codes), `server.rs` (which request does what; the current
   revision statelessly, `initialize` for older clients), `tools.rs` (one tool per `METHODS` entry,

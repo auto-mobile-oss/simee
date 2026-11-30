@@ -122,14 +122,11 @@ if [[ $mode != quick ]]; then
     *) other= ;;
   esac
   if [[ -n $other ]] && installed_target "$other"; then
-    # Linux from macOS has no cross C compiler for aws-lc (HTTPS inspection and MCP TLS, #714), so
-    # that target is checked without those default features; macOS-hosted CI lints them on Linux.
-    nodef=()
-    if [[ $(uname -s) == Darwin ]]; then
-      nodef=(--no-default-features)
-      printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
-    fi
-    step "clippy ($other)" cargo clippy --target "$other" ${nodef[@]+"${nodef[@]}"} --all-targets --quiet -- -D warnings
+    # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
+    # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
+    # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
+    printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
+    step "clippy ($other)" cargo clippy --target "$other" --no-default-features --all-targets --quiet -- -D warnings
   elif [[ -n $other ]]; then
     printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($other)" "$other"
   fi
