@@ -55,6 +55,7 @@ pub mod network;
 pub mod overlay;
 pub mod pacing;
 pub mod park;
+pub mod paste;
 // Not on wasm: the store is files on the host.
 #[cfg(not(target_family = "wasm"))]
 pub mod perf;

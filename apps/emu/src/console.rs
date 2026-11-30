@@ -895,14 +895,23 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         },
         // simee extension: `camera list` / `camera link back|front <source id>|emulated|none`.
         "camera" => camera(&words[1..]),
-        // simee extension: `clipboard get` / `clipboard set <text>`.
+        // simee extension: `clipboard get` / `clipboard set <text>` (words joined by single
+        // spaces), and the byte-exact `clipboard get-hex` / `clipboard set-hex <hex>`.
         "clipboard" => match words.get(1).copied() {
+            Some("get-hex") => format!("{}\r\nOK", sim_core::paste::hex_encode(&info.clipboard.get())),
+            Some("set-hex") => match sim_core::paste::hex_decode(words.get(2).copied().unwrap_or("")) {
+                Some(bytes) if words.len() <= 3 && std::str::from_utf8(&bytes).is_ok() => {
+                    info.clipboard.set(&bytes);
+                    "OK".into()
+                }
+                _ => "KO: usage: clipboard set-hex <hex of UTF-8 text>".into(),
+            },
             Some("get") => format!("{}\r\nOK", String::from_utf8_lossy(&info.clipboard.get())),
             Some("set") => {
                 info.clipboard.set(words[2..].join(" ").as_bytes());
                 "OK".into()
             }
-            _ => "KO: usage: clipboard get|set <text>".into(),
+            _ => "KO: usage: clipboard get|set <text>|get-hex|set-hex <hex>".into(),
         },
         // simee extension: how far the frames are turned clockwise to show the guest's display
         // upright, in degrees (the guest's own rotation): what `touch`, `pen` and screenshots
@@ -1849,6 +1858,15 @@ mod tests {
         assert_eq!(run(&info, "finger touch 0"), "KO: usage: finger touch <fingerid> | finger remove");
         assert_eq!(run(&info, "clipboard set hello there"), "OK");
         assert_eq!(run(&info, "clipboard get"), "hello there\r\nOK");
+        // Exact bytes: runs of spaces, newlines and non-ASCII survive; an empty clipboard too.
+        let exact = " a  b\n\u{e9}\u{1f600} ";
+        assert_eq!(run(&info, &format!("clipboard set-hex {}", sim_core::paste::hex_encode(exact.as_bytes()))), "OK");
+        let reply = run(&info, "clipboard get-hex");
+        assert_eq!(sim_core::paste::hex_decode(reply.strip_suffix("\r\nOK").expect("OK")), Some(exact.as_bytes().to_vec()));
+        assert_eq!(run(&info, "clipboard set-hex"), "OK", "no argument clears");
+        assert_eq!(run(&info, "clipboard get-hex"), "\r\nOK");
+        assert_eq!(run(&info, "clipboard set-hex zz"), "KO: usage: clipboard set-hex <hex of UTF-8 text>");
+        assert_eq!(run(&info, "clipboard set-hex ff"), "KO: usage: clipboard set-hex <hex of UTF-8 text>", "not UTF-8");
         assert_eq!(run(&info, "screenshot"), "KO: no display (started with -gpu off?)");
     }
 
