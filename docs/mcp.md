@@ -20,22 +20,25 @@ The server runs in its user account, with the same reach as `simee` itself.
 
 ## Set it up
 
-Claude Code, in the project's `.mcp.json` (or `claude mcp add simee -- simee mcp`):
+One command per client writes simee into the client's own config file, keeping everything else in
+it ([mcp-clients.md](mcp-clients.md) has each client's file, the options and the snippets):
 
-```json
-{
-  "mcpServers": {
-    "simee": {
-      "command": "simee",
-      "args": ["mcp"]
-    }
-  }
-}
+```bash
+simee mcp install claude-code       # Claude Code starts `simee mcp` (stdio)
+simee mcp install claude-desktop    # Claude Desktop, the same
+simee mcp install cursor            # also: vscode, windsurf, codex, gemini
+simee mcp install claude-code --http   # or connect to a running `simee mcp --http`, with its bearer token
 ```
 
-Give `command` the full path of the binary if `simee` isn't on the agent's `PATH`
-(`cargo run -p simee -- mcp` works too). The SDK and AVD home come from the environment
-(`ANDROID_HOME`, `ANDROID_AVD_HOME`), as for the CLI; add them under `"env"` to pin them.
+Restart the client afterwards. The entry names this binary by its absolute path, since GUI clients
+don't start with your shell's `PATH`. The SDK and AVD home come from the environment
+(`ANDROID_HOME`, `ANDROID_AVD_HOME`), as for the CLI; pin them with `--env KEY=VALUE`.
+
+Which transport: stdio, the default, needs nothing running and nothing on the network can reach
+it; each client starts its own server. HTTP is for a client in another process, container or
+machine, or several clients sharing one server; it needs the server running and a bearer token
+([Over HTTP](#over-http)). Which tools: `--toolsets` ([Toolsets](#toolsets)). What to restrict:
+[mcp-safety.md](mcp-safety.md).
 
 What the server keeps on disk (its audit log, the HTTP token and a development certificate) lives
 in simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS
@@ -64,12 +67,51 @@ as an object, `resources/subscribe` for change notifications, and a long method 
 `notifications/progress` if the request has a progress token) instead of becoming a task. The older
 revisions' own experimental tasks (`tasks/result`, `tasks/list`) are not implemented.
 
+A request that names a version the server doesn't speak gets -32022 with the `supported` list; a
+current-revision request without `io.modelcontextprotocol/clientCapabilities` (an object, `{}` for
+none) gets -32602. `initialize` answers with the version the client asked for when it is one of the
+three, and otherwise with 2025-11-25, the newest of them.
+
 Extensions: `io.modelcontextprotocol/tasks` is advertised by the server and used for a client that
 declares it; `io.modelcontextprotocol/ui` (MCP Apps) is how the view reaches a host that renders
 apps, and costs a host that doesn't nothing, since the view tool also answers with text.
 
 Stdout carries protocol messages and nothing else; diagnostics go to stderr. The server exits when
 stdin closes, after answering the requests it has in flight (waiting at most 10 s).
+
+### Conformance
+
+`crates/sim-mcp/tests/conformance.rs` pins the four revisions above and checks negotiation on both
+transports: stdio served from a real OS pipe, Streamable HTTP from a loopback socket, against a stub
+backend (no device). It covers `server/discover`'s version list, -32022 with the list for an
+unknown version, -32602 for missing `_meta` fields, `initialize` agreeing on each older revision and
+offering the newest for one it lacks (2024-11-05), output schemas only from 2025-06-18, the HTTP
+headers below, and older revisions' sessions. CI runs it on its own in the `MCP conformance`
+workflow (`.github/workflows/mcp-conformance.yml`) as well as in the test jobs:
+`cargo test -p simee-mcp --test conformance`.
+
+It is a Rust test, not a CI job driving an outside tool, because of what each tool checks
+(researched 2026-11-29):
+
+- The [MCP Inspector](https://github.com/modelcontextprotocol/inspector)'s CLI calls methods and
+  prints results. Its own documentation calls it "deliberately not a conformance suite": it shows that
+  one client can connect, not that negotiation follows the rules. It would also add Node and an npm
+  dependency tree to CI, and its 2.x line needs Node 22.23.4 or later.
+- The [official conformance suite](https://github.com/modelcontextprotocol/conformance) drives
+  servers over HTTP only (it has no stdio mode). Most of its server scenarios expect fixture tools
+  (`test_simple_text`, `test_prompt`, …) that a real server doesn't have. Its 2026-07-28 scenarios
+  exist only in an untagged alpha (0.2.0-alpha.12; the stable 0.1.16 stops at 2025-11-25).
+- The Rust test runs both transports and both eras with no new dependency, in a fraction of a
+  second, on every host CI builds (Linux, macOS, Windows). It can assert exact codes and statuses,
+  which the specification fixes. Its weakness is that it is written by the same people as the server.
+  The Inspector checks below are the outside view for that.
+
+Checked by hand with the official SDK's client, Inspector CLI 2.17.0 (2026-11-29, Linux):
+`initialize`, `tools/call` and `resources/read` against `simee mcp` and `simee mcp --http` with a
+bearer token, in both its `legacy` and `modern` protocol eras. Every call succeeded, and a wrong token
+was refused. Running the official suite's fixture-free scenarios (`server-initialize`,
+`server-stateless`, `http-header-validation`) in CI is worth revisiting once its 2026-07-28 support is
+released.
 
 ### Why the protocol layer is hand-written
 
@@ -481,8 +523,15 @@ This is the Streamable HTTP transport: one endpoint, `/mcp`.
   own negotiated revision, requests and subscriptions. `GET` opens the session's stream for what
   belongs to no request (`notifications/resources/updated`); `DELETE` ends the session.
   `notifications/cancelled` names one of the session's own requests.
-- `MCP-Protocol-Version`, when sent, must be a revision the server speaks (400 otherwise) and agree
-  with the request's `_meta` version.
+- A request of the current revision (one whose `_meta` names it) mirrors its body in headers, as
+  2026-07-28 requires: `MCP-Protocol-Version` equal to the `_meta` version, `Mcp-Method` equal to
+  the method (case-sensitive) and, for `tools/call`, `prompts/get` and `resources/read`, `Mcp-Name`
+  equal to the `name` or `uri`. `Mcp-Name` may use the `=?base64?…?=` form, which is decoded before
+  comparing. A missing or different one is 400 with -32020 (HeaderMismatch). A missing
+  `clientCapabilities` is 400 with -32602, a method the server doesn't have is 404 with -32601, and
+  an unsupported version is 400 with -32022.
+- `MCP-Protocol-Version`, when sent, must be a revision the server speaks (400 otherwise). An older
+  revision's client may leave it out (2025-03-26 had none).
 - Request ids and progress tokens are replaced by ones unique to the process on the way in and put
   back on the way out, so clients that reuse ids don't see each other's answers. Every message goes
   through the same server code as stdio: the transport only carries it.
@@ -654,6 +703,15 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
 - Transports: [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
   and [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
   (Streamable HTTP: one endpoint, `Mcp-Session-Id`, `MCP-Protocol-Version`, `Origin` validation).
+- [Versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and
+  [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+  in 2026-07-28: per-request versions, -32022's `supported` list, the dual-era rules, the mirrored
+  headers and -32020; [lifecycle 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
+  for `initialize`'s negotiation.
+- Conformance tooling, for the comparison in [Conformance](#conformance): the
+  [Inspector](https://github.com/modelcontextprotocol/inspector) (its README and
+  `docs/cli-smoke-testing.md`) and the [conformance suite](https://github.com/modelcontextprotocol/conformance)
+  (README, `--help`, `requirements/`).
 - [Tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`io.modelcontextprotocol/tasks`).
 - [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (`io.modelcontextprotocol/ui`,
   specification 2026-01-26): `ui://` resources, `_meta.ui.resourceUri`, the postMessage protocol.

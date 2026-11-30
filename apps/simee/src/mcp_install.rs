@@ -57,7 +57,32 @@ pub struct EntryArgs {
     /// symlink to this binary (a Homebrew `bin/simee` survives `brew upgrade`), else this binary.
     #[arg(long, visible_alias = "bin", value_name = "PATH")]
     command: Option<PathBuf>,
+    /// Connect the client to a running `simee mcp --http` at URL instead of starting `simee mcp`
+    /// itself (default URL: the server's default address), with its bearer token.
+    #[arg(long, value_name = "URL", num_args = 0..=1, default_missing_value = DEFAULT_URL,
+        conflicts_with_all = ["toolsets", "env", "command"])]
+    http: Option<String>,
+    /// With `--http`: the server's token file, whose first token the client sends (default:
+    /// `mcp-token` in simee's state directory, as `simee mcp --http` uses; `install` creates it if
+    /// it is missing).
+    #[arg(long, value_name = "PATH", requires = "http")]
+    token_file: Option<PathBuf>,
+    /// With `--http`: write a reference to the environment variable VAR, in the client's own syntax,
+    /// instead of the token itself. The only way a token goes into a project file, which is often
+    /// committed; the client must then be started with VAR set to the token.
+    #[arg(long, value_name = "VAR", requires = "http")]
+    token_env: Option<String>,
+    /// With `--http`: send no token (a server started with `--no-auth`).
+    #[arg(long, requires = "http", conflicts_with_all = ["token_file", "token_env"])]
+    no_auth: bool,
+    /// With `--http`: print the token in `config` and `--dry-run` output. By default they show a
+    /// placeholder naming the token file, so the output is safe to share.
+    #[arg(long, requires = "http")]
+    show_token: bool,
 }
+
+/// What `--http` connects to when given no URL: `simee mcp --http`'s default address.
+const DEFAULT_URL: &str = "http://127.0.0.1:8377/mcp";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 pub enum Client {
@@ -94,6 +119,10 @@ pub struct Host {
     /// `$CODEX_HOME`: where Codex keeps `config.toml` instead of `~/.codex`.
     pub codex_home: Option<PathBuf>,
     pub cwd: PathBuf,
+    /// `simee mcp --http`'s default token file (`None`: no state directory).
+    pub token_file: Option<PathBuf>,
+    /// `$CLAUDE_CONFIG_DIR`: where Claude Code keeps `.claude.json` instead of the home directory.
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 impl Host {
@@ -114,6 +143,8 @@ impl Host {
             xdg_config_home: var("XDG_CONFIG_HOME"),
             codex_home: var("CODEX_HOME"),
             cwd: std::env::current_dir()?,
+            token_file: sim_mcp::http::default_token_file().ok(),
+            claude_config_dir: var("CLAUDE_CONFIG_DIR"),
         })
     }
 
@@ -177,7 +208,7 @@ impl Client {
     pub fn config_path(self, scope: Scope, host: &Host) -> Result<PathBuf> {
         let unsupported = |why: &str| bail!("{} has no {why}", self.label());
         Ok(match (self, scope) {
-            (Client::ClaudeCode, Scope::User) => host.home.join(".claude.json"),
+            (Client::ClaudeCode, Scope::User) => host.claude_config_dir.as_ref().unwrap_or(&host.home).join(".claude.json"),
             (Client::ClaudeCode, Scope::Project) => host.cwd.join(".mcp.json"),
             (Client::ClaudeDesktop, Scope::User) => host.app_config()?.join("Claude/claude_desktop_config.json"),
             (Client::Cursor, Scope::User) => host.home.join(".cursor/mcp.json"),
@@ -252,6 +283,220 @@ impl Entry {
             t["env"] = toml_edit::Item::Table(env);
         }
         t
+    }
+}
+
+/// How a client reaches the server: by starting `simee mcp` (stdio), or at a running
+/// `simee mcp --http` (Streamable HTTP).
+#[derive(Debug, PartialEq)]
+pub enum Server {
+    Stdio(Entry),
+    Http(Remote),
+}
+
+/// A running `simee mcp --http` and how to authenticate to it.
+#[derive(Debug, PartialEq)]
+pub struct Remote {
+    pub url: String,
+    pub auth: Auth,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Auth {
+    /// No `Authorization` header (`simee mcp --http --no-auth`).
+    None,
+    /// The token itself, written into the client's file. `file` is where it came from: what the
+    /// placeholder that stands for it in printed output names.
+    Token { token: String, file: PathBuf },
+    /// A reference to an environment variable holding the token, in the client's syntax.
+    Env(String),
+}
+
+/// What a client's file needs for an HTTP server.
+struct HttpShape {
+    /// `"type": "http"` (clients that read an entry without `type` as stdio).
+    typed: bool,
+    /// The key the URL goes under.
+    url_key: &'static str,
+    /// How the client writes a reference to the environment variable `VAR` in a header (`None`: no
+    /// documented way).
+    env_ref: Option<fn(&str) -> String>,
+}
+
+impl Client {
+    /// The client's entry for an HTTP server, from each client's MCP documentation (docs/mcp-clients.md).
+    fn http_shape(self) -> Result<HttpShape> {
+        Ok(match self {
+            Client::ClaudeCode => HttpShape { typed: true, url_key: "url", env_ref: Some(|v| format!("${{{v}}}")) },
+            Client::Cursor => HttpShape { typed: false, url_key: "url", env_ref: Some(|v| format!("${{env:{v}}}")) },
+            Client::Vscode => HttpShape { typed: true, url_key: "url", env_ref: None },
+            Client::Windsurf => HttpShape { typed: false, url_key: "serverUrl", env_ref: Some(|v| format!("${{env:{v}}}")) },
+            Client::Gemini => HttpShape { typed: false, url_key: "httpUrl", env_ref: Some(|v| format!("${{{v}}}")) },
+            // Codex's TOML has keys of its own (`Server::toml`).
+            Client::Codex => HttpShape { typed: false, url_key: "url", env_ref: Some(str::to_owned) },
+            Client::ClaudeDesktop => bail!(
+                "Claude Desktop's claude_desktop_config.json starts local (stdio) servers only; it adds remote servers \
+                 in Settings > Connectors instead. Run `simee mcp install claude-desktop` without --http: it starts the \
+                 same server over stdio"
+            ),
+        })
+    }
+}
+
+impl Remote {
+    fn from_args(a: &EntryArgs, url: &str, host: &Host, read_token: bool) -> Result<Remote> {
+        let parsed = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+        if parsed.is_none_or(|rest| rest.is_empty() || rest.starts_with('/')) {
+            bail!("--http {url}: expected an http:// or https:// URL, e.g. {DEFAULT_URL}");
+        }
+        let auth = if a.no_auth {
+            Auth::None
+        } else if let Some(var) = &a.token_env {
+            let valid = var.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                bail!("--token-env {var:?}: an environment variable name is letters, digits and `_`, not starting with a digit");
+            }
+            Auth::Env(var.clone())
+        } else {
+            let file = match &a.token_file {
+                Some(f) => std::path::absolute(f).unwrap_or_else(|_| f.clone()),
+                None => host
+                    .token_file
+                    .clone()
+                    .context("no state directory for the token file: set HOME or SIMEE_STATE_DIR, or pass --token-file")?,
+            };
+            let token = if read_token {
+                sim_mcp::http::ensure_token_file(&file).with_context(|| format!("token file {}", file.display()))?;
+                read_first_token(&file)?
+            } else {
+                match std::fs::symlink_metadata(&file) {
+                    Ok(_) => read_first_token(&file)?,
+                    // Nothing to read yet: `install` (or `simee mcp --http`) makes it.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => placeholder(&file),
+                    Err(e) => return Err(e).with_context(|| format!("token file {}", file.display())),
+                }
+            };
+            Auth::Token { token, file }
+        };
+        Ok(Remote { url: url.to_string(), auth })
+    }
+
+    fn header(&self, client: Client) -> Result<Option<String>> {
+        Ok(match &self.auth {
+            Auth::None => None,
+            Auth::Token { token, .. } => Some(format!("Bearer {token}")),
+            Auth::Env(var) => match client.http_shape()?.env_ref {
+                Some(reference) => Some(format!("Bearer {}", reference(var))),
+                None => bail!(
+                    "{} has no documented way to read a header from the environment: install it with --scope user, which \
+                     writes the token into your own file (made readable by you only)",
+                    client.label()
+                ),
+            },
+        })
+    }
+
+    fn json(&self, client: Client) -> Result<J> {
+        let shape = client.http_shape()?;
+        let mut o = Vec::new();
+        if shape.typed {
+            o.push(("type".to_string(), J::Scalar(Value::from("http"))));
+        }
+        o.push((shape.url_key.to_string(), J::Scalar(Value::from(self.url.as_str()))));
+        if let Some(header) = self.header(client)? {
+            o.push(("headers".to_string(), J::Obj(vec![("Authorization".to_string(), J::Scalar(Value::from(header)))])));
+        }
+        Ok(J::Obj(o))
+    }
+
+    fn toml(&self) -> toml_edit::Table {
+        let mut t = toml_edit::Table::new();
+        t["url"] = toml_edit::value(self.url.as_str());
+        match &self.auth {
+            Auth::None => {}
+            Auth::Token { token, .. } => {
+                let mut headers = toml_edit::InlineTable::new();
+                headers.insert("Authorization", format!("Bearer {token}").into());
+                t["http_headers"] = toml_edit::value(headers);
+            }
+            Auth::Env(var) => t["bearer_token_env_var"] = toml_edit::value(var.as_str()),
+        }
+        t
+    }
+
+    /// A warning when the client would send a token in the clear: plain `http://` to a host that
+    /// isn't loopback. (`simee mcp --http` itself serves such a bind only with `--insecure-remote`.)
+    fn cleartext_warning(&self) -> Option<String> {
+        if matches!(self.auth, Auth::None) {
+            return None;
+        }
+        let rest = self.url.strip_prefix("http://")?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = match host_port.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => host_port.rsplit_once(':').map_or(host_port, |(h, _)| h),
+        };
+        let loopback = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        (!loopback).then(|| {
+            format!(
+                "warning: {} is plain HTTP to {host}, which isn't this machine: the client will send the bearer token in \
+                 the clear. Serve HTTPS (`simee mcp --http ADDR --tls-cert … --tls-key …`) and use an https:// URL, \
+                 or keep the server on loopback behind a TLS proxy",
+                self.url
+            )
+        })
+    }
+
+    /// The token written into the file, if one is.
+    fn token(&self) -> Option<(&str, &Path)> {
+        match &self.auth {
+            Auth::Token { token, file } => Some((token, file)),
+            _ => None,
+        }
+    }
+}
+
+fn read_first_token(file: &Path) -> Result<String> {
+    let tokens = sim_mcp::http::read_token_file(file).with_context(|| format!("token file {}", file.display()))?;
+    tokens.into_iter().next().with_context(|| format!("token file {}: no token in it", file.display()))
+}
+
+/// What printed output shows instead of a token.
+fn placeholder(file: &Path) -> String {
+    format!("<token from {}>", file.display())
+}
+
+impl Server {
+    fn json(&self, client: Client, typed: bool) -> Result<J> {
+        match self {
+            Server::Stdio(e) => Ok(e.json(typed)),
+            Server::Http(r) => r.json(client),
+        }
+    }
+
+    fn toml(&self) -> toml_edit::Table {
+        match self {
+            Server::Stdio(e) => e.toml(),
+            Server::Http(r) => r.toml(),
+        }
+    }
+
+    fn token(&self) -> Option<(&str, &Path)> {
+        match self {
+            Server::Http(r) => r.token(),
+            Server::Stdio(_) => None,
+        }
+    }
+
+    /// `text` as it may be printed: the token replaced by a placeholder naming its file, unless
+    /// `show` (`--show-token`).
+    fn redact(&self, text: &str, show: bool) -> String {
+        match self.token() {
+            Some((token, file)) if !show => text.replace(token, &placeholder(file)),
+            _ => text.to_string(),
+        }
     }
 }
 
@@ -357,7 +602,7 @@ pub enum Change {
 
 /// `existing` (None: no file) with the entry in. An entry of the same name that differs is an
 /// error unless `force`.
-pub fn merge(client: Client, existing: Option<&str>, name: &str, entry: &Entry, force: bool) -> Result<(String, Change)> {
+pub fn merge(client: Client, existing: Option<&str>, name: &str, server: &Server, force: bool) -> Result<(String, Change)> {
     let blank = existing.is_none_or(|t| t.trim().is_empty());
     match client.format() {
         Format::Json { servers_key, typed } => {
@@ -372,8 +617,8 @@ pub fn merge(client: Client, existing: Option<&str>, name: &str, entry: &Entry, 
             if !top.iter().any(|(k, _)| k == servers_key) {
                 top.push((servers_key.to_string(), J::Obj(Vec::new())));
             }
+            let new = server.json(client, typed)?;
             let Some(J::Obj(servers)) = doc.get_mut(servers_key) else { bail!("`{servers_key}` in the file isn't a JSON object") };
-            let new = entry.json(typed);
             let change = match servers.iter_mut().find(|(k, _)| k == name) {
                 Some((_, old)) if *old == new => return Ok((existing.unwrap_or_default().to_string(), Change::Unchanged)),
                 Some(_) if !force => bail!("`{name}` is already in `{servers_key}` with different settings; pass --force to replace it"),
@@ -400,7 +645,7 @@ pub fn merge(client: Client, existing: Option<&str>, name: &str, entry: &Entry, 
                 })
                 .as_table_mut()
                 .context("`mcp_servers` in the file isn't a table")?;
-            let new = entry.toml();
+            let new = server.toml();
             let change = match servers.get(name) {
                 Some(old) if old.as_table().is_some_and(|t| t.to_string() == new.to_string()) => {
                     return Ok((existing.unwrap_or_default().to_string(), Change::Unchanged));
@@ -417,20 +662,20 @@ pub fn merge(client: Client, existing: Option<&str>, name: &str, entry: &Entry, 
 }
 
 /// The snippet `simee mcp config` prints: the whole file for JSON, the table for TOML.
-pub fn snippet(client: Client, name: &str, entry: &Entry) -> String {
-    match client.format() {
+pub fn snippet(client: Client, name: &str, server: &Server) -> Result<String> {
+    Ok(match client.format() {
         Format::Json { servers_key, typed } => {
-            J::Obj(vec![(servers_key.to_string(), J::Obj(vec![(name.to_string(), entry.json(typed))]))]).pretty()
+            J::Obj(vec![(servers_key.to_string(), J::Obj(vec![(name.to_string(), server.json(client, typed)?)]))]).pretty()
         }
         Format::Toml => {
             let mut doc = toml_edit::DocumentMut::new();
             let mut servers = toml_edit::Table::new();
             servers.set_implicit(true);
-            servers.insert(name, toml_edit::Item::Table(entry.toml()));
+            servers.insert(name, toml_edit::Item::Table(server.toml()));
             doc.insert("mcp_servers", toml_edit::Item::Table(servers));
             doc.to_string()
         }
-    }
+    })
 }
 
 /// The path this program was started by, when that is a symlink that still leads to `exe`.
@@ -489,36 +734,72 @@ impl std::error::Error for Changed {}
 
 /// Replaces `target` with `text` in one rename, so a reader never sees half a file, unless the
 /// file no longer matches `seen` (what the merge was made from): then [`Changed`]. An existing
-/// file's permissions carry over; a new file is private, since its env can hold secrets.
-fn write_atomic(target: &Path, text: &str, seen: Option<Stamp>) -> Result<()> {
+/// file's permissions carry over; a new file is private, since its env can hold secrets. With
+/// `private` (the text holds a token), an existing file that others could read is made readable
+/// by its owner only, and the result says so (true).
+fn write_atomic(target: &Path, text: &str, seen: Option<Stamp>, private: bool) -> Result<bool> {
     let dir = target.parent().context("config path has no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = target.file_name().context("config path has no file name")?.to_string_lossy();
     let tmp = dir.join(format!(".{name}.simee-{}.tmp", std::process::id()));
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<bool> {
         let mut f = std::fs::File::create(&tmp)?;
-        match std::fs::metadata(target) {
-            Ok(meta) => f.set_permissions(meta.permissions())?,
+        let tightened = match std::fs::metadata(target) {
+            Ok(meta) => {
+                let narrowed = if private { owner_only(&meta.permissions()) } else { None };
+                let tightened = narrowed.is_some();
+                f.set_permissions(narrowed.unwrap_or_else(|| meta.permissions()))?;
+                tightened
+            }
             #[cfg(unix)]
             Err(_) => {
                 use std::os::unix::fs::PermissionsExt;
                 f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                false
             }
             #[cfg(not(unix))]
-            Err(_) => {}
-        }
+            Err(_) => false,
+        };
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         if stamp(target) != seen {
             return Err(Changed.into());
         }
         std::fs::rename(&tmp, target)?;
-        Ok(())
+        Ok(tightened)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result.with_context(|| format!("writing {}", target.display()))
+}
+
+/// Makes the file at `path` readable by its owner only, if others can read it; says whether it did.
+fn narrow_to_owner(path: &Path) -> Result<bool> {
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    match owner_only(&meta.permissions()) {
+        Some(narrowed) => {
+            std::fs::set_permissions(path, narrowed).with_context(|| format!("making {} private", path.display()))?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// `permissions` narrowed to the owner, when they let group or others in; `None` when they don't,
+/// and on Windows, where a file keeps the access list it inherits.
+fn owner_only(permissions: &std::fs::Permissions) -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = permissions.mode();
+        (mode & 0o077 != 0).then(|| std::fs::Permissions::from_mode(mode & 0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = permissions;
+        None
+    }
 }
 
 /// Merges the entry into the client's file and writes it (or, with `dry_run`, describes it). The
@@ -528,7 +809,7 @@ fn write_atomic(target: &Path, text: &str, seen: Option<Stamp>) -> Result<()> {
 fn install_into(
     a: &EntryArgs,
     path: &Path,
-    entry: &Entry,
+    server: &Server,
     dry_run: bool,
     force: bool,
     out: &mut dyn Write,
@@ -539,7 +820,7 @@ fn install_into(
     loop {
         let seen = stamp(&target);
         let existing = read_existing(&target)?;
-        let (text, change) = merge(a.client, existing.as_deref(), &a.name, entry, force).with_context(|| path.display().to_string())?;
+        let (text, change) = merge(a.client, existing.as_deref(), &a.name, server, force).with_context(|| path.display().to_string())?;
         let name = &a.name;
         let verb = match change {
             Change::Unchanged => String::new(),
@@ -551,14 +832,17 @@ fn install_into(
             let shown = if change == Change::Unchanged {
                 format!("{} already has `{name}`; nothing to change", path.display())
             } else {
-                format!("would {verb} {}:\n{text}", path.display())
+                format!("would {verb} {}:\n{}", path.display(), server.redact(&text, a.show_token))
             };
             writeln!(out, "{}", shown.trim_end())?;
             return Ok(());
         }
-        if change != Change::Unchanged {
+        let tightened = if change == Change::Unchanged {
+            // Nothing to write, but a token already in a file others can read is exposed all the same.
+            server.token().is_some() && narrow_to_owner(&target)?
+        } else {
             before_write();
-            match write_atomic(&target, &text, seen) {
+            match write_atomic(&target, &text, seen, server.token().is_some()) {
                 Err(e) if e.root_cause().is::<Changed>() && !retried => {
                     retried = true;
                     continue;
@@ -572,14 +856,29 @@ fn install_into(
                 }
                 r => r?,
             }
-        }
+        };
         let done = match change {
             Change::Unchanged => format!("`{name}` already set up in"),
             Change::Created => format!("`{name}` created in"),
             Change::Added => format!("`{name}` added to"),
             Change::Replaced => format!("`{name}` replaced in"),
         };
-        writeln!(out, "{}: {done} {}. Restart {} to load it.", a.client.label(), path.display(), a.client.label())?;
+        let label = a.client.label();
+        match server {
+            Server::Stdio(_) => writeln!(out, "{label}: {done} {}. Restart {label} to load it.", path.display())?,
+            Server::Http(r) => {
+                let auth = match &r.auth {
+                    Auth::None => "no token".to_string(),
+                    Auth::Token { file, .. } => format!("the token from {}", file.display()),
+                    Auth::Env(var) => format!("the token from ${var}, which {label} must be started with"),
+                };
+                writeln!(out, "{label}: {done} {}: {} with {auth}.", path.display(), r.url)?;
+                if tightened {
+                    writeln!(out, "{}: made readable by you only, since it now holds a bearer token.", path.display())?;
+                }
+                writeln!(out, "Start the server with `simee mcp --http`, then restart {label}.")?;
+            }
+        }
         return Ok(());
     }
 }
@@ -592,22 +891,43 @@ fn read_existing(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// The server the arguments name. `read_token`: make the token file if it is missing and read it
+/// (`install`); otherwise read it only if it is there (`config`, `--dry-run`, which change nothing).
+/// A token is never written into a project file: those are often committed.
+fn server_from_args(a: &EntryArgs, host: &Host, read_token: bool) -> Result<Server> {
+    let Some(url) = &a.http else { return Ok(Server::Stdio(Entry::from_args(a)?)) };
+    // Refused before any token file is touched.
+    a.client.http_shape()?;
+    if a.scope == Scope::Project && !a.no_auth && a.token_env.is_none() {
+        bail!(
+            "a project file is often committed, so the token doesn't go in it: pass --token-env VAR to write a reference \
+             to an environment variable that holds it, or --scope user"
+        );
+    }
+    let remote = Remote::from_args(a, url, host, read_token)?;
+    if let Some(warning) = remote.cleartext_warning() {
+        // stderr: `config`'s stdout is the snippet.
+        eprintln!("simee mcp: {warning}");
+    }
+    Ok(Server::Http(remote))
+}
+
 /// `out` gets what the command prints; `err` gets its warnings.
 pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match action {
         McpAction::Config { entry: a } => {
-            let entry = Entry::from_args(a)?;
             let path = a.client.config_path(a.scope, host)?;
+            let server = server_from_args(a, host, false)?;
             writeln!(out, "# {}: {}", a.client.label(), path.display())?;
-            write!(out, "{}", snippet(a.client, &a.name, &entry))?;
+            write!(out, "{}", server.redact(&snippet(a.client, &a.name, &server)?, a.show_token))?;
         }
         McpAction::Install { entry: a, dry_run, force } => {
-            let entry = Entry::from_args(a)?;
             let path = a.client.config_path(a.scope, host)?;
-            install_into(a, &path, &entry, *dry_run, *force, out, &mut || {})?;
+            let server = server_from_args(a, host, !dry_run)?;
+            install_into(a, &path, &server, *dry_run, *force, out, &mut || {})?;
             for old in a.client.legacy_paths(a.scope, host).into_iter().filter(|p| p.is_file()) {
                 // The file the client reads now is written; an older one failing is a warning.
-                if let Err(e) = install_into(a, &old, &entry, *dry_run, *force, out, &mut || {}) {
+                if let Err(e) = install_into(a, &old, &server, *dry_run, *force, out, &mut || {}) {
                     writeln!(err, "{}: warning: left the legacy file {} unchanged: {e:#}", a.client.label(), old.display())?;
                 }
             }
@@ -629,11 +949,21 @@ mod tests {
             xdg_config_home: None,
             codex_home: None,
             cwd: PathBuf::from("/work"),
+            token_file: None,
+            claude_config_dir: None,
         }
     }
 
     fn entry() -> Entry {
         Entry { command: "/bin/simee".into(), args: vec!["mcp".into()], env: BTreeMap::new() }
+    }
+
+    fn stdio(e: Entry) -> Server {
+        Server::Stdio(e)
+    }
+
+    fn stdio_of(e: &Entry) -> Server {
+        Server::Stdio(Entry { command: e.command.clone(), args: e.args.clone(), env: e.env.clone() })
     }
 
     /// A fresh directory under the system temp dir, removed on drop.
@@ -653,7 +983,16 @@ mod tests {
     }
 
     fn host_in(dir: &Dir) -> Host {
-        Host { os: Os::Linux, home: dir.0.join("home"), appdata: None, xdg_config_home: None, codex_home: None, cwd: dir.0.join("cwd") }
+        Host {
+            os: Os::Linux,
+            home: dir.0.join("home"),
+            appdata: None,
+            xdg_config_home: None,
+            codex_home: None,
+            cwd: dir.0.join("cwd"),
+            token_file: Some(dir.0.join("state/mcp-token")),
+            claude_config_dir: None,
+        }
     }
 
     fn args(client: &str, extra: &[&str]) -> McpAction {
@@ -741,6 +1080,8 @@ mod tests {
             xdg_config_home: None,
             codex_home: None,
             cwd: PathBuf::from("C:/work"),
+            token_file: None,
+            claude_config_dir: None,
         }
     }
 
@@ -798,7 +1139,7 @@ mod tests {
     #[test]
     fn json_merge_keeps_other_servers_and_key_order() {
         let existing = r#"{"zeta": 1, "mcpServers": {"other": {"command": "x", "args": ["a"]}, "alpha": {"url": "http://h"}}, "alpha": [1, 2.5, null, true]}"#;
-        let (text, change) = merge(Client::ClaudeDesktop, Some(existing), "simee", &entry(), false).expect("ok");
+        let (text, change) = merge(Client::ClaudeDesktop, Some(existing), "simee", &stdio(entry()), false).expect("ok");
         assert_eq!(change, Change::Added);
         let v: Value = serde_json::from_str(&text).expect("ok");
         assert_eq!(v["zeta"], 1);
@@ -822,7 +1163,7 @@ mod tests {
             (Client::Gemini, "mcpServers", false),
         ];
         for (client, key, typed) in cases {
-            let (text, change) = merge(client, None, "simee", &entry(), false).expect("ok");
+            let (text, change) = merge(client, None, "simee", &stdio(entry()), false).expect("ok");
             assert_eq!(change, Change::Created);
             let v: Value = serde_json::from_str(&text).expect("ok");
             let e = &v[key]["simee"];
@@ -830,7 +1171,7 @@ mod tests {
             assert_eq!(e["args"], serde_json::json!(["mcp"]));
             assert_eq!(e.get("type").is_some(), typed, "{client:?}");
             assert!(text.ends_with("}\n"));
-            assert_eq!(snippet(client, "simee", &entry()), text, "the snippet is the file a new install writes");
+            assert_eq!(snippet(client, "simee", &stdio(entry())).expect("ok"), text, "the snippet is the file a new install writes");
         }
     }
 
@@ -841,7 +1182,7 @@ mod tests {
         let e = Entry::from_args(&a).expect("ok");
         assert_eq!(e.env["SIMEE_MCP_TOOLSETS"], "core,debug");
         assert_eq!(e.env["A"], "b=c");
-        let (text, _) = merge(Client::Cursor, None, "simee", &e, false).expect("ok");
+        let (text, _) = merge(Client::Cursor, None, "simee", &Server::Stdio(e), false).expect("ok");
         let v: Value = serde_json::from_str(&text).expect("ok");
         assert_eq!(v["mcpServers"]["simee"]["env"], serde_json::json!({"A": "b=c", "SIMEE_MCP_TOOLSETS": "core,debug"}));
     }
@@ -857,24 +1198,24 @@ mod tests {
     #[test]
     fn existing_entry_needs_force_but_an_identical_one_is_a_no_op() {
         let existing = r#"{"mcpServers": {"simee": {"command": "/old/simee", "args": ["mcp"]}, "other": {}}}"#;
-        let e = merge(Client::ClaudeDesktop, Some(existing), "simee", &entry(), false).expect_err("must fail").to_string();
+        let e = merge(Client::ClaudeDesktop, Some(existing), "simee", &stdio(entry()), false).expect_err("must fail").to_string();
         assert!(e.contains("--force"), "{e}");
-        let (text, change) = merge(Client::ClaudeDesktop, Some(existing), "simee", &entry(), true).expect("ok");
+        let (text, change) = merge(Client::ClaudeDesktop, Some(existing), "simee", &stdio(entry()), true).expect("ok");
         assert_eq!(change, Change::Replaced);
         let v: Value = serde_json::from_str(&text).expect("ok");
         assert_eq!(v["mcpServers"]["simee"]["command"], "/bin/simee");
         assert!(v["mcpServers"]["other"].is_object());
-        let (same, change) = merge(Client::ClaudeDesktop, Some(&text), "simee", &entry(), false).expect("ok");
+        let (same, change) = merge(Client::ClaudeDesktop, Some(&text), "simee", &stdio(entry()), false).expect("ok");
         assert_eq!((same, change), (text, Change::Unchanged));
     }
 
     #[test]
     fn json_that_isnt_plain_or_isnt_an_object_is_refused_untouched() {
         for bad in ["{\"mcpServers\": {} // comment\n}", "[]", "{\"mcpServers\": []}", "{\"mcpServers\": {},}"] {
-            assert!(merge(Client::Cursor, Some(bad), "simee", &entry(), true).is_err(), "{bad}");
+            assert!(merge(Client::Cursor, Some(bad), "simee", &stdio(entry()), true).is_err(), "{bad}");
         }
         // An empty file is a new one.
-        assert_eq!(merge(Client::Cursor, Some("  \n"), "simee", &entry(), false).expect("ok").1, Change::Created);
+        assert_eq!(merge(Client::Cursor, Some("  \n"), "simee", &stdio(entry()), false).expect("ok").1, Change::Created);
     }
 
     #[test]
@@ -882,7 +1223,7 @@ mod tests {
         let existing = "# my config\nmodel = \"x\"\n\n[mcp_servers.other]\ncommand = \"npx\" # keep\nargs = [\"-y\", \"p\"]\n\n[mcp_servers.other.env]\nK = \"v\"\n\n[tui]\nfoo = 1\n";
         let mut e = entry();
         e.env.insert("SIMEE_MCP_TOOLSETS".into(), "all".into());
-        let (text, change) = merge(Client::Codex, Some(existing), "simee", &e, false).expect("ok");
+        let (text, change) = merge(Client::Codex, Some(existing), "simee", &Server::Stdio(e), false).expect("ok");
         assert_eq!(change, Change::Added);
         for kept in ["# my config", "model = \"x\"", "command = \"npx\" # keep", "[mcp_servers.other.env]", "[tui]"] {
             assert!(text.contains(kept), "{kept} lost:\n{text}");
@@ -896,18 +1237,20 @@ mod tests {
 
     #[test]
     fn toml_force_and_new_file() {
-        let (text, change) = merge(Client::Codex, None, "simee", &entry(), false).expect("ok");
+        let (text, change) = merge(Client::Codex, None, "simee", &stdio(entry()), false).expect("ok");
         assert_eq!(change, Change::Created);
         assert!(text.contains("[mcp_servers.simee]"), "{text}");
-        assert_eq!(snippet(Client::Codex, "simee", &entry()), text);
+        assert_eq!(snippet(Client::Codex, "simee", &stdio(entry())).expect("ok"), text);
         let mut other = entry();
         other.command = "/elsewhere".into();
-        assert!(merge(Client::Codex, Some(&text), "simee", &other, false).expect_err("must fail").to_string().contains("--force"));
-        assert_eq!(merge(Client::Codex, Some(&text), "simee", &entry(), false).expect("ok").1, Change::Unchanged);
-        let (forced, change) = merge(Client::Codex, Some(&text), "simee", &other, true).expect("ok");
+        assert!(
+            merge(Client::Codex, Some(&text), "simee", &stdio_of(&other), false).expect_err("must fail").to_string().contains("--force")
+        );
+        assert_eq!(merge(Client::Codex, Some(&text), "simee", &stdio(entry()), false).expect("ok").1, Change::Unchanged);
+        let (forced, change) = merge(Client::Codex, Some(&text), "simee", &stdio_of(&other), true).expect("ok");
         assert_eq!(change, Change::Replaced);
         assert!(forced.contains("/elsewhere") && !forced.contains("/bin/simee"), "{forced}");
-        assert!(merge(Client::Codex, Some("[mcp_servers"), "simee", &entry(), true).is_err());
+        assert!(merge(Client::Codex, Some("[mcp_servers"), "simee", &stdio(entry()), true).is_err());
     }
 
     /// What `--command /bin/simee` becomes: absolute, so a drive path (`D:\bin\simee`) on Windows.
@@ -970,7 +1313,7 @@ mod tests {
 
     fn install(a: &EntryArgs, path: &Path, hook: &mut dyn FnMut()) -> Result<String> {
         let mut out = Vec::new();
-        install_into(a, path, &entry(), false, false, &mut out, hook)?;
+        install_into(a, path, &stdio(entry()), false, false, &mut out, hook)?;
         Ok(String::from_utf8(out).expect("ok"))
     }
 
@@ -980,7 +1323,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = Dir::new();
         let fresh = dir.0.join("sub/new.json");
-        write_atomic(&fresh, "{}\n", None).expect("ok");
+        write_atomic(&fresh, "{}\n", None, false).expect("ok");
         assert_eq!(std::fs::metadata(&fresh).expect("ok").permissions().mode() & 0o777, 0o600);
     }
 
@@ -1067,6 +1410,18 @@ mod tests {
     }
 
     #[test]
+    fn claude_config_dir_moves_the_claude_code_user_file_but_not_the_project_file() {
+        let mut h = host(Os::Linux);
+        h.claude_config_dir = Some(PathBuf::from("/cfg/claude"));
+        assert_eq!(Client::ClaudeCode.config_path(Scope::User, &h).expect("ok"), PathBuf::from("/cfg/claude/.claude.json"));
+        assert_eq!(Client::ClaudeCode.config_path(Scope::Project, &h).expect("ok"), PathBuf::from("/work/.mcp.json"));
+        assert_eq!(
+            Client::ClaudeDesktop.config_path(Scope::User, &h).expect("ok"),
+            PathBuf::from("/home/u/.config/Claude/claude_desktop_config.json")
+        );
+    }
+
+    #[test]
     fn codex_home_moves_the_codex_user_file_but_not_the_project_file() {
         let mut h = host(Os::Linux);
         h.codex_home = Some(PathBuf::from("/opt/codex"));
@@ -1109,7 +1464,7 @@ mod tests {
         let out = install(&a, &path, &mut || {}).expect("ok");
         assert!(out.contains("`sim-two` created") && !out.contains("`simee`"), "{out}");
         let mut dry = Vec::new();
-        install_into(&a, &path, &entry(), true, false, &mut dry, &mut || {}).expect("ok");
+        install_into(&a, &path, &stdio(entry()), true, false, &mut dry, &mut || {}).expect("ok");
         assert!(String::from_utf8(dry).expect("ok").contains("already has `sim-two`"), "unchanged names its entry");
     }
 
@@ -1124,5 +1479,264 @@ mod tests {
         assert!(s.starts_with("# VS Code: ") && s.contains(".vscode/mcp.json"), "{s}");
         assert!(s.contains("\"servers\"") && s.contains("\"type\": \"stdio\""), "{s}");
         assert!(!dir.0.join("cwd").exists(), "config writes nothing");
+    }
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const URL: &str = "http://127.0.0.1:8377/mcp";
+
+    fn remote(auth: Auth) -> Server {
+        Server::Http(Remote { url: URL.into(), auth })
+    }
+
+    fn token() -> Auth {
+        Auth::Token { token: TOKEN.into(), file: PathBuf::from("/state/mcp-token") }
+    }
+
+    /// `simee mcp <action> <client> <extra…>` as clap parses it (no `--command`: it conflicts with `--http`).
+    fn parse(action: &str, client: &str, extra: &[&str]) -> Result<McpAction, clap::Error> {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct P {
+            #[command(subcommand)]
+            a: McpAction,
+        }
+        P::try_parse_from(["p", action, client].into_iter().chain(extra.iter().copied())).map(|p| p.a)
+    }
+
+    fn http(action: &str, client: &str, extra: &[&str]) -> McpAction {
+        parse(action, client, extra).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn run_out(action: &McpAction, host: &Host) -> Result<String> {
+        let mut out = Vec::new();
+        run(action, host, &mut out, &mut Vec::new())?;
+        Ok(String::from_utf8(out).expect("UTF-8"))
+    }
+
+    #[test]
+    fn each_client_gets_its_own_http_entry_with_the_token() {
+        let cases = [
+            (Client::ClaudeCode, "mcpServers", Some("http"), "url"),
+            (Client::Cursor, "mcpServers", None, "url"),
+            (Client::Vscode, "servers", Some("http"), "url"),
+            (Client::Windsurf, "mcpServers", None, "serverUrl"),
+            (Client::Gemini, "mcpServers", None, "httpUrl"),
+        ];
+        for (client, key, ty, url_key) in cases {
+            let (text, change) = merge(client, None, "simee", &remote(token()), false).expect("ok");
+            assert_eq!(change, Change::Created);
+            let v: Value = serde_json::from_str(&text).expect("ok");
+            let e = &v[key]["simee"];
+            assert_eq!(e.get("type").and_then(Value::as_str), ty, "{client:?}");
+            assert_eq!(e[url_key], URL, "{client:?}");
+            assert_eq!(e["headers"]["Authorization"], format!("Bearer {TOKEN}"), "{client:?}");
+            assert!(e.get("command").is_none() && e.get("args").is_none(), "{client:?}: {e}");
+            assert_eq!(snippet(client, "simee", &remote(token())).expect("ok"), text);
+        }
+        let (text, _) = merge(Client::Codex, None, "simee", &remote(token()), false).expect("ok");
+        let v: toml_edit::DocumentMut = text.parse().expect("ok");
+        assert_eq!(v["mcp_servers"]["simee"]["url"].as_str(), Some(URL));
+        assert_eq!(v["mcp_servers"]["simee"]["http_headers"]["Authorization"].as_str(), Some(format!("Bearer {TOKEN}").as_str()));
+        assert!(v["mcp_servers"]["simee"].get("command").is_none(), "{text}");
+    }
+
+    #[test]
+    fn claude_desktop_has_no_http_entry_and_says_to_use_stdio() {
+        let e = merge(Client::ClaudeDesktop, None, "simee", &remote(token()), false).expect_err("must fail").to_string();
+        assert!(e.contains("Connectors") && e.contains("without --http"), "{e}");
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let e = run_out(&http("install", "claude-desktop", &["--http"]), &host).expect_err("must fail").to_string();
+        assert!(e.contains("stdio"), "{e}");
+        assert!(!dir.0.join("state").exists(), "refused before a token file is made");
+    }
+
+    #[test]
+    fn a_token_from_the_environment_is_written_in_each_clients_syntax() {
+        let env = || remote(Auth::Env("SIMEE_MCP_TOKEN".into()));
+        for (client, key, header) in [
+            (Client::ClaudeCode, "mcpServers", "Bearer ${SIMEE_MCP_TOKEN}"),
+            (Client::Cursor, "mcpServers", "Bearer ${env:SIMEE_MCP_TOKEN}"),
+            (Client::Windsurf, "mcpServers", "Bearer ${env:SIMEE_MCP_TOKEN}"),
+            (Client::Gemini, "mcpServers", "Bearer ${SIMEE_MCP_TOKEN}"),
+        ] {
+            let (text, _) = merge(client, None, "simee", &env(), false).expect("ok");
+            let v: Value = serde_json::from_str(&text).expect("ok");
+            assert_eq!(v[key]["simee"]["headers"]["Authorization"], header, "{client:?}");
+        }
+        let (text, _) = merge(Client::Codex, None, "simee", &env(), false).expect("ok");
+        let v: toml_edit::DocumentMut = text.parse().expect("ok");
+        assert_eq!(v["mcp_servers"]["simee"]["bearer_token_env_var"].as_str(), Some("SIMEE_MCP_TOKEN"));
+        assert!(v["mcp_servers"]["simee"].get("http_headers").is_none(), "{text}");
+        let e = merge(Client::Vscode, None, "simee", &env(), false).expect_err("must fail").to_string();
+        assert!(e.contains("--scope user"), "{e}");
+    }
+
+    #[test]
+    fn no_auth_writes_no_header() {
+        let (text, _) = merge(Client::ClaudeCode, None, "simee", &remote(Auth::None), false).expect("ok");
+        let v: Value = serde_json::from_str(&text).expect("ok");
+        assert_eq!(v["mcpServers"]["simee"], serde_json::json!({"type": "http", "url": URL}));
+        let (text, _) = merge(Client::Codex, None, "simee", &remote(Auth::None), false).expect("ok");
+        assert!(!text.contains("http_headers") && !text.contains("bearer"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_over_http_makes_the_token_file_writes_the_token_and_never_prints_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let out = run_out(&http("install", "claude-code", &["--http"]), &host).expect("ok");
+        let token_file = host.token_file.clone().expect("a token file");
+        let token = sim_mcp::http::read_token_file(&token_file).expect("made")[0].clone();
+        assert_eq!(std::fs::metadata(&token_file).expect("ok").permissions().mode() & 0o777, 0o600);
+        assert!(!out.contains(&token), "the token is never printed: {out}");
+        assert!(out.contains(&token_file.display().to_string()) && out.contains("simee mcp --http"), "{out}");
+        let path = Client::ClaudeCode.config_path(Scope::User, &host).expect("ok");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("ok")).expect("ok");
+        assert_eq!(
+            v["mcpServers"]["simee"],
+            serde_json::json!({"type": "http", "url": URL, "headers": {"Authorization": format!("Bearer {token}")}})
+        );
+        assert_eq!(std::fs::metadata(&path).expect("ok").permissions().mode() & 0o777, 0o600);
+        // The same token again: nothing to change.
+        let again = run_out(&http("install", "claude-code", &["--http"]), &host).expect("ok");
+        assert!(again.contains("already set up") && !again.contains(&token), "{again}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_a_token_into_a_file_others_can_read_makes_it_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let path = Client::Cursor.config_path(Scope::User, &host).expect("ok");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("ok");
+        std::fs::write(&path, r#"{"mcpServers": {"other": {"command": "o"}}}"#).expect("ok");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("ok");
+        let out = run_out(&http("install", "cursor", &["--http"]), &host).expect("ok");
+        assert_eq!(std::fs::metadata(&path).expect("ok").permissions().mode() & 0o777, 0o600);
+        assert!(out.contains("readable by you only"), "{out}");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("ok")).expect("ok");
+        assert_eq!(v["mcpServers"]["other"]["command"], "o");
+        // A stdio entry holds no token: that file keeps its mode.
+        let other = dir.0.join("home/.gemini/settings.json");
+        std::fs::create_dir_all(other.parent().expect("dir")).expect("ok");
+        std::fs::write(&other, "{}").expect("ok");
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).expect("ok");
+        run_out(&http("install", "gemini", &["--command", "/bin/simee"]), &host).expect("ok");
+        assert_eq!(std::fs::metadata(&other).expect("ok").permissions().mode() & 0o777, 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_and_dry_run_show_a_placeholder_unless_asked() {
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let token_file = host.token_file.clone().expect("a token file");
+        sim_mcp::http::ensure_token_file(&token_file).expect("ok");
+        let token = sim_mcp::http::read_token_file(&token_file).expect("ok")[0].clone();
+        let placeholder = format!("<token from {}>", token_file.display());
+        for action in ["config", "install"] {
+            let extra: &[&str] = if action == "install" { &["--http", "--dry-run"] } else { &["--http"] };
+            let shown = run_out(&http(action, "cursor", extra), &host).expect("ok");
+            assert!(shown.contains(&placeholder) && !shown.contains(&token), "{action}: {shown}");
+            let with: Vec<&str> = extra.iter().copied().chain(["--show-token"]).collect();
+            let shown = run_out(&http(action, "cursor", &with), &host).expect("ok");
+            assert!(shown.contains(&format!("Bearer {token}")), "{action}: {shown}");
+        }
+        assert!(!dir.0.join("home").exists(), "neither wrote a config file");
+    }
+
+    #[test]
+    fn config_without_a_token_file_makes_none() {
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let shown = run_out(&http("config", "codex", &["--http", "https://box.lan:8377/mcp"]), &host).expect("ok");
+        assert!(shown.contains("url = \"https://box.lan:8377/mcp\"") && shown.contains("<token from "), "{shown}");
+        let shown = run_out(&http("install", "gemini", &["--http", "--dry-run"]), &host).expect("ok");
+        assert!(shown.contains("would create") && shown.contains("<token from "), "{shown}");
+        assert!(!dir.0.join("state").exists(), "a token file is made only by a real install");
+    }
+
+    #[test]
+    fn a_project_file_gets_a_reference_never_the_token() {
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        let e = run_out(&http("install", "claude-code", &["--http", "--scope", "project"]), &host).expect_err("must fail").to_string();
+        assert!(e.contains("--token-env") && e.contains("committed"), "{e}");
+        run_out(&http("install", "claude-code", &["--http", "--scope", "project", "--token-env", "SIMEE_MCP_TOKEN"]), &host).expect("ok");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.0.join("cwd/.mcp.json")).expect("ok")).expect("ok");
+        assert_eq!(v["mcpServers"]["simee"]["headers"]["Authorization"], "Bearer ${SIMEE_MCP_TOKEN}");
+        assert!(!dir.0.join("state").exists(), "no token was read");
+        // Without a token there is nothing to keep out of it.
+        run_out(&http("install", "cursor", &["--http", "--scope", "project", "--no-auth"]), &host).expect("ok");
+    }
+
+    #[test]
+    fn http_flags_are_checked() {
+        for bad in [
+            &["--http", "--toolsets", "core"][..],
+            &["--http", "--command", "/bin/simee"],
+            &["--http", "--env", "A=b"],
+            &["--show-token"],
+            &["--token-file", "/t"],
+            &["--http", "--no-auth", "--token-env", "T"],
+        ] {
+            assert!(parse("install", "cursor", bad).is_err(), "{bad:?}");
+        }
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        for (extra, says) in [
+            (&["--http", "ftp://h/mcp"][..], "http://"),
+            (&["--http", "http://"], "http://"),
+            (&["--http", "--token-env", "1BAD"], "environment variable"),
+            (&["--http", "--token-env", "A-B"], "environment variable"),
+        ] {
+            let e = run_out(&http("config", "cursor", extra), &host).expect_err("must fail").to_string();
+            assert!(e.contains(says), "{extra:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_token_sent_over_plain_http_off_this_machine_is_warned_about() {
+        let warn = |url: &str, auth: Auth| Remote { url: url.into(), auth }.cleartext_warning();
+        for url in ["http://box.lan:8377/mcp", "http://10.0.0.5/mcp", "http://user@box.lan/mcp", "http://[2001:db8::1]:8377/mcp"] {
+            let w = warn(url, token()).unwrap_or_else(|| panic!("{url}: no warning"));
+            assert!(w.contains("in the clear") && w.contains("https://"), "{w}");
+        }
+        assert!(warn("http://box.lan/mcp", Auth::Env("T".into())).is_some(), "a referenced token is sent the same way");
+        for url in [
+            "http://127.0.0.1:8377/mcp",
+            "http://localhost:8377/mcp",
+            "http://LOCALHOST/mcp",
+            "http://[::1]:8377/mcp",
+            "http://127.0.0.2/mcp",
+            "https://box.lan:8377/mcp",
+        ] {
+            assert_eq!(warn(url, token()), None, "{url}");
+        }
+        assert_eq!(warn("http://box.lan/mcp", Auth::None), None, "no token, nothing to leak");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_already_in_place_still_has_its_file_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new();
+        let host = host_in(&dir);
+        run_out(&http("install", "cursor", &["--http"]), &host).expect("ok");
+        let path = Client::Cursor.config_path(Scope::User, &host).expect("ok");
+        let before = std::fs::read(&path).expect("ok");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("ok");
+        let out = run_out(&http("install", "cursor", &["--http"]), &host).expect("ok");
+        assert!(out.contains("already set up") && out.contains("readable by you only"), "{out}");
+        assert_eq!(std::fs::metadata(&path).expect("ok").permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).expect("ok"), before, "the content is left alone");
+        // A dry run changes nothing, the mode included.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("ok");
+        run_out(&http("install", "cursor", &["--http", "--dry-run"]), &host).expect("ok");
+        assert_eq!(std::fs::metadata(&path).expect("ok").permissions().mode() & 0o777, 0o644);
     }
 }

@@ -477,7 +477,7 @@ impl Inner {
         let progress_token = rpc::meta(params).get("progressToken").cloned();
         match rpc::requested_version(params) {
             Some(MODERN) => {
-                let caps = rpc::meta(params).get(rpc::META_CLIENT_CAPS).cloned().unwrap_or(Value::Null);
+                let caps = rpc::client_capabilities(params)?.clone();
                 Ok(Ctx { era: Era::Modern, version: MODERN, caps, progress_token })
             }
             Some(other) => Err(rpc::unsupported_version(other)),
