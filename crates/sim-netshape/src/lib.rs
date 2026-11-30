@@ -10,6 +10,7 @@
 //! daemons (background `URLSession` transfers in `nsurlsessiond`) is not covered unless those
 //! daemons are injected too.
 
+pub mod breakpoint;
 pub mod capture;
 pub mod h1;
 pub mod h2;

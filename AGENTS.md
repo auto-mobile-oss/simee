@@ -186,6 +186,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   core is tested on the host by `native/netshape_test.c` through `tests/native.rs`),
   `native/scproxy.m` (sets the device proxy in its `configd_sim`), `proxy.rs` (shaping HTTP/SOCKS
   proxy), `Profile`/`Rule` (the live profile file format).
+  Inspecting proxy: `mock.rs` and `mock_h1.rs`/`mock_h2.rs` (mock rules, #708), `breakpoint.rs` (breakpoints, #709: rules, edits, and the
+  registry of what is held, every hold with a timeout; the relays hold through the same mockers).
 - `crates/sim-audio` — driverless per-device audio: `native/simaudio.swift` (process-tap helper,
   built on demand), capture/mute sessions, route and volume via the device's `audiosettings.plist`.
 - `crates/sim-rtc` — the WHIP publisher (no async runtime): `whip.rs` (RFC 9725 client),

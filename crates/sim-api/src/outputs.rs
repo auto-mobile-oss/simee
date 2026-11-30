@@ -444,7 +444,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string}]"#,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string}]"#,
     ),
     (
         "network_har",
@@ -453,6 +453,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("network_mock", "{rules: number, file: string|null, inspecting: boolean, note?: string}"),
     ("network_mocks", "{rules: [object], file: string|null, error: string|null, inspecting: boolean}"),
+    ("network_breakpoints", "{rules: number, inspecting: boolean, note?: string}"),
+    (
+        "network_paused",
+        r#"{paused: [{id: string, breakpoint: string, stage: "request"|"response", method: string, host: string, path: string,
+            request_headers: [[string]], started_ms: number, held_ms: number, timeout_ms: number, remaining_ms: number,
+            status?: number, response_headers?: [[string]]}], breakpoints: [object], inspecting: boolean}"#,
+    ),
+    ("network_release", r#"{released: string, breakpoint: string, stage: "request"|"response", edited: boolean, held_ms: number}"#),
     (
         "network_replay",
         "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,

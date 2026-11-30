@@ -15,10 +15,10 @@
 //! flight plus a mock's (apps' HTTP/2 stacks open it to megabytes); a mock body sent while the
 //! origin fills the window could overrun a peer that keeps the 64 KiB default.
 
-use std::collections::HashMap;
-
+use crate::breakpoint::{Pause, RespBp, Source, Stage};
 use crate::hpack::{Decoder, Field};
-use crate::mock::{Mocker, Out, Request, Rewrite, Rules};
+use crate::mock::{Mocker, Out, Request, Rewrite, Rule, Rules};
+use std::collections::HashMap;
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -145,6 +145,7 @@ struct Frame {
 
 /// A header block: waiting for CONTINUATIONs (`block` the bytes so far), or complete and decoded
 /// (`fields`).
+#[derive(Debug)]
 struct Block {
     /// HEADERS or PUSH_PROMISE.
     kind: u8,
@@ -234,6 +235,31 @@ struct Stream {
     rewrite: Option<Rewrite>,
     /// The origin's body is being dropped: a rewrite replaced it.
     replaced: bool,
+    /// The breakpoint that holds its response (#709), until it has.
+    bp: Option<RespBp>,
+    /// The response a breakpoint holds, and what came after its head.
+    held: Option<HeldDown>,
+}
+
+/// A response held by a breakpoint: its head, and the origin's later frames for the stream, which
+/// wait in order behind it while the other streams go on.
+#[derive(Debug)]
+struct HeldDown {
+    head: Block,
+    events: Vec<Event>,
+}
+
+#[derive(Debug)]
+enum Event {
+    Frame { kind: u8, flags: u8, payload: Vec<u8> },
+    Block(Block),
+}
+
+/// A request a breakpoint holds: the device's frames after it wait in `up.buf`.
+struct HeldReq {
+    stream: u32,
+    end_stream: bool,
+    fields: Vec<Field>,
 }
 
 /// The HTTP/2 mocker for one connection.
@@ -248,6 +274,11 @@ pub(crate) struct MockH2 {
     /// Frames for the origin held while a rule's delay runs.
     held: Option<Vec<u8>>,
     failed: bool,
+    /// Breakpoints (#709), as they were when the connection opened.
+    bps: Source,
+    /// The request a breakpoint holds: the device's frames are not read further meanwhile, so no
+    /// later stream opens at the origin first (stream ids only go up).
+    hold: Option<HeldReq>,
 }
 
 impl Default for MockH2 {
@@ -260,6 +291,8 @@ impl Default for MockH2 {
             debt: 0,
             held: None,
             failed: false,
+            bps: Source::default(),
+            hold: None,
         }
     }
 }
@@ -269,6 +302,11 @@ fn pseudo<'a>(fields: &'a [Field], name: &str) -> Option<&'a str> {
 }
 
 impl MockH2 {
+    /// A mocker for a connection that meets `bps` too.
+    pub fn with_breakpoints(bps: impl Into<Source>) -> Self {
+        MockH2 { bps: bps.into(), ..MockH2::default() }
+    }
+
     fn fail(&mut self, why: &'static str, out: &mut Out) {
         self.failed = true;
         out.fail = Some(why);
@@ -294,7 +332,7 @@ impl MockH2 {
                 return;
             }
         }
-        while self.held.is_none() && !self.failed {
+        while self.held.is_none() && self.hold.is_none() && !self.failed {
             let f = match self.up.next() {
                 Ok(Some(f)) => f,
                 Ok(None) => return,
@@ -356,7 +394,7 @@ impl MockH2 {
     }
 
     /// A complete request header block from the device on `stream`.
-    fn request(&mut self, stream: u32, end_stream: bool, mut fields: Vec<Field>, rules: &Rules, out: &mut Out) {
+    fn request(&mut self, stream: u32, end_stream: bool, fields: Vec<Field>, rules: &Rules, out: &mut Out) {
         if stream <= self.last {
             // Trailers.
             match self.streams.get_mut(&stream) {
@@ -377,12 +415,49 @@ impl MockH2 {
             .map(|a| crate::proxy::split_host(a, 0).0)
             .unwrap_or_default();
         let req = Request { method: &method, host: &host, target: &target, headers: &regular };
-        let Some(rule) = rules.find(&req).cloned() else {
+        // A breakpoint holds the request where it is, for the caller to edit.
+        if let Some(b) = self.bps.find(Stage::Request, &req) {
+            out.pauses.push(Pause {
+                key: stream,
+                stage: Stage::Request,
+                breakpoint: b.id.clone(),
+                timeout: b.timeout(),
+                host: host.clone(),
+                method: method.clone(),
+                target: target.clone(),
+                headers: regular.clone(),
+                status: None,
+                response_headers: Vec::new(),
+                blocking: false,
+            });
+            self.hold = Some(HeldReq { stream, end_stream, fields });
+            return;
+        }
+        self.dispatch(stream, end_stream, fields, None, rules, out);
+    }
+
+    /// Decides a request: answered, rewritten or sent on. `forced` is the rule a breakpoint's
+    /// edit made, which decides it instead of the mock rules.
+    fn dispatch(&mut self, stream: u32, end_stream: bool, mut fields: Vec<Field>, forced: Option<Rule>, rules: &Rules, out: &mut Out) {
+        let (pseudo_fields, regular): (Vec<Field>, Vec<Field>) = fields.iter().cloned().partition(|(n, _)| n.starts_with(':'));
+        let method = pseudo(&pseudo_fields, ":method").unwrap_or("GET").to_owned();
+        let target = pseudo(&pseudo_fields, ":path").unwrap_or("/").to_owned();
+        let host = pseudo(&pseudo_fields, ":authority")
+            .or_else(|| crate::capture::header(&regular, "host"))
+            .map(|a| crate::proxy::split_host(a, 0).0)
+            .unwrap_or_default();
+        let req = Request { method: &method, host: &host, target: &target, headers: &regular };
+        let head = method.eq_ignore_ascii_case("HEAD");
+        let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(&b, &host, &method, &target, &regular));
+        let found = forced.or_else(|| rules.find(&req).cloned());
+        let Some(rule) = found else {
+            if bp.is_some() {
+                self.streams.insert(stream, Stream { head, bp, ..Stream::default() });
+            }
             out.origin.extend(block_frames(HEADERS, stream, None, &fields, end_stream));
             return;
         };
         out.marks.push((stream, rule.id.clone()));
-        let head = method.eq_ignore_ascii_case("HEAD");
         if rule.respond.is_some() {
             let a = rules.answer(&rule);
             let frames = response_frames(stream, a.status, &a.headers, &a.body, head);
@@ -410,8 +485,9 @@ impl MockH2 {
                 .chain(regular.into_iter().map(|(n, v)| (n.to_ascii_lowercase(), v)))
                 .collect();
         }
-        if let Some(rw) = Rewrite::of(rules, &rule) {
-            self.streams.insert(stream, Stream { rewrite: Some(rw), head, ..Stream::default() });
+        let rewrite = Rewrite::of(rules, &rule);
+        if rewrite.is_some() || bp.is_some() {
+            self.streams.insert(stream, Stream { rewrite, head, bp, ..Stream::default() });
         }
         let frames = block_frames(HEADERS, stream, None, &fields, end_stream);
         if rule.delay_ms > 0 {
@@ -432,38 +508,67 @@ impl MockH2 {
             if self.down.pending.is_some() && kind != CONTINUATION {
                 return self.fail("a frame inside a header block", out);
             }
-            let replaced = self.streams.get(&stream).is_some_and(|s| s.replaced);
+            // What the origin sends on a stream a breakpoint holds waits, in order, behind its head.
+            let held = self.streams.get(&stream).is_some_and(|s| s.held.is_some());
             match kind {
                 HEADERS | PUSH_PROMISE | CONTINUATION => match self.down.block(kind, flags, stream, &payload) {
+                    Ok(Some(b)) if held => self.hold_event(stream, Event::Block(b)),
                     Ok(Some(b)) => self.response(b, out),
                     Ok(None) => {}
                     Err(e) => return self.fail(e, out),
                 },
-                DATA if replaced => {
-                    // The device has its new body: the origin's is dropped and acknowledged here.
-                    let n = payload.len() as u64;
-                    out.origin.extend(window_update(0, n));
-                    if flags & END_STREAM != 0 {
-                        self.streams.remove(&stream);
-                    } else {
-                        out.origin.extend(window_update(stream, n));
-                    }
+                _ if held => self.hold_event(stream, Event::Frame { kind, flags, payload }),
+                _ => self.down_frame(kind, flags, stream, &payload, out),
+            }
+        }
+    }
+
+    fn hold_event(&mut self, stream: u32, e: Event) {
+        if let Some(h) = self.streams.get_mut(&stream).and_then(|s| s.held.as_mut()) {
+            h.events.push(e);
+        }
+    }
+
+    /// A frame from the origin that isn't a header block.
+    fn down_frame(&mut self, kind: u8, flags: u8, stream: u32, payload: &[u8], out: &mut Out) {
+        let replaced = self.streams.get(&stream).is_some_and(|s| s.replaced);
+        match kind {
+            DATA if replaced => {
+                // The device has its new body: the origin's is dropped and acknowledged here.
+                let n = payload.len() as u64;
+                out.origin.extend(window_update(0, n));
+                if flags & END_STREAM != 0 {
+                    self.streams.remove(&stream);
+                } else {
+                    out.origin.extend(window_update(stream, n));
                 }
-                RST_STREAM if replaced => {
+            }
+            RST_STREAM if replaced => {
+                self.streams.remove(&stream);
+            }
+            _ => {
+                if (kind == DATA && flags & END_STREAM != 0) || kind == RST_STREAM {
                     self.streams.remove(&stream);
                 }
-                _ => {
-                    if (kind == DATA && flags & END_STREAM != 0) || kind == RST_STREAM {
-                        self.streams.remove(&stream);
-                    }
-                    out.device.extend(frame(kind, flags, stream, &payload));
-                }
+                out.device.extend(frame(kind, flags, stream, payload));
             }
         }
     }
 
     /// A complete header block from the origin.
     fn response(&mut self, b: Block, out: &mut Out) {
+        // A breakpoint holds the first final response of a stream it matched.
+        if b.kind == HEADERS
+            && let Some(status) = pseudo(&b.fields, ":status").and_then(|s| s.parse::<u16>().ok())
+            && status >= 200
+            && let Some(st) = self.streams.get_mut(&b.stream)
+            && let Some(bp) = st.bp.take()
+        {
+            let headers = b.fields.iter().filter(|(n, _)| !n.starts_with(':')).cloned().collect();
+            out.pauses.push(bp.pause(b.stream, status, headers, false));
+            st.held = Some(HeldDown { head: b, events: Vec::new() });
+            return;
+        }
         let Block { kind, stream, end_stream, promised, fields, .. } = b;
         if kind == PUSH_PROMISE {
             out.device.extend(block_frames(PUSH_PROMISE, stream, promised, &fields, false));
@@ -541,6 +646,36 @@ impl Mocker for MockH2 {
         out
     }
 
+    fn resume_hold(&mut self, stage: Stage, key: u32, edit: Option<Rule>, rules: &Rules) -> Out {
+        let mut out = Out::default();
+        match stage {
+            Stage::Request => {
+                let Some(h) = self.hold.take() else { return out };
+                self.dispatch(h.stream, h.end_stream, h.fields, edit, rules, &mut out);
+                self.run_up(rules, &mut out);
+            }
+            Stage::Response => {
+                let Some(held) = self.streams.get_mut(&key).and_then(|st| {
+                    let h = st.held.take()?;
+                    if let Some(rule) = &edit {
+                        st.rewrite = Rewrite::of(rules, rule);
+                    }
+                    Some(h)
+                }) else {
+                    return out;
+                };
+                self.response(held.head, &mut out);
+                for e in held.events {
+                    match e {
+                        Event::Block(b) => self.response(b, &mut out),
+                        Event::Frame { kind, flags, payload } => self.down_frame(kind, flags, key, &payload, &mut out),
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn release(&mut self, stream: u32) -> Vec<u8> {
         let Some(st) = self.streams.get_mut(&stream) else { return Vec::new() };
         let Some((frames, _)) = st.later.take() else { return Vec::new() };
@@ -555,6 +690,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use std::sync::Arc;
+
+    use crate::breakpoint::{Breakpoints, Stage};
     use crate::h2::tests::block;
 
     fn rules(v: serde_json::Value) -> Rules {
@@ -714,5 +852,114 @@ mod tests {
         let out = m.client(&c, &Rules::default());
         assert_eq!(out.fail, Some("index past the table"));
         assert!(m.client(b"more", &Rules::default()).origin.is_empty());
+    }
+
+    fn bps(v: serde_json::Value) -> Arc<Breakpoints> {
+        Arc::new(Breakpoints::new(serde_json::from_value(v).expect("json")).expect("breakpoints"))
+    }
+
+    fn edit(stage: Stage, v: serde_json::Value) -> Option<crate::mock::Rule> {
+        serde_json::from_value::<crate::breakpoint::Edit>(v).expect("edit").rule(stage, "b").expect("rule")
+    }
+
+    #[test]
+    fn a_held_request_keeps_the_origin_from_it_and_goes_on_edited() {
+        let none = rules(json!([]));
+        let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b", "match": {"path": "/pay"}}])));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/a")])));
+        c.extend(frame(HEADERS, END_HEADERS, 3, &get(&[(":method", "POST"), (":path", "/pay"), (":authority", "api.test")])));
+        c.extend(frame(DATA, END_STREAM, 3, b"{}"));
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 5, &get(&[(":method", "GET"), (":path", "/b")])));
+        let out = m.client(&c, &none);
+        let up = frames(&out.origin[PREFACE.len()..]);
+        assert_eq!(up.iter().map(|f| f.2).collect::<Vec<_>>(), [1], "what came before it goes on; what follows waits");
+        let [p] = &out.pauses[..] else { panic!("one pause: {:?}", out.pauses) };
+        assert_eq!((p.key, p.stage, p.target.as_str(), p.host.as_str(), p.blocking), (3, Stage::Request, "/pay", "api.test", false));
+        // The origin's answer to stream 1 still gets through while 3 is held.
+        let down = m.server(&frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":status", "204")])));
+        assert_eq!(frames(&down.device).len(), 1);
+        let out = m.resume_hold(
+            Stage::Request,
+            3,
+            edit(Stage::Request, json!({"rewrite_request": {"path": "/pay?dry=1", "set_headers": [["x-edited", "1"]]}})),
+            &none,
+        );
+        let up = frames(&out.origin);
+        assert_eq!(up.iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 3), (DATA, 3), (HEADERS, 5)]);
+        let f = decode(&mut Decoder::default(), &up[0]);
+        assert!(
+            f.contains(&(":path".to_owned(), "/pay?dry=1".to_owned())) && f.contains(&("x-edited".to_owned(), "1".to_owned())),
+            "{f:?}"
+        );
+        assert_eq!(out.marks, [(3, "bp:b".to_owned())]);
+    }
+
+    #[test]
+    fn a_held_request_can_be_answered_and_its_body_is_dropped() {
+        let none = rules(json!([]));
+        let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b"}])));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS, 1, &get(&[(":method", "POST"), (":path", "/x")])));
+        c.extend(frame(DATA, END_STREAM, 1, b"abcd"));
+        let out = m.client(&c, &none);
+        assert_eq!(out.pauses.len(), 1);
+        let out = m.resume_hold(Stage::Request, 1, edit(Stage::Request, json!({"respond": {"status": 503, "body": "down"}})), &none);
+        assert_eq!(frames(&out.origin).len(), 0, "the origin never hears of it");
+        let down = frames(&out.device);
+        let kinds: Vec<_> = down.iter().map(|f| (f.0, f.2)).collect();
+        assert!(kinds.contains(&(HEADERS, 1)) && kinds.contains(&(DATA, 1)), "{kinds:?}");
+        assert!(kinds.contains(&(WINDOW_UPDATE, 0)), "the body it dropped is acknowledged: {kinds:?}");
+        assert!(m.streams.is_empty());
+    }
+
+    #[test]
+    fn a_held_response_holds_its_stream_only_and_the_edit_replaces_its_body() {
+        let none = rules(json!([]));
+        let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b", "on": "response", "match": {"path": "/slow"}}])));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/slow")])));
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 3, &get(&[(":method", "GET"), (":path", "/fast")])));
+        let out = m.client(&c, &none);
+        assert!(out.pauses.is_empty(), "requests go on");
+        assert_eq!(frames(&out.origin[PREFACE.len()..]).len(), 2);
+        let mut s = frame(HEADERS, END_HEADERS, 1, &get(&[(":status", "200")]));
+        s.extend(frame(DATA, 0, 1, b"abc"));
+        s.extend(frame(HEADERS, END_HEADERS, 3, &get(&[(":status", "200")])));
+        s.extend(frame(DATA, END_STREAM, 3, b"ok"));
+        s.extend(frame(DATA, END_STREAM, 1, b"de"));
+        let out = m.server(&s);
+        let [p] = &out.pauses[..] else { panic!("one pause") };
+        assert_eq!((p.key, p.stage, p.status, p.blocking), (1, Stage::Response, Some(200), false));
+        let down = frames(&out.device);
+        assert_eq!(down.iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 3), (DATA, 3)], "stream 3 flowed past stream 1");
+        let out =
+            m.resume_hold(Stage::Response, 1, edit(Stage::Response, json!({"rewrite_response": {"status": 502, "body": "edited"}})), &none);
+        let down = frames(&out.device);
+        assert_eq!(down.iter().map(|f| (f.0, f.1, f.2)).collect::<Vec<_>>(), [(HEADERS, END_HEADERS, 1), (DATA, END_STREAM, 1)]);
+        assert_eq!(decode(&mut Decoder::default(), &down[0])[0], (":status".to_owned(), "502".to_owned()));
+        assert_eq!(down[1].3, b"edited");
+        assert!(frames(&out.origin).iter().any(|f| f.0 == WINDOW_UPDATE), "the origin's body is acknowledged");
+        assert!(m.streams.is_empty());
+    }
+
+    #[test]
+    fn a_held_response_released_as_it_was_passes_its_frames_in_order() {
+        let none = rules(json!([]));
+        let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b", "on": "response"}])));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/x")])));
+        m.client(&c, &none);
+        let mut s = frame(HEADERS, END_HEADERS, 1, &get(&[(":status", "200")]));
+        s.extend(frame(DATA, 0, 1, b"abc"));
+        s.extend(frame(DATA, END_STREAM, 1, b"de"));
+        let out = m.server(&s);
+        assert_eq!(out.pauses.len(), 1);
+        assert!(out.device.is_empty());
+        let out = m.resume_hold(Stage::Response, 1, None, &none);
+        assert_eq!(frames(&out.device).iter().map(|f| (f.0, f.3.clone().len())).collect::<Vec<_>>().len(), 3);
+        let down = frames(&out.device);
+        assert_eq!((down[1].3.as_slice(), down[2].3.as_slice()), (&b"abc"[..], &b"de"[..]));
+        assert!(m.streams.is_empty());
     }
 }
