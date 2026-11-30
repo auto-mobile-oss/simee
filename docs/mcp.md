@@ -234,11 +234,8 @@ reverse):
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` overwrites a baseline of the same name; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
-<<<<<<< HEAD
 | `ui_updates` | Android, iOS (which views or composables re-ran over a window. iOS, SwiftUI: source `trace`, the app's own graph trace when launched with `ui_trace`, or `instruments`, xctrace's SwiftUI template. Android, Compose: source `inspector`, simee's agent in a debuggable app, or `trace`, the runtime's own trace sections in a Perfetto capture of any app; see [api.md](api.md#ui-updates-ui_updates)) |
-=======
 | `tooling_inventory` | Android (the host's SDK packages, simee's renderer, AVD homes, orphan `.avd` directories and goldens, with sizes, references and in-use state; read-only; Apple's tools with [#865](https://github.com/kaeawc/simee/issues/865); design in [#834](https://github.com/kaeawc/simee/issues/834)) |
->>>>>>> origin/main
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 

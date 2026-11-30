@@ -39,12 +39,9 @@ simee pointer iPad 500 520                   # the iPad's pointer: hover there (
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
 simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
-<<<<<<< HEAD
 simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
 simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
-=======
 simee fold Duo closed --motion hand          # a replay of SpringBoard's hand recording (--band); --duration, --profile, --orientation
->>>>>>> origin/main
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```
 
