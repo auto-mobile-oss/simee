@@ -215,7 +215,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                 delta_pct: number|null, noise: number|null, score: number|null, samples: number, exact: boolean,
                 verdict: "pass"|"warn"|"fail"|"not_evaluated", reason: string|null}],
             device: string, app: string|null, platform: "ios"|"android", form_factor: string|null, from: number, to: number,
-            baseline: object|null, host_load: number|null, host_loaded: boolean, notes: [string], record: object|null,
+            baseline: object|null, host_load: number|null, host_load_source: "window"|"now", max_host_load: number,
+            host_loaded: boolean, notes: [string], record: object|null,
             record_error?: string}"#,
     ),
     (

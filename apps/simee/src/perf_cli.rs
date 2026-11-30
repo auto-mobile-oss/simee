@@ -156,6 +156,9 @@ pub struct CheckArgs {
     /// Judge percentiles read from rollups' means (windows older than raw retention).
     #[arg(long)]
     pub allow_inexact: bool,
+    /// Runnable tasks a CPU above which the host counts as loaded (default 1.0): a dense farm that sits above it raises it.
+    #[arg(long, value_name = "LOAD")]
+    pub max_host_load: Option<f64>,
     #[arg(long)]
     pub json: bool,
 }
@@ -187,6 +190,9 @@ pub struct BaselineArgs {
     /// Start the baseline over, dropping the runs it has folded in.
     #[arg(long)]
     pub replace: bool,
+    /// Runnable tasks a CPU above which the host counts as loaded (default 1.0): a dense farm that sits above it raises it.
+    #[arg(long, value_name = "LOAD")]
+    pub max_host_load: Option<f64>,
     #[arg(long)]
     pub json: bool,
 }
@@ -383,6 +389,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             tolerance,
             min_samples,
             allow_inexact,
+            max_host_load,
             form_factor,
             platform,
             json,
@@ -391,6 +398,7 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 "perf_check",
                 json!({"device": device, "budget": budget_param(budget)?, "baseline": baseline, "app": app, "from": from, "to": to,
                     "last_s": last, "fail_on": fail_on, "tolerance": tolerance, "min_samples": min_samples, "allow_inexact": allow_inexact.then_some(true),
+                    "max_host_load": max_host_load,
                     "form_factor": form_factor, "platform": platform}),
             )?;
             if json {
@@ -426,12 +434,13 @@ pub fn run(command: PerfCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
                 _ => return Err(CheckExit { code: 1, message: format!("check failed: {tally}{recorded}{note}") }.into()),
             }
         }
-        PerfCmd::Baseline(BaselineArgs { device, name, from, to, last, metrics, app, ttl_days, weight, replace, json }) => {
+        PerfCmd::Baseline(BaselineArgs { device, name, from, to, last, metrics, app, ttl_days, weight, replace, max_host_load, json }) => {
             let metrics = (!metrics.is_empty()).then_some(metrics);
             let r = call(
                 "perf_baseline",
                 json!({"device": device, "name": name, "from": from, "to": to, "last_s": last, "metrics": metrics, "app": app,
-                    "ttl_d": ttl_days, "weight": weight, "replace": replace.then_some(true)}),
+                    "ttl_d": ttl_days, "weight": weight, "replace": replace.then_some(true),
+                    "max_host_load": max_host_load}),
             )?;
             if json {
                 return print_json(out, &r);
@@ -538,6 +547,7 @@ mod tests {
             tolerance: None,
             min_samples: None,
             allow_inexact: false,
+            max_host_load: None,
             form_factor: None,
             platform: None,
             json,
@@ -634,9 +644,11 @@ mod tests {
             ttl_days: Some(7),
             weight: Some(0.25),
             replace: false,
+            max_host_load: Some(2.5),
             json: false,
         });
         let (out, calls) = printed(cmd, reply);
+        assert_eq!(calls[0].1["max_host_load"].as_f64(), Some(2.5));
         assert_eq!(out, "merged baseline main of pixel over 1..2: cpu.pct, frames.fps (2 runs, expires 9)\n");
         assert_eq!((calls[0].1["ttl_d"].as_u64(), calls[0].1["weight"].as_f64()), (Some(7), Some(0.25)));
         assert_eq!(calls[0].1["metrics"], json!(["cpu.pct", "frames.fps"]));

@@ -74,6 +74,33 @@ fn host_load() -> Option<f64> {
     s.load.map(|l| l.one / s.cpus.max(1) as f64)
 }
 
+/// `max_host_load`: the load over CPUs above which the host is loaded (default [`budget::LOADED_HOST`]).
+fn max_host_load(p: &Value) -> Result<f64, String> {
+    match opt_f64(p, "max_host_load")? {
+        None => Ok(budget::LOADED_HOST),
+        Some(m) if m.is_finite() && m > 0.0 => Ok(m),
+        Some(m) => Err(format!("`max_host_load` is runnable tasks a CPU above 0, not {m}")),
+    }
+}
+
+/// The host's load over `span` and where it came from: the peak of the `host.load_per_cpu` series a
+/// sampler recorded beside the device's metrics (`"window"`), else the load now (`"now"`, which
+/// fits a window checked right after it).
+fn window_host_load(
+    store: &Store,
+    device: &str,
+    span: (i64, i64),
+    now: i64,
+    load: &dyn Fn() -> Option<f64>,
+) -> Result<(Option<f64>, &'static str), String> {
+    let series = read_series(store, device, &[budget::HOST_LOAD_METRIC.to_owned()], span, now)?;
+    let peak = series.get(budget::HOST_LOAD_METRIC).and_then(|(points, _)| budget::peak_load(points));
+    Ok(match peak {
+        Some(p) => (Some(p), "window"),
+        None => (load(), "now"),
+    })
+}
+
 fn opt_bool(p: &Value, key: &str) -> Result<bool, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(false),
@@ -500,8 +527,10 @@ pub(crate) fn call_with_load(
             metrics.sort();
             metrics.dedup();
             let series = read_series(store, device, &metrics, span, now)?;
-            let host_load = load();
-            let at = Against { baseline: saved.as_ref(), platform, now, app, min_samples, allow_inexact, host_load };
+            let max_load = max_host_load(p)?;
+            let (host_load, load_source) = window_host_load(store, device, span, now, load)?;
+            let at =
+                Against { baseline: saved.as_ref(), platform, now, app, min_samples, allow_inexact, host_load, max_host_load: max_load };
             let report = budget::check(&rules, &series, at, fail_on);
             let mut v = serde_json::to_value(&report).map_err(err)?;
             v["device"] = json!(device);
@@ -512,11 +541,13 @@ pub(crate) fn call_with_load(
             v["to"] = json!(span.1);
             v["baseline"] = saved.as_ref().map_or(Value::Null, |b| baseline_summary(b, now));
             v["host_load"] = json!(host_load);
-            v["host_loaded"] = json!(budget::loaded(host_load));
+            v["host_loaded"] = json!(budget::loaded(host_load, max_load));
+            v["host_load_source"] = json!(load_source);
+            v["max_host_load"] = json!(max_load);
             let mut notes = Vec::new();
-            if budget::loaded(host_load) {
+            if budget::loaded(host_load, max_load) {
                 notes.push(format!(
-                    "the host was loaded ({:.2} runnable tasks a CPU): baseline rules weren't judged, and an absolute breach may be the host's",
+                    "the host was loaded ({:.2} runnable tasks a CPU, over `max_host_load` {max_load}): baseline rules weren't judged, and an absolute breach may be the host's",
                     host_load.unwrap_or(0.0)
                 ));
             }
@@ -572,7 +603,8 @@ pub(crate) fn call_with_load(
             let series = read_series(store, device, &metrics, span, now)?;
             let replace = opt_bool(p, "replace")?;
             let mut run = Baseline::new(name, device, app, span, now, ttl_d);
-            run.host_load = load();
+            let max_load = max_host_load(p)?;
+            run.host_load = window_host_load(store, device, span, now, load)?.0;
             for (m, (points, raw)) in &series {
                 if let Some(mb) = MetricBaseline::of(&stats::Window::new(points, *raw), budget::metric_unit(m)) {
                     run.metrics.insert(m.clone(), mb);
@@ -601,7 +633,7 @@ pub(crate) fn call_with_load(
             };
             store.baselines().save(&saved).map_err(err)?;
             let mut notes = Vec::new();
-            if budget::loaded(saved.host_load) {
+            if budget::loaded(saved.host_load, max_load) {
                 notes.push(format!(
                     "{} recorded on a loaded host ({:.2} runnable tasks a CPU): checks won't judge regressions against `{name}` \
                      until it is recorded again on a quiet host with `replace: true`",
@@ -1017,6 +1049,67 @@ mod tests {
         assert!(v["results"][0]["reason"].as_str().is_some_and(|r| r.contains("loaded")), "{v:#}");
         assert!(v["notes"][0].as_str().is_some_and(|n| n.contains("the host was loaded")), "{v:#}");
         assert!(v["record"].is_null(), "no breach recorded for the host's slowdown");
+    }
+
+    /// `loads` one a second from `t0` as the `host.load_per_cpu` series of `pixel`.
+    fn push_load(s: &Store, t0: i64, loads: &[f64]) {
+        let mut w = s.writer("pixel").expect("writer");
+        for (i, l) in loads.iter().enumerate() {
+            w.push(budget::HOST_LOAD_METRIC, t0 + i as i64 * 1000, *l).expect("push");
+        }
+        w.flush().expect("flush");
+    }
+
+    #[test]
+    fn the_hosts_load_is_the_windows_peak_not_the_load_at_the_call() {
+        let t = toggled("window-load");
+        let s = &t.0;
+        // The smooth minute ran on a quiet host, the toggled one through a build that peaked at 2.5.
+        push_load(s, OFF.0, &[0.2; 60]);
+        let mut busy_minute = vec![0.4; 60];
+        busy_minute[30] = 2.5;
+        push_load(s, ON.0, &busy_minute);
+        let at = |load: f64| move |p: Value| call_with_load(s, "perf_baseline", &p, NOW, &mut |_| Ok(()), &move || Some(load));
+        let b = at(3.0)(json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1})).expect("baseline");
+        assert_eq!(b["host_load"], 0.2, "a quiet window on a host that is busy now: the window's load is kept");
+        // Checked on a quiet host a minute later, the busy window is still judged as busy.
+        let check = |load: f64, extra: Value| {
+            let mut p = json!({"device": "pixel", "baseline": "main", "from": ON.0, "to": ON.1});
+            p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+            call_with_load(s, "perf_check", &p, NOW, &mut |_| Ok(()), &move || Some(load)).expect("check")
+        };
+        let v = check(0.1, json!({}));
+        assert_eq!(
+            (v["verdict"].as_str(), v["host_load"].as_f64(), v["host_load_source"].as_str()),
+            (Some("not_evaluated"), Some(2.5), Some("window"))
+        );
+        assert_eq!(v["max_host_load"], 1.0);
+        // The clean window on a host that is busy at the call is judged: the window was quiet.
+        let quiet = call_with_load(
+            s,
+            "perf_check",
+            &json!({"device": "pixel", "budget": ["frames.fps p50 >= 55"], "from": OFF.0, "to": OFF.1}),
+            NOW,
+            &mut |_| Ok(()),
+            &|| Some(3.0),
+        )
+        .expect("check");
+        assert_eq!(
+            (quiet["verdict"].as_str(), quiet["host_loaded"].as_bool(), quiet["host_load"].as_f64()),
+            (Some("pass"), Some(false), Some(0.2))
+        );
+        // A dense farm raises the threshold, and the report says which applied.
+        let farm = check(0.1, json!({"max_host_load": 3.0}));
+        assert_eq!(
+            (farm["verdict"].as_str(), farm["host_loaded"].as_bool(), farm["max_host_load"].as_f64()),
+            (Some("fail"), Some(false), Some(3.0)),
+            "{farm:#}"
+        );
+        // No series for the window: the load at the call, as before.
+        let none = check(0.1, json!({"from": T0 + 500_000, "to": T0 + 600_000, "min_samples": 1}));
+        assert_eq!((none["host_load"].as_f64(), none["host_load_source"].as_str()), (Some(0.1), Some("now")));
+        let e = call(s, "perf_check", json!({"device": "pixel", "baseline": "main", "max_host_load": 0}), NOW).expect_err("zero");
+        assert!(e.contains("`max_host_load`"), "{e}");
     }
 
     #[test]
