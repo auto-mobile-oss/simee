@@ -16,14 +16,20 @@
 set -uo pipefail
 frac=${VCPU0_FRACTION:-0.5}
 awk -v f="$frac" 'BEGIN { exit !(f ~ /^[0-9]*\.?[0-9]+$/ && f + 0 > 0 && f + 0 <= 1) }' ||
-  { echo "VCPU0_FRACTION must be a number in (0, 1], got '$frac'" >&2; exit 2; }
+  {
+    echo "VCPU0_FRACTION must be a number in (0, 1], got '$frac'" >&2
+    exit 2
+  }
 files=("$@")
 if [ ${#files[@]} -eq 0 ]; then
   repo=$(cd "$(dirname "$0")/.." && pwd)
   files=("$repo"/bench/*.result)
 fi
 for f in "${files[@]}"; do
-  [ -r "$f" ] || { echo "no such result file: $f" >&2; exit 2; }
+  [ -r "$f" ] || {
+    echo "no such result file: $f" >&2
+    exit 2
+  }
 done
 cat "${files[@]}" | awk -v f="$frac" '
   function field(line, key) {
