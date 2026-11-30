@@ -66,6 +66,8 @@ pub enum Tag {
     CameraLinks,
     /// `camera_link` or `camera_unlink`: the answer carries the device's links.
     CameraDone,
+    /// `network_har`: the file written, for the status line.
+    Har,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -107,6 +109,8 @@ pub enum DebugAction {
     Mem(crate::data::Tool, i32),
     /// The Camera pane's controls ([`crate::camera_tool::Op`]).
     Camera(crate::camera_tool::Op),
+    /// Writes the device's proxied requests to a HAR file on the Desktop (`network_har`, #710).
+    ExportHar,
     /// Installs the certificate in the file the Certificates pane names.
     CertInstall,
     /// Stops trusting the CA with this SHA-256 (its Remove pressed twice).
@@ -214,6 +218,7 @@ impl Tag {
             Tag::CaState
             | Tag::Audio
             | Tag::RecordStarted
+            | Tag::Har
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
@@ -610,6 +615,10 @@ impl Debug {
                     self.submit(udid, Tag::RecordStarted, "audio_capture_start", json!({"path": path}));
                 }
             },
+            DebugAction::ExportHar => {
+                let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
+                self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));
+            }
             DebugAction::TextSize(delta) => {
                 self.text_size = (self.text_size + delta).clamp(0, CONTENT_SIZES.len() as i32 - 1);
                 self.submit(udid, Tag::Done("text size"), "content_size", json!({"size": self.text_size.to_string()}));
@@ -781,6 +790,10 @@ impl Debug {
                     self.mem.error = Some(e);
                     continue;
                 }
+                Err(e) if tag == Tag::Har => {
+                    status = Some(format!("HAR export failed: {e}"));
+                    continue;
+                }
                 Err(e) => {
                     // Only an `on` request's refusal (a failed off carries the same words), and only
                     // for the device on screen.
@@ -858,6 +871,7 @@ impl Debug {
                     self.camera.note = value["note"].as_str().map(str::to_owned);
                     status = Some("camera: done".into());
                 }
+                Tag::Har => status = Some(crate::requests::har_saved(&value)),
                 Tag::Certs => self.certs.listed(&value),
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {

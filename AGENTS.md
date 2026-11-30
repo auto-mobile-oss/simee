@@ -13,7 +13,8 @@ for both is to match the stock tools exactly and then exceed them.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
   `crates/emu-hvf` (Hypervisor.framework and guest RAM), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
-  `SetOption` call: a runtime bitrate change), `desktop/src/surface.rs` (the zero-copy
+  `SetOption` call: a runtime bitrate change), `crates/emu-sparse`'s `src/macos.rs` (one
+  `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
   (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it.
@@ -220,7 +221,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   started and stopped by broadcast, `perfetto` over `adb exec-out`). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
-  `host` (hole punching) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
+  `host` (thread QoS, process liveness) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
 - `crates/emu-kvm` — Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get
   access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its
   decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only;
@@ -253,7 +254,12 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
   (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing.
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
-  on-demand gfxstream renderer.
+  on-demand gfxstream renderer; `stage.rs` (stage, then apply: `staged/` with `staged.json`,
+  one rollback copy per package in `simee/previous/` kept until the next apply or 7 days,
+  `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package
+  `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.
+- `crates/emu-sparse` — hole punching (`punch_hole`, `is_unsupported`) for `emu-sdk`'s sparse
+  unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
   `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
 - `crates/emu-ext4` — the native ext4 formatter for first-boot userdata. `crates/emu-fdt` — the

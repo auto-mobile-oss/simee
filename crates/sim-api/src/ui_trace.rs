@@ -15,10 +15,14 @@
 //! One window at a time per app: every connection runs on its own thread, and a second window's
 //! `start` would take the first's trace for an orphan and stop it. [`Control::open`] refuses the
 //! second instead of making it wait, because a window lasts up to [`MAX_SECONDS`] and its caller is
-//! better told now than held for minutes.
+//! better told now than held for minutes. The MCP server and the desktop each run this in their own
+//! process, so a window also holds a file lock on `<pid>.window` in the shared directory; the
+//! kernel drops it when its holder exits, so it can't go stale. The file itself stays (removing it
+//! would let a third opener lock a new file while a second still waits on the old one) until
+//! [`Control::sweep`] finds its process gone.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -117,15 +121,34 @@ impl Control {
         }
     }
 
-    /// Opens this server's one window on the process, or says another is open. The window closes
-    /// when the returned guard is dropped.
+    /// Opens the one window on the process, or says another is open, in this server or in another
+    /// process (the lock on `<pid>.window`). The window closes when the returned guard is dropped.
     pub fn open(&self) -> Result<Window, String> {
         let key = (self.dir.clone(), self.pid);
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
         if !open.insert(key.clone()) {
             return Err(format!("a ui_updates window is already open on this app (pid {}): ask again when it ends", self.pid));
         }
-        Ok(Window { key })
+        let path = self.file(".window");
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).and_then(|file| match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        });
+        match lock {
+            Ok(Some(lock)) => Ok(Window { key, _lock: lock }),
+            Ok(None) => {
+                open.remove(&key);
+                Err(format!(
+                    "a ui_updates window is already open on this app (pid {}) in another simee process: ask again when it ends",
+                    self.pid
+                ))
+            }
+            Err(e) => {
+                open.remove(&key);
+                Err(format!("{}: {e}", path.display()))
+            }
+        }
     }
 
     /// Sends one command and waits for its answer. An answer to another command (a late answer to
@@ -138,24 +161,27 @@ impl Control {
             .map_err(|e| format!("{}: {e}", cmd.display()))?;
         let began = Instant::now();
         loop {
-            if let Ok(answer) = fs::read_to_string(&ack) {
+            // Only this command's answer is removed: another one stays, so an answer written over it
+            // between the read and a removal isn't lost.
+            if let Ok(answer) = fs::read_to_string(&ack)
+                && let Some(answer) = answer.trim().strip_prefix(command).map(str::trim)
+            {
                 let _ = fs::remove_file(&ack);
-                let answer = answer.trim();
-                match answer.strip_prefix(command).map(str::trim) {
-                    Some("ok") => return Ok(()),
-                    Some(why) => return Err(why.strip_prefix("error: ").unwrap_or(why).to_owned()),
-                    None => {}
-                }
+                return match answer {
+                    "ok" => Ok(()),
+                    why => Err(why.strip_prefix("error: ").unwrap_or(why).to_owned()),
+                };
             }
             if began.elapsed() >= timeout {
-                // A `start` the app never saw is withdrawn, or it would trace with no window open.
-                // A `stop` stays: the app stops tracing (~175 KB/s) once its main thread is free.
-                let left = if command == "stop" {
-                    "; the command stays, so it stops tracing once it is free"
-                } else {
-                    let _ = fs::remove_file(&cmd);
-                    ""
-                };
+                // A `stop` stays: the app stops tracing (~175 KB/s) once its main thread is free. A
+                // `start` is replaced by a `stop`: it may have been renamed over a `stop` an earlier
+                // window left pending, and the app may take it late; either way, with no window
+                // open, the app must end up not tracing (a `stop` it needn't have answers
+                // `not tracing`).
+                let left = "; a `stop` is left, so it stops tracing once it is free";
+                if command != "stop" {
+                    let _ = fs::write(&staged, "stop\n").and_then(|()| fs::rename(&staged, &cmd));
+                }
                 return Err(format!(
                     "the app didn't answer `{command}` within {} s: its main thread is busy, or it has exited{left}",
                     timeout.as_secs_f64()
@@ -228,14 +254,20 @@ impl Control {
 /// The (directory, pid) pairs a window is open on, in this server.
 static OPEN: Mutex<BTreeSet<(PathBuf, i32)>> = Mutex::new(BTreeSet::new());
 
-/// One open window on a process ([`Control::open`]); dropping it closes the window.
+/// One open window on a process ([`Control::open`]); dropping it closes the window and releases
+/// its lock on `<pid>.window`.
 #[derive(Debug)]
 pub struct Window {
     key: (PathBuf, i32),
+    _lock: fs::File,
 }
 
 impl Drop for Window {
     fn drop(&mut self) {
+        // Unlock before the file closes: flock belongs to the open file description, so a child
+        // another thread forked and hasn't exec'd yet would keep it (#749). Done first, so a thread
+        // that sees the `OPEN` key gone also finds the lock free.
+        let _ = self._lock.unlock();
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
     }
 }
@@ -318,12 +350,18 @@ pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: u
 
 /// Keeps a window's `result` in the performance store (`crate::perf::keep_ui_updates`) as an iOS
 /// record: `device` is the UDID, `tool` `simee` (the trace) or `xctrace`, and the window's span is
-/// its `duration_ms` ending when the call got its answer (`returned`), within the call.
+/// its `duration_ms` within the call: for the trace, ending when the call got its answer
+/// (`returned`); for xctrace, which records from the call on and then saves and exports for up to
+/// minutes, beginning when the call did.
 pub fn keep(store: Result<Store, String>, device: &str, tool: &str, (called, returned): (i64, i64), result: &mut Value) {
     let returned = returned.max(called);
     let ms = result["duration_ms"].as_i64().unwrap_or(0);
-    let t0 = returned.saturating_sub(ms).max(called);
-    crate::perf::keep_ui_updates(store, device, Platform::Ios, tool, (t0, returned), result);
+    let span = if tool == "xctrace" {
+        (called, called.saturating_add(ms).min(returned))
+    } else {
+        (returned.saturating_sub(ms).max(called), returned)
+    };
+    crate::perf::keep_ui_updates(store, device, Platform::Ios, tool, span, result);
 }
 
 /// The result of a trace window.
@@ -373,6 +411,9 @@ mod tests {
         assert_eq!(artifact["record"], json!(id));
         let x = records.iter().find(|m| m["id"] == i["record"]).expect("the instruments window");
         assert_eq!((x["tool"].clone(), x["summary"]["source"].clone()), (json!("xctrace"), json!("instruments")));
+        // xctrace records from the call on, and the call returns after its save and export: the
+        // window's span begins when the call did.
+        assert_eq!((x["t0"].as_i64(), x["t1"].as_i64()), (Some(called), Some(called + 2000)));
         // No store: the window still answers, with the reason in `limits`.
         let mut r = trace_result("a", &summary, 3);
         keep(Err("no performance store".into()), "UDID-1", "simee", (called, returned), &mut r);
@@ -403,11 +444,12 @@ mod tests {
                 let (mut tracing, mut seen, mut number) = (tracing, Vec::new(), 0);
                 while !flag.load(Ordering::Relaxed) {
                     let cmd = dir.join(format!("{pid}.cmd"));
-                    let Ok(text) = fs::read_to_string(&cmd) else {
+                    let claimed = dir.join(format!("{pid}.cmd.claimed"));
+                    let Ok(text) = fs::rename(&cmd, &claimed).and_then(|()| fs::read_to_string(&claimed)) else {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     };
-                    let _ = fs::remove_file(&cmd);
+                    let _ = fs::remove_file(&claimed);
                     let command = text.trim().to_owned();
                     let answer = match (command.as_str(), swiftui, tracing) {
                         (_, false, _) => "error: AttributeGraph is not loaded in this process (not a SwiftUI app)",
@@ -467,8 +509,9 @@ mod tests {
         assert_eq!(waited, Some(Duration::from_secs(3)));
         assert_eq!(app.finish(), ["start", "stop"]);
         assert_eq!(summary.views.iter().find(|v| v.name == "CounterLabel").map(|v| v.updates), Some(12));
-        // The command, its answer and the trace are gone; the library's own file stays.
-        assert_eq!(names(&dir), ["41.ready"]);
+        // The command, its answer and the trace are gone; the library's own file and the (unlocked)
+        // window file stay.
+        assert_eq!(names(&dir), ["41.ready", "41.window"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -481,7 +524,7 @@ mod tests {
         let control = Control::new(&dir, 42);
         measure(&control, Duration::ZERO, |_| {}).expect("measured");
         assert_eq!(app.finish(), ["start", "stop", "start", "stop"]);
-        assert_eq!(names(&dir), ["42.ready"]);
+        assert_eq!(names(&dir), ["42.ready", "42.window"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -505,13 +548,15 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_never_answers_times_out_and_the_command_is_withdrawn() {
+    fn an_app_that_never_answers_times_out_and_its_start_becomes_a_stop() {
         let dir = temp("silent");
         fs::create_dir_all(&dir).expect("dir");
         let control = Control::new(&dir, 44);
         let why = control.send("start", Duration::from_millis(30)).expect_err("no answer");
         assert!(why.contains("didn't answer `start` within 0.03 s"), "{why}");
-        assert_eq!(names(&dir), Vec::<String>::new());
+        // Should the app take the `start` late, the `stop` behind it ends the trace.
+        assert_eq!(names(&dir), ["44.cmd"]);
+        assert_eq!(fs::read_to_string(dir.join("44.cmd")).expect("stop"), "stop\n");
         // An answer to something else (a late `stop`) is not taken for this command's.
         fs::write(dir.join("44.ack"), "stop ok\n").expect("ack");
         let ack = dir.join("44.ack");
@@ -545,7 +590,7 @@ mod tests {
         let app = FakeApp::start(&dir, 46, true, false);
         measure(&control, Duration::ZERO, |_| {}).expect("measured");
         assert_eq!(app.finish(), ["start", "stop"]);
-        assert_eq!(names(&dir), ["46.ready"]);
+        assert_eq!(names(&dir), ["46.ready", "46.window"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -579,11 +624,102 @@ mod tests {
         // Only the first window spoke to the app; once it ended, the next one may open.
         measure(&Control::new(&dir, 47), Duration::ZERO, |_| {}).expect("after the first");
         assert_eq!(app.finish(), ["start", "stop", "start", "stop"]);
-        // A window that fails closes too.
-        let silent = Control::new(&dir, 49);
-        fs::write(dir.join("49.ack"), "start error: boom\n").ok();
-        assert!(measure(&silent, Duration::ZERO, |_| {}).is_err());
-        assert!(silent.open().is_ok());
+        // A window that fails closes too: the app answers `start` with an error (no SwiftUI), at
+        // once rather than after a timeout.
+        let refusing = FakeApp::start(&dir, 49, false, false);
+        let failing = Control::new(&dir, 49);
+        let began = Instant::now();
+        let why = measure(&failing, Duration::ZERO, |_| panic!("no window")).expect_err("refused by the app");
+        assert_eq!(why, "AttributeGraph is not loaded in this process (not a SwiftUI app)");
+        assert!(began.elapsed() < START_TIMEOUT, "an answer, not a timeout: {:?}", began.elapsed());
+        assert_eq!(refusing.finish(), ["start"]);
+        assert!(failing.open().is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `start` that times out over a `stop` an earlier window left pending puts the `stop` back,
+    /// so the app still stops tracing once its main thread is free.
+    #[test]
+    fn a_start_that_times_out_keeps_a_pending_stop() {
+        let dir = temp("pending");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(dir.join("50.cmd"), "stop\n").expect("a pending stop");
+        let control = Control::new(&dir, 50);
+        let why = control.send("start", Duration::from_millis(30)).expect_err("busy");
+        assert!(why.contains("didn't answer `start` within 0.03 s") && why.contains("stops tracing once it is free"), "{why}");
+        assert_eq!(fs::read_to_string(dir.join("50.cmd")).expect("stop put back"), "stop\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An answer that isn't this command's is left where it is: only the one that matched is
+    /// removed, so an answer written over it in the meantime isn't lost.
+    #[test]
+    fn an_answer_to_another_command_is_left_in_place() {
+        let dir = temp("other");
+        fs::create_dir_all(&dir).expect("dir");
+        let control = Control::new(&dir, 51);
+        let ack = dir.join("51.ack");
+        // The other answer is written once `send` has staged its command (so after it removed any
+        // old answer), and `send` waits for it to be there before its timeout can end.
+        let late = {
+            let (ack, cmd) = (ack.clone(), dir.join("51.cmd"));
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                while !cmd.exists() && began.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                fs::write(&ack, "stop ok\n").expect("late ack");
+            })
+        };
+        let why = control.send("start", Duration::from_millis(300)).expect_err("not its answer");
+        late.join().expect("late");
+        assert!(why.contains("didn't answer `start`"), "{why}");
+        assert_eq!(fs::read_to_string(&ack).expect("the other answer stays"), "stop ok\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Another process (the MCP server, the desktop) holding the app's window is seen through the
+    /// lock on `<pid>.window`: the window is refused while it is held, and opens once it is
+    /// released. The lock is a file lock, held by an open file of its own here as it would be in
+    /// another process.
+    #[test]
+    fn a_window_another_process_holds_is_refused() {
+        let dir = temp("cross");
+        let app = FakeApp::start(&dir, 52, true, false);
+        let other = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("52.window")).expect("window file");
+        other.try_lock().expect("the other process's lock");
+        let control = Control::new(&dir, 52);
+        let why = measure(&control, Duration::ZERO, |_| panic!("no window")).expect_err("refused");
+        assert_eq!(why, "a ui_updates window is already open on this app (pid 52) in another simee process: ask again when it ends");
+        drop(other);
+        measure(&control, Duration::ZERO, |_| {}).expect("once the other process let go");
+        assert_eq!(app.finish(), ["start", "stop"]);
+        // While this server's window is open, another process's lock on the file fails.
+        let open = control.open().expect("open");
+        let probe = fs::OpenOptions::new().write(true).open(dir.join("52.window")).expect("window file");
+        assert!(probe.try_lock().is_err(), "this window holds the file lock");
+        drop(open);
+        probe.try_lock().expect("released when the window closes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A child that inherited the window's lock descriptor (another thread forked while the window
+    /// was open, and the child hasn't exec'd yet) doesn't keep the dropped window's lock (#749).
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_window_unlocks_while_a_child_holds_its_descriptor() {
+        let dir = temp("inherited");
+        fs::create_dir_all(&dir).expect("dir");
+        let control = Control::new(&dir, 53);
+        let open = control.open().expect("open");
+        // The child's copy shares the window's open file description, as a fork's does.
+        let shared = open._lock.try_clone().expect("dup");
+        let mut child = std::process::Command::new("sleep").arg("30").stdin(shared).spawn().expect("child");
+        drop(open);
+        let reopened = control.open();
+        let _ = child.kill();
+        let _ = child.wait();
+        reopened.expect("the dropped window's lock was released");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -591,7 +727,7 @@ mod tests {
     fn sweeps_what_dead_processes_left() {
         let dir = temp("sweep");
         fs::create_dir_all(&dir).expect("dir");
-        for name in ["10.ready", "10.ack", "10-0001.ag-trace", "11.ready", "12.ready", "notes.txt"] {
+        for name in ["10.ready", "10.ack", "10.window", "10-0001.ag-trace", "11.ready", "12.ready", "notes.txt"] {
             fs::write(dir.join(name), b"x").expect("file");
         }
         Control::new(&dir, 12).sweep(|pid| pid == 11);

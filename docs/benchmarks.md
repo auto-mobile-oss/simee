@@ -1373,6 +1373,8 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- Per-pane cost of a split device canvas (#843, docs/research/split-screen.md): host CPU and GPU per live pane for 1, 4, 9 and 16 panes of mixed iOS and Android devices, focused vs unfocused panes (lower fps) and parked hidden panes, with frame pacing, under the quiet-host protocol. The research doc's figures are estimates.
+
 - What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
   idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
   protocol; and any vCPU stall while the guest reports free pages during settle.
