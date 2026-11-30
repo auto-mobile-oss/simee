@@ -104,7 +104,7 @@ pub fn restart_with_simee(udid: &str, name: &str) -> Tool {
     let mut t = Tool::new("restart_with_simee", "restart-with-simee", "Restart with simee")
         .about(format!("Stop {name} in the stock emulator and boot it with simee"));
     t.does = Does::Act(Action::RestartWithSimee(udid.to_owned()));
-    (t.destructive, t.consequence) = (true, "Its apps quit and unsaved state in the guest is lost.");
+    (t.destructive, t.consequence) = (true, "Its apps quit and unsaved state in the guest is lost, and whatever started the stock emulator (an AutoMobile daemon, a test run) loses its device.");
     t
 }
 

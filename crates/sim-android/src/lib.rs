@@ -42,13 +42,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+/// An AVD's config and image (`Device::avd`).
+pub use emu_avd::Avd;
 /// The SDK and AVD home an [`Android`] works over (`Android::env`).
 pub use emu_avd::Env;
 /// A running emulator's advertisement (`Device::running`).
 pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
-use emu_avd::{Avd, NewAvd, Running};
+use emu_avd::{NewAvd, Running};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -963,7 +965,29 @@ pub struct Device {
     pub running: Option<Running>,
 }
 
+/// Why simee's `emu` can't boot a guest of this kind on host `os`/`arch`, or `None` when it can:
+/// Hypervisor.framework (Apple silicon) and KVM (arm64 Linux) run arm64 guests, software mode
+/// (x86_64 Linux) runs x86_64 guests, and API 28 and older images don't run on emu at all.
+fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Option<String> {
+    if let Some(api @ ..=28) = api {
+        return Some(format!("emu runs API 29 and newer images, and this one is API {api}"));
+    }
+    match (os, arch, x86_guest) {
+        ("macos" | "linux", "aarch64", false) | ("linux", "x86_64", true) => None,
+        (_, _, true) => Some(format!("x86_64 images run in simee only on an x86_64 Linux host, not {os} on {arch}")),
+        (_, _, false) => Some(format!("arm64 images run in simee only on Apple silicon or an arm64 Linux host, not {os} on {arch}")),
+    }
+}
+
 impl Device {
+    /// Why simee's `emu` can't boot this device on this host (its image's architecture or API
+    /// level against the host's); `None` when it can, or when its image can't be read (the boot
+    /// says that).
+    pub fn boot_blocker(&self) -> Option<String> {
+        let avd = self.avd.as_ref()?;
+        boot_blocker(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level())
+    }
+
     fn running(&self) -> Result<&Running, String> {
         self.running.as_ref().ok_or_else(|| format!("{} isn't running; boot it first", self.info.name))
     }
@@ -2125,6 +2149,19 @@ fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
 /// adb), which Windows can't host until it has a transport.
 #[cfg(all(test, unix))]
 mod tests {
+    /// #1141: which hosts can boot which guests, and the old-API floor.
+    #[test]
+    fn boot_blocker_follows_host_guest_and_api() {
+        assert_eq!(boot_blocker("macos", "aarch64", false, Some(36)), None);
+        assert_eq!(boot_blocker("linux", "aarch64", false, None), None);
+        assert_eq!(boot_blocker("linux", "x86_64", true, Some(34)), None);
+        assert!(boot_blocker("linux", "x86_64", false, Some(36)).expect("arm64 on x86").contains("arm64 images"));
+        assert!(boot_blocker("macos", "aarch64", true, Some(36)).expect("x86 on mac").contains("x86_64 images"));
+        assert!(boot_blocker("windows", "x86_64", false, None).is_some());
+        assert!(boot_blocker("macos", "aarch64", false, Some(28)).expect("old").contains("API 28"));
+        assert_eq!(boot_blocker("macos", "aarch64", false, Some(29)), None);
+    }
+
     use super::*;
     use crate::testing::{fake_emulator, fake_stock_emulator, wait_for};
 
