@@ -185,6 +185,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::yuv::tests::{close, picture};
 
+    #[test]
+    fn odd_nv12_width_with_a_tight_stride_is_an_error_from_the_capture_path() {
+        let src = vec![0x80u8; 5 * 3 + 5 * 2];
+        assert!(to_pixels(Pixel::Nv12, 5, 3, 5, &src).is_err());
+    }
+
     pub(crate) fn fixture_jpeg() -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/red-16x16.jpg");
         std::fs::read(path).unwrap_or_default()

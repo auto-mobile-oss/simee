@@ -204,7 +204,8 @@ impl Yuv420 {
 
     /// A tight copy of a picture as V4L2 lays it out (Y rows `stride` apart; chroma rows `stride`
     /// apart for NV12, `stride / 2` for I420), the row padding dropped. `None` when `src` is
-    /// shorter than that, a side is 0, or an I420 stride is odd.
+    /// shorter than that, a side is 0, an I420 stride is odd, or an NV12 stride can't hold a chroma
+    /// row (an odd width needs `width + 1` bytes: the last U,V pair is whole).
     pub fn from_strided(
         src: &[u8],
         width: u32,
@@ -218,6 +219,7 @@ impl Yuv420 {
         if w == 0
             || h == 0
             || stride < w
+            || (chroma == Chroma::Interleaved && stride < w.div_ceil(2) * 2)
             || (chroma == Chroma::Planar && !stride.is_multiple_of(2))
             || src.len() < chroma.size(w, h, stride)
         {
@@ -437,6 +439,23 @@ pub(crate) mod tests {
         let src = picture(Chroma::Interleaved, 2, 2, 2, |_, _| 255, |_, _| (128, 128));
         let px = planar_to_bgra(&src, 2, 2, 2, Chroma::Interleaved, Matrix::Bt601, Range::Limited).unwrap_or_default();
         assert_eq!(px[..4], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn odd_nv12_width_needs_a_stride_that_holds_the_last_pair() {
+        let (matrix, range) = (Matrix::Bt601, Range::Limited);
+        // 5x3 at stride 5: a chroma row has 5 bytes but needs 6, so the layout is refused, not sliced.
+        let src = vec![0x80u8; 5 * 3 + 5 * 2];
+        assert!(Yuv420::from_strided(&src, 5, 3, 5, Chroma::Interleaved, matrix, range).is_none());
+        // The same picture at stride 6 is whole, and 7 (padded) gives the same planes.
+        let luma = |x: usize, y: usize| (16 + 10 * y + x) as u8;
+        let uv = |cx: usize, cy: usize| ((10 * cx + cy) as u8, (100 + 10 * cx + cy) as u8);
+        let at6 = picture(Chroma::Interleaved, 5, 3, 6, luma, uv);
+        let at7 = picture(Chroma::Interleaved, 5, 3, 7, luma, uv);
+        let a = Yuv420::from_strided(&at6, 5, 3, 6, Chroma::Interleaved, matrix, range).unwrap_or_else(|| panic!("stride 6"));
+        let b = Yuv420::from_strided(&at7, 5, 3, 7, Chroma::Interleaved, matrix, range).unwrap_or_else(|| panic!("stride 7"));
+        assert_eq!(a, b);
+        assert_eq!(&a.data()[15..21], &[0, 100, 10, 110, 20, 120]);
     }
 
     #[test]
