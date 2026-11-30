@@ -139,6 +139,56 @@ pub fn default_socket() -> PathBuf {
     std::env::temp_dir().join("simee.sock")
 }
 
+/// What [`no_server_error`] starts with.
+pub const NO_SERVER: &str = "no simee server at";
+
+/// Where a socket path came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Env,
+    Default,
+    Flag,
+}
+
+fn socket_origin(path: &Path, env: Option<&std::ffi::OsStr>, default: &Path) -> Origin {
+    match (env, path) {
+        (Some(set), p) if set == p.as_os_str() => Origin::Env,
+        (_, p) if p == default => Origin::Default,
+        _ => Origin::Flag,
+    }
+}
+
+/// The text for a failed connection to `path`: [`no_server_error`] when nothing serves it, else
+/// `path: error`.
+pub fn connect_error(path: &Path, error: &std::io::Error) -> String {
+    no_server_error(path, error).unwrap_or_else(|| format!("{}: {error}", path.display()))
+}
+
+/// For `NotFound` (nothing there) and `ConnectionRefused` (a stale socket file): which path was
+/// tried, where it came from, and the command that starts a server on that very path. `None` for
+/// any other error.
+pub fn no_server_error(path: &Path, error: &std::io::Error) -> Option<String> {
+    let origin = socket_origin(path, std::env::var_os("SIMEE_SOCKET").as_deref(), &default_socket());
+    no_server_message(path, error, origin)
+}
+
+fn no_server_message(path: &Path, error: &std::io::Error, origin: Origin) -> Option<String> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let why = match error.kind() {
+        NotFound if cfg!(windows) => "no pipe of that name exists",
+        NotFound => "the socket file does not exist",
+        ConnectionRefused => "a socket file is there but nothing listens on it (a server that died leaves one)",
+        _ => return None,
+    };
+    let shown = path.display();
+    let (from, start) = match origin {
+        Origin::Env => ("from SIMEE_SOCKET", format!("SIMEE_SOCKET={shown} simee serve")),
+        Origin::Default => ("the default socket", "simee serve".to_owned()),
+        Origin::Flag => ("given on the command line", format!("simee serve --socket {shown}")),
+    };
+    Some(format!("{NO_SERVER} {shown} ({from}): {why}. Start one with `{start}`"))
+}
+
 #[derive(Deserialize)]
 struct Request {
     #[serde(default)]
@@ -503,7 +553,7 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
 
 /// Sends one request and waits for its response.
 pub fn call(path: &Path, method: &str, params: Value) -> Result<Value, String> {
-    Client::connect(path).map_err(|e| format!("{}: {e}", path.display()))?.call(method, &params)
+    Client::connect(path).map_err(|e| connect_error(path, &e))?.call(method, &params)
 }
 
 /// A connection to a running server: one request at a time, each answered before the next.
@@ -727,6 +777,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_missing_server_says_where_and_how_to_start_one() {
+        use std::io::{Error, ErrorKind};
+        let path = Path::new("/tmp/nope.sock");
+        let msg = |kind, origin| no_server_message(path, &Error::from(kind), origin);
+        let gone = msg(ErrorKind::NotFound, Origin::Env).expect("not found");
+        assert!(gone.starts_with("no simee server at /tmp/nope.sock (from SIMEE_SOCKET): "), "{gone}");
+        assert!(gone.ends_with("`SIMEE_SOCKET=/tmp/nope.sock simee serve`"), "{gone}");
+        let stale = msg(ErrorKind::ConnectionRefused, Origin::Default).expect("refused");
+        assert!(stale.contains("(the default socket)") && stale.contains("nothing listens"), "{stale}");
+        assert!(stale.ends_with("Start one with `simee serve`"), "{stale}");
+        // The hint names the path the user gave, so retrying it reaches the new server.
+        let flag = msg(ErrorKind::NotFound, Origin::Flag).expect("not found");
+        assert!(flag.contains("(given on the command line)") && flag.ends_with("`simee serve --socket /tmp/nope.sock`"), "{flag}");
+        // The error ends a command: no suggestion that it could run in this process.
+        assert!(!flag.contains("in this process"), "{flag}");
+        // Anything else keeps its own text, with the path once.
+        let denied = Error::new(ErrorKind::PermissionDenied, "denied");
+        assert_eq!(no_server_message(path, &denied, Origin::Env), None);
+        assert_eq!(connect_error(path, &denied), "/tmp/nope.sock: denied");
+    }
+
+    #[test]
+    fn a_socket_path_says_where_it_came_from() {
+        let (a, b) = (Path::new("/a.sock"), Path::new("/b.sock"));
+        let set = Some(std::ffi::OsStr::new("/a.sock"));
+        assert_eq!(socket_origin(a, set, b), Origin::Env);
+        assert_eq!(socket_origin(b, None, b), Origin::Default);
+        assert_eq!(socket_origin(Path::new("/c.sock"), set, b), Origin::Flag);
+    }
+
+    #[test]
+    fn calling_a_missing_socket_explains_it() {
+        let path = transport::test_endpoint(&format!("simee-api-missing-{}.sock", std::process::id()));
+        let err = call(&path, "identity", Value::Null).expect_err("nothing listens");
+        assert!(err.starts_with(NO_SERVER) && err.contains(&path.display().to_string()) && err.contains("simee serve"), "{err}");
     }
 
     #[test]

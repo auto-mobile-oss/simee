@@ -129,9 +129,11 @@ server's HID client outlives the command). The output is byte for byte the same.
   altogether. Running here costs several times more per call (screenshot 150 ms instead of 30 ms,
   tap 316 ms instead of 78 ms, measured), so a farm can see or forbid it: `--verbose` (or
   `SIMEE_VERBOSE=1`) prints where each command ran and why the server wasn't used
-  (`simee: `tap` runs in this process: the server on … can't be used: the server is another build
-  or environment: …`), and `SIMEE_REQUIRE_SERVER=1` makes such a command fail with that reason
-  instead of running here (methods that never forward still run here).
+  (`simee: `tap` runs in this process: no simee server at <path> (from SIMEE_SOCKET): …`, or `the
+  server on … can't be used: the server is another build or environment: …`), and `SIMEE_REQUIRE_SERVER=1` makes such a command fail with that reason
+  instead of running here (methods that never forward still run here). `simee call`, which always
+  needs a server, answers a missing or dead socket with the path tried, whether it came from
+  `--socket`, `SIMEE_SOCKET` or the default, and the `simee serve` command for that same path.
 - **Never forwarded** (`sim_api::IN_CALLER`): `boot` and `boot_many` (on Android both start `emu` as a child of the
   calling process; on a server it would be the server's child, in its process group, killed by
   Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`, `network_har`,
