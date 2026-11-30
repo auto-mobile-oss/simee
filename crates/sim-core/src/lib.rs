@@ -47,6 +47,7 @@ pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
+pub mod logline;
 pub mod mark;
 pub mod memory;
 pub mod net;
