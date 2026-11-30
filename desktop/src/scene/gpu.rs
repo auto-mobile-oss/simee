@@ -962,7 +962,8 @@ impl Gpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                // A render target too, only to clear what a clipped copy leaves.
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
@@ -993,32 +994,103 @@ impl Gpu {
         let Some(c) = self.cache.iter_mut().find(|c| c.display == display) else { return };
         c.quarters = job.placement.quarters;
         let bd = backdrop.texture();
-        // The screen's rect, in whole pixels, as much of it as lies on the backdrop.
-        let at = |v: f32, len: u32| (v.round().max(0.0) as u32).min(len.saturating_sub(1));
-        let origin = (at(rect[0], bd.width()), at(rect[1], bd.height()));
-        let copy = (size.0.min(bd.width() - origin.0), size.1.min(bd.height() - origin.1));
+        let crop = crop_of(rect, size, (bd.width(), bd.height()));
+        // A screen partly off the backdrop: what the copy doesn't reach is black, as the old blit
+        // left it, not an older frame's pixels.
+        if crop.as_ref().is_none_or(|k| !k.covers(size)) {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("simee scene display cache clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &c.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            drop(pass);
+        }
+        let Some(crop) = crop else { return };
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: bd,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: origin.0, y: origin.1, z: 0 },
+                origin: wgpu::Origin3d { x: crop.src.0, y: crop.src.1, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
                 texture: &c.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d { x: crop.dst.0, y: crop.dst.1, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::Extent3d { width: copy.0, height: copy.1, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: crop.extent.0, height: crop.extent.1, depth_or_array_layers: 1 },
         );
     }
+}
+
+/// The part of a screen's rect that lies on the backdrop, as a texel copy into the screen's
+/// cache texture (whose pixel (0, 0) is the rect's top-left corner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Crop {
+    /// Where the visible part starts on the backdrop.
+    src: (u32, u32),
+    /// Where it lands in the cache: past the rect's part off the left or top edge.
+    dst: (u32, u32),
+    extent: (u32, u32),
+}
+
+impl Crop {
+    /// Whether the copy fills a cache texture of `size`.
+    fn covers(&self, size: (u32, u32)) -> bool {
+        self.dst == (0, 0) && self.extent == size
+    }
+}
+
+/// The copy of `rect` (backdrop pixels: x, y, width, height) into a cache of `size` from a
+/// backdrop of `backdrop` pixels: only the visible sub-rect, at its own offset in the cache, so a
+/// screen past an edge is cropped rather than shifted. None when none of it is on the backdrop.
+fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Crop> {
+    let axis = |start: f32, len: u32, room: u32| {
+        let start = start.round() as i64;
+        let lo = start.max(0);
+        let hi = (start + i64::from(len)).min(i64::from(room));
+        (hi > lo).then(|| (lo as u32, (lo - start) as u32, (hi - lo) as u32))
+    };
+    let (sx, dx, w) = axis(rect[0], size.0, backdrop.0)?;
+    let (sy, dy, h) = axis(rect[1], size.1, backdrop.1)?;
+    Some(Crop { src: (sx, sy), dst: (dx, dy), extent: (w, h) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::camera::IDENTITY;
     use super::*;
+
+    /// #886: a screen past the backdrop's left or top edge is cropped into the cache at its own
+    /// offset, not shifted to the cache's corner; one past the right or bottom is cut short; both
+    /// leave the rest to be cleared. One inside is copied whole.
+    #[test]
+    fn a_clipped_screen_is_cropped_into_its_cache() {
+        let bd = (1000, 800);
+        let inside = crop_of([100.0, 50.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(inside, Crop { src: (100, 50), dst: (0, 0), extent: (300, 600) });
+        assert!(inside.covers((300, 600)));
+        let left_top = crop_of([-10.0, -20.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(left_top, Crop { src: (0, 0), dst: (10, 20), extent: (290, 580) });
+        assert!(!left_top.covers((300, 600)));
+        let right_bottom = crop_of([800.0, 500.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(right_bottom, Crop { src: (800, 500), dst: (0, 0), extent: (200, 300) });
+        assert!(!right_bottom.covers((300, 600)));
+        // Rounding past the edge by a pixel is cut, not copied out of bounds.
+        let by_one = crop_of([700.6, 0.0, 299.6, 800.0], (300, 800), bd).expect("on the backdrop");
+        assert_eq!(by_one.extent, (299, 800));
+        assert_eq!(crop_of([-400.0, 0.0, 300.0, 600.0], (300, 600), bd), None, "wholly off");
+        assert_eq!(crop_of([1000.0, 0.0, 300.0, 600.0], (300, 600), bd), None, "wholly off");
+    }
 
     #[test]
     fn the_duos_camera_half_holds_still_and_its_cover_faces_the_camera_shut() {

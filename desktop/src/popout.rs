@@ -85,6 +85,45 @@ pub fn aspect_for(size: (u32, u32), open: bool) -> Option<(f32, f32)> {
     (!open).then(|| fit(size))
 }
 
+/// The shortest a pop-out gets, in points.
+const MIN_H: f32 = 320.0;
+
+/// A pop-out's minimum content size while it holds to `shape` ([`aspect_for`]): [`MIN_H`] tall
+/// at that shape, so the minimum and the lock agree (#850). A floor of [`MIN_W`] under a portrait
+/// phone's lock would make its minimum height 848 points. With no shape (the sidebar shows),
+/// [`MIN_W`] by [`MIN_H`].
+pub fn min_size_for(shape: Option<(f32, f32)>) -> (f32, f32) {
+    match shape.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+        Some((w, h)) => (MIN_H * w / h, MIN_H),
+        None => (MIN_W, MIN_H),
+    }
+}
+
+/// `size` held to `room` (the usable area of the window's display, [`crate::room_on_display`]).
+/// Under a `shape` lock it scales down whole, so it opens on its shape rather than clamped one
+/// axis at a time (Rune clamps each axis to the usable area, and the lock snaps it back on the
+/// first drag); never below [`min_size_for`]. Without a lock each axis is held on its own.
+pub fn fit_in_room(size: (f32, f32), shape: Option<(f32, f32)>, room: Option<(f32, f32)>) -> (f32, f32) {
+    let Some(room) = room.filter(|r| r.0 > 0.0 && r.1 > 0.0) else { return size };
+    let min = min_size_for(shape);
+    if shape.is_some() && size.0 > 0.0 && size.1 > 0.0 {
+        let k = (room.0 / size.0).min(room.1 / size.1).min(1.0).max(min.1 / size.1);
+        (size.0 * k, size.1 * k)
+    } else {
+        (size.0.min(room.0).max(min.0), size.1.min(room.1).max(min.1))
+    }
+}
+
+/// `size` reshaped to `shape` at the same height, when it is more than a point off it: a frame
+/// saved before the lock, or clamped by its display, reopens on the device's shape instead of
+/// jumping to it on the first drag.
+fn on_shape(size: (f32, f32), shape: Option<(f32, f32)>) -> (f32, f32) {
+    match shape.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+        Some((w, h)) if (size.1 * w / h - size.0).abs() > 1.0 => (size.1 * w / h, size.1),
+        _ => size,
+    }
+}
+
 /// What the main window and its pop-outs share (on the UI thread, where they take turns).
 #[derive(Default)]
 pub struct Hub {
@@ -290,6 +329,11 @@ pub struct Window {
     /// The content shape the window holds to as the user resizes it ([`aspect_for`]), as last
     /// asked of Rune.
     aspect: Option<(f32, f32)>,
+    /// The minimum content size that agrees with it ([`min_size_for`]), as last asked of Rune.
+    min_size: (f32, f32),
+    /// The size the last fit asked for, held to the display ([`fit_in_room`]); none when it kept
+    /// the window's size.
+    resized_to: Option<(f32, f32)>,
     titled: bool,
     /// The screen element's size in points.
     screen_view: (f32, f32),
@@ -373,6 +417,17 @@ impl crate::requests::Streams for Window {
 impl Window {
     pub fn udid(&self) -> Option<&str> {
         self.device.as_ref().map(|d| d.info.udid.as_str())
+    }
+
+    /// Where this window is, from its native window (tests set one through
+    /// [`crate::panes::set_test_placement`]).
+    fn placement(&self) -> Option<rune::WindowPlacement> {
+        #[cfg(test)]
+        if let Some(p) = crate::panes::window_placement() {
+            return Some(p);
+        }
+        let udid = self.udid()?;
+        self.hub.borrow().window(udid).and_then(rune::WindowHandle::placement)
     }
 
     /// Hands the device back to the main window (once), with where this window is.
@@ -501,6 +556,7 @@ fn move_out(s: &mut State) -> bool {
     w.debug.pane = w.loading();
     w.fitted_panel = w.panel.open;
     let fitted = fit_panel(device.screen_size(), w.fitted_panel);
+    w.min_size = min_size_for(aspect_for(device.screen_size(), w.fitted_panel));
     w.device = Some(device);
     let n = {
         let mut hub = s.popouts.hub.borrow_mut();
@@ -515,7 +571,7 @@ fn move_out(s: &mut State) -> bool {
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        let size = frame.map_or(fitted, |f| (f.width.max(MIN_W), f.height));
+        let size = frame.map_or(fitted, |f| (f.width.max(w.min_size.0), f.height.max(w.min_size.1)));
         // Keyed by count too: the device's last window may still be closing this turn.
         let key = format!("popout-{udid}-{n}");
         let position = w.placed;
@@ -566,7 +622,7 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         setup: Some(setup),
         poll: Some(poll_window),
         on_key: Some(window_key),
-        min_size: Some((MIN_W, 320.0)),
+        min_size: Some(w.min_size),
         ..AppSpec::new("simee", size, Window::default, view)
     };
     // The main window's seamless frame (#607): content to the top edge, the traffic lights in
@@ -1239,12 +1295,27 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     if let Some(size) = w.device.as_ref().map(Popped::screen_size)
         && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_panel != open))
     {
-        if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
-            tx.resize_window(fit_panel(size, open));
-        }
-        // Resizes keep the device's shape (#850), which a turn or a fold changes.
+        // Resizes keep the device's shape (#850), which a turn or a fold changes, with a minimum
+        // that agrees with it (applied before the resize below, in the same turn).
         w.aspect = aspect_for(size, open);
+        w.min_size = min_size_for(w.aspect);
         tx.set_window_aspect_ratio(w.aspect);
+        tx.set_window_size_limits(Some(w.min_size), None);
+        let placement = w.placement();
+        let room = placement.as_ref().and_then(crate::room_on_display);
+        let to = if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
+            Some(fit_panel(size, open))
+        } else {
+            // Opened at its saved frame: kept, unless it is off the device's shape or its display.
+            placement.as_ref().map(rune::WindowPlacement::logical_content_size).and_then(|now| {
+                let to = on_shape(now, w.aspect);
+                ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 || fit_in_room(to, w.aspect, room) != to).then_some(to)
+            })
+        };
+        w.resized_to = to.map(|to| fit_in_room(to, w.aspect, room));
+        if let Some(to) = w.resized_to {
+            tx.resize_window(to);
+        }
         w.sized_for = Some(size);
         w.fitted_panel = open;
         changed = true;
@@ -1679,6 +1750,90 @@ mod tests {
         win.update(|w, _| w.panel.open = false);
         win.frame(1.0 / 60.0);
         assert_eq!(win.state.aspect, Some(fit(turned)));
+    }
+
+    /// #850: the minimum agrees with the shape lock, so a portrait phone's pop-out drags down to
+    /// [`MIN_H`] tall (under a [`MIN_W`] floor the lock held it at 848 points or taller).
+    #[test]
+    fn a_locked_pop_out_drags_below_the_old_minimum() {
+        let phone = (1080, 2400);
+        let shape = aspect_for(phone, false).expect("a shape");
+        assert_eq!(shape, (MIN_W, 848.0), "a portrait phone's fit is floored at the toolbar's width");
+        let min = min_size_for(Some(shape));
+        assert_eq!(min.1, MIN_H);
+        assert!((min.0 / min.1 - shape.0 / shape.1).abs() < 1e-4, "the minimum is on the lock's shape: {min:?}");
+        // A drag to 400 points tall, below the old effective minimum of 848, stays on the shape
+        // and above the minimum on both axes.
+        let dragged = (400.0 * shape.0 / shape.1, 400.0);
+        assert!(dragged.0 >= min.0 && dragged.1 >= min.1, "{dragged:?} is allowed by {min:?}");
+        // No lock (the sidebar shows): the toolbar's width and the shortest height.
+        assert_eq!(min_size_for(None), (MIN_W, MIN_H));
+    }
+
+    /// #850: on a display whose usable area is shorter than the fit, the pop-out is scaled down
+    /// whole, so it opens on its shape and the lock has nothing to snap back on the first drag.
+    #[test]
+    fn a_pop_out_fits_a_short_usable_area_on_its_shape() {
+        let phone = (1080, 2400);
+        let shape = aspect_for(phone, false);
+        let fitted = fit(phone);
+        // A 1440 by 900 display with a bottom Dock: about 800 points usable.
+        let to = fit_in_room(fitted, shape, Some((1440.0, 800.0)));
+        assert!((to.1 - 800.0).abs() < 0.01, "as tall as the room: {to:?}");
+        assert!((to.0 / to.1 - fitted.0 / fitted.1).abs() < 1e-4, "on its shape: {to:?}");
+        assert!(to.0 >= min_size_for(shape).0);
+        // A landscape tablet on a display narrower than its fit.
+        let tablet = (2560, 1600);
+        let (shape, fitted) = (aspect_for(tablet, false), fit(tablet));
+        let to = fit_in_room(fitted, shape, Some((1280.0, 760.0)));
+        assert!(to.0 <= 1280.0 + 0.01 && to.1 <= 760.0 + 0.01, "{to:?}");
+        assert!((to.0 / to.1 - fitted.0 / fitted.1).abs() < 1e-4, "on its shape: {to:?}");
+        // A fit that fits is kept; no room to read keeps it too.
+        assert_eq!(fit_in_room(fitted, shape, Some((3000.0, 2000.0))), fitted);
+        assert_eq!(fit_in_room(fitted, shape, None), fitted);
+        // Never below the minimum height.
+        assert_eq!(fit_in_room(fit(phone), aspect_for(phone, false), Some((1440.0, 200.0))).1, MIN_H);
+        // Unlocked (the sidebar shows): each axis on its own.
+        assert_eq!(fit_in_room((1300.0, 1000.0), None, Some((1200.0, 800.0))), (1200.0, 800.0));
+    }
+
+    /// #850, in the window: its first fit is held to the usable area on its shape, the minimum it
+    /// asks of Rune agrees with its lock, and a turn updates both.
+    #[test]
+    fn a_pop_out_s_fit_and_minimum_follow_its_display_and_shape() {
+        let mut main = main_window(two_running);
+        // 1440 by 800 usable points at 2x, below a menu bar.
+        crate::panes::set_test_placement_in(Some((400.0, 700.0)), (2880, 1800), Some(((0, 50), (2880, 1600))));
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.frame(1.0 / 60.0);
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        let shape = win.state.aspect.expect("a shape");
+        assert_eq!(win.state.min_size, min_size_for(Some(shape)));
+        let to = win.state.resized_to.expect("fitted");
+        assert!(to.1 <= 800.0 + 0.01, "held to the usable area: {to:?}");
+        assert!((to.0 / to.1 - shape.0 / shape.1).abs() < 1e-4, "on its shape: {to:?}");
+        // The device turns: a new shape, a new minimum.
+        win.state.device.as_mut().expect("a device").size = (size.1, size.0);
+        win.frame(1.0 / 60.0);
+        let turned = win.state.aspect.expect("a shape");
+        assert!(turned.0 > turned.1);
+        assert_eq!(win.state.min_size, min_size_for(Some(turned)));
+        // The sidebar shows: no lock, the toolbar's width again.
+        win.update(|w, _| w.panel.open = true);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.min_size, (MIN_W, MIN_H));
+        crate::panes::set_test_placement(None, (2880, 1800));
+    }
+
+    /// #850: a pop-out reopened at a saved frame off its device's shape is reshaped to it at the
+    /// same height; one already on its shape is kept.
+    #[test]
+    fn a_saved_frame_off_its_shape_reopens_on_it() {
+        let shape = Some((MIN_W, 848.0));
+        assert_eq!(on_shape((600.0, 848.0), shape), (MIN_W, 848.0));
+        assert_eq!(on_shape((MIN_W, 848.0), shape), (MIN_W, 848.0));
+        assert_eq!(on_shape((600.0, 500.0), None), (600.0, 500.0));
     }
 
     /// #667: a pop-out has its own framerate HUD, toggled with ⌘⌥F, over its stage's corner,

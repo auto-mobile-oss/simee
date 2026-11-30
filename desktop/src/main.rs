@@ -1801,15 +1801,21 @@ fn at_size(p: &rune::WindowPlacement, to: (f32, f32)) -> bool {
 /// titlebar is transparent over the content, so the content may take the whole area. A placement
 /// with no work area is held to the display's full size.
 fn fit_on_display(size: (f32, f32), placement: Option<&rune::WindowPlacement>) -> (f32, f32) {
-    let Some(p) = placement.filter(|p| p.scale > 0.0) else { return size };
-    let room = match p.logical_work_area() {
-        Some((_, room)) => room,
-        None => match p.display {
-            Some((_, (dw, dh))) => ((f64::from(dw) / p.scale) as f32, (f64::from(dh) / p.scale) as f32),
-            None => return size,
-        },
-    };
+    let Some(room) = placement.and_then(room_on_display) else { return size };
     (size.0.min(room.0.max(420.0)), size.1.min(room.1.max(420.0)))
+}
+
+/// The room a window has on its display in points: the usable area (Rune's work area), else the
+/// whole display; none without a display or a scale to read. The main window and a pop-out fit
+/// to it.
+pub fn room_on_display(p: &rune::WindowPlacement) -> Option<(f32, f32)> {
+    if p.scale <= 0.0 {
+        return None;
+    }
+    match p.logical_work_area() {
+        Some((_, room)) => Some(room),
+        None => p.display.map(|(_, (dw, dh))| ((f64::from(dw) / p.scale) as f32, (f64::from(dh) / p.scale) as f32)),
+    }
 }
 
 /// The quarter turn an iPhone Duo's inner screen's frames take to show upright (#880): the
