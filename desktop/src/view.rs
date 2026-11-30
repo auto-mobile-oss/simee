@@ -402,8 +402,9 @@ pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the 
 ///   view in the right panel (#641, [`crate::resources::toggle`]), and is pressed while it is
 ///   shown. ⌘⌥R does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
-///   window's devices through), with the socket in its tooltip. It is a status, not a switch:
-///   the window starts the server and has no way to stop it.
+///   window's devices through), with the socket in its tooltip, or, when it couldn't serve, a red
+///   dot and why in its tooltip (#725). It is a status, not a switch: the window starts the
+///   server and has no way to stop it.
 pub fn sidebar_bottom(s: &State, t: Theme) -> El {
     let resources = nav_item(
         NavItem { key: "resources-toggle", glyph: &icons::GAUGE, label: "Resources", hint: Some("⌘⌥R"), help: RESOURCES_HELP },
@@ -412,9 +413,11 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         t,
     )
     .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)));
-    let (dot, word, help) = match &s.socket {
-        Some(sock) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
-        None => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
+    let (dot, word, help) = match (&s.socket, &s.socket_error) {
+        (Some(sock), _) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
+        // It tried and couldn't (#725): red, and the reason with what to do about it.
+        (None, Some(why)) => (tok::accent(2, true), "off", format!("This window isn't serving the simee API: {why}")),
+        (None, None) => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
     };
     let api = row()
         .key("api-status")
@@ -588,7 +591,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
     );
     // A pane the window is too narrow for: why it's gone, and that it comes back.
     if let Some(note) = crate::panes::narrow_note(s) {
-        below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).truncate());
+        // Wrapped, not cut short: at the minimum width it takes two lines (#725).
+        below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).wrap());
     }
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
@@ -945,6 +949,38 @@ mod tests {
 
     fn info(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+    }
+
+    /// #725: at the window's minimum (420 pt) both panes are collapsed and the note saying why
+    /// wraps onto as many lines as it needs, whole and inside the window.
+    #[test]
+    fn the_narrow_note_wraps_at_the_minimum_width() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        rt.set_viewport((420.0, 700.0), 2.0);
+        settle(&mut rt);
+        let note = info(&rt, "narrow-note").expect("the note");
+        assert_eq!(note.text.as_deref(), crate::panes::narrow_note(&rt.state));
+        assert!(!note.text_cut, "whole: {:?}", note.rect);
+        assert!(note.rect[0] >= 0.0 && note.rect[0] + note.rect[2] <= 420.5, "inside the window: {:?}", note.rect);
+    }
+
+    /// #725: a socket the window can't serve the API on says why, with sim-api's reason: in the
+    /// API row (its word, a red dot and its tooltip) and on the status line.
+    #[test]
+    fn an_api_socket_that_cant_be_served_says_why() {
+        let long = std::path::PathBuf::from(format!("/tmp/{}/simee.sock", "d".repeat(120)));
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        let at = long.clone();
+        rt.update(move |s, _| crate::serve_api(s, at));
+        settle(&mut rt);
+        assert_eq!(rt.state.socket, None);
+        let why = rt.state.socket_error.clone().expect("the reason is kept");
+        assert!(why.contains("bytes, longer than the") && why.contains("SIMEE_SOCKET"), "sim-api's reason: {why}");
+        let api = info(&rt, "api-status").expect("the API row");
+        assert_eq!(api.help, Some(format!("This window isn't serving the simee API: {why}")));
+        assert_eq!(info(&rt, "api-status-word").and_then(|w| w.text).as_deref(), Some("off"));
+        assert_eq!(info(&rt, "api-status-dot").map(|d| d.fill), Some(tok::accent(2, true)), "the app's red");
+        assert_eq!(rt.state.status, Some(format!("API socket {}: {why}", long.display())));
     }
 
     fn press(rt: &mut Runtime<State>, key: &str) {

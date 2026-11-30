@@ -28,7 +28,7 @@
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
-//! title-rename-error, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
+//! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
 //! overlays-android); a release
 //! build needs `--features tooling` for it.
@@ -200,6 +200,8 @@ pub struct State {
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
+    /// Why the window doesn't serve the API, when it tried and couldn't.
+    pub socket_error: Option<String>,
     pub actions: Vec<Action>,
     pub inputs: Vec<Input>,
     /// No device service (headless scenes and tests).
@@ -596,6 +598,7 @@ fn init() -> State {
         status: view3d_status,
         debug: debug::Debug::default(),
         socket: None,
+        socket_error: None,
         actions: vec![Action::Refresh],
         inputs: Vec::new(),
         offline: false,
@@ -1000,6 +1003,13 @@ fn empty(s: &mut State) {
     s.selected = None;
 }
 
+/// The headless `api-unserved` scene (#725): the demo with a `SIMEE_SOCKET` too long for a socket,
+/// so the API row is red and its tooltip, like the status line, says why.
+fn api_unserved_scene(s: &mut State) {
+    demo(s);
+    serve_api(s, std::path::PathBuf::from(format!("/tmp/{}/simee.sock", "lane".repeat(30))));
+}
+
 /// The headless `light` scene: the demo in the light theme, for the columns' tones and hairlines
 /// there (#607).
 fn light_scene(s: &mut State) {
@@ -1113,9 +1123,20 @@ fn setup(s: &mut State, waker: Waker) {
     }
     // The window also serves the API, so scripts can drive the device it shows.
     let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(|| std::env::temp_dir().join("simee-desktop.sock"), std::path::PathBuf::from);
+    serve_api(s, socket);
+}
+
+/// Serves the API on `socket`, or keeps why it can't (a path too long for a socket, #725) for the
+/// API row and its tooltip, and says so on the status line and in the log.
+pub fn serve_api(s: &mut State, socket: std::path::PathBuf) {
     match sim_api::serve_in_background(socket.clone()) {
         Ok(()) => s.socket = Some(socket.display().to_string()),
-        Err(e) => s.status = Some(format!("API socket {}: {e}", socket.display())),
+        Err(e) => {
+            let why = format!("API socket {}: {e}", socket.display());
+            eprintln!("simee-desktop: {why}");
+            s.socket_error = Some(e.to_string());
+            s.status = Some(why);
+        }
     }
 }
 
@@ -1947,6 +1968,7 @@ static SCENES: &[Scene] = &[
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
+    ("api-unserved", api_unserved_scene),
     // The framerate HUD (#667).
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),

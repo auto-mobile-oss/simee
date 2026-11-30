@@ -17,7 +17,10 @@ The JSON lines above, and the binary replies below, are the same on every host; 
 is not.
 
 - **macOS and Linux:** a unix socket, `$SIMEE_SOCKET` or `$TMPDIR/simee.sock`. A socket file left by
-  a server that died is replaced when nothing listens on it.
+  a server that died is replaced when nothing listens on it. A socket's path holds at most 103 bytes
+  on macOS and 107 on Linux (`sockaddr_un`): a longer one is refused before anything starts, by
+  `simee serve`, the desktop and every client alike, with its length, the limit and a shorter path
+  to use (#725).
 - **Windows** (#246): a named pipe, `\\.\pipe\simee-<sid>`, named for the account's SID (two
   accounts never share a name, whatever their user names). `SIMEE_SOCKET` and `--socket` take a
   pipe path (`\\.\pipe\work`) or a bare name (`work`); a file path is refused, with the forms that

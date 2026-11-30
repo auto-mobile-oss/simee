@@ -538,6 +538,8 @@ pub(crate) fn serving() -> bool {
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {
+    // A path no socket can have is refused before anything starts, saying why (#725).
+    transport::check_socket_path(path)?;
     // Fix this server's identity now, before its executable can be rebuilt under it.
     identity();
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -577,8 +579,9 @@ struct Outgoing<'a> {
 
 impl Client {
     /// Connects to the server on `path`. A missing or stale socket (nothing listening) fails at
-    /// once rather than waiting.
+    /// once rather than waiting; a path too long for a socket says so, as the server does.
     pub fn connect(path: &Path) -> std::io::Result<Client> {
+        transport::check_socket_path(path)?;
         Ok(Client::from_stream(Stream::connect(path)?))
     }
 
@@ -661,6 +664,41 @@ mod tests {
         let result = call(&path, "help", Value::Null).expect("help");
         assert!(result.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         std::fs::remove_file(path).ok();
+    }
+
+    /// #725: a socket path too long for a `sockaddr_un` is refused up front, by the server (the
+    /// desktop, `simee serve`) and by every client (`simee call`, the CLI's handshake) with the
+    /// same message: its length, the limit and a shorter path to use.
+    #[cfg(unix)]
+    #[test]
+    fn an_over_long_socket_path_says_why_everywhere() {
+        let path = PathBuf::from(format!("/tmp/{}/simee.sock", "d".repeat(120)));
+        let (len, max) = (path.as_os_str().len(), if cfg!(any(target_os = "linux", target_os = "android")) { 107 } else { 103 });
+        let why = format!(
+            "the socket path is {len} bytes, longer than the {max} a Unix socket's path can have on this host: \
+             set SIMEE_SOCKET (or --socket) to a shorter path, such as /tmp/simee.sock"
+        );
+        let served = serve_in_background(path.clone()).expect_err("no socket can have this path");
+        assert_eq!((served.kind(), served.to_string()), (std::io::ErrorKind::InvalidInput, why.clone()));
+        assert_eq!(Client::connect(&path).err().map(|e| e.to_string()), Some(why.clone()));
+        assert_eq!(call(&path, "help", Value::Null), Err(format!("{}: {why}", path.display())));
+        assert_eq!(Client::handshake(&path, HANDSHAKE_TIMEOUT).err(), Some(why));
+    }
+
+    /// The longest path a socket can have still binds and serves; one byte more is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_path_at_the_limit_is_served() {
+        let name = format!("simee-api-limit-{}-", std::process::id());
+        let pad = transport::MAX_SOCKET_PATH - format!("/tmp/{name}.sock").len();
+        let path = PathBuf::from(format!("/tmp/{name}{}.sock", "x".repeat(pad)));
+        assert_eq!(path.as_os_str().len(), transport::MAX_SOCKET_PATH);
+        std::fs::remove_file(&path).ok();
+        serve_in_background(path.clone()).expect("the longest path binds");
+        assert!(call(&path, "help", Value::Null).is_ok());
+        std::fs::remove_file(&path).ok();
+        let over = PathBuf::from(format!("{}x", path.display()));
+        assert_eq!(transport::check_socket_path(&over).map_err(|e| e.kind()), Err(std::io::ErrorKind::InvalidInput));
     }
 
     /// The response line as it was built before: a `json!` object, then a string.
