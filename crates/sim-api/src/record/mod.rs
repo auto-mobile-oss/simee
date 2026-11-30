@@ -226,6 +226,7 @@ impl Recorders {
         if target.platform == Platform::Ios && !cfg!(target_os = "macos") {
             return Err(format!("unsupported: {} is an iOS device, and iOS simulators run only on macOS", target.name));
         }
+        self.recover_dead(&target.udid);
         let (origin_mono, origin_unix) = ((self.mono)(), (self.wall)());
         let clock = RecordingClock::start(CLOCK_SOURCE, origin_mono, origin_unix);
         let device = Device {
@@ -253,6 +254,7 @@ impl Recorders {
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
         }
+        let live = take::hold_live(&dir).map_err(|e| discard(format!("{}: {e}", take::LIVE_LOCK)))?;
         let events =
             sim_core::recording::track::DiskSink::open(&dir.join("events.jsonl")).map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let subscriber = SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: BITRATE_FLOOR, queue: TAKE_QUEUE };
@@ -292,6 +294,7 @@ impl Recorders {
             max_size_in_force: config.max_size,
             max_size_requested: options.max_size.unwrap_or(0),
             events,
+            live: Some(live),
         }));
         self.takes().insert(id.clone(), take.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -451,7 +454,7 @@ impl Recorders {
         let (device, manifest) = self.read(id)?;
         if self.take(id).is_some() || manifest.state.is_live() {
             return Err(format!(
-                "recording `{id}` is {:?}: stop it (record_stop) before deleting it (if its process died, simee marks it partial at the next start)",
+                "recording `{id}` is {:?}: stop it (record_stop) before deleting it (one whose process died is marked partial when read, and can be deleted)",
                 manifest.state
             ));
         }
@@ -459,11 +462,42 @@ impl Recorders {
         Ok(json!({"deleted": id}))
     }
 
-    /// The device and manifest of recording `id`.
+    /// The device and manifest of recording `id`. One that says it is live but that no process holds
+    /// (its owner died) is first marked `partial`: the files read as far as they go.
     fn read(&self, id: &str) -> Result<(String, sim_core::recording::Manifest), String> {
         let device = self.store.locate(id).map_err(|e| e.to_string())?.ok_or_else(|| no_recording(id))?;
         let recording = self.store.open(&device, id).map_err(|e| e.to_string())?;
-        Ok((device, recording.manifest))
+        let mut manifest = recording.manifest;
+        if manifest.state.is_live() && self.take(id).is_none() && !take::has_live_owner(&recording.dir) {
+            manifest = self.recover_one(&device, id)?;
+        }
+        Ok((device, manifest))
+    }
+
+    /// Marks a recording whose owner died `partial`, under its manifest lock. Not
+    /// `RecordingStore::recover`, which takes the whole device's recordings: a live one of this or
+    /// another process would be marked too.
+    fn recover_one(&self, device: &str, id: &str) -> Result<sim_core::recording::Manifest, String> {
+        self.store
+            .update(device, id, |m| {
+                if m.state.is_live() {
+                    m.state = sim_core::recording::State::Partial;
+                    let why = "crashed: the process writing it died".to_owned();
+                    if !m.warnings.contains(&why) {
+                        m.warnings.push(why);
+                    }
+                }
+                m.clone()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Recovers the recordings of `device` whose owner died (before a new one starts beside them).
+    fn recover_dead(&self, device: &str) {
+        let Ok(list) = self.store.list(Some(device)) else { return };
+        for m in list.iter().filter(|m| m.state.is_live()) {
+            let _ = self.read(&m.id);
+        }
     }
 
     /// Ends the takes whose lease lapsed, each marked with why.

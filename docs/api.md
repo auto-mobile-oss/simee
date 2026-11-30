@@ -1278,8 +1278,13 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   the recording is written (every file is append-only: a torn last line is skipped by readers);
   `recording {id, keep}` pins (`true`, the default for a take) or unpins it against pruning.
   `recording_delete` removes the directory and refuses a recording that is recording or
-  finalizing (one a process died in stays `recording` until a later simee recovers it as
-  `partial`).
+  finalizing. A take holds an exclusive lock on `live.lock` in its directory while its process
+  runs, which the kernel releases when the process dies: a recording that says `recording` but
+  whose lock is free is marked `partial` (warning `crashed`) the next time any call reads it
+  (`record_status`, `record_stop`, `recording_delete`) or a recording starts on its device, and
+  then stops and deletes like any other. One whose lock is held is another process's, live. A take
+  that cannot write its manifest (a full disk) finishes as `partial` with its error in
+  `warnings`, sealing the segment it holds.
 - **Markers.** `record_mark {id | device, label}` appends `{"track": "marker", "type": "marker",
   "args": {"label": …}}` to `events.jsonl` at the recording clock's now and returns `t_ns`; with
   `device` every recording of this process on the device gets it.

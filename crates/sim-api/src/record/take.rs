@@ -5,7 +5,7 @@
 //! `record_status` or `record_mark` from another thread) reaches the take through its [`Progress`]
 //! and its events sink, both behind locks held for a moment.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -68,6 +68,7 @@ pub(super) struct Setup {
     pub max_size_in_force: Option<u32>,
     pub max_size_requested: u32,
     pub events: DiskSink,
+    pub live: Option<std::fs::File>,
 }
 
 pub(super) struct Take {
@@ -89,9 +90,33 @@ pub(super) struct Take {
     store: RecordingStore,
     clock: Mutex<ClockMap>,
     stop: AtomicBool,
+    /// Tests: the next tick fails as a full disk would.
+    #[cfg(test)]
+    pub fail_tick: AtomicBool,
+    /// The lock that says a process is writing this recording: held while the take runs, and released
+    /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
+    live: Mutex<Option<std::fs::File>>,
     progress: Mutex<Progress>,
     events: Mutex<DiskSink>,
     worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The name of the lock file a take holds in its directory.
+pub(super) const LIVE_LOCK: &str = "live.lock";
+
+/// Takes the lock that marks `dir` as being written by this process.
+pub(super) fn hold_live(dir: &Path) -> std::io::Result<std::fs::File> {
+    let file = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Whether some process holds `dir`'s live lock (or the lock can't be read: then assume so).
+pub(super) fn has_live_owner(dir: &Path) -> bool {
+    let Ok(file) = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK)) else {
+        return true;
+    };
+    !matches!(file.try_lock(), Ok(()))
 }
 
 /// Compares in time that doesn't depend on where the tokens first differ.
@@ -120,6 +145,9 @@ impl Take {
             store: setup.store,
             clock: Mutex::new(setup.clock),
             stop: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_tick: AtomicBool::new(false),
+            live: Mutex::new(setup.live),
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
             worker: Mutex::default(),
@@ -229,6 +257,7 @@ impl Take {
         }
         drop(sub);
         self.progress().ended = true;
+        *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     fn pump(&self, sub: &Subscription, ready: &mut Option<SyncSender<Result<(), String>>>) -> Result<(), String> {
@@ -255,8 +284,17 @@ impl Take {
             if last_tick.elapsed() >= Duration::from_secs(1) {
                 last_tick = Instant::now();
                 self.progress().dropped = sub.dropped();
-                self.tick()?;
+                if let Err(e) = self.tick() {
+                    // The files can't be written (a full disk): finish what is on hand rather than leave a
+                    // take that is `recording` for good.
+                    result = Err(e);
+                    break;
+                }
             }
+        }
+        if let Err(e) = &result {
+            self.warn(format!("error: {e}"));
+            self.progress().error = Some(e.clone());
         }
         self.progress().dropped = sub.dropped();
         let finished = self.finish(segmenter);
@@ -354,6 +392,10 @@ impl Take {
 
     /// Once a second: flushes a quiet events track and keeps the clock's snapshots.
     fn tick(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.fail_tick.load(Ordering::SeqCst) {
+            return Err("manifest: injected write failure".into());
+        }
         self.events().tick(i64::try_from(self.now_ns()).unwrap_or(i64::MAX));
         let (mono, unix) = ((self.mono)(), (self.wall)());
         let changed = {
@@ -405,8 +447,9 @@ impl Take {
             let p = self.progress();
             (p.warnings.clone(), p.bytes, p.markers)
         };
+        let failed = self.progress().error.is_some();
         let done = self.update(|m| {
-            m.state = State::Complete;
+            m.state = if failed { State::Partial } else { State::Complete };
             if let Some(end) = tail {
                 m.span.t1_ns = m.span.t1_ns.max(end);
             }

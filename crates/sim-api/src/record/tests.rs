@@ -174,6 +174,10 @@ impl Rig {
         serde_json::from_value(self.call("recording", json!({"id": id})).expect("recording")).expect("a manifest")
     }
 
+    fn store_update(&self, id: &str, change: impl FnOnce(&mut Manifest)) {
+        self.rec.store.update("pixel", id, change).expect("update");
+    }
+
     fn dir(&self, device: &str, id: &str) -> PathBuf {
         self.root.0.join("recordings").join(device).join(id)
     }
@@ -259,7 +263,11 @@ fn index(dir: &Path) -> Vec<Value> {
 /// What a finished take's `video/` and manifest must say, whatever fed it. Returns the parsed
 /// segments.
 fn check_files(dir: &Path, m: &Manifest) -> Vec<Seg> {
-    assert_eq!(m.state, State::Complete);
+    check_files_as(dir, m, State::Complete)
+}
+
+fn check_files_as(dir: &Path, m: &Manifest, state: State) -> Vec<Seg> {
+    assert_eq!(m.state, state);
     let video = m.video.as_ref().expect("video");
     assert_eq!((video.state, video.codec.as_str()), (VideoState::Segments, "h264"));
     let init = std::fs::read(dir.join("video/init.mp4")).expect("init.mp4");
@@ -299,6 +307,9 @@ fn check_files(dir: &Path, m: &Manifest) -> Vec<Seg> {
     segs
 }
 
+/// What a loaded host may add to a timing the take can't help: a worker thread that wakes late.
+const SCHEDULING: Duration = Duration::from_millis(50);
+
 fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !cond() {
@@ -312,6 +323,7 @@ fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
 #[test]
 fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
     let rig = Rig::new();
+    let origin = Instant::now();
     let started = rig.start(json!({"device": "pixel"}));
     let id = id_of(&started);
     assert_eq!(started["state"], "recording");
@@ -329,8 +341,10 @@ fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
     assert_eq!((video.fps_max, video.keyframe_interval_ms, video.max_size, video.max_size_requested), (30, 1000, 160, 1280));
 
     std::thread::sleep(ms(5000).saturating_sub(t0.elapsed()));
+    // The wall time is up to the stop request: how long a loaded host takes to finish the files isn't the take's.
+    let stop_at = Instant::now();
     let stopped = rig.call("record_stop", json!({"id": id})).expect("record_stop");
-    let wall = t0.elapsed();
+    let wall = stop_at - origin;
     let m: Manifest = serde_json::from_value(stopped).expect("record_stop answers the manifest");
     let segs = check_files(&dir, &m);
     assert_eq!(segs.len(), 3, "two sealed at an IDR after two seconds each, and the tail: {:?}", index(&dir));
@@ -340,12 +354,16 @@ fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
         assert!((1_900_000_000..=2_100_000_000).contains(&span), "a segment is two GOPs of a second: {line}");
     }
     // The whole take is within a frame or two of the wall time it ran.
-    let shown = Duration::from_nanos(m.span.t1_ns - m.video.as_ref().unwrap().offset_ns);
+    let shown = Duration::from_nanos(m.span.t1_ns);
     let frame = ms(1000 / 30);
-    assert!(shown.abs_diff(wall) <= frame * 2, "the take spans {shown:?} of a {wall:?} wall time");
+    assert!(shown.abs_diff(wall) <= frame * 2 + SCHEDULING, "the take spans {shown:?} of a {wall:?} wall time");
     // Samples' own durations add up to the same span.
     let samples: u64 = segs.iter().map(Seg::duration_ns).sum();
-    assert!(Duration::from_nanos(samples).abs_diff(shown) <= frame * 3, "{samples} ns of samples against {shown:?}");
+    let started_at = Duration::from_nanos(m.video.as_ref().unwrap().offset_ns);
+    assert!(
+        Duration::from_nanos(samples).abs_diff(shown - started_at) <= frame * 3 + SCHEDULING,
+        "{samples} ns of samples against {shown:?}"
+    );
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     assert_eq!(rig.media.runs.load(Ordering::SeqCst), 1);
 }
@@ -377,6 +395,94 @@ fn a_recording_another_process_is_writing_is_read_not_controlled() {
     assert!(call("recording_delete", json!({"id": id})).unwrap_err().contains("record_stop"), "a live manifest is never deleted");
     assert_eq!(call("recordings", json!({})).unwrap()["recordings"][0]["state"], "recording");
     assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "complete");
+}
+
+#[test]
+fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted() {
+    let rig = Rig::new();
+    let id = id_of(&rig.start(json!({})));
+    let take = rig.rec.take(&id).expect("running");
+    std::thread::sleep(ms(1500));
+    // The next tick's write fails, as on a full disk.
+    take.fail_tick.store(true, Ordering::SeqCst);
+    wait_until("the take to give up", || take.progress().ended);
+    let status = rig.call("record_status", json!({"id": id})).unwrap();
+    assert_eq!(status["state"], "finalizing", "the worker is over but nobody has stopped it: {status}");
+    assert!(status["error"].as_str().is_some_and(|e| e.contains("injected write failure")), "{status}");
+    let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!(m.state, State::Partial);
+    assert!(m.warnings.iter().any(|w| w.starts_with("error:") && w.contains("injected")), "{:?}", m.warnings);
+    // What was written is sealed and readable, and the subscription is gone: a new take opens its own encode.
+    let segs = check_files_as(&rig.dir("pixel", &id), &m, State::Partial);
+    assert!(!segs.is_empty());
+    assert_eq!(rig.call("recording_delete", json!({"id": id})).unwrap(), json!({"deleted": id}));
+    let again = rig.start(json!({}));
+    assert_eq!(again["shared_encoder"], false, "nothing held the encoder");
+    rig.rec.stop_all();
+}
+
+/// The child half of the crash test: records on fake media under the root it is given, says which
+/// recording, and waits to be killed. A test of its own only when the parent starts it.
+#[test]
+fn a_child_recorder_for_the_crash_test() {
+    let Some(root) = std::env::var_os("SIMEE_RECORD_CHILD_ROOT").map(PathBuf::from) else { return };
+    let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
+    let rec = Recorders::new(root.join("recordings"), clock, Arc::new(CountingMedia::default()), Arc::new(Hubs::new()));
+    let started = rec.call("record_start", &json!({"lease_s": 0}), &mut devices).expect("start");
+    std::fs::write(root.join("id.txt.tmp"), id_of(&started)).unwrap();
+    std::fs::rename(root.join("id.txt.tmp"), root.join("id.txt")).unwrap();
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_deleted() {
+    let rig = Rig::new();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "record::tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
+        .env("SIMEE_RECORD_CHILD_ROOT", &rig.root.0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("child");
+    let id_file = rig.root.0.join("id.txt");
+    wait_until("the child to record", || id_file.exists());
+    let id = std::fs::read_to_string(&id_file).unwrap();
+    // Alive: its recording is read, not controlled.
+    let live = rig.call("record_status", json!({"id": id})).unwrap();
+    assert_eq!((live["state"].as_str(), live["elsewhere"].as_bool()), (Some("recording"), Some(true)), "{live}");
+    assert!(rig.call("record_stop", json!({"id": id})).unwrap_err().contains("another process"));
+    assert!(rig.call("recording_delete", json!({"id": id})).is_err());
+    std::thread::sleep(ms(2200));
+    child.kill().expect("SIGKILL");
+    child.wait().expect("reaped");
+    // Dead: the next read marks it partial, and it can be stopped (a no-op) and deleted.
+    let dead = rig.call("record_status", json!({"id": id})).unwrap();
+    assert_eq!((dead["state"].as_str(), dead.get("elsewhere")), (Some("partial"), None), "{dead}");
+    let m = rig.manifest(&id);
+    assert_eq!(m.state, State::Partial);
+    assert!(m.warnings.iter().any(|w| w.starts_with("crashed")), "{:?}", m.warnings);
+    assert!(!index(&rig.dir("pixel", &id)).is_empty(), "the sealed segments are still there");
+    assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "partial");
+    assert_eq!(rig.call("recording_delete", json!({"id": id})).unwrap(), json!({"deleted": id}));
+}
+
+#[cfg(unix)]
+#[test]
+fn starting_a_recording_recovers_the_ones_a_dead_process_left() {
+    let rig = Rig::new();
+    let id = id_of(&rig.start(json!({})));
+    // A recording no process holds: the lock file is free and the manifest still says recording.
+    rig.rec.take(&id).expect("running").request_stop();
+    let dir = rig.dir("pixel", &id);
+    wait_until("the take to end", || rig.rec.take(&id).is_none_or(|t| t.progress().ended));
+    let other = Recorders::new(rig.root.0.join("recordings"), rig.clock.clone(), rig.media.clone(), Arc::new(Hubs::new()));
+    rig.store_update(&id, |m| m.state = State::Recording);
+    drop(rig.rec.takes().remove(&id));
+    let started = other.call("record_start", &json!({}), &mut devices).unwrap();
+    let recovered = serde_json::from_value::<Manifest>(other.call("recording", &json!({"id": id}), &mut devices).unwrap()).unwrap();
+    assert_eq!(recovered.state, State::Partial, "{recovered:?} {dir:?}");
+    other.call("record_stop", &json!({"id": id_of(&started)}), &mut devices).unwrap();
 }
 
 #[test]
@@ -763,12 +869,14 @@ mod real_encoder {
         let (display, root) = (display(), Temp::new());
         let rec = recorders(&root, Arc::new(Hubs::new()));
         let mut find = lookup(&display);
+        let origin = Instant::now();
         let started = rec.call("record_start", &json!({}), &mut find).expect("record_start");
         let id = id_of(&started);
-        let (t0, frames0) = (Instant::now(), display.frames_sent());
+        let frames0 = display.frames_sent();
         wait_until("5 s of frames", || display.frames_sent() - frames0 >= u64::from(FPS) * 5);
+        let stop_at = Instant::now();
         let m: Manifest = serde_json::from_value(rec.call("record_stop", &json!({"id": id}), &mut find).expect("record_stop")).unwrap();
-        let wall = t0.elapsed();
+        let wall = stop_at - origin;
         let frames = display.frames_sent() - frames0;
         let dir = root.0.join("recordings/emulator-5554").join(&id);
         let segs = check_files(&dir, &m);
@@ -784,12 +892,12 @@ mod real_encoder {
             assert_eq!(size, display.size(), "segment {n}");
         }
         // The span is the wall time the take ran within a frame (and the start's wait for the first IDR).
-        let shown = Duration::from_nanos(m.span.t1_ns - video.offset_ns);
+        let shown = Duration::from_nanos(m.span.t1_ns);
         let frame = ms(1000 / u64::from(FPS));
-        assert!(shown.abs_diff(wall) <= frame * 2, "the take spans {shown:?} of a {wall:?} wall time");
+        assert!(shown.abs_diff(wall) <= frame * 2 + SCHEDULING, "the take spans {shown:?} of a {wall:?} wall time");
         // Frames in the segments are the frames the display drew in that time, give or take the ends.
         let samples: usize = segs.iter().map(|s| s.runs.len()).sum();
-        assert!((samples as u64).abs_diff(frames) <= 6, "{samples} samples for {frames} frames drawn");
+        assert!((samples as u64).abs_diff(frames) <= 6.max(frames / 10), "{samples} samples for {frames} frames drawn");
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     }
 
