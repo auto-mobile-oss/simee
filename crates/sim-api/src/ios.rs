@@ -2999,17 +2999,24 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "carplay" => {
             let on = need_bool(p, "on")?;
             let device = s.device(p)?;
-            let plan = device.set_carplay(on).map_err(err)?;
-            if plan.shim {
-                // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). A shim that
-                // can't go in leaves CarPlay off rather than attached and black.
-                if let Err(e) = carplay_shim(&device, on) {
-                    if on {
-                        let _ = device.set_carplay(false);
+            // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). It goes in before
+            // the display attaches, since the attach launches CarPlayApp: attaching first crashed
+            // that launch. A shim that can't go in leaves CarPlay off rather than attached and black.
+            let shim = sim_core::carplay::plan(&device.info().runtime_id).is_ok_and(|plan| plan.shim);
+            if on && shim {
+                carplay_shim(&device, true)?;
+            }
+            let plan = match device.set_carplay(on) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    if on && shim {
                         let _ = carplay_shim(&device, false);
                     }
-                    return Err(e);
+                    return Err(err(e));
                 }
+            };
+            if !on && plan.shim {
+                carplay_shim(&device, false)?;
             }
             let size = carplay_screen(plan);
             Ok(if on { json!({"display": "carplay", "width": size.width, "height": size.height}) } else { Value::Null })
