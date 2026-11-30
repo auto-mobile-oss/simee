@@ -27,6 +27,8 @@ inspect = ["dep:rustls", "dep:rcgen", "dep:aws-lc-rs", "dep:webpki-roots"]
 base64.workspace = true
 flate2.workspace = true
 serde.workspace = true
+# Mock rules (#708): their file, and a body given as JSON.
+serde_json.workspace = true
 # `inspect`: the Android store name of the CA (`sim_core::cert::md5`).
 sim-core.workspace = true
 rustls = { workspace = true, optional = true, features = ["tls12"] }
@@ -35,7 +37,6 @@ aws-lc-rs = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

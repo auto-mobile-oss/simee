@@ -573,6 +573,8 @@ pub struct Exchange {
     pub responded: Option<Instant>,
     /// Why it ended without a whole response.
     pub error: Option<String>,
+    /// The mock rule that answered or changed it (#708).
+    pub mocked: Option<String>,
     /// What its header lists hold of the budget.
     headers_held: HeaderHold,
 }
@@ -602,6 +604,7 @@ impl Exchange {
             bytes_down: 0,
             responded: None,
             error: None,
+            mocked: None,
             headers_held: HeaderHold { budget: budget.cloned(), held: 0, starved: false },
         }
     }
@@ -677,6 +680,7 @@ impl Exchange {
             response_body,
             inspect: Some(inspect.to_owned()),
             inspect_note,
+            mocked: self.mocked,
         }
     }
 }
@@ -689,6 +693,10 @@ pub trait Watcher: Send {
     fn server(&mut self, data: &[u8], now: Instant) -> Vec<Exchange>;
     /// The connection closed: every exchange still open, ended.
     fn close(&mut self, now: Instant) -> Vec<Exchange>;
+    /// Mock rule `rule` decided exchange `key` (#708): the request's number on the connection
+    /// from 1 (HTTP/1.1) or its stream (HTTP/2). It may come before the watcher has seen the
+    /// request.
+    fn mark(&mut self, _key: u32, _rule: &str) {}
 }
 
 #[cfg(test)]

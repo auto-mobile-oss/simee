@@ -93,6 +93,10 @@ pub struct Flow {
     pub inspect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspect_note: Option<String>,
+    /// The mock rule that answered the request instead of the origin, or changed it on its way
+    /// (#708): its `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mocked: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -130,6 +134,7 @@ impl Flow {
             response_body: None,
             inspect: None,
             inspect_note: None,
+            mocked: None,
         }
     }
 
@@ -223,6 +228,8 @@ pub(crate) struct Shared {
     /// ends them.
     live: Mutex<std::collections::HashMap<u64, TcpStream>>,
     live_seq: AtomicU64,
+    /// Mock rules (#708), applied to connections inspection decrypts or watches.
+    pub(crate) mocks: crate::mock::File,
 }
 
 /// A connection in [`Shared::live`]; it leaves when this drops.
@@ -449,6 +456,7 @@ impl Proxy {
             generation: AtomicU64::new(0),
             live: Mutex::default(),
             live_seq: AtomicU64::new(0),
+            mocks: crate::mock::File::default(),
         });
         // A body arriving with the budget spent makes the log give up its oldest bodies.
         let weak = Arc::downgrade(&shared);
@@ -550,6 +558,23 @@ impl Proxy {
             return i.pinned();
         }
         Vec::new()
+    }
+
+    /// Follows the mock rules file at `path` (none: no rules) from now on (#708), re-reading it
+    /// when it changes. Rules act on what inspection decrypts or watches; connections open now
+    /// close when there are rules, so the app's next requests meet them. Returns the rules read.
+    pub fn set_mocks(&self, path: Option<std::path::PathBuf>) -> Result<Arc<crate::mock::Rules>, String> {
+        let rules = self.shared.mocks.set(path)?;
+        if !rules.is_empty() {
+            self.shared.end_live();
+        }
+        Ok(rules)
+    }
+
+    /// The mock rules now, the file they come from, and why the file's latest edit couldn't be
+    /// read (the rules before it stay).
+    pub fn mocks(&self) -> (Arc<crate::mock::Rules>, Option<std::path::PathBuf>, Option<String>) {
+        self.shared.mocks.now()
     }
 
     /// Connections accepted so far.
@@ -754,9 +779,13 @@ fn connect_and_tunnel(
         }
     };
     let (limit, generation) = s.capture_limit();
+    // Mock rules act on a plain request only while inspection watches it: the mocker sends the
+    // request on, or answers it.
+    let mocking = limit.is_some() && matches!(ask, Ask::Plain { .. }) && !s.mocks.rules().is_empty();
     let ready = match &ask {
         Ask::Tunnel if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
         Ask::Tunnel => client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
+        Ask::Plain { .. } if mocking => Ok(()),
         Ask::Plain { forward, .. } => upstream.write_all(forward),
     };
     if ready.is_err() {
@@ -790,7 +819,12 @@ fn connect_and_tunnel(
             let mut w = crate::h1::H1::new("http", limit).with_budget(s.budget.clone());
             let _ = w.client(&seen, started);
             let watch = Watch::new(Box::new(w), &host, port, "plain", generation);
-            let (up, down) = tunnel(s, client, upstream, &host, Some(&watch));
+            let (up, down) = if mocking {
+                let m = Mocking::new(Box::new(crate::mock_h1::MockH1::default()));
+                tunnel_mocked(s, client, upstream, &host, &watch, &m, &forward)
+            } else {
+                tunnel(s, client, upstream, &host, Some(&watch))
+            };
             if watch.finish(s, Instant::now()) == 0 && !watch.stale(s) {
                 flow.bytes_up = up + forward.len() as u64;
                 flow.bytes_down = down;
@@ -839,6 +873,13 @@ impl Watch {
             s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
         }
         n
+    }
+
+    /// Mock rule `rule` decided exchange `key` (a request number or a stream).
+    pub fn mark(&self, key: u32, rule: &str) {
+        if let Ok(mut w) = self.watcher.lock() {
+            w.mark(key, rule);
+        }
     }
 
     /// The connection closed: logs what was still open; returns how many exchanges it logged in
@@ -898,6 +939,227 @@ pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &
     })
 }
 
+/// The most bytes for the device that wait behind a write in progress before the origin's
+/// direction stops making more.
+const OUTBOX_ROOM: usize = 1 << 20;
+
+/// What the mocker made for the device and hasn't been written yet, in the order made.
+#[derive(Default)]
+struct Outbox {
+    queue: std::collections::VecDeque<Vec<u8>>,
+    bytes: usize,
+    /// A thread is writing the queue out.
+    flushing: bool,
+    /// A write failed: the device is gone.
+    failed: bool,
+}
+
+/// A connection's mocker (#708) and how its output reaches each side. Bytes for the device are
+/// shown to the watcher and queued while the mocker's lock is held, so they reach the device in
+/// the order the mocker made them, whichever direction's thread made them. They are written after
+/// the lock is let go, by one thread at a time: a write that blocks (a device not reading until
+/// its own upload is read) never keeps the other direction from the mocker, which is what reads
+/// that upload.
+pub(crate) struct Mocking {
+    mocker: Mutex<Box<dyn crate::mock::Mocker>>,
+    outbox: Mutex<Outbox>,
+    drained: std::sync::Condvar,
+}
+
+/// Writes bytes to one side; false once it can't.
+pub(crate) type Sink<'a> = &'a (dyn Fn(&[u8]) -> bool + Sync);
+
+impl Mocking {
+    pub fn new(mocker: Box<dyn crate::mock::Mocker>) -> Self {
+        Mocking { mocker: Mutex::new(mocker), outbox: Mutex::default(), drained: std::sync::Condvar::new() }
+    }
+
+    /// Marks, shows and queues what `out` has for the device, under the mocker's lock (`_held`).
+    fn to_device(&self, s: &Shared, watch: Option<&Watch>, out: &crate::mock::Out) {
+        if let Some(w) = watch {
+            for (key, rule) in &out.marks {
+                w.mark(*key, rule);
+            }
+        }
+        if out.device.is_empty() {
+            return;
+        }
+        if let Some(w) = watch {
+            w.feed(s, false, &out.device, Instant::now());
+        }
+        if let Ok(mut o) = self.outbox.lock() {
+            o.bytes += out.device.len();
+            o.queue.push_back(out.device.clone());
+        }
+    }
+
+    /// Writes the queue to the device unless another thread is already doing so (it takes what
+    /// was just queued too). False once a write has failed. Holds no lock while it writes.
+    fn flush(&self, device: Sink<'_>) -> bool {
+        let Ok(mut o) = self.outbox.lock() else { return false };
+        if o.flushing {
+            return !o.failed;
+        }
+        o.flushing = true;
+        loop {
+            let Some(b) = o.queue.pop_front() else {
+                o.flushing = false;
+                self.drained.notify_all();
+                return !o.failed;
+            };
+            o.bytes -= b.len();
+            drop(o);
+            self.drained.notify_all();
+            let ok = device(&b);
+            let Ok(mut g) = self.outbox.lock() else { return false };
+            if !ok {
+                g.failed = true;
+                g.queue.clear();
+                g.bytes = 0;
+            }
+            o = g;
+        }
+    }
+
+    /// Waits while a lot is queued for the device and being written: the origin can't be read
+    /// further than the device takes.
+    fn wait_for_room(&self) {
+        let Ok(mut o) = self.outbox.lock() else { return };
+        while o.bytes > OUTBOX_ROOM && o.flushing && !o.failed {
+            let Ok(g) = self.drained.wait(o) else { return };
+            o = g;
+        }
+    }
+
+    /// Bytes the device sent (the watcher has seen them). `later` is told of answers due after a
+    /// delay. Returns whether the relay goes on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn up(
+        &self,
+        s: &Shared,
+        host: &str,
+        watch: Option<&Watch>,
+        data: &[u8],
+        device: Sink<'_>,
+        origin: Sink<'_>,
+        later: &dyn Fn(Duration, u32),
+    ) -> bool {
+        let rules = s.mocks.rules();
+        let Ok(mut m) = self.mocker.lock() else { return false };
+        let mut out = m.client(data, &rules);
+        loop {
+            self.to_device(s, watch, &out);
+            drop(m);
+            let ok = self.flush(device);
+            s.pace(out.device.len(), false, host);
+            for (d, stream) in out.later.drain(..) {
+                later(d, stream);
+            }
+            if !out.origin.is_empty() {
+                s.pace(out.origin.len(), true, host);
+                if !origin(&out.origin) {
+                    return false;
+                }
+            }
+            if !ok || out.fail.is_some() {
+                return false;
+            }
+            let Some(wait) = out.wait else { return true };
+            std::thread::sleep(wait);
+            m = match self.mocker.lock() {
+                Ok(m) => m,
+                Err(_) => return false,
+            };
+            out = m.resume(&s.mocks.rules());
+        }
+    }
+
+    /// Bytes the origin sent. Returns whether the relay goes on.
+    pub fn down(&self, s: &Shared, host: &str, watch: Option<&Watch>, data: &[u8], device: Sink<'_>, origin: Sink<'_>) -> bool {
+        self.wait_for_room();
+        let Ok(mut m) = self.mocker.lock() else { return false };
+        let out = m.server(data);
+        self.to_device(s, watch, &out);
+        drop(m);
+        let ok = self.flush(device);
+        s.pace(out.device.len(), false, host);
+        ok && out.fail.is_none() && (out.origin.is_empty() || origin(&out.origin))
+    }
+
+    /// Sends `stream`'s answer, its delay over.
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub fn release(&self, s: &Shared, watch: Option<&Watch>, stream: u32, device: Sink<'_>) {
+        let Ok(mut m) = self.mocker.lock() else { return };
+        let out = crate::mock::Out { device: m.release(stream), ..Default::default() };
+        self.to_device(s, watch, &out);
+        drop(m);
+        self.flush(device);
+    }
+}
+
+/// [`tunnel`] for a plain HTTP connection mock rules apply to: `first` is the request already
+/// read (in origin form), which the mocker sends on or answers.
+pub(crate) fn tunnel_mocked(
+    s: &Shared,
+    client: TcpStream,
+    upstream: TcpStream,
+    host: &str,
+    watch: &Watch,
+    mocking: &Mocking,
+    first: &[u8],
+) -> (u64, u64) {
+    let _ = client.set_nodelay(true);
+    let _ = upstream.set_nodelay(true);
+    let (Ok(mut client_rd), Ok(mut upstream_rd)) = (client.try_clone(), upstream.try_clone()) else { return (0, 0) };
+    let dev = Mutex::new(client);
+    let org = Mutex::new(upstream);
+    let write = |m: &Mutex<TcpStream>, b: &[u8]| m.lock().is_ok_and(|mut w| w.write_all(b).is_ok());
+    let to_dev = |b: &[u8]| write(&dev, b);
+    let to_org = |b: &[u8]| write(&org, b);
+    let end = |m: &Mutex<TcpStream>, how: Shutdown| {
+        if let Ok(w) = m.lock() {
+            let _ = w.shutdown(how);
+        }
+    };
+    let last_up = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        let up = scope.spawn(|| {
+            let mut total = 0u64;
+            let mut go = mocking.up(s, host, Some(watch), first, &to_dev, &to_org, &|_, _| {});
+            let mut buf = [0u8; 16 * 1024];
+            while go {
+                let n = match client_rd.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                watch.feed(s, true, &buf[..n], Instant::now());
+                turnaround(s, host, true, &last_up);
+                total += n as u64;
+                go = mocking.up(s, host, Some(watch), &buf[..n], &to_dev, &to_org, &|_, _| {});
+            }
+            end(&org, if go { Shutdown::Write } else { Shutdown::Both });
+            if !go {
+                end(&dev, Shutdown::Both);
+            }
+            total
+        });
+        let mut total = 0u64;
+        let mut buf = [0u8; 16 * 1024];
+        let mut go = true;
+        while go {
+            let n = match upstream_rd.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            turnaround(s, host, false, &last_up);
+            total += n as u64;
+            go = mocking.down(s, host, Some(watch), &buf[..n], &to_dev, &to_org);
+        }
+        end(&dev, if go { Shutdown::Write } else { Shutdown::Both });
+        (up.join().unwrap_or(0), total)
+    })
+}
+
 /// The profile's latency, once per turn from request to response.
 pub(crate) fn turnaround(s: &Shared, host: &str, up: bool, last_up: &AtomicBool) {
     if !up && last_up.swap(false, Ordering::Relaxed) {
@@ -920,6 +1182,67 @@ fn fastrand_percent() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mocker that answers the device with a fixed string on every `server` call, and sends
+    /// the device's bytes on.
+    struct Echo;
+
+    impl crate::mock::Mocker for Echo {
+        fn client(&mut self, data: &[u8], _: &crate::mock::Rules) -> crate::mock::Out {
+            crate::mock::Out { origin: data.to_vec(), ..Default::default() }
+        }
+        fn resume(&mut self, _: &crate::mock::Rules) -> crate::mock::Out {
+            Default::default()
+        }
+        fn server(&mut self, data: &[u8]) -> crate::mock::Out {
+            crate::mock::Out { device: data.to_vec(), ..Default::default() }
+        }
+    }
+
+    /// A write to the device that blocks (its app isn't reading until its upload is read) doesn't
+    /// hold the mocker: the other direction still gets through it, which is what reads the upload.
+    /// What was queued behind the blocked write goes out in the order it was made.
+    #[test]
+    fn a_blocked_device_write_does_not_hold_the_mocker() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join(format!("sim-netshape-outbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let s = &*proxy.shared;
+        let mocking = Mocking::new(Box::new(Echo));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let wrote = Mutex::new(Vec::<u8>::new());
+        let device = |b: &[u8]| {
+            let first = wrote.lock().expect("wrote").is_empty();
+            if first {
+                entered_tx.send(()).ok();
+                go_rx.lock().expect("go").recv().ok();
+            }
+            wrote.lock().expect("wrote").extend_from_slice(b);
+            true
+        };
+        let origin = |_: &[u8]| true;
+        std::thread::scope(|scope| {
+            let down = scope.spawn(|| mocking.down(s, "a.test", None, b"one", &device, &origin));
+            entered_rx.recv_timeout(Duration::from_secs(10)).expect("the first write is blocked");
+            // The mocker is free: the upload gets through it, and so does another answer.
+            let (done_tx, done_rx) = mpsc::channel();
+            let (mocking, device, origin) = (&mocking, &device, &origin);
+            let up = scope.spawn(move || {
+                let ok = mocking.up(s, "a.test", None, b"upload", device, origin, &|_, _| {});
+                let more = mocking.down(s, "a.test", None, b"two", device, origin);
+                done_tx.send((ok, more)).ok();
+            });
+            assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)).expect("the mocker was held by a blocked write"), (true, true));
+            go_tx.send(()).expect("go");
+            assert!(down.join().expect("down"));
+            up.join().expect("up");
+        });
+        assert_eq!(&*wrote.lock().expect("wrote"), b"onetwo", "in the order the mocker made them");
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn parses_authorities_and_uris() {

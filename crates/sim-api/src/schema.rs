@@ -126,6 +126,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // network_replay (#648): the seq of the flow to send again.
         "flow" => Int,
         "bodies" | "reveal" => Bool,
+        // network_mock (#708): a rules file the proxy follows.
+        "file" => Str,
         // network_inspect on Android without root: "manual" (#873).
         "trust" => Str,
         // Trusted CAs (#685): cert_install's certificate and cert_remove's fingerprint.

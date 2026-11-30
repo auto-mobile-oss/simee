@@ -113,6 +113,9 @@ pub struct EntryNote {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inspect_note: Option<String>,
     pub outcome: String,
+    /// The mock rule that answered or changed it (#708).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mocked: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -355,7 +358,13 @@ fn entry(f: &Flow, url: &str, opts: Options) -> Entry {
         cache: Cache {},
         timings,
         comment: notes.join("; "),
-        simee: EntryNote { seq: f.seq, inspect: f.inspect.clone(), inspect_note: f.inspect_note.clone(), outcome: f.outcome.clone() },
+        simee: EntryNote {
+            seq: f.seq,
+            inspect: f.inspect.clone(),
+            inspect_note: f.inspect_note.clone(),
+            outcome: f.outcome.clone(),
+            mocked: f.mocked.clone(),
+        },
     }
 }
 
@@ -594,6 +603,7 @@ mod tests {
         assert_eq!(e["response"]["bodySize"], 20);
         assert!(c.get("encoding").is_none());
         assert_eq!(e["_simee"]["seq"], 7);
+        assert!(e["_simee"].get("mocked").is_none(), "only a mocked flow says so");
         assert_eq!(log["_simee"]["entries"], 1);
     }
 

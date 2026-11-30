@@ -87,6 +87,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
         "perf_check" | "perf_baselines" => Read,
+        // Mock rules (#708): listing reads; setting is under Danger, with `network_shape`.
+        "network_mocks" => Read,
         // The host's SDK, AVD homes and goldens, listed (#859).
         "tooling_inventory" => Read,
         // Reads the manifest cache and fetches manifests older than a day: no archive, no change to the SDK (#860).
@@ -133,12 +135,14 @@ pub fn effect(method: &str) -> Option<Effect> {
         // permissions) to any exported receiver of any app: closer to `push` than to a tap.
         // `network_inspect` changes what the device trusts (a root CA) and reads its HTTPS;
         // `network_replay` sends a captured request again, with the device's credentials, to a
-        // server that may act on it (a POST twice).
+        // server that may act on it (a POST twice). `network_mock` changes what apps receive
+        // (answers, delays, rewrites), as `network_shape` does what they can reach.
         "exec"
         | "launch"
         | "push"
         | "notify"
         | "network_shape"
+        | "network_mock"
         | "network_inspect"
         | "network_replay"
         | "console"
@@ -280,8 +284,8 @@ pub fn group(method: &str) -> Option<Group> {
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_inspect" | "network_clear"
-        | "network_env" | "cellular" => Network,
+        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_replay" | "network_mock" | "network_mocks"
+        | "network_inspect" | "network_clear" | "network_env" | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,

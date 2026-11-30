@@ -90,7 +90,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | Doesn't confirm | Why not, and what to do |
 | --- | --- |
 | `write`, `defaults_write`, `prefs_write`, and a `prefs_batch` that only sets | They replace a value with another: the work of a test run, which an agent does constantly. Add them to `confirm` for a client that shouldn't |
-| `exec`, `launch`, `push`, `notify`, `network_shape`, the rest of `console` | They run code or change state, but delete nothing by themselves. `exec` can do anything its program can: put it in `confirm`, or out of the client's toolsets, where that matters |
+| `exec`, `launch`, `push`, `notify`, `network_shape`, `network_mock`, the rest of `console` | They run code or change state, but delete nothing by themselves. `network_mock` changes what the device's apps receive (canned answers, delays, rewritten responses), so its tool is marked destructive like `network_shape`'s; it reads the `file` and `body_file` paths it is given from this host (regular files only, at most 16 MiB) and writes its own rules file owner-only. `exec` can do anything its program can: put it in `confirm`, or out of the client's toolsets, where that matters |
 | `terminate`, `stream_stop`, `camera_unlink` | They stop something that starts again |
 | `export`, `audio_capture_start`, `network_har` without `bodies` or `reveal` | They write a file on the host where the caller says (`network_har` replaces a file already there; its tool is marked destructive). The policy has no path rules yet |
 

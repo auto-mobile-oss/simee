@@ -721,6 +721,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (needs reveal; Android: only while inspecting)",
     ),
     (
+        "network_mock",
+        "device, rules([{id, match?{method?, host?, path?, query?, headers?}, respond?{status?, headers?, body?, body_file?}, delay_ms?, rewrite_request?{path?, set_headers?, remove_headers?}, rewrite_response?{status?, set_headers?, remove_headers?, body?, body_file?}}]) | file; iOS: set?",
+        "Mock rules in the device's inspecting proxy (rules act on what network_inspect decrypts or watches; HTTP/1.1 and \
+         HTTP/2). The first rule whose match fits a request decides it: match by method, host and path (`*` matches any run), \
+         query and headers ([name, pattern] pairs that must be there). respond: answer instead of the origin (status, \
+         headers, a body (a string as it is, other JSON as JSON) or a body_file read each time); delay_ms: wait first (up to \
+         120000; on HTTP/2 a forwarded request's delay holds the connection's later requests too); rewrite_request: change \
+         the path or headers before the origin gets it; rewrite_response: change the origin's status or headers, or replace \
+         its body. rules are written to simee's file for the device ([] clears them); file instead names an absolute path \
+         to a JSON array of rules simee re-reads whenever it changes (relative body_files are found beside it). Connections \
+         open when rules are set close, so the app's next requests meet them. Each flow a rule decided carries mocked: its \
+         id. network_inspect {on: false} and network_clear drop the rules. Mocked hosts must still be \
+         reachable: the proxy connects to the origin first. Returns rules (how many), file and inspecting",
+    ),
+    (
+        "network_mocks",
+        "device; iOS: set?",
+        "The mock rules the device's proxy follows (network_mock), the file they come from, and error: why the file's latest \
+         edit couldn't be read (the rules before it stay)",
+    ),
+    (
         "network_har",
         "device, path, bodies?, reveal?; iOS: set?",
         "Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
@@ -1122,6 +1143,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_flows",
     "network_har",
     "network_replay",
+    "network_mock",
+    "network_mocks",
     "network_inspect",
     // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
     "certs",
@@ -4192,6 +4215,11 @@ pub(crate) mod tests {
             "network_flows",
             "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
         ),
+        (
+            "network_mock",
+            "its rules are read as the mock rule format, and they go to the inspection proxy network_inspect starts: android_net.rs runs it",
+        ),
+        ("network_mocks", "it lists the inspection proxy's rules, which needs network_inspect on: android_net.rs runs it"),
     ];
 
     /// The parameters an iOS dispatcher arm reads with `need_*` or reports missing, found in its

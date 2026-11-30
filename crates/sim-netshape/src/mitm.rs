@@ -25,7 +25,7 @@ use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig};
 
 use crate::capture::Watcher;
 use crate::inspect::{Fixed, Inspector};
-use crate::proxy::{Flow, Shared, Watch, dial, turnaround};
+use crate::proxy::{Flow, Mocking, Shared, Watch, dial, turnaround};
 
 /// How long the device and the origin each get to finish their handshakes.
 const HANDSHAKE: Duration = Duration::from_secs(15);
@@ -170,7 +170,14 @@ pub(crate) fn intercept(
         _ => Box::new(crate::h1::H1::new("https", limit).with_budget(s.budget.clone())),
     };
     let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation);
-    let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch);
+    // Mock rules (#708) apply to connections opened while there are some.
+    let mocking = (!s.mocks.rules().is_empty()).then(|| {
+        Mocking::new(match chosen.as_deref() {
+            Some(b"h2") => Box::new(crate::mock_h2::MockH2::default()) as Box<dyn crate::mock::Mocker>,
+            _ => Box::new(crate::mock_h1::MockH1::default()),
+        })
+    });
+    let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking.as_ref());
     let now = Instant::now();
     if watch.finish(s, now) > 0 || watch.stale(s) {
         return;
@@ -277,7 +284,9 @@ fn flush(end: &End, mut g: MutexGuard<'_, Connection>) -> io::Result<()> {
 }
 
 /// Relays decrypted bytes between the device's end and the origin's until both close: shaped as a
-/// tunnel is, and shown to `watch`. Returns the plaintext bytes moved (up, down).
+/// tunnel is, and shown to `watch`; through `mocking`'s rules when there are some. Returns the
+/// plaintext bytes moved (up, down).
+#[allow(clippy::too_many_arguments)]
 fn relay(
     s: &Shared,
     host: &str,
@@ -286,6 +295,7 @@ fn relay(
     origin: Connection,
     origin_tcp: TcpStream,
     watch: &Watch,
+    mocking: Option<&Mocking>,
 ) -> (u64, u64) {
     let _ = device_tcp.set_nodelay(true);
     let _ = origin_tcp.set_nodelay(true);
@@ -297,16 +307,98 @@ fn relay(
     let d = End { conn: Mutex::new(device), wr: Mutex::new(device_tcp) };
     let o = End { conn: Mutex::new(origin), wr: Mutex::new(origin_tcp) };
     let last_up = AtomicBool::new(true);
+    // Answers due after a rule's delay: (when, stream), sent by one timer thread.
+    let (tx, rx) = std::sync::mpsc::channel::<(Instant, u32)>();
+    let tx = Mutex::new(Some(tx));
+    let later = |d: Duration, stream: u32| {
+        if let Ok(Some(tx)) = tx.lock().as_deref() {
+            let _ = tx.send((Instant::now() + d, stream));
+        }
+    };
+    let ends = Ends { device: &d, origin: &o };
+    let later: &(dyn Fn(Duration, u32) + Sync) = &later;
+    let mocked: Option<Mocked<'_, '_>> = mocking.map(|m| (m, &ends, later));
     std::thread::scope(|scope| {
-        let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch));
-        let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch);
-        (up.join().unwrap_or(0), down)
+        if let Some((m, ends, _)) = mocked {
+            scope.spawn(move || timers(s, m, watch, rx, ends));
+        }
+        let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch, mocked));
+        let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch, mocked);
+        let up = up.join().unwrap_or(0);
+        // The pumps are done: the timer thread ends with its channel.
+        if let Ok(mut tx) = tx.lock() {
+            tx.take();
+        }
+        (up, down)
     })
 }
 
-/// Reads one end's records, decrypts them and writes the plaintext to the other end.
+/// Both TLS ends, for what a mocker sends either way.
+struct Ends<'a> {
+    device: &'a End,
+    origin: &'a End,
+}
+
+impl Ends<'_> {
+    /// Writes plaintext to `end` and flushes it; false once it can't.
+    fn write(end: &End, b: &[u8]) -> bool {
+        let Ok(mut g) = end.conn.lock() else { return false };
+        g.writer().write_all(b).is_ok() && flush(end, g).is_ok()
+    }
+
+    /// Ends both sides at once: the mocker can't go on.
+    fn abort(&self) {
+        for end in [self.device, self.origin] {
+            if let Ok(w) = end.wr.lock() {
+                let _ = w.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+
+/// Sends each delayed answer when it is due, until the channel closes.
+fn timers(s: &Shared, m: &Mocking, watch: &Watch, rx: std::sync::mpsc::Receiver<(Instant, u32)>, ends: &Ends<'_>) {
+    let mut due: Vec<(Instant, u32)> = Vec::new();
+    loop {
+        let now = Instant::now();
+        let next = due.iter().map(|(t, _)| *t).min();
+        let got = match next {
+            Some(t) if t <= now => Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            Some(t) => rx.recv_timeout(t - now),
+            None => rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+        };
+        match got {
+            Ok(item) => due.push(item),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                let (ready, rest): (Vec<_>, Vec<_>) = due.into_iter().partition(|(t, _)| *t <= now);
+                due = rest;
+                for (_, stream) in ready {
+                    m.release(s, Some(watch), stream, &|b| Ends::write(ends.device, b));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// A pump's mocker, both ends, and where delayed answers go.
+type Mocked<'a, 'b> = (&'a Mocking, &'a Ends<'b>, &'a (dyn Fn(Duration, u32) + Sync));
+
+/// Reads one end's records, decrypts them and writes the plaintext to the other end (or hands it
+/// to the mocker, which writes what it makes of it).
 #[allow(clippy::too_many_arguments)]
-fn pump(s: &Shared, host: &str, from: &End, mut rd: TcpStream, to: &End, up: bool, last_up: &AtomicBool, watch: &Watch) -> u64 {
+fn pump(
+    s: &Shared,
+    host: &str,
+    from: &End,
+    mut rd: TcpStream,
+    to: &End,
+    up: bool,
+    last_up: &AtomicBool,
+    watch: &Watch,
+    mocked: Option<Mocked<'_, '_>>,
+) -> u64 {
     let mut buf = vec![0u8; 16 * 1024];
     let mut plain = Vec::new();
     let mut total = 0u64;
@@ -345,15 +437,32 @@ fn pump(s: &Shared, host: &str, from: &End, mut rd: TcpStream, to: &End, up: boo
             }
         }
         if !plain.is_empty() {
-            watch.feed(s, up, &plain, Instant::now());
             turnaround(s, host, up, last_up);
-            s.pace(plain.len(), up, host);
-            let Ok(mut t) = to.conn.lock() else { break };
-            if t.writer().write_all(&plain).is_err() || flush(to, t).is_err() {
-                break;
+            if let Some((m, ends, later)) = mocked {
+                let device = |b: &[u8]| Ends::write(ends.device, b);
+                let origin = |b: &[u8]| Ends::write(ends.origin, b);
+                let go = if up {
+                    watch.feed(s, true, &plain, Instant::now());
+                    m.up(s, host, Some(watch), &plain, &device, &origin, later)
+                } else {
+                    m.down(s, host, Some(watch), &plain, &device, &origin)
+                };
+                total += plain.len() as u64;
+                plain.clear();
+                if !go {
+                    ends.abort();
+                    break;
+                }
+            } else {
+                watch.feed(s, up, &plain, Instant::now());
+                s.pace(plain.len(), up, host);
+                let Ok(mut t) = to.conn.lock() else { break };
+                if t.writer().write_all(&plain).is_err() || flush(to, t).is_err() {
+                    break;
+                }
+                total += plain.len() as u64;
+                plain.clear();
             }
-            total += plain.len() as u64;
-            plain.clear();
         }
         if eof {
             break;
@@ -830,6 +939,123 @@ mod tests {
         assert_eq!(flows.len(), 2);
         assert_eq!((flows[0].path.as_deref(), flows[0].inspect.as_deref(), flows[0].status), (Some("/a"), Some("plain"), Some(200)));
         assert_eq!(flows[1].url.as_deref(), Some(&*format!("http://127.0.0.1:{origin_port}/b")));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// Writes mock rules beside the rig and points its proxy at them.
+    fn mocks(r: &Rig, rules: serde_json::Value) {
+        let path = r.dir.join("mocks.json");
+        std::fs::write(&path, rules.to_string()).expect("mocks");
+        r.proxy.set_mocks(Some(path)).expect("rules");
+    }
+
+    /// Reads from `tls` until `done` says what came is enough.
+    fn read_until(tls: &mut impl Read, done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+        let mut got = Vec::new();
+        let mut b = [0u8; 4096];
+        while !done(&got) {
+            let n = tls.read(&mut b).expect("read");
+            assert!(n > 0, "closed early: {}", String::from_utf8_lossy(&got));
+            got.extend_from_slice(&b[..n]);
+        }
+        got
+    }
+
+    fn has(got: &[u8], what: &[u8]) -> bool {
+        got.windows(what.len()).any(|w| w == what)
+    }
+
+    /// #708: over decrypted HTTP/1.1 a rule answers without the origin, another rewrites the
+    /// origin's answer, and the rest pass; each flow says which rule decided it.
+    #[test]
+    fn mock_rules_answer_and_rewrite_decrypted_http1() {
+        let r = rig("mock-h1", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        mocks(
+            &r,
+            serde_json::json!([
+                {"id": "gone", "match": {"path": "/mocked"}, "respond": {"status": 404, "body": "nope"}},
+                {"id": "rw", "match": {"path": "/rewritten"}, "rewrite_response": {"set_headers": [["x-rw", "1"]], "body": "changed"}},
+            ]),
+        );
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.write_all(b"GET /mocked HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        let got = read_until(&mut tls, |g| g.ends_with(b"nope"));
+        assert!(has(&got, b"HTTP/1.1 404 Not Found\r\n"), "{}", String::from_utf8_lossy(&got));
+        tls.write_all(b"GET /rewritten HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        let got = read_until(&mut tls, |g| g.ends_with(b"changed"));
+        assert!(has(&got, b"x-rw: 1\r\n") && has(&got, b"content-length: 7\r\n"), "{}", String::from_utf8_lossy(&got));
+        tls.write_all(b"GET /plain HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        read_until(&mut tls, |g| has(g, br#"{"path":"/plain"}"#));
+        let flows = settle(&r.proxy, 3);
+        let seen: Vec<_> = flows.iter().map(|f| (f.path.as_deref(), f.status, f.mocked.as_deref())).collect();
+        assert_eq!(
+            seen,
+            [(Some("/mocked"), Some(404), Some("gone")), (Some("/rewritten"), Some(200), Some("rw")), (Some("/plain"), Some(200), None)]
+        );
+        assert_eq!(flows[1].response_body.as_ref().map(|b| b.data.as_str()), Some("changed"), "the log shows what the app got");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #708: over decrypted HTTP/2 a delayed answer holds only its own stream, the origin answers
+    /// the other, and the answered stream is logged as mocked.
+    #[test]
+    fn mock_rules_answer_decrypted_http2_streams() {
+        let r = rig("mock-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 300, "respond": {"body": {"mock": 1}}}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(1, 0x5, 1, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/slow")])));
+        out.extend(frame(1, 0x5, 3, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/feed")])));
+        let t = Instant::now();
+        tls.write_all(&out).expect("request");
+        let got = read_until(&mut tls, |g| has(g, br#"{"h2":true}"#) && has(g, br#"{"mock":1}"#));
+        assert!(t.elapsed() >= Duration::from_millis(300), "the answer waited its delay");
+        let at = |w: &[u8]| got.windows(w.len()).position(|x| x == w).unwrap_or(usize::MAX);
+        assert!(at(br#"{"h2":true}"#) < at(br#"{"mock":1}"#), "the origin's stream wasn't held");
+        let flows = settle(&r.proxy, 2);
+        let mut seen: Vec<_> = flows.iter().map(|f| (f.path.clone(), f.status, f.mocked.clone())).collect();
+        seen.sort();
+        assert_eq!(seen, [(Some("/feed".into()), Some(200), None), (Some("/slow".into()), Some(200), Some("slow".into()))]);
+        let slow = flows.iter().find(|f| f.mocked.is_some()).expect("mocked");
+        assert_eq!(slow.content_type.as_deref(), Some("application/json"));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #708: plain HTTP through the proxy meets the rules too, and new rules close connections
+    /// open before them so the app's next requests meet them.
+    #[test]
+    fn mock_rules_answer_plain_http_and_close_older_connections() {
+        let r = rig("mock-plain", 1024, true);
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let origin_port = origin.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut s in origin.incoming().flatten() {
+                std::thread::spawn(move || h1_origin(&mut s));
+            }
+        });
+        let get = |c: &mut TcpStream, path: &str, end: &[u8]| {
+            c.write_all(format!("GET http://127.0.0.1:{origin_port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n").as_bytes())
+                .expect("request");
+            read_until(c, |g| g.ends_with(end))
+        };
+        let mut old = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        get(&mut old, "/before", b"\"}");
+        mocks(&r, serde_json::json!([{"id": "p", "match": {"method": "GET", "path": "/m*"}, "respond": {"status": 503}}]));
+        let mut b = [0u8; 16];
+        let _ = old.set_read_timeout(Some(Duration::from_secs(5)));
+        assert!(matches!(old.read(&mut b), Ok(0) | Err(_)), "the connection from before the rules closed");
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        let got = get(&mut c, "/mock", b"content-length: 0\r\n\r\n");
+        assert!(got.starts_with(b"HTTP/1.1 503 Service Unavailable\r\n"));
+        get(&mut c, "/other", b"\"}");
+        drop(c);
+        let flows = settle(&r.proxy, 3);
+        let tail: Vec<_> =
+            flows[flows.len() - 2..].iter().map(|f| (f.path.as_deref(), f.status, f.mocked.as_deref(), f.inspect.as_deref())).collect();
+        assert_eq!(tail, [(Some("/mock"), Some(503), Some("p"), Some("plain")), (Some("/other"), Some(200), None, Some("plain"))]);
         std::fs::remove_dir_all(&r.dir).ok();
     }
 }
