@@ -511,7 +511,10 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     if !unknown.is_empty() {
         return Err(format!("not in the plan: {} (the plan's `candidates` give ids and paths)", unknown.join(", ")));
     }
-    let results = run(v, &rules, o, &picked);
+    // What a fresh plan still offers: a reviewed candidate that isn't in it changed since (a partial
+    // download resumed, a stage replaced, a golden's image came back) and is left alone.
+    let fresh: std::collections::BTreeSet<String> = p.candidates.iter().map(Candidate::line).collect();
+    let results = run(v, &rules, o, &picked, &fresh);
     let count = |s: &str| results.iter().filter(|r| r["status"] == s).count();
     let freed: u64 = results.iter().filter_map(|r| r["freed_bytes"].as_u64()).sum();
     out["executed"] = json!(true);
@@ -546,7 +549,7 @@ fn row<'a>(inv: &'a Value, c: &Candidate) -> Option<&'a Value> {
     inv["items"].as_array()?.iter().find(|i| i["kind"] == kind && i["path"].as_str() == Some(c.path.as_str()))
 }
 
-fn run(v: &CleanView, rules: &Rules, o: &Options, picked: &[&Candidate]) -> Vec<Value> {
+fn run(v: &CleanView, rules: &Rules, o: &Options, picked: &[&Candidate], fresh: &std::collections::BTreeSet<String>) -> Vec<Value> {
     let total = picked.len() as u64;
     let mut out = Vec::new();
     for (n, c) in picked.iter().enumerate() {
@@ -555,15 +558,26 @@ fn run(v: &CleanView, rules: &Rules, o: &Options, picked: &[&Candidate]) -> Vec<
             continue;
         }
         call_step("cleaning", n as u64, total, format!("{}: checking", c.id));
-        out.push(run_one(v, rules, o, c));
+        out.push(run_one(v, rules, o, c, fresh));
     }
     out
 }
 
-fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate) -> Value {
+fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate, fresh: &std::collections::BTreeSet<String>) -> Value {
     // Gone since the plan: an earlier call of this run (the policy let some go unasked) did it.
     if !Path::new(&c.path).exists() {
         return result(c, "already_done", json!({"reason": "it is gone since the plan: an earlier call did it"}));
+    }
+    // Still there, and no longer offered: a compaction an earlier call did, or something that changed.
+    if !fresh.contains(&c.line()) {
+        if c.step == Step::Compact && compactable_bytes(Path::new(&c.path)) < MIN_COMPACT_BYTES {
+            return result(c, "already_done", json!({"reason": "nothing left to compact: an earlier call did it"}));
+        }
+        return result(
+            c,
+            "skipped",
+            json!({"reason": "changed since the plan: it is no longer a candidate (resumed, replaced, referenced or too new), so it was left alone"}),
+        );
     }
     // Right before it is touched: what the plan saw may be old.
     let inv = (v.host.inventory)();

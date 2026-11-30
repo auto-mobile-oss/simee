@@ -462,6 +462,29 @@ fn old_partial_downloads_stages_and_rollback_copies_are_offered() {
 }
 
 #[test]
+fn a_reviewed_item_that_stopped_being_a_candidate_is_left_alone() {
+    let w = World::new("changed-since");
+    let sdk = w.sdk.root();
+    let part = sdk.join(".downloads/big.zip.part");
+    write(&part, b"half");
+    let old = SystemTime::now() - Duration::from_secs(40 * 86_400);
+    let touch = |at: SystemTime| fs::File::options().write(true).open(&part).expect("open").set_modified(at).expect("mtime");
+    touch(old);
+    let reviewed = token(&cleanup(&w.view(), &opts(json!({}))).expect("plan"));
+    assert!(ids(&cleanup(&w.view(), &opts(json!({}))).expect("again"), "candidates").contains(&"big.zip.part"));
+    // The download resumed after the review: it was written to just now.
+    touch(SystemTime::now());
+    let out = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": reviewed, "confirm": true}))).expect("run");
+    let by_id = |id: &str| out["results"].as_array().expect("results").iter().find(|r| r["id"] == id).expect(id)["status"].clone();
+    assert_eq!(by_id("big.zip.part"), "skipped", "{out:#}");
+    assert!(
+        out["results"].as_array().expect("r").iter().any(|r| r["reason"].as_str().is_some_and(|w| w.contains("changed since the plan")))
+    );
+    assert!(part.is_file(), "the resumed download is still there");
+    assert_eq!(by_id(SPARE), "deleted", "what is still a candidate ran");
+}
+
+#[test]
 fn compaction_keeps_every_byte() {
     let w = World::new("compact");
     let dir = w.sdk.root().join("system-images/android-36/google_apis/arm64-v8a");
