@@ -119,7 +119,7 @@ impl Route {
             Route::Docs => "simee's documentation: the comparison with the stock tools, benchmarks, the CLI, API and MCP server, both platforms' backends and the architecture.".to_owned(),
             Route::Doc(d) => d.summary(),
             Route::Devices => "Every form factor simee supports on iOS and Android, with each kind's reference profile and inputs.".to_owned(),
-            Route::Demos => "The simee desktop window with iOS and Android devices, and how to run it.".to_owned(),
+            Route::Demos => "The simee desktop window with iOS and Android devices, and its 3D view of phones, foldables, watches, tablets, TVs and car head units.".to_owned(),
         }
     }
 }
@@ -158,7 +158,7 @@ impl State {
     #[cfg(test)]
     fn with_images(route: Route) -> State {
         let cache = ImageCache::new(std::sync::Arc::new(|| {}));
-        State { gallery: Some(Rc::new(Gallery::new(cache, concat!(env!("CARGO_MANIFEST_DIR"), "/../docs")))), ..State::at(route) }
+        State { gallery: Some(Rc::new(Gallery::new(cache, concat!(env!("CARGO_MANIFEST_DIR"), "/..")))), ..State::at(route) }
     }
 
     /// The pictures this page can draw, at the window's `scale`.
@@ -173,11 +173,11 @@ impl State {
     }
 }
 
-/// The images under `docs/` the site serves at `/img/{name}` (`content::IMAGES`).
+/// The images the site serves at `/img/{name}` (`content::IMAGES` and `content::FIGURES`).
 struct Gallery {
     cache: ImageCache,
     /// Where the native build reads them: `img` beside the export (the build runs in the output
-    /// folder), the repository's `docs` in tests.
+    /// folder), or the repository's root in tests, where each is read from its source.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     dir: &'static str,
     /// The handles Markdown images draw from. A handle no element holds lets its image go, and
@@ -189,6 +189,16 @@ struct Gallery {
 impl Gallery {
     fn new(cache: ImageCache, dir: &'static str) -> Gallery {
         Gallery { cache, dir, held: RefCell::new(Vec::new()) }
+    }
+
+    /// Where the image served at `/img/{name}` is read natively: beside the export, or at its
+    /// source in the repository.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn path(&self, name: &str) -> String {
+        match self.dir {
+            "img" => format!("img/{name}"),
+            root => format!("{root}/{}", content::image_source(name).unwrap_or_else(|| format!("docs/{name}"))),
+        }
     }
 }
 
@@ -202,7 +212,7 @@ pub(crate) struct Pictures {
 }
 
 impl Pictures {
-    /// The image `docs/{name}`, drawn `pt` wide. On the web it is fetched from the site's root,
+    /// The image served at `/img/{name}`, drawn `pt` wide. On the web it is fetched from the site's root,
     /// whatever page this is; exporting, it is read from the output folder (the build runs
     /// there) and the build makes the exported `src` absolute.
     pub(crate) fn named(&self, name: &str, pt: f32) -> Option<Image> {
@@ -210,14 +220,14 @@ impl Pictures {
         #[cfg(target_arch = "wasm32")]
         return Some(g.cache.url(&format!("/img/{name}"), pt, self.scale));
         #[cfg(not(target_arch = "wasm32"))]
-        return Some(g.cache.file(format!("{}/{name}", g.dir), pt, self.scale));
+        return Some(g.cache.file(g.path(name), pt, self.scale));
     }
 
-    /// The picture for a Markdown image's source as the site resolved it (`/img/{name}`); none
-    /// for any other source, which shows its alt text. The gallery keeps it from the first ask,
-    /// so it loads while the page shows its alt text.
+    /// The picture for an image source as the site resolved it (`/img/{name}`: a Markdown image
+    /// or a figure); none for any other source, which shows its alt text. The gallery keeps it
+    /// from the first ask, so it loads while the page shows its alt text.
     pub(crate) fn src(&self, src: &str) -> Option<Image> {
-        let name = src.strip_prefix("/img/").and_then(|n| content::IMAGES.iter().copied().find(|i| *i == n))?;
+        let name = src.strip_prefix("/img/").and_then(|n| content::IMAGES.iter().chain(&content::FIGURES).copied().find(|i| *i == n))?;
         let g = self.gallery.as_ref()?;
         if let Some((_, image)) = g.held.borrow().iter().find(|(n, _)| *n == name) {
             return Some(image.clone());
@@ -253,12 +263,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     true
 }
 
-/// A screenshot from `docs/`, framed, holding its box at `aspect` before it arrives.
+/// A picture the site serves (`docs/` or its figures), framed, holding its box at `aspect`
+/// before it arrives.
 pub(crate) fn shot(s: &State, cx: &Cx<State>, name: &str, alt: &str, aspect: f32) -> El {
-    let key = format!("shot-{name}");
-    let shown = cx.layout_size(&key).map_or(PAGE, |sz| sz[0]);
-    let mut e = el().key(key).role("image").label(alt).w_full().aspect_ratio(aspect).border(1.0, rule_faint());
-    if let Some(img) = pictures(s, cx).named(name, shown) {
+    let mut e = el().key(format!("shot-{name}")).role("image").label(alt).w_full().aspect_ratio(aspect).border(1.0, rule_faint());
+    // The gallery holds the handle, as a Markdown image's: one asked for afresh each frame at
+    // the box's width could be let go before it loaded, and on a phone it never drew.
+    if let Some(img) = pictures(s, cx).src(&format!("/img/{name}")) {
         e = e.pixels_fit(img.pixels(), SurfaceFit::Fit);
     }
     e
