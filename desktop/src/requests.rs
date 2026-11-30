@@ -1164,7 +1164,8 @@ pub fn har_saved(v: &Value) -> String {
 fn export_button<S: Streams>(t: Theme) -> El {
     crate::debug::icon_button("requests-export", &icons::EXPORT, "Export HAR", false, t, act::<S>(DebugAction::ExportHar)).help(
         "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
-         [redacted] and bodies are left out; `simee call network_har` with bodies: true or reveal: true writes them"
+         [redacted] and bodies are left out. The API's `network_har` with bodies: true or reveal: true writes them, but only the \
+         process that holds the proxy (this window) can answer it"
             .to_owned(),
     )
 }

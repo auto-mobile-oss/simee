@@ -756,7 +756,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
         }
         "network_flows" => (!tools::read_only_call(tool, args)).then_some(Destructive::Reveals),
         "network_har" => {
-            (sim_api::catalog::call_effect(tool, args) == Some(sim_api::catalog::Effect::Danger)).then_some(Destructive::Reveals)
+            // The method is `Danger` for the file it replaces; only a HAR with secrets in it asks first.
+            let set = |k: &str| args.get(k).is_some_and(|v| v != &Value::Bool(false) && !v.is_null());
+            (set("bodies") || set("reveal")).then_some(Destructive::Reveals)
         }
         _ => None,
     }
