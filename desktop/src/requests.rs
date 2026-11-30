@@ -22,7 +22,7 @@
 //! Listening sockets are left out: they aren't traffic.
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, GrowthSpec, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::Value;
 use sim_debug::net::Connection;
 use sim_netshape::capture::Body;
@@ -1006,17 +1006,16 @@ fn is_image(b: &Body) -> bool {
     b.content_type.as_deref().is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("image/"))
 }
 
-/// A body's text as shown: JSON pretty-printed, other text as it is; `None` for binary.
+/// A body's text as shown: JSON pretty-printed, other text as it is; `None` for binary
+/// ([`sim_core::http_body::decode`] says which bodies are text).
 pub fn body_text(b: &Body) -> Option<String> {
-    if b.encoding != "utf8" {
-        return None;
-    }
+    let data = sim_core::http_body::decode(b.content_type.as_deref(), &b.bytes())?;
     let json = b.content_type.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("json"))
-        || matches!(b.data.trim_start().chars().next(), Some('{' | '['));
-    if json && let Some(pretty) = pretty_json(&b.data) {
+        || matches!(data.trim_start().chars().next(), Some('{' | '['));
+    if json && let Some(pretty) = pretty_json(&data) {
         return Some(pretty);
     }
-    Some(b.data.clone())
+    Some(data)
 }
 
 /// `text` re-indented two spaces a level, its keys in the order the server sent them (a parsed
@@ -1302,7 +1301,15 @@ fn field(key: &str, label: &str, value: Option<String>, why: &'static str, t: Th
 
 /// A body tab's contents under its title: the body (an image drawn, JSON pretty-printed, text,
 /// or what binary it is), loading, none, or why none was captured.
-fn body_view(c: El, r: &Request, body: Option<&Body>, size: Option<u64>, image: Option<&Pixels>, why: &'static str, t: Theme) -> El {
+fn body_view<S: Streams>(
+    c: El,
+    r: &Request,
+    body: Option<&Body>,
+    size: Option<u64>,
+    image: Option<&Pixels>,
+    why: &'static str,
+    t: Theme,
+) -> El {
     let Some(b) = body else {
         let line = match &r.bodies {
             Bodies::Loading | Bodies::Unloaded => "Loading the body…".to_owned(),
@@ -1321,7 +1328,23 @@ fn body_view(c: El, r: &Request, body: Option<&Body>, size: Option<u64>, image: 
         return c.child(el().key("detail-body-image").w_full().h(160.0).pixels_fit(px, SurfaceFit::Fit));
     }
     match body_text(b) {
-        Some(text_) => c.child(text(text_).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap()),
+        Some(text_) => {
+            let copied = text_.clone();
+            let copy = row()
+                .key("detail-body-copy")
+                .role("button")
+                .label("Copy the body")
+                .help("Copy the body to the clipboard".to_owned())
+                .size(24.0, 24.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .on_press_tx(move |_: &mut S, tx: &mut Tx| tx.copy(copied.clone()))
+                .child(icon(&icons::COPY, 14.0).color(t.text));
+            c.child(row().w_full().child(copy))
+                .child(text(text_).key("detail-body").font(type_::MONO_CAPTION).color(t.text).selectable(true).w_full().wrap())
+        }
         None => c.child(note("detail-body", &format!("{} of binary data", bytes(b.bytes().len() as u64)), t)),
     }
 }
@@ -1428,7 +1451,7 @@ fn detail<S: Streams>(r: &Request, tab: Detail, utc_offset: i64, android: bool, 
             let (title, size, kept) =
                 if request { ("REQUEST BODY", r.sent, &r.request_body) } else { ("RESPONSE BODY", r.received, &r.response_body) };
             let c = col().w_full().gap(4.0).child(text(title).font(type_::SECTION).color(t.text_secondary));
-            body_view(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
+            body_view::<S>(c, r, kept.as_ref(), size, images[usize::from(!request)], why(Gap::Body), t)
         }
     };
     col().key("request-detail").w_full().h(DETAIL_H).shrink().min_h(DETAIL_MIN_H).gap(6.0).child(tabs).child(
@@ -2132,6 +2155,52 @@ mod tests {
             let first = el(&rt, "detail-response-headers-0").expect("a response header");
             assert!(first.path.contains("detail-response-headers"), "{}", first.path);
             assert!(el(&rt, "detail-headers-why").is_none(), "nothing to explain");
+        }
+
+        /// A text body that isn't JSON (#879) shows as text, with a button that copies it; a
+        /// body that is binary has neither.
+        #[test]
+        fn an_html_body_shows_as_text_and_copies() {
+            use sim_netshape::capture::Body;
+            let mut rt = runtime(crate::network_inspected_scene);
+            let html = "<!doctype html>\n<title>Example Domain</title>";
+            let set = |rt: &mut Runtime<State>, body: Body| {
+                rt.update(|s, _| {
+                    let st = &mut s.debug.requests;
+                    let id = st.selected.expect("a selection");
+                    st.rows.iter_mut().find(|r| r.id == id).expect("row").response_body = Some(body);
+                });
+                settle(rt);
+            };
+            let page = Body {
+                content_type: Some("text/html; charset=utf-8".into()),
+                size: html.len() as u64,
+                encoding: "utf8".into(),
+                data: html.into(),
+                ..Body::default()
+            };
+            set(&mut rt, page);
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            let el = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+            assert_eq!(el(&rt, "detail-body").and_then(|e| e.text).as_deref(), Some(html));
+            press(&mut rt, "detail-body-copy");
+            assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some(html));
+            // Base64 on the wire, text by its type: still text.
+            let b64 = Body { encoding: "base64".into(), data: "aGk=".into(), content_type: Some("text/plain".into()), ..Body::default() };
+            set(&mut rt, b64);
+            assert_eq!(el(&rt, "detail-body").and_then(|e| e.text).as_deref(), Some("hi"));
+            // A PNG stays binary: the note, no copy button.
+            let png = Body {
+                encoding: "base64".into(),
+                data: "iVBORw0KGgo=".into(),
+                content_type: Some("application/octet-stream".into()),
+                size: 8,
+                ..Body::default()
+            };
+            set(&mut rt, png);
+            assert!(el(&rt, "detail-body").and_then(|e| e.text).is_some_and(|t| t.contains("binary data")));
+            assert!(el(&rt, "detail-body-copy").is_none());
         }
 
         /// Android: the same columns, tabs and controls, its gaps explained in the same words.

@@ -32,6 +32,7 @@ pub mod hid;
 pub mod hinge;
 pub mod hostfs;
 pub mod hprof;
+pub mod http_body;
 pub mod idle;
 pub mod indigo;
 pub mod launchd;
