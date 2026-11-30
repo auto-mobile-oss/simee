@@ -290,6 +290,61 @@ fn tooling_updates_are_confirmed_and_run_with_the_confirmation_the_method_asks_f
     }
 }
 
+/// `tooling_cleanup` (#864) is two calls: the plan reads and is never asked about, and running it
+/// (`dry_run: false`) is confirmed, with the devices it deletes named in what the user is asked,
+/// and runs with the `confirm` the method wants. A read-only client may plan and can't run.
+#[test]
+fn a_cleanup_plan_reads_and_running_it_is_confirmed_naming_the_devices() {
+    let open = Safety::default();
+    for args in [json!({}), json!({"dry_run": true, "compact": true}), json!({"include_devices": true, "confirm": true})] {
+        assert!(matches!(open.check(&TwoSets, "agent", "tooling_cleanup", &args), Verdict::Go(_)), "a plan isn't asked about: {args}");
+    }
+    let run = json!({"dry_run": false, "plan_token": "0123456789abcdef", "include_devices": true, "devices": ["tv"], "confirm": false});
+    let Verdict::Confirm(c, prepared) = open.check(&TwoSets, "agent", "tooling_cleanup", &run) else { panic!("a run must be confirmed") };
+    assert!(
+        c.message.contains("0123456789abcdef") && c.message.contains("`tv`") && c.message.contains("with everything on them"),
+        "{}",
+        c.message
+    );
+    assert_eq!(prepared.args(&run)["confirm"], json!(true), "the method sees the person's yes, not the client's");
+    let none = json!({"dry_run": false, "plan_token": "t"});
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_cleanup", &none) else { panic!("a run must be confirmed") };
+    assert!(c.message.contains("no device is deleted"), "{}", c.message);
+    let bulk = json!({"dry_run": false, "plan_token": "t", "include_devices": true, "all_devices": true, "confirm_all_devices": true});
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_cleanup", &bulk) else { panic!("a run must be confirmed") };
+    assert!(c.message.contains("ALL the devices"), "{}", c.message);
+    let read_only = Safety::new(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"), None);
+    assert!(matches!(read_only.check(&TwoSets, "agent", "tooling_cleanup", &json!({})), Verdict::Go(_)), "a plan is a read");
+    assert!(matches!(read_only.check(&TwoSets, "agent", "tooling_cleanup", &run), Verdict::Refuse(_)));
+}
+
+/// A client limited to some devices can delete only those through `tooling_cleanup`: each name in
+/// `devices` is judged like any `device`, and `all_devices` (every AVD the plan lists) is refused.
+#[test]
+fn a_cleanup_run_respects_a_clients_device_limit() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let safety = Safety::new(policy, None);
+    let run = |extra: Value| {
+        let mut args = json!({"dry_run": false, "plan_token": "t", "include_devices": true});
+        args.as_object_mut().expect("obj").extend(extra.as_object().expect("extra").clone());
+        safety.check(&TwoSets, "agent", "tooling_cleanup", &args)
+    };
+    assert!(matches!(run(json!({"devices": ["phone"]})), Verdict::Confirm(..)), "its own device is asked about");
+    assert!(matches!(run(json!({"devices": ["phone", "tablet"]})), Verdict::Refuse(_)), "one device it may not touch refuses the call");
+    assert!(matches!(run(json!({"devices": ["phone"], "set": "B"})), Verdict::Refuse(_)), "a name in another set is another device");
+    match run(json!({"all_devices": true, "confirm_all_devices": true})) {
+        Verdict::Refuse(why) => assert!(why.contains("all_devices"), "{why}"),
+        _ => panic!("all_devices must be refused for a limited client"),
+    }
+    assert!(matches!(run(json!({})), Verdict::Confirm(..)), "no device named: images only");
+    let plan = json!({"include_devices": true});
+    assert!(matches!(safety.check(&TwoSets, "agent", "tooling_cleanup", &plan), Verdict::Go(_)), "a plan only reads");
+    // A client with no limit may delete them all (after the confirmation).
+    let open = Safety::default();
+    let bulk = json!({"dry_run": false, "plan_token": "t", "include_devices": true, "all_devices": true});
+    assert!(matches!(open.check(&TwoSets, "agent", "tooling_cleanup", &bulk), Verdict::Confirm(..)));
+}
+
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
 /// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
 #[test]

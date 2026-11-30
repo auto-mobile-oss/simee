@@ -414,7 +414,7 @@ table and `docs/api.md` are updated with them.
 | `tooling_stage` | `items` (package/revision, runtime build, Xcode version), `lock?`, `keep_archive?` | Act | **confirm** (downloads up to GBs onto the host) | yes | yes |
 | `tooling_apply` | `items` or `staged: all`, `when?(now\|idle)` | Danger | **confirm** | yes (runtime add and Xcode unxip take minutes) | no |
 | `tooling_rollback` | `item` | Danger | **confirm** | yes | no |
-| `tooling_cleanup` | `dry_run?(true)`, `compact?`, `older_than_days?`, `include_devices?`, `plan_token?` | Destroy (Read when `dry_run`) | **confirm sometimes** (only when `dry_run: false`; add to `CONFIRM_SOMETIMES` and `call_effect`) | yes | no |
+| `tooling_cleanup` | `dry_run?(true)`, `compact?`, `older_than_days?`, `include_devices?`, `plan_token?`, and as built (#864) `only?`, `devices?`, `all_devices?`, `confirm_all_devices?`, `confirm?` | Destroy (Read when `dry_run`) | **confirm sometimes** (only when `dry_run: false`; add to `CONFIRM_SOMETIMES` and `call_effect`) | yes | no |
 | `tooling_pin` | `item`, `unpin?` | Set | no confirm | no | no |
 | `tooling_policy` | `download?`, `apply?`, `delete?`, `window?` | Set | **confirm** when loosening any class to `auto` | no | no |
 

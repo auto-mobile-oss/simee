@@ -131,6 +131,7 @@ pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
+pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a

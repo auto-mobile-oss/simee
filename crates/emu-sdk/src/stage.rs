@@ -330,6 +330,13 @@ impl Sdk {
         Ok(PackageLock { file })
     }
 
+    /// `package`'s install lock if nobody holds it right now (a stage, apply or rollback of it
+    /// would), `None` when one does or the package id isn't valid. Cleanup uses it so it never
+    /// removes what a switch is working on.
+    pub fn try_lock_package(&self, package: &str) -> Option<PackageLock> {
+        valid_package(package).then(|| self.try_lock_slot(&component(package))).flatten()
+    }
+
     /// The lock of the package whose [`component`] is `slot`, if nobody holds it.
     fn try_lock_slot(&self, slot: &str) -> Option<PackageLock> {
         let file = self.open_lock(slot).ok()?;

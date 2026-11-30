@@ -193,6 +193,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "when" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
+        // tooling_cleanup (#864)
+        "dry_run" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
+        "older_than_days" => Int,
+        "plan_token" => Str,
+        "only" => Strings,
         _ => return None,
     })
 }
@@ -679,6 +684,7 @@ mod tests {
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
+            (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
             // It needs the package to read the rest.
             (_, "tooling_rollback") => text(crate::tooling::change::rollback_options(&{
                 let mut p = p.clone();

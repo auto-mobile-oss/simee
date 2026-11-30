@@ -172,16 +172,16 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
 
 /// The policy, lock and pins in force, read once per call. A state file that doesn't parse leaves
 /// everything asking, as `tooling_policy` reports.
-struct Rules {
-    policy: Policy,
-    lock: Option<Lock>,
-    pins: Pins,
+pub(super) struct Rules {
+    pub(super) policy: Policy,
+    pub(super) lock: Option<Lock>,
+    pub(super) pins: Pins,
     /// Why the defaults are in force.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
 }
 
 impl Rules {
-    fn read(state: &Path) -> Rules {
+    pub(super) fn read(state: &Path) -> Rules {
         match policy::read_state(state) {
             Err(e) => Rules { policy: Policy::default(), lock: None, pins: Pins::default(), problem: Some(e) },
             Ok(s) => {
@@ -194,7 +194,7 @@ impl Rules {
         }
     }
 
-    fn decide(&self, minute: Option<u32>, action: &Action) -> Decision {
+    pub(super) fn decide(&self, minute: Option<u32>, action: &Action) -> Decision {
         decide(&self.policy, self.lock.as_ref(), &self.pins, Context { minute_of_day: minute }, action)
     }
 }

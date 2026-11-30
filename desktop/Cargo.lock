@@ -4000,6 +4000,7 @@ dependencies = [
  "simee-debug",
  "simee-emu-avd",
  "simee-emu-sdk",
+ "simee-emu-sparse",
  "simee-encode",
  "simee-host",
  "simee-netshape",
