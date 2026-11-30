@@ -1,4 +1,4 @@
-//! Host file and thread operations that std and rustix don't wrap.
+//! Host file, thread and process operations that std and rustix don't wrap.
 use std::fs::File;
 use std::io;
 #[cfg(unix)]
@@ -111,6 +111,22 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
     }
 }
 
+/// Ends the process now with `code`, as `_exit(2)` does: no `atexit` handlers, no C++ static
+/// destructors, no stdio flush. emu exits this way once its own state is written out (#829), so a
+/// native library's static teardown (the GPU renderer's) can't race threads still running in it.
+/// Flush what must reach a file before calling it. Windows: `std::process::exit` (emu boots no
+/// guest there).
+pub fn exit_now(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` takes a plain integer and never returns; it touches no Rust-owned memory,
+    // and skipping destructors and exit handlers is its documented purpose.
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(code)
+}
+
 /// Whether process `pid` exists and hasn't exited.
 #[cfg(windows)]
 pub fn process_alive(pid: u32) -> bool {
@@ -158,6 +174,40 @@ mod tests {
             .expect("thread");
             assert_eq!(back, cfg!(target_os = "macos").then_some(q));
         }
+    }
+
+    /// Makes the test binary the child of [`exit_now_skips_exit_handlers_and_keeps_the_code`].
+    #[cfg(unix)]
+    const EXIT_CHILD: &str = "EMU_HVF_EXIT_NOW_CHILD";
+
+    /// The child's half: registers an exit handler that would print, then exits with 7.
+    #[cfg(unix)]
+    #[test]
+    fn exit_now_child() {
+        if std::env::var_os(EXIT_CHILD).is_none() {
+            return;
+        }
+        extern "C" fn handler() {
+            println!("atexit ran");
+        }
+        // SAFETY: registers a plain `extern "C" fn()` that touches no borrowed state.
+        assert_eq!(unsafe { libc::atexit(handler) }, 0);
+        exit_now(7);
+    }
+
+    /// `exit_now` exits with its code and runs no exit handlers (`exit` runs C++ static
+    /// destructors among them).
+    #[cfg(unix)]
+    #[test]
+    fn exit_now_skips_exit_handlers_and_keeps_the_code() {
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "host::tests::exit_now_child", "--nocapture", "--test-threads=1"])
+            .env(EXIT_CHILD, "1")
+            .output()
+            .expect("run the child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(7), "{stdout}");
+        assert!(!stdout.contains("atexit ran"), "{stdout}");
     }
 
     #[cfg(windows)]
