@@ -239,6 +239,33 @@ one is):
    origin v0.1.0`): the Release workflow builds the binaries and creates the GitHub release, and
    its `scripts/publish.sh` skips every crate, now that each one is up.
 
+## ffmpeg
+
+The recorder and player (#1031) use an LGPL-only ffmpeg, pinned and hosted by simee because no
+download exists for macOS ([#1076](https://github.com/kaeawc/simee/issues/1076); the choice among
+sources is in the record/playback spike, #1063). The `ffmpeg` workflow
+(`.github/workflows/ffmpeg.yml`) makes it:
+
+| Host | Where it comes from |
+| --- | --- |
+| macOS arm64 and x86_64 | `scripts/ffmpeg-build.sh`, on GitHub's hosted macOS runners (`macos-26`, `macos-26-intel`): ffmpeg's source tarball (SHA-256 pinned and its signature checked against the release key's fingerprint), libvpx and libopus built from pinned tarballs and linked statically, `--enable-version3`, never `--enable-gpl` or `--enable-nonfree` |
+| Linux x86_64 and arm64 | `scripts/ffmpeg-mirror.sh`: FFmpeg-Builds' `lgpl` assets at one pinned `autobuild-*` tag, checked against their SHA-256 and re-published byte for byte, because their tags are deleted after 14 days |
+
+Every pin (versions, URLs, SHA-256s, the key fingerprint, the FFmpeg-Builds tag) is in
+`scripts/ffmpeg-pins.sh`; bump a source by changing its version and hash together. Every binary
+passes `scripts/ffmpeg-verify-lgpl.sh <ffmpeg>` before the workflow keeps it: `-buildconf` has no
+`--enable-gpl`, `--enable-nonfree` or GPL-only library flag, has `--enable-version3`, `-L` says
+Lesser, and the VP9 and Opus encoders exist (`FFMPEG_VERIFY_STATIC=1` also rejects a macOS binary
+that links outside the system). `scripts/test-ffmpeg-verify-lgpl.sh` tests the verifier and the
+mirror's pin check with fake binaries.
+
+A manual run (`workflow_dispatch`) builds and verifies everything and leaves workflow artifacts.
+Pushing a tag `ffmpeg-v<FFMPEG_VERSION>-<RELEASE_REV>` (it must match the pins) also publishes a
+GitHub release of that name: the four tarballs, a `.sha256` file for each, and
+`ffmpeg-<version>-licenses.tar.xz` (the LGPL texts, libvpx's and libopus's licences, and
+`BUILD.txt` with the build configuration and where the sources are; each macOS tarball carries
+them too). Changing the pins releases nothing by itself: a person pushes the tag.
+
 ## Rustdoc
 
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`

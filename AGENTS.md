@@ -331,6 +331,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   Android: `sign-run.sh` (the cargo runner: hypervisor entitlement), `sdk-shim.sh` (SDK overlay
   whose `emulator` is simee), `automobile-harness-android.sh`, `android-bench.sh`, `android-jank.sh` (frame pacing under
   launcher swipes), `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT),
+  `ffmpeg-build.sh`, `ffmpeg-mirror.sh`, `ffmpeg-pins.sh` and `ffmpeg-verify-lgpl.sh` (the pinned LGPL-only ffmpeg the `ffmpeg` workflow builds and hosts, #1076; docs/development.md "ffmpeg"),
   `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab,
   modules, input names, vendor HALs), `tcg-bench.py` (an image under plain QEMU TCG with stock's
   disk layout: the software-mode CPU spike, no KVM or GPU needed).
