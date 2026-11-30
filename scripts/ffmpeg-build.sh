@@ -74,8 +74,8 @@ curl -fsSL --retry 3 -o "$work/dl/ffmpeg-key.asc" "$FFMPEG_KEY_URL"
 export GNUPGHOME=$work/gnupg
 gpg --batch --quiet --import "$work/dl/ffmpeg-key.asc"
 status=$(gpg --batch --status-fd 1 --verify "$work/dl/ffmpeg.tar.xz.asc" "$work/dl/ffmpeg.tar.xz" 2>/dev/null || true)
-if ! grep -q "^\[GNUPG:\] VALIDSIG .* $FFMPEG_KEY_FPR\$" <<<"$status"; then
-  echo "ffmpeg-build: ffmpeg-$FFMPEG_VERSION.tar.xz has no valid signature from $FFMPEG_KEY_FPR" >&2
+if ! grep -q "^\[GNUPG:\] VALIDSIG .* $FFMPEG_KEY_FINGERPRINT\$" <<<"$status"; then
+  echo "ffmpeg-build: ffmpeg-$FFMPEG_VERSION.tar.xz has no valid signature from $FFMPEG_KEY_FINGERPRINT" >&2
   exit 1
 fi
 

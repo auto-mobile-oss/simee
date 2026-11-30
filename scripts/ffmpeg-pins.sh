@@ -3,7 +3,7 @@
 # source) and scripts/ffmpeg-mirror.sh (Linux assets copied from FFmpeg-Builds). Data only.
 #
 # To bump a source: change its version and SHA-256 together (ffmpeg's from the release's `.asc`-
-# signed tarball, which ffmpeg-build.sh also checks against FFMPEG_KEY_FPR). To bump the Linux
+# signed tarball, which ffmpeg-build.sh also checks against FFMPEG_KEY_FINGERPRINT). To bump the Linux
 # mirror: pick a new `autobuild-*` tag from https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases
 # and copy each asset's `sha256:` digest. Release assets are named after FFMPEG_VERSION and
 # RELEASE_REV: bump RELEASE_REV when only the build recipe changes.
@@ -14,7 +14,7 @@ FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz
 FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 # The release signing key's full fingerprint; ffmpeg-build.sh insists the signature is from it.
 FFMPEG_KEY_URL=https://ffmpeg.org/ffmpeg-devel.asc
-FFMPEG_KEY_FPR=FCF986EA15E6E293A5644F10B4322F04D67658D8
+FFMPEG_KEY_FINGERPRINT=FCF986EA15E6E293A5644F10B4322F04D67658D8
 
 LIBVPX_VERSION=1.17.0
 LIBVPX_URL=https://storage.googleapis.com/downloads.webmproject.org/releases/webm/libvpx-$LIBVPX_VERSION.tar.gz
