@@ -440,11 +440,8 @@ pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: E
             // No motion, and Reduce Motion doesn't stretch it into a fade: the pane unmounts at once.
             e.transition(Transition::none())
         } else {
-            let mut slide_out = Transition::move_edge(edge);
-            // Rune's exits always fade (anomalyco/rune#2836): keep the pane opaque until it is
-            // almost off screen, so it slides out whole, as Finder's does.
-            slide_out.removal.opacity_window = (0.0, 0.01);
-            e.transition(slide_out).transition_motion(slide(true), slide(false))
+            // The pane slides out whole, as Finder's does: it fades only over its last 1%.
+            e.transition(Transition::move_edge(edge).fade_last(0.01)).transition_motion(slide(true), slide(false))
         }
     };
     if shown(s, Side::Sidebar) {
@@ -1880,8 +1877,8 @@ mod tests {
         assert_eq!(info(&rt, "stage").rect[0], list_w);
     }
 
-    /// #858: a pane slides out whole: it stays opaque until it is almost off screen (Rune's exits
-    /// always fade, rune#2836), rather than going see-through as it moves.
+    /// #858: a pane slides out whole: it stays opaque until it is almost off screen, rather than
+    /// going see-through as it moves.
     #[test]
     fn a_pane_slides_out_opaque() {
         let mut rt = runtime(crate::demo);
