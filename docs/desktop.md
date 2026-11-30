@@ -463,8 +463,9 @@ Its rows and columns follow AutoMobile's desktop network table:
   network panel opens; the status line says where, how many requests, and what the file is
   missing (flows the log had already dropped, tunnels it couldn't decode). Credential headers read
   `[redacted]` and bodies are left out. `network_har` with `bodies: true` or `reveal: true`
-  writes them, but only the process that holds the proxy answers it (`simee call` reaches the
-  default socket, not this window).
+  writes them, but only the process that holds the proxy answers it: `simee call` reaches the
+  default socket, not this window, so send it to the window's own socket, `$TMPDIR/simee-desktop.sock`
+  (or `$SIMEE_SOCKET`, which the window and `simee call` both read: set it the same for both, or pass `--socket`).
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
   process id, protocol, content type, time to first byte, how inspection saw it, category, local

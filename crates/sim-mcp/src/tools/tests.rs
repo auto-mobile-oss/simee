@@ -374,6 +374,28 @@ fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
 }
 
 #[test]
+fn the_docs_list_every_destructive_tool() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
+        eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
+        return;
+    }
+    let docs = std::fs::read_to_string(root.join("docs/mcp.md")).expect("docs/mcp.md");
+    // The annotations bullet, up to where it turns to what a call's arguments change.
+    let start = docs.find("- Annotations follow").expect("docs/mcp.md's annotations bullet");
+    let end = start + docs[start..].find("A call's arguments").expect("the bullet's sentence on arguments");
+    let listed = &docs[start..end];
+    let tools = all();
+    let missing: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["destructiveHint"] == json!(true))
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| !listed.contains(&format!("`{name}`")))
+        .collect();
+    assert!(missing.is_empty(), "docs/mcp.md's destructive list doesn't name {missing:?} (destructiveHint is true): add them");
+}
+
+#[test]
 fn the_docs_name_every_tool_and_resource() {
     // docs/mcp.md lives at the repository root, outside the published crate: in the
     // workspace a missing doc fails, from an unpacked .crate the test has nothing to check.

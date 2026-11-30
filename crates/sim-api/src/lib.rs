@@ -119,6 +119,7 @@ pub fn state_dir() -> Option<PathBuf> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};
