@@ -1176,12 +1176,15 @@ fn fold_to(d: &sim_android::Device, posture: Posture) -> Result<(), String> {
     }
 }
 
+/// The job label of an iPhone Duo's toolbar fold: a posture change while it runs.
+pub const FOLDING: &str = "Folding…";
+
 /// Folds an iPhone Duo through the API's `fold` (SpringBoard sweeps its hinge: a second or two),
 /// off the UI thread; the capture thread then shows the screen in use. It is the device's job: a
 /// fold while that device's CarPlay attaches waits for the attach to finish.
 fn apple_fold(s: &mut State, udid: String, posture: Posture) {
     let call = s.api;
-    s.run_job(&udid.clone(), "Folding…", move || {
+    s.run_job(&udid.clone(), FOLDING, move || {
         let params = serde_json::json!({"device": udid, "posture": posture});
         call(&mut sim_api::Session::default(), "fold", &params).map(drop)
     });
@@ -2452,6 +2455,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Both screens on through a posture change (#896, owner 2026-11-29: "keep last known frame of
+    /// the screen that was closed as the other one starts"). The iPhone Duo's screens go black
+    /// for about 1.5 s while it changes posture: a lit frame, then black frames while the hinge
+    /// sweeps (the face keeps the lit frame), then a lit frame (shown live). Outside a change a
+    /// black screen is shown black, never frozen.
+    #[test]
+    fn a_duo_keeps_its_last_lit_frame_through_a_posture_changes_black_frames() {
+        use scene::screen_hold::{HOLD_AFTER, Show};
+        let mut rt = polled_runtime(duo_3d);
+        let (w, h) = rt.state.pixels.size();
+        let lit = rt.state.pixels.with_rgba(|_, _, px| px.to_vec()).expect("the scene's frame");
+        let black = vec![0u8; lit.len()];
+        // Lit long enough for the inner screen's frame to be kept.
+        run_for(&mut rt, 1.0);
+        assert_eq!(scene::held(&rt.state), Show::Live, "lit: live");
+        // The toggle folds it: the hinge sweeps and the device's screens go black.
+        press(&mut rt, "hinge-toggle");
+        rt.state.pixels.set(w, h, black.clone());
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            assert!(scene::hinge_angle(&rt.state).is_some());
+            assert_eq!(scene::held(&rt.state), Show::Kept, "black mid-sweep: the last lit frame stays");
+        }
+        // Still black after the sweep landed, within the change's bound: still held.
+        run_for(&mut rt, 2.0);
+        assert_eq!(scene::held(&rt.state), Show::Kept, "the swap's black after the sweep");
+        // The device lights a screen again: live.
+        rt.state.pixels.set(w, h, lit.clone());
+        rt.frame(1.0 / 60.0);
+        assert_eq!(scene::held(&rt.state), Show::Live, "lit again: live");
+        // Long after the change, a black screen (the screen off) shows black.
+        run_for(&mut rt, HOLD_AFTER + 1.0);
+        rt.state.pixels.set(w, h, black);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            assert_eq!(scene::held(&rt.state), Show::Live, "dark outside a change: shown dark");
+        }
+    }
+
+    /// A posture change that never lights a screen again holds only until its bound.
+    #[test]
+    fn a_hold_ends_at_the_changes_bound() {
+        use scene::screen_hold::{HOLD_AFTER, Show};
+        let mut rt = polled_runtime(duo_3d);
+        let (w, h) = rt.state.pixels.size();
+        run_for(&mut rt, 1.0);
+        press(&mut rt, "hinge-toggle");
+        let sweep = rt.state.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
+        rt.state.pixels.set(w, h, vec![0u8; (w * h * 4) as usize]);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(scene::held(&rt.state), Show::Kept);
+        run_for(&mut rt, sweep + HOLD_AFTER + 0.2);
+        assert_eq!(scene::held(&rt.state), Show::Live, "past the bound: the black shows");
     }
 
     /// The hinge controls show only over a foldable in 3D, and the drawn body is the tracked one.

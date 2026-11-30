@@ -57,6 +57,7 @@ pub mod pointer;
 pub mod r8;
 pub mod reuse;
 pub mod rotation;
+pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
 pub mod shot;
