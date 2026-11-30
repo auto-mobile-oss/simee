@@ -91,8 +91,9 @@ pub(crate) fn state(key: &str) -> (bool, Vec<String>) {
 
 /// Whether a call asks for secrets: a `network_flows` listing of decrypted bodies and credential
 /// headers as they were sent (`reveal: true`), or a `network_har` that writes either to a file
-/// (`bodies: true` or `reveal: true`). The MCP server classes such a call as more than a read.
-pub(crate) fn reveals_secrets(method: &str, p: &Value) -> bool {
+/// (`bodies: true` or `reveal: true`). The MCP server classes such a call as more than a read, and
+/// asks it through this one rule (`catalog::call_effect`), so a new secret-bearing parameter is added here.
+pub fn reveals_secrets(method: &str, p: &Value) -> bool {
     let set = |k: &str| p.get(k).is_some_and(|v| v != &Value::Bool(false) && !v.is_null());
     match method {
         "network_flows" => set("reveal"),
