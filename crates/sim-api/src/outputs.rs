@@ -474,7 +474,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
     (
         "fold",
-        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, folded?: boolean, display?: string, \
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
          duration?: number|null, orientation?: string|null, seconds?: number}",
     ),

@@ -88,7 +88,7 @@ pub fn request(p: &Value) -> Result<duo::Fold, String> {
 }
 
 /// `fold` for an iPhone Duo ([`request`]). Answers with the angle SpringBoard left the hinge at
-/// (`angle`; the one asked for, `target`, when it doesn't say) and its posture, whether the device
+/// (`angle`; the one asked for, `target`, when it doesn't say) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
 /// shows its outer screen, the screen in use (`display`) with its size, the space tap, swipe and
 /// touch then take, how the hinge moved, and how long the fold took (`seconds`).
 pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
@@ -163,7 +163,8 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         "angle": angle,
         "angle_source": if logged.is_some() { "springboard" } else { "requested" },
         "target": fold.target.angle,
-        "posture": duo::posture(angle),
+        "posture": fold.target.posture_at(angle),
+        "springboard_posture": duo::posture(angle),
         "folded": screen == Screen::Outer,
         "display": screen.as_str(),
         "width": width,
