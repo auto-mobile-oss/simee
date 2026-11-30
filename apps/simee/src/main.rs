@@ -52,6 +52,34 @@ enum SettleCpu {
     Foreground,
 }
 
+/// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: clap
+/// builds every variant's arguments in one generated function, and in a debug build each one
+/// grows that function's stack frame, which a rejected argument's error walks through (the
+/// Windows test thread overflowed at 2 MB).
+#[derive(clap::Args)]
+struct UiUpdatesArgs {
+    device: String,
+    /// The app's bundle id (iOS) or package (Android).
+    app: String,
+    /// iOS: trace (default; the app launched with --ui-trace) or instruments. Android:
+    /// inspector (default: simee's agent, a debuggable app) or trace (the runtime's own trace
+    /// sections in a Perfetto capture, any app).
+    #[arg(long)]
+    source: Option<String>,
+    /// The window in seconds (default 5; at most 300; Android's trace source: at most 120).
+    #[arg(long)]
+    duration: Option<f64>,
+    /// How many nodes to list (default 50).
+    #[arg(long)]
+    top: Option<u64>,
+    /// Android: a minified app's R8 mapping.txt on this host (inspector).
+    #[arg(long)]
+    mapping: Option<String>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// List devices.
@@ -244,28 +272,7 @@ enum Cmd {
     /// Which UI of a running app updated over a window (iOS: SwiftUI views; Android: Compose
     /// composables): totals, the nodes that re-ran most, and what the source couldn't see. Drive
     /// the app meanwhile.
-    UiUpdates {
-        device: String,
-        /// The app's bundle id (iOS) or package (Android).
-        app: String,
-        /// iOS: trace (default; the app launched with --ui-trace) or instruments. Android:
-        /// inspector (default: simee's agent, a debuggable app) or trace (the runtime's own trace
-        /// sections in a Perfetto capture, any app).
-        #[arg(long)]
-        source: Option<String>,
-        /// The window in seconds (default 5; at most 300; Android's trace source: at most 120).
-        #[arg(long)]
-        duration: Option<f64>,
-        /// How many nodes to list (default 50).
-        #[arg(long)]
-        top: Option<u64>,
-        /// Android: a minified app's R8 mapping.txt on this host (inspector).
-        #[arg(long)]
-        mapping: Option<String>,
-        /// Print the result as JSON.
-        #[arg(long)]
-        json: bool,
-    },
+    UiUpdates(UiUpdatesArgs),
     /// Turn a named set of daemons off on a booted device (`slim`, iOS also `automobile`; Android: packages, `pm disable-user`), or back on with --undo.
     Profile {
         device: String,
@@ -1239,7 +1246,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
-        Cmd::UiUpdates { device, app, source, duration, top, mapping, json } => {
+        Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, json }) => {
             let r = call("ui_updates", ui_updates_params(&device, &app, source, duration, top, mapping))?;
             if json {
                 writeln!(out, "{r}")?;
@@ -2107,7 +2114,7 @@ mod tests {
     #[test]
     fn ui_updates_sends_what_was_given_and_prints_nulls_as_dashes() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::UiUpdates { device, app, source, duration, top, mapping, json }) =
+        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, json })) =
             parse(&["ui-updates", "Pixel", "com.example.app", "--source", "trace", "--duration", "2.5"])
         else {
             panic!("ui-updates parses");
