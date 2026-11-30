@@ -290,7 +290,7 @@ fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -
     tkhd.extend(matrix());
     tkhd.extend_from_slice(&(u32::from(width) << 16).to_be_bytes());
     tkhd.extend_from_slice(&(u32::from(height) << 16).to_be_bytes());
-    let track_box = bx(b"trak", cat(vec![full(b"tkhd", 0, 3, tkhd), mdia]));
+    let trak = bx(b"trak", cat(vec![full(b"tkhd", 0, 3, tkhd), mdia]));
 
     let mut mvhd = [0u32, 0, timescale, 0, 0x0001_0000].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
     mvhd.extend_from_slice(&0x0100u16.to_be_bytes()); // volume
@@ -299,7 +299,7 @@ fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -
     mvhd.extend_from_slice(&[0; 24]);
     mvhd.extend_from_slice(&2u32.to_be_bytes()); // next track id
     let trex = full(b"trex", 0, 0, [1u32, 1, 0, 0, FLAGS_NON_SYNC].iter().flat_map(|v| v.to_be_bytes()).collect());
-    let moov = bx(b"moov", cat(vec![full(b"mvhd", 0, 0, mvhd), track_box, bx(b"mvex", trex)]));
+    let moov = bx(b"moov", cat(vec![full(b"mvhd", 0, 0, mvhd), trak, bx(b"mvex", trex)]));
     Ok([ftyp, moov].concat())
 }
 
@@ -412,8 +412,8 @@ mod tests {
         let moov = top[1].1;
         assert_eq!(u32_at(child(moov, b"mvhd"), 12), TIMESCALE);
         child(child(moov, b"mvex"), b"trex");
-        let track_box = child(moov, b"trak");
-        let mdia = child(track_box, b"mdia");
+        let trak = child(moov, b"trak");
+        let mdia = child(trak, b"mdia");
         assert_eq!(u32_at(child(mdia, b"mdhd"), 12), TIMESCALE);
         assert_eq!(&child(mdia, b"hdlr")[8..12], b"vide");
         let stbl = child(child(mdia, b"minf"), b"stbl");
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(avcc[at], 1);
         assert_eq!(&avcc[at + 3..], PPS);
         // tkhd carries the picture size as 16.16.
-        let tkhd = child(track_box, b"tkhd");
+        let tkhd = child(trak, b"tkhd");
         assert_eq!(u32_at(tkhd, tkhd.len() - 8) >> 16, 96);
         assert_eq!(u32_at(tkhd, tkhd.len() - 4) >> 16, 64);
     }

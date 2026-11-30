@@ -37,6 +37,9 @@ passt = "passt"
 stap = "stap"
 # V4L2's stream parameters (VIDIOC_S_PARM, struct v4l2_streamparm).
 parm = "parm"
+# MP4 box names (ISO/IEC 14496-12): `trak` (track), `trun` (track fragment run); `fmp4.rs`.
+trak = "trak"
+trun = "trun"
 # Fragments typos splits out of real tokens: "PNGs" (PN), Linux's KEY_102ND (ND), lsof's `-F pcPnT`
 # field letters (Pn), and two-letter hex/register fragments (BA).
 pn = "pn"
