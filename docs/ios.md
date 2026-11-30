@@ -211,9 +211,10 @@ after the device-wide `setenv`, did not load the hooks.
   session runs, reconnects with a 250 ms to 5 s backoff, and the dylibs are universal (arm64 and
   x86_64, built with `lipo`; not run on an x86_64 simulator here).
 - Already-running processes need a relaunch to pick up a device-wide `setenv`.
-- `network_shape`'s `launchd` injection sets (and its clear unsets) `DYLD_INSERT_LIBRARIES` whole,
-  so it drops a camera link's shim: link the camera again after shaping. A camera link keeps the
-  shaper's library.
+- The camera shim, the network shaper's `launchd` injection and iOS 27's CarPlayApp shim share the
+  device launchd's `DYLD_INSERT_LIBRARIES`: each adds or removes only its own entry, under one
+  per-device lock in the simee process (#1060), so shaping, clearing or turning CarPlay off keeps a
+  camera link's shim. A `boot` injection reboots the device, which starts with the shaper alone.
 - Not yet verified on a device through the API (the feed, the injection and the boot reapply are
   tested with fakes). The check: build the shim and the fixture, `simee serve`, then on a
   simulator you created: `simee install <udid> target/ios-camera/CameraFixture.app`,

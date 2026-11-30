@@ -74,13 +74,6 @@ pub fn runtime_supports(runtime_id: &str) -> Result<(), String> {
     plan(runtime_id).map(|_| ())
 }
 
-/// A `DYLD_INSERT_LIBRARIES` value (`:`-separated) with every library named `name` taken out and
-/// `path` appended when given, keeping the other libraries in their order.
-pub fn dyld_insert_with(current: &str, name: &str, path: Option<&str>) -> String {
-    let named = |p: &str| p.rsplit('/').next() == Some(name);
-    current.split(':').filter(|p| !p.is_empty() && !named(p)).chain(path).collect::<Vec<_>>().join(":")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,18 +110,5 @@ mod tests {
         assert_eq!(runtime_supports(&format!("{rt}iOS-27-2")), Ok(()));
         assert!(plan(&format!("{rt}watchOS-26-0")).expect_err("watch").contains("needs an iOS runtime"));
         assert!(plan(&format!("{rt}iOS-x")).is_err());
-    }
-
-    #[test]
-    fn the_shim_joins_and_leaves_dyld_insert_libraries_alone() {
-        let shim = "/d/simee/carplay-1/libsimee-carplay.dylib";
-        assert_eq!(dyld_insert_with("", SHIM_NAME, Some(shim)), shim);
-        assert_eq!(dyld_insert_with("/a/libcam.dylib", SHIM_NAME, Some(shim)), format!("/a/libcam.dylib:{shim}"));
-        // An older shim is replaced, not kept beside the new one.
-        let old = "/d/simee/carplay-0/libsimee-carplay.dylib";
-        assert_eq!(dyld_insert_with(&format!("{old}:/a/libcam.dylib"), SHIM_NAME, Some(shim)), format!("/a/libcam.dylib:{shim}"));
-        assert_eq!(dyld_insert_with(&format!("/a/libcam.dylib:{shim}"), SHIM_NAME, None), "/a/libcam.dylib");
-        assert_eq!(dyld_insert_with(shim, SHIM_NAME, None), "");
-        assert_eq!(dyld_insert_with("/a/x-libsimee-carplay.dylib", SHIM_NAME, None), "/a/x-libsimee-carplay.dylib");
     }
 }

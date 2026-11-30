@@ -5,6 +5,9 @@ pub mod adb_server;
 pub mod agtrace;
 pub mod androidmem;
 pub mod body;
+// Not on wasm (no threads there).
+#[cfg(not(target_family = "wasm"))]
+pub mod bounded;
 pub mod ca_trust;
 pub mod carplay;
 pub mod cert;
@@ -16,6 +19,7 @@ pub mod debug;
 pub mod device;
 pub mod device_icons;
 pub mod duo;
+pub mod dyld;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
