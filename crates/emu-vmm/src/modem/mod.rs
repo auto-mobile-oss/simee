@@ -1282,13 +1282,15 @@ impl Modem {
             return line("+CGDCONT: (1-15),\"IP\",,,(0-2),(0-4)");
         }
         if query {
-            // An active context carries its address, as on the stock modem: the reference RIL
-            // sets it on eth0 from this field (the AIDL HAL never asks).
+            // Every defined context carries its address, as on the stock modem (cuttlefish's
+            // data_service prints `addr/prefix` for each): the reference RIL sets eth0 from this
+            // field, and it always dials `*99***1#` whatever cid it defined, so the context it
+            // reads may not be the one marked active (the AIDL HAL never asks).
             return Ok(Reply::Lines(
                 self.pdp
                     .iter()
                     .map(|(cid, p)| {
-                        let addr = if p.active { format!("\"{PDP_ADDRESS}/{PDP_PREFIX}\"") } else { String::new() };
+                        let addr = format!("\"{PDP_ADDRESS}/{PDP_PREFIX}\"");
                         format!("+CGDCONT: {cid},\"{}\",\"{}\",{addr},0,0", p.kind, p.apn)
                     })
                     .collect(),

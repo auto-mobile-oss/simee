@@ -1010,3 +1010,18 @@ fn reference_ril_setup_data_call_dials_its_context() {
     r.send("AT+CFUN=1");
     assert_eq!(r.cmd("ATD5551234", "CME ERROR"), "4");
 }
+
+#[test]
+fn every_defined_context_carries_its_address() {
+    // The reference RIL defines `AT+CGDCONT=<cid>` but always dials `*99***1#`, then reads the
+    // address of the cid it defined: a context that isn't the active one still needs it, as the
+    // stock modem gives (an empty field put eth0 back at 255.255.255.255/32).
+    let mut r = Rig::up();
+    r.modem.set_reference_ril(true);
+    for cmd in ["AT+CGDCONT=1,\"IP\",\"internet\",,0,0", "AT+CGDCONT=2,\"IP\",\"ims\",,0,0"] {
+        assert_eq!(r.modem.input(format!("{cmd}\r").as_bytes()), b"OK\r", "{cmd}");
+    }
+    assert_eq!(String::from_utf8(r.modem.input(b"ATD*99***1#\r")).expect("ascii"), "OK\r");
+    let out = String::from_utf8(r.modem.input(b"AT+CGDCONT?\r")).expect("ascii");
+    assert_eq!(out, "+CGDCONT: 1,\"IP\",\"internet\",\"10.0.2.15/24\",0,0\r+CGDCONT: 2,\"IP\",\"ims\",\"10.0.2.15/24\",0,0\rOK\r");
+}
