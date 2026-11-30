@@ -9,14 +9,14 @@
 //! (`sim_core::perf::budget`) and to saved baselines (`sim_core::perf::baseline`); a check that
 //! fails is kept as a `budget_breach` record over its window.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::form_factor::FormFactor;
 use sim_core::perf::baseline::{self, Baseline, MetricBaseline};
 use sim_core::perf::budget::{self, Against, Document, FailOn, Series};
-use sim_core::perf::record::{Filter, Manifest, Records};
+use sim_core::perf::record::{self, Filter, Manifest, Records};
 use sim_core::perf::stats;
 use sim_core::perf::store::{Store, Window};
 use sim_core::perf::tier::{self, Retention};
@@ -71,11 +71,89 @@ pub fn call(method: &str, p: &Value) -> Result<Value, String> {
 /// The artifact's name in a `ui_updates` record's directory.
 pub(crate) const UI_UPDATES_FILE: &str = "ui_updates.json";
 
+/// `keep_trace`: whether a `ui_updates` window keeps the raw trace it was read from with its record.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn keep_trace(p: &Value) -> Result<bool, String> {
+    match p.get("keep_trace") {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| "keep_trace must be true or false".to_owned()),
+    }
+}
+
+/// The raw trace a `ui_updates` window was read from (an `.ag-trace` file or an Instruments
+/// `.trace` bundle), held until [`keep_ui_updates`] moves it into the window's record. Dropping it
+/// removes `cleanup` (the trace itself, or the scratch directory it was recorded in) with whatever
+/// wasn't moved.
+#[derive(Debug)]
+pub(crate) struct RawTrace {
+    path: PathBuf,
+    cleanup: PathBuf,
+}
+
+impl RawTrace {
+    /// `path` is the trace; `cleanup` is removed (a file or a directory) when this drops.
+    pub(crate) fn new(path: PathBuf, cleanup: PathBuf) -> RawTrace {
+        RawTrace { path, cleanup }
+    }
+
+    /// The trace's file name in its record: `ui_updates.` and the trace's own extension.
+    fn record_name(&self) -> String {
+        let ext = self.path.extension().and_then(|e| e.to_str()).filter(|e| record::valid_path(e)).unwrap_or("trace");
+        format!("ui_updates.{ext}")
+    }
+}
+
+impl Drop for RawTrace {
+    fn drop(&mut self) {
+        if std::fs::remove_dir_all(&self.cleanup).is_err() {
+            let _ = std::fs::remove_file(&self.cleanup);
+        }
+    }
+}
+
+/// Moves `from` (a file or a directory) to `to`: a rename, or a copy and a removal when the two
+/// are on different volumes. A copy that fails leaves nothing at `to`.
+fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        if std::fs::metadata(from)?.is_dir() {
+            std::fs::create_dir(to)?;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                copy(&entry.path(), &to.join(entry.file_name()))?;
+            }
+            Ok(())
+        } else {
+            std::fs::copy(from, to).map(drop)
+        }
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    match copy(from, to) {
+        Ok(()) => {
+            if std::fs::remove_dir_all(from).is_err() {
+                let _ = std::fs::remove_file(from);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if std::fs::remove_dir_all(to).is_err() {
+                let _ = std::fs::remove_file(to);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// Keeps one `ui_updates` window (`result`, in the shared shape of docs/api.md's `ui_updates`) as a
 /// record of kind `ui_updates` in `store`, for every platform's source: `device` is its id in the
 /// store, `app` is the result's `app`, `[t0, t1]` the window in Unix ms and `tool` what measured it
 /// (`simee` for its own agents, `xctrace`). The result itself is the artifact (`ui_updates.json`,
 /// with `record` its own id), and the manifest's `summary` holds its totals.
+///
+/// With `raw` (the call's `keep_trace`), the trace the window was read from is moved into the
+/// record's directory as `ui_updates.<ext>`: the manifest's `summary.trace_file` names it and
+/// `result["trace_file"]` is its path (null, with a line of `limits`, when it couldn't be moved).
 ///
 /// Sets `result["record"]` to the record's id. The measurement answers whatever the store does:
 /// when there is no store, or it refuses the record (`records_gb`), `record` is null and a line of
@@ -86,11 +164,31 @@ pub(crate) fn keep_ui_updates(
     platform: Platform,
     tool: &str,
     (t0, t1): (i64, i64),
+    raw: Option<RawTrace>,
     result: &mut Value,
 ) {
+    let mut limits: Vec<String> = Vec::new();
+    if raw.is_some() {
+        result["trace_file"] = Value::Null;
+    }
     let kept = store.and_then(|store| {
         let id = Records::new_id("ui_updates", t0);
         result["record"] = json!(id);
+        let mut trace_file = None;
+        if let Some(raw) = &raw {
+            let name = raw.record_name();
+            let moved = store.records().create_dir(device, &id).and_then(|dir| {
+                let to = dir.join(&name);
+                move_path(&raw.path, &to).map(|()| to)
+            });
+            match moved {
+                Ok(to) => {
+                    result["trace_file"] = json!(to.to_string_lossy());
+                    trace_file = Some(name);
+                }
+                Err(e) => limits.push(format!("trace_file: the trace wasn't kept with the record: {e}")),
+            }
+        }
         let bytes = serde_json::to_vec_pretty(result).map_err(err)?;
         let top: Vec<Value> = result["nodes"]
             .as_array()
@@ -113,7 +211,7 @@ pub(crate) fn keep_ui_updates(
             summary: json!({
                 "framework": result["framework"], "source": result["source"], "duration_ms": result["duration_ms"],
                 "updates": result["updates"], "skips": result["skips"], "frames": result["frames"], "exact": result["exact"],
-                "top": top,
+                "top": top, "trace_file": trace_file,
             }),
         };
         store.commit_artifact(manifest, &bytes).map(|m| m.id).map_err(err)
@@ -122,11 +220,16 @@ pub(crate) fn keep_ui_updates(
         Ok(id) => result["record"] = json!(id),
         Err(why) => {
             result["record"] = Value::Null;
-            let line = json!(format!("record: this window wasn't kept in the performance store: {why}"));
-            match result["limits"].as_array_mut() {
-                Some(limits) => limits.push(line),
-                None => result["limits"] = json!([line]),
+            if raw.is_some() {
+                result["trace_file"] = Value::Null;
             }
+            limits.push(format!("record: this window wasn't kept in the performance store: {why}"));
+        }
+    }
+    for line in limits {
+        match result["limits"].as_array_mut() {
+            Some(all) => all.push(json!(line)),
+            None => result["limits"] = json!([line]),
         }
     }
 }

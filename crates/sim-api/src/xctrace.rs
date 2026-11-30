@@ -15,6 +15,7 @@ use sim_core::agtrace::Summary;
 use sim_core::xctrace::{self, SWIFTUI_GROUPS, SWIFTUI_TEMPLATE, SWIFTUI_UPDATES, Version};
 
 use crate::memtools;
+use crate::perf::RawTrace;
 
 /// How long `xctrace version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
@@ -113,19 +114,21 @@ pub fn scratch(pid: i32) -> Result<PathBuf, String> {
 }
 
 /// Records the SwiftUI template on `pid` for `seconds` and sums its view body evaluations. The
-/// recording is removed afterwards.
-pub fn swiftui(tool: &Xctrace, udid: &str, pid: i32, seconds: u64) -> Result<Summary, String> {
+/// recording is removed afterwards or, with `keep`, handed back (with its scratch directory) to be
+/// kept with the window's record.
+pub fn swiftui(tool: &Xctrace, udid: &str, pid: i32, seconds: u64, keep: bool) -> Result<(Summary, Option<RawTrace>), String> {
     let dir = scratch(pid)?;
     let trace = dir.join("swiftui.trace");
+    // Removes the scratch directory on every path, unless handed back.
+    let raw = RawTrace::new(trace.clone(), dir);
     let read = (|| {
         tool.record(SWIFTUI_TEMPLATE, udid, pid, seconds, &trace)?;
         let updates = xctrace::table(&tool.export(&trace, SWIFTUI_UPDATES)?, SWIFTUI_UPDATES)?;
         // The groups only make the passes; a trace without them still has its updates.
         let groups = tool.export(&trace, SWIFTUI_GROUPS).ok().and_then(|xml| xctrace::table(&xml, SWIFTUI_GROUPS).ok());
         xctrace::swiftui_summary(&updates, groups.as_ref(), Some(i64::from(pid)))
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    read
+    })()?;
+    Ok((read, keep.then_some(raw)))
 }
 
 #[cfg(all(test, unix))]
@@ -201,7 +204,8 @@ esac
         let tool = fake.tool();
         assert_eq!(tool.version(), Some(Version { major: 27, minor: 2 }));
         // The fixture's process is pid 780.
-        let summary = swiftui(&tool, "UDID-1", 780, 2).expect("summary");
+        let (summary, raw) = swiftui(&tool, "UDID-1", 780, 2, false).expect("summary");
+        assert!(raw.is_none());
         assert_eq!((summary.updates, summary.passes), (6, 1));
         assert_eq!(summary.views[0].name, "MainView");
         let calls = fake.calls();
@@ -213,10 +217,35 @@ esac
         assert!(!Path::new(trace).exists() && !Path::new(trace).parent().expect("dir").exists(), "{trace} is left");
     }
 
+    /// With `keep`, the recording (a bundle) is handed back and kept with the window's record, and
+    /// its scratch directory goes once it is.
+    #[test]
+    fn a_kept_recording_moves_into_the_record() {
+        let fake = Fake::new("keep", "");
+        let (summary, raw) = swiftui(&fake.tool(), "UDID-1", 780, 2, true).expect("summary");
+        let calls = fake.calls();
+        let record = calls.iter().find(|c| c.starts_with("record ")).expect("recorded");
+        let trace = record.split(' ').nth(10).expect("output path").to_owned();
+        let scratch = Path::new(&trace).parent().expect("dir").to_owned();
+        assert!(Path::new(&trace).is_dir(), "{trace}");
+        let root = std::env::temp_dir().join(format!("simee-xctrace-keep-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = sim_core::perf::store::Store::new(&root);
+        let mut r = crate::ui_trace::result("instruments", "a", &summary, 2000.0, 3, LIMITS);
+        let now = sim_core::perf::store::wall_ms();
+        crate::ui_trace::keep(Ok(store.clone()), "UDID-1", "xctrace", (now - 3000, now), raw, &mut r);
+        let kept = Path::new(r["trace_file"].as_str().expect("trace_file")).to_owned();
+        assert!(kept.is_dir() && kept.ends_with("ui_updates.trace"), "{}", kept.display());
+        assert!(!scratch.exists(), "{} is left", scratch.display());
+        let m = store.records().get(r["record"].as_str().expect("record")).expect("index").expect("listed");
+        assert_eq!(m.summary["trace_file"], serde_json::json!("ui_updates.trace"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn a_failed_recording_says_what_xctrace_said() {
         let fake = Fake::new("refused", "echo 'No devices found matching: UDID-1' >&2; exit 1");
-        let e = swiftui(&fake.tool(), "UDID-1", 780, 1).expect_err("refused");
+        let e = swiftui(&fake.tool(), "UDID-1", 780, 1, true).expect_err("refused");
         assert_eq!(e, "xctrace record failed (exit 1): No devices found matching: UDID-1");
         assert_eq!(fake.calls().len(), 1);
     }
