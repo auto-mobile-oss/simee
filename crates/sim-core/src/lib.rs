@@ -65,6 +65,7 @@ pub mod shot;
 pub mod stream;
 pub mod stylus;
 pub mod support;
+pub mod tooling_policy;
 pub mod vhal;
 pub mod wear;
 pub mod window;

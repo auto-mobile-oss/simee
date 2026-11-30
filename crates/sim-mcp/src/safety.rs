@@ -59,8 +59,10 @@ pub const CONFIRM: &[&str] = &[
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
 /// with `reveal: true` (decrypted bodies and credential headers as sent), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
-/// host's ceiling for a client limited to some devices (it limits every device).
-pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling"];
+/// host's ceiling for a client limited to some devices (it limits every device), and
+/// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked).
+pub const CONFIRM_SOMETIMES: &[&str] =
+    &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling", "tooling_policy", "tooling_pin"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -81,6 +83,10 @@ pub fn confirm_sentence(tool: &str) -> String {
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
+        "tooling_policy" => {
+            "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
+        }
+        "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         _ => "every time",
     };
@@ -623,6 +629,28 @@ fn what_it_does(
              only this client's devices",
             text("ceiling")
         ),
+        "tooling_policy" => {
+            let mut changes: Vec<String> = ["download", "apply", "delete"]
+                .into_iter()
+                .filter(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+                .map(|k| format!("{k} to `{}`", text(k)))
+                .collect();
+            if args.get("window").is_some_and(|v| !v.is_null()) {
+                changes.push(format!("the maintenance window to `{}`", text("window")));
+            }
+            if args.get("lock").is_some_and(|v| !v.is_null()) {
+                changes.push(format!("the lock file to `{}`", text("lock")));
+            }
+            if args.get("snapshot_lock").is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
+                changes.push("a new lock file written from what is installed".to_owned());
+            }
+            format!(
+                "change tooling's approval policy: {}. A class that is `auto` with a lock file naming exact revisions runs updates or \
+                 cleanup without asking anyone, an apply may run inside the window, and `ask` lifts a `never`",
+                changes.join(", ")
+            )
+        }
+        "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) && args.get("trust").and_then(Value::as_str) == Some("manual") => {
@@ -723,6 +751,8 @@ enum Destructive {
     Reveals,
     /// A `farm_ceiling` that sets the ceiling, from a client limited to some devices.
     Ceiling,
+    /// A `tooling_policy` that may loosen the policy, or a `tooling_pin` that unpins: only a person does.
+    Loosens,
 }
 
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
@@ -754,6 +784,8 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             // An op that isn't an object is the method's to refuse; one that says `delete` at all is asked about.
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
+        "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
+        "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)

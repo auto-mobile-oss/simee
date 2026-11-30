@@ -89,6 +89,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_check" | "perf_baselines" => Read,
         // The host's SDK, AVD homes and goldens, listed (#859).
         "tooling_inventory" => Read,
+        // The approval policy and pins (#863): each reads with no parameters and sets with them.
+        "tooling_policy" | "tooling_pin" => Set,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
@@ -151,6 +153,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // With no ceiling given, `farm_ceiling` only reads it.
     if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    // With nothing to change, the tooling policy and pins only read.
+    if method == "tooling_policy" && !crate::tooling::policy_sets(params) {
+        return Some(Effect::Read);
+    }
+    if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
     effect(method)
@@ -243,7 +252,8 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_policy"
+        | "tooling_pin" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -302,6 +312,18 @@ pub const CORE: &[&str] = &[
 mod tests {
     use super::*;
     use crate::METHODS;
+
+    /// The tooling policy and pins read with nothing to change and set otherwise (#863).
+    #[test]
+    fn tooling_policy_and_pin_read_until_they_set() {
+        use serde_json::json;
+        assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));
+        assert_eq!(call_effect("tooling_policy", &json!({"snapshot_lock": true})), Some(Effect::Set));
+        assert_eq!(call_effect("tooling_pin", &json!({})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_pin", &json!({"item": "platform-tools", "unpin": true})), Some(Effect::Set));
+    }
 
     #[test]
     fn every_method_has_an_effect_and_a_group() {

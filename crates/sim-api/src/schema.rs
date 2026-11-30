@@ -106,11 +106,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "resolution" => Str,
         "dpi" => Int,
         "headless" => Bool,
-        "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path" | "url" | "bundle_id"
-        | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command" | "predicate" | "last"
-        | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display" | "orientation"
-        | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode" | "operator"
-        | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
+        "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
+        | "url" | "bundle_id" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command"
+        | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
+        | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
+        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
         "scale" | "x" | "y" | "z" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y" | "latitude" | "longitude" | "delta" | "angle"
         | "passthrough" | "settle_cpu_pct" | "settle_window_s" | "cpu_pct" | "window_s" | "latency_ms" | "down_kbps" | "up_kbps"
         | "loss_pct" => Num,
@@ -152,6 +152,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "intensity" => Num,
         "values" => Numbers,
         "rules" => Objects,
+        // tooling_policy and tooling_pin (#863)
+        "download" | "apply" | "lock" | "item" => Str,
+        "snapshot_lock" | "unpin" => Bool,
         _ => return None,
     })
 }

@@ -1486,7 +1486,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
-        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out)?,
+        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -1769,6 +1769,19 @@ fn park_line(r: &Value) -> String {
 fn not_settled_line(d: &Value) -> String {
     let after = d.get("waited_s").map_or_else(String::new, |s| format!(" after {s} s"));
     format!("simee: {}: booted, not settled{after} ({})", text(&d["device"]), text(&d["settle_error"]))
+}
+
+/// Asks on the terminal and reads one line; `None` when stdin isn't a terminal, so nothing can
+/// be agreed to by a script that didn't pass `--yes`.
+fn ask_a_person(question: &str) -> Result<Option<bool>> {
+    use std::io::{BufRead, IsTerminal};
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    eprint!("{question} [y/N] ");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(Some(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")))
 }
 
 /// Prints each element of a JSON array on its own line.

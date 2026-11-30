@@ -61,6 +61,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device uses it (null when not detected), and who installed it; sizes false skips the size walk",
     ),
     (
+        "tooling_policy",
+        "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
+        "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \
+         person says yes: the CLI prompt or --yes, the MCP confirmation), `auto` (no prompt), `never`. Everything asks by default. \
+         `auto` takes effect only with a lock file naming the exact revisions (`snapshot_lock` writes one from what is installed, \
+         and never overwrites one; `lock` names another file): without one the class still asks, and `effective` says so. `apply` \
+         is auto only while no device uses the target, or inside `window` (HH:MM-HH:MM local; `none` clears), `delete` only for \
+         what nothing references or uses and the lock doesn't name; a pinned package is never changed. With no parameters it \
+         reads: the policy, what each class does now, the lock's drift from what is installed, and the pins",
+    ),
+    (
+        "tooling_pin",
+        "item?, unpin?",
+        "Hold an installed package back from updates and cleanup (#863), like a package manager's pin: a system image's id, \
+         `platform-tools` or `simee-renderer`. The SDK's own `emulator` package isn't managed, so isn't pinned. `unpin` releases it; \
+         with no `item` it lists the pins",
+    ),
+    (
         "device_types",
         "platform?; iOS: set?",
         "List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, \
@@ -1110,6 +1128,9 @@ const ANDROID_ONLY: &[&str] = &[
     "mem_meminfo",
     // The host's Android SDK, AVD homes and goldens (#859); Apple's tools come with #865.
     "tooling_inventory",
+    // Which updates need a person, and what is held back (#863).
+    "tooling_policy",
+    "tooling_pin",
 ];
 
 /// The platforms whose devices `method` works on.

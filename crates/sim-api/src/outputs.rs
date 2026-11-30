@@ -151,6 +151,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
     ),
     (
+        "tooling_policy",
+        r#"{policy: {download: "ask"|"auto"|"never", apply: "ask"|"auto"|"never", delete: "ask"|"auto"|"never", window: string|null},
+            effective: {download: string, apply: string, delete: string},
+            lock: {path: string, exists: boolean, packages: number|null, error?: string,
+                drift?: [{id: string, locked: string, installed: string|null, kind: "missing"|"different"|"unknown"}]},
+            pins: [string], state_file: string, state_error?: string, window_error?: string, note?: string, notes?: [string]}"#,
+    ),
+    ("tooling_pin", "{pins: [string], item?: string, pinned?: boolean, changed?: boolean}"),
+    (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",

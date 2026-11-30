@@ -377,3 +377,29 @@ fn simees_own_emulator_named_emulator_is_not_a_stock_one() {
     assert_eq!(stock_emulator_among(Some(&procs), &[running_at(900)]), Some(true), "another pid's file excuses nothing");
     assert_eq!(stock_emulator_among(Some(&procs[..1]), &[]), Some(false));
 }
+
+#[test]
+fn only_pure_tightening_of_the_policy_skips_a_person() {
+    use serde_json::json;
+    for p in [
+        json!({"download": "auto"}),
+        json!({"apply": "ask"}),
+        json!({"window": "00:00-23:59"}),
+        json!({"lock": "/l"}),
+        json!({"snapshot_lock": true}),
+        json!({"delete": 1}),
+    ] {
+        assert!(policy_loosens(&p), "{p}");
+    }
+    for p in [
+        json!({}),
+        json!({"download": null, "window": null}),
+        json!({"apply": "never", "delete": "never"}),
+        json!({"window": "none"}),
+        json!({"snapshot_lock": false}),
+    ] {
+        assert!(!policy_loosens(&p), "{p}");
+    }
+    assert!(pin_loosens(&json!({"item": "x", "unpin": true})));
+    assert!(!pin_loosens(&json!({"item": "x"})) && !pin_loosens(&json!({"unpin": false})));
+}

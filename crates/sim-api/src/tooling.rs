@@ -23,6 +23,7 @@
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
 
+pub mod policy;
 pub mod registry;
 
 use std::collections::BTreeMap;
@@ -35,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::params::{opt_bool, str_param};
 
-pub const METHODS: &[&str] = &["tooling_inventory"];
+pub const METHODS: &[&str] = &["tooling_inventory", "tooling_policy", "tooling_pin"];
 
 /// The item kinds `tooling_inventory` reports, in its order; `kind` takes one.
 pub const KINDS: &[&str] = &["system_image", "renderer", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
@@ -47,33 +48,95 @@ pub fn is_method(method: &str) -> bool {
 pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "tooling_inventory" => {
-            let env = s.android.backend().env.clone();
-            let state = crate::state_dir();
-            let (reg, reg_err) = match &state {
-                Some(dir) => match registry::read(dir) {
-                    Ok(r) => (r, None),
-                    Err(e) => (registry::Registry::default(), Some(e)),
-                },
-                None => Default::default(),
-            };
-            let kept = state.as_deref().map(registry::quarantined).unwrap_or_default();
-            let reg_note = registry_note(reg_err, &kept);
             let (kind, sizes) = options(p)?;
-            let scan = Scan {
-                sdk_root: env.sdk_root.clone(),
-                homes: known_homes(&env.avd_home, reg),
-                running_dir: emu_avd::running_dir(),
-                sizes,
-                processes: host_processes(),
-            };
+            let (scan, reg_note) = scan_now(s, sizes);
             let mut out = inventory(&scan, kind)?;
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
             }
             Ok(out)
         }
+        "tooling_policy" => {
+            let args = policy::parse_set(p)?;
+            let dir = state_dir()?;
+            policy::policy(&dir, &installed_now(s), &args)
+        }
+        "tooling_pin" => {
+            let (item, unpin) = pin_options(p)?;
+            let dir = state_dir()?;
+            policy::pin(&dir, &installed_now(s), item, unpin)
+        }
         _ => Err(format!("unknown tooling method {method}")),
     }
+}
+
+/// The state directory the policy and pins live in.
+fn state_dir() -> Result<PathBuf, String> {
+    crate::state_dir().ok_or_else(|| "no state directory for the tooling policy: set HOME or SIMEE_STATE_DIR".to_owned())
+}
+
+/// What `tooling_inventory` scans on this host now, and what to say about the registry.
+fn scan_now(s: &mut crate::methods::Session, sizes: bool) -> (Scan, Option<String>) {
+    let env = s.android.backend().env.clone();
+    let state = crate::state_dir();
+    let (reg, reg_err) = match &state {
+        Some(dir) => match registry::read(dir) {
+            Ok(r) => (r, None),
+            Err(e) => (registry::Registry::default(), Some(e)),
+        },
+        None => Default::default(),
+    };
+    let kept = state.as_deref().map(registry::quarantined).unwrap_or_default();
+    let scan = Scan {
+        sdk_root: env.sdk_root.clone(),
+        homes: known_homes(&env.avd_home, reg),
+        running_dir: emu_avd::running_dir(),
+        sizes,
+        processes: host_processes(),
+    };
+    (scan, registry_note(reg_err, &kept))
+}
+
+/// The packages simee manages that are installed, as `(id, revision)` (no size walk).
+fn installed_now(s: &mut crate::methods::Session) -> policy::Installed {
+    let (scan, _) = scan_now(s, false);
+    inventory(&scan, None).map(|v| policy::installed_from(&v)).unwrap_or_default()
+}
+
+/// Whether a `tooling_policy` call changes anything (reading it changes nothing).
+pub fn policy_sets(p: &Value) -> bool {
+    policy::parse_set(p).map_or(true, |a| !a.is_empty())
+}
+
+/// Whether a `tooling_policy` call may loosen the policy, so a person must agree to it: anything
+/// but pure tightening. Only a class set to `never` and a cleared window tighten for certain;
+/// `ask` may lift a `never`, `auto` skips the prompt, and a window, a lock file or a snapshot of
+/// one is what lets `auto` run. A value that doesn't parse counts (the call fails anyway).
+pub fn policy_loosens(p: &Value) -> bool {
+    let set = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let classes = ["download", "apply", "delete"].iter().any(|k| set(k) && str_param(p, k) != Some("never"));
+    let window = set("window") && !matches!(str_param(p, "window"), Some("" | "none"));
+    classes || window || set("lock") || p.get("snapshot_lock").is_some_and(|v| v != &Value::Bool(false) && !v.is_null())
+}
+
+/// Whether a `tooling_pin` call loosens: an unpin lets updates and cleanup reach the package.
+pub fn pin_loosens(p: &Value) -> bool {
+    p.get("unpin").is_some_and(|v| v != &Value::Bool(false) && !v.is_null())
+}
+
+/// Whether a `tooling_pin` call changes anything: it names an `item`.
+pub fn pin_sets(p: &Value) -> bool {
+    str_param(p, "item").is_some()
+}
+
+/// `tooling_pin`'s `item` and `unpin`.
+pub(crate) fn pin_options(p: &Value) -> Result<(Option<&str>, bool), String> {
+    let unpin = opt_bool(p, "unpin")?.unwrap_or(false);
+    let item = str_param(p, "item");
+    if unpin && item.is_none() {
+        return Err("`unpin` needs the `item` to unpin".into());
+    }
+    Ok((item, unpin))
 }
 
 /// What to tell about the registry: it doesn't read now, and/or earlier ones were set aside
