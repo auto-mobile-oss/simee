@@ -279,7 +279,14 @@ impl Popped {
     /// The turn a live frame stored at `raw` takes on this device: its stored turn (the Duo's
     /// inner screen), then the orientation the device is in.
     fn turn_for(&self, raw: Option<(u32, u32)>) -> Rotation {
-        let oriented = self.live.as_ref().map_or(Rotation::Deg0, |l| l.shared.rotation());
+        self.turn_on(raw, self.live.as_ref().map(|l| &*l.shared))
+    }
+
+    /// [`Popped::turn_for`] with the live device's capture state `shared` (the orientation it's
+    /// in). Tests drive it with a [`crate::device::Shared`] of their own (no `Live` exists
+    /// without the simulator service).
+    fn turn_on(&self, raw: Option<(u32, u32)>, shared: Option<&crate::device::Shared>) -> Rotation {
+        let oriented = shared.map_or(Rotation::Deg0, crate::device::Shared::rotation);
         crate::live_turn_of(Some(&self.info.device_type_id), raw, false).then(oriented)
     }
 
@@ -2627,6 +2634,33 @@ mod tests {
             backend: None,
             scene_frames: None,
         }
+    }
+
+    /// A pop-out's live turn itself (#903), as the main window's: the turn [`Popped::turn_for`]
+    /// gives is the device's stored turn, then the orientation the capture thread read, for an
+    /// iPhone, an iPad and a Duo's inner screen; a device reading CarPlay's display shows upright.
+    #[test]
+    fn a_pop_outs_live_turn_follows_the_devices_orientation() {
+        use crate::device::Shared;
+        use sim_core::hid::Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let of = |udid: &str| Popped { info: s.devices.iter().find(|d| d.udid == udid).unwrap().clone(), ..popped("A1") };
+        let phone = (1206, 2622);
+        let iphone = of("A1");
+        assert_eq!(iphone.turn_on(Some(phone), Some(&Shared::read_as(phone, LandscapeRight, false))), Rotation::Deg90, "an iPhone");
+        assert_eq!(iphone.turn_on(Some(phone), Some(&Shared::read_as(phone, Portrait, false))), Rotation::Deg0);
+        assert_eq!(iphone.turn_on(Some(phone), None), Rotation::Deg0, "no live device");
+        let car = (800, 480);
+        assert_eq!(iphone.turn_on(Some(car), Some(&Shared::read_as(car, LandscapeRight, true))), Rotation::Deg0, "CarPlay");
+        let pad = (1668, 2420);
+        let turn = of("D4").turn_on(Some(pad), Some(&Shared::read_as(pad, LandscapeLeft, false)));
+        assert_eq!((turn, turn.turned(pad)), (Rotation::Deg270, (2420, 1668)), "an iPad");
+        crate::duo_scene(&mut s);
+        let duo = Popped { info: s.selected_info().expect("the Duo").clone(), ..popped("A1") };
+        let inner = sim_core::duo::INNER_PX;
+        assert_eq!(duo.turn_on(Some(inner), Some(&Shared::read_as(inner, LandscapeRight, false))), Rotation::Deg180, "the Duo");
+        assert_eq!(duo.turn_on(Some(inner), Some(&Shared::read_as(inner, Portrait, false))), crate::DUO_INNER_TURN);
     }
 
     /// A popped-out iPhone Duo shows its inner screen upright, as the main window does (#880):
