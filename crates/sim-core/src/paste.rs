@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn non_ascii_is_pasted_between_typed_text() {
-        assert_eq!(split_runs("caf\u{e9} au lait"), [t("caf"), p("\u{e9}"), t(" au lait")]);
+        assert_eq!(split_runs("na\u{ef}ve idea"), [t("na"), p("\u{ef}"), t("ve idea")]);
         assert_eq!(split_runs("\u{65e5}\u{672c}"), [p("\u{65e5}\u{672c}")]);
         assert_eq!(split_runs("hi \u{1f600}"), [t("hi "), p("\u{1f600}")]);
     }
