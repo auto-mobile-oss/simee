@@ -95,6 +95,7 @@ pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
+pub use perf::StoreSink;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
 /// answers still answers, with `parked: true`, and a method that needs a parked device running

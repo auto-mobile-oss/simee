@@ -63,6 +63,40 @@ pub(crate) fn host_store() -> Result<Store, String> {
         .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
 }
 
+/// The perf store as the frame passes' sink (`crate::frames::install_series_sink`): the samples of
+/// each device go to its one writer, opened on the first. A sample the store refuses (out of
+/// order, a clock stepped back) is dropped: the next pass tries the next second.
+pub struct StoreSink {
+    store: Store,
+    writers: std::sync::Mutex<std::collections::HashMap<String, sim_core::perf::store::Writer>>,
+}
+
+impl StoreSink {
+    pub fn new(store: Store) -> StoreSink {
+        StoreSink { store, writers: Default::default() }
+    }
+
+    /// A sink over the host's store.
+    pub fn host() -> Result<StoreSink, String> {
+        host_store().map(StoreSink::new)
+    }
+}
+
+impl sim_core::frames::SeriesSink for StoreSink {
+    fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]) {
+        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        if !writers.contains_key(device) {
+            let Ok(w) = self.store.writer(device) else { return };
+            writers.insert(device.to_owned(), w);
+        }
+        if let Some(w) = writers.get_mut(device) {
+            for (metric, v) in samples {
+                let _ = w.push(metric, unix_ms as i64, *v);
+            }
+        }
+    }
+}
+
 /// Runs `method` on the host's store.
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
     call_with_load(&host_store()?, method, p, now_ms(), &mut open_with_host, &host_load)
@@ -1161,6 +1195,28 @@ mod tests {
             w.push(budget::HOST_LOAD_METRIC, t0 + i as i64 * 1000, *l).expect("push");
         }
         w.flush().expect("flush");
+    }
+
+    #[test]
+    fn a_window_recorded_under_load_is_judged_loaded_when_checked_on_a_quiet_host() {
+        use sim_core::frames::SeriesSink;
+        let t = toggled("recorded-load");
+        let s = &t.0;
+        // The sampler's own path writes the ON minute through a build (load 2.5 at one second) and
+        // the OFF minute on a quiet host, a second apart per pass.
+        let sink = StoreSink::new(s.clone());
+        let pass = |from: i64, load_at: usize, peak: f64| {
+            for i in 0..60usize {
+                let load = if i == load_at { peak } else { 0.3 };
+                sink.append("pixel-rec", (from + i as i64 * 1000) as u64, &[(budget::HOST_LOAD_METRIC, load)]);
+            }
+        };
+        pass(OFF.0, 99, 0.0);
+        pass(ON.0, 30, 2.5);
+        let (peak, source) = window_host_load(s, "pixel-rec", ON, NOW, &|| Some(0.1)).expect("load");
+        assert_eq!((peak, source), (Some(2.5), "window"), "recorded by the sink, read back later on a quiet host");
+        let (calm, _) = window_host_load(s, "pixel-rec", OFF, NOW, &|| Some(3.0)).expect("load");
+        assert_eq!(calm, Some(0.3));
     }
 
     #[test]
