@@ -94,6 +94,9 @@ pub fn run(command: StreamCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             writeln!(out, "stream_id: {}", text(&r["stream_id"]))?;
             writeln!(out, "whip_resource: {}", text(&r["whip_resource"]))?;
+            if let Some(whep) = r["whep_url"].as_str() {
+                writeln!(out, "whep_url: {whep}")?;
+            }
             let ttl = number(&r["lease_ttl_s"]);
             writeln!(out, "lease: {ttl}s, renewed by `simee stream status|watch {}`", text(&r["stream_id"]))?;
         }
@@ -228,6 +231,9 @@ fn status_text(s: &Value) -> String {
     if let Some(r) = s["whip_resource"].as_str() {
         out.push_str(&format!("whip_resource: {r}\n"));
     }
+    if let Some(w) = s["whep_url"].as_str() {
+        out.push_str(&format!("whep_url: {w}\n"));
+    }
     if let Some(reason) = s["reason"].as_str() {
         out.push_str(&format!("reason: {reason}\n"));
     }
@@ -294,7 +300,9 @@ mod tests {
             match method {
                 "stream_status" => Ok(self.statuses.pop_front().unwrap_or_else(|| running(30))),
                 "stream_stop" => Ok(json!({"stream_id": "s-1", "deleted": true})),
-                "stream_start" => Ok(json!({"stream_id": "s-1", "whip_resource": "http://h/r", "lease_ttl_s": 30, "device": "d"})),
+                "stream_start" => Ok(
+                    json!({"stream_id": "s-1", "whip_resource": "http://h/r", "whep_url": "http://h/w2", "lease_ttl_s": 30, "device": "d"}),
+                ),
                 _ => Ok(json!([])),
             }
         }
@@ -360,7 +368,13 @@ mod tests {
         r.expect("start");
         assert_eq!(api.calls[0].0, "stream_start");
         assert_eq!(api.calls[0].1, json!({"device": "d", "whip_url": "http://h/w", "token": "s3cret-token", "fps": 10}));
-        assert!(out.contains("stream_id: s-1") && out.contains("whip_resource: http://h/r") && out.contains("lease: 30s"), "{out}");
+        assert!(
+            out.contains("stream_id: s-1")
+                && out.contains("whip_resource: http://h/r")
+                && out.contains("whep_url: http://h/w2")
+                && out.contains("lease: 30s"),
+            "{out}"
+        );
         assert!(!out.contains("s3cret"), "the token is never printed: {out}");
         // An unreadable or empty token file refuses before any call, naming the path only.
         std::fs::write(&file, " \n").expect("write");

@@ -87,6 +87,7 @@ pub mod tooling_policy;
 pub mod vhal;
 pub mod wear;
 pub mod webm;
+pub mod whep;
 pub mod window;
 pub mod worker;
 pub mod xcode;
