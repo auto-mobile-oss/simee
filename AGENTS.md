@@ -158,7 +158,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
   rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
   `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state),
-  `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
+  `recording/` (recordings on disk, #1035: the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`; every manifest write goes through `update` under `manifest.lock`; with `perf/`, the modules that do file I/O), `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
   I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change; #1037), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap), `agtrace.rs` (AttributeGraph trace

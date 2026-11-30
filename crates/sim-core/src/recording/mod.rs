@@ -1,0 +1,28 @@
+//! Recordings on disk (#1035, design: docs/design/record-playback.md, sections 1 and "Ownership"):
+//! one directory per recording, `recordings/<device>/<id>/`, with a versioned `manifest.json`
+//! first.
+//!
+//! ```text
+//! recordings/<device>/owner.lock             the device's recorder owner (held by it; `recover` probes it)
+//! recordings/<device>/<id>/manifest.json     [`Manifest`], rewritten atomically
+//! recordings/<device>/<id>/manifest.lock     the one lock every manifest write goes through
+//! ```
+//!
+//! [`manifest`] is the manifest's types, [`store`] is the directory: [`RecordingStore`] creates,
+//! lists, opens, deletes and recovers recordings and rewrites a manifest only through
+//! [`RecordingStore::update`], which holds `manifest.lock`, re-reads the manifest and applies the
+//! caller's change to that fresh copy, so no writer in any process can bring back what another
+//! changed (a transcode's `video.state: "webm"` is not undone by a writer that started before it).
+//! The track files (`events.jsonl`, logs, flows) are #1036's.
+//!
+//! Like [`crate::perf`], this module reads and writes files, is tested against temporary
+//! directories and makes its directories 0700 and its files 0600.
+
+pub mod manifest;
+pub mod store;
+
+pub use manifest::{
+    Attachment, Audio, Clock, Device, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack, Origin, OriginKind, PerfTrack, Redaction,
+    SCHEMA_VERSION, Screen, Span, State, Tracks, Transcode, Video, VideoState,
+};
+pub use store::{Candidate, Recording, RecordingStore, Recovery, Usage, valid_attachment_name, valid_id};

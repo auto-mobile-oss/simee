@@ -63,6 +63,9 @@ pub mod platform;
 pub mod plist;
 pub mod pointer;
 pub mod r8;
+// Not on wasm: the store is files on the host.
+#[cfg(not(target_family = "wasm"))]
+pub mod recording;
 pub mod redact;
 pub mod reuse;
 pub mod rotation;
