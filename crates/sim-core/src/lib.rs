@@ -39,6 +39,7 @@ pub mod gesture;
 pub mod goldfish;
 pub mod hid;
 pub mod hinge;
+pub mod hinge_relay;
 pub mod hostfs;
 pub mod hprof;
 pub mod http_body;

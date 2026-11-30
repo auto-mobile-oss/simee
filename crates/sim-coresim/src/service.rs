@@ -995,12 +995,22 @@ impl Device {
     /// Spawns `path` inside the device with `args` (argv\[1..]) and `env`, wiring stdout/stderr to
     /// host file descriptors. Returns the pid. The child is not waited for: read its output pipe to EOF.
     pub fn spawn(&self, path: &str, args: &[String], env: &[(String, String)], stdout: Option<i32>, stderr: Option<i32>) -> Result<i32> {
+        self.spawn_io(path, args, env, [None, stdout, stderr])
+    }
+
+    /// [`Device::spawn`] with the child's stdin, stdout and stderr each wired to a host file
+    /// descriptor (or left unset).
+    pub fn spawn_io(&self, path: &str, args: &[String], env: &[(String, String)], fds: [Option<i32>; 3]) -> Result<i32> {
+        let [stdin, stdout, stderr] = fds;
         rt::require(&self.obj, sel!(spawnWithPath:options:terminationHandler:error:))?;
         let options = rt::mutable_dictionary();
         let mut argv = vec![path.to_owned()];
         argv.extend_from_slice(args);
         rt::dict_set(&options, "arguments", &rt::string_array(&argv));
         rt::dict_set(&options, "environment", &rt::string_dictionary(env));
+        if let Some(fd) = stdin {
+            rt::dict_set(&options, "stdin", &rt::nsnumber(i64::from(fd)));
+        }
         if let Some(fd) = stdout {
             rt::dict_set(&options, "stdout", &rt::nsnumber(i64::from(fd)));
         }
@@ -1085,6 +1095,29 @@ impl Device {
         }
         drop(out_w);
         Ok((result?, out_r))
+    }
+
+    /// [`Device::exec_stream`] with a pipe to the program's stdin too: its pid, the write end of
+    /// its stdin (it sees EOF once that is dropped) and the read end of its stdout.
+    pub fn exec_piped(
+        &self,
+        path: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<(i32, std::io::PipeWriter, std::io::PipeReader)> {
+        use std::os::fd::AsRawFd;
+        let candidates = self.program(path)?;
+        let (in_r, in_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let (out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let mut result = Err(Error::NotFound(path.to_owned()));
+        for candidate in &candidates {
+            result = self.spawn_io(candidate, args, env, [Some(in_r.as_raw_fd()), Some(out_w.as_raw_fd()), None]);
+            if result.is_ok() {
+                break;
+            }
+        }
+        drop((in_r, out_w));
+        Ok((result?, in_w, out_r))
     }
 
     /// The host paths `path` may run from, best first: under the runtime root (bare names resolve
