@@ -822,6 +822,65 @@ pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, 
     beside.or_else(|| Some(debug).filter(|d| is_file(d))).unwrap_or_else(|| PathBuf::from("emu"))
 }
 
+/// Where `emu` runs from so its path contains `emulator`, or `None` when `bin` already does (an SDK
+/// overlay's `emulator/emulator`) or has no directory (a bare name, found on the PATH). A stock
+/// emulator run with `-grpc` empties `avd/running/` when it starts and exits and keeps only the
+/// advertisements of processes whose executable path contains `emulator` (#984): `<dir>/emu`
+/// runs as `<dir>/emulator/emu`, a hard link (a symlink resolves to the target's path), so stock
+/// keeps simee's `pid_<pid>.ini`. The process is still named `emu`.
+pub fn emulator_path(bin: &Path) -> Option<PathBuf> {
+    if bin.as_os_str().to_string_lossy().contains("emulator") {
+        return None;
+    }
+    let dir = bin.parent().filter(|d| !d.as_os_str().is_empty())?;
+    Some(dir.join("emulator").join(bin.file_name()?))
+}
+
+/// The path to start `bin` by: its [`emulator_path`], hard-linked to `bin` first unless it
+/// already is, else `bin` itself with the reason it couldn't be (an unwritable directory, another
+/// filesystem): the running-instance keeper (#989) then restores what stock removes.
+#[cfg(unix)]
+pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
+    use sim_core::hostfs::MetadataExt;
+    let Some(link) = emulator_path(bin) else { return Ok(bin.to_path_buf()) };
+    let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    if std::fs::metadata(&link).is_ok_and(|m| (m.dev(), m.ino()) == (src.dev(), src.ino())) {
+        return Ok(link);
+    }
+    let dir = link.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Linked beside, then renamed over: a running emu keeps its file, a concurrent launch sees
+    // the old link or the new one, never none.
+    let tmp = dir.join(format!(".emu.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::hard_link(bin, &tmp).map_err(|e| format!("linking {} to {}: {e}", bin.display(), tmp.display()))?;
+    std::fs::rename(&tmp, &link).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", link.display())
+    })?;
+    Ok(link)
+}
+
+/// [`stage_emulator_path`], falling back to `bin` with a note on stderr (once).
+fn emulator_launch_path(bin: &Path) -> PathBuf {
+    #[cfg(unix)]
+    match stage_emulator_path(bin) {
+        Ok(p) => p,
+        Err(e) => {
+            static NOTED: std::sync::Once = std::sync::Once::new();
+            NOTED.call_once(|| {
+                eprintln!(
+                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                    bin.display()
+                )
+            });
+            bin.to_path_buf()
+        }
+    }
+    #[cfg(not(unix))]
+    bin.to_path_buf()
+}
+
 /// The note to print when `emu` is older than the newest source in `checkout` that builds it
 /// (`apps/emu`, `crates/emu-*`, `crates/sim-core`), `None` when it is current or can't be told.
 fn stale_note(emu: &Path, checkout: &Path) -> Option<String> {
@@ -1085,12 +1144,15 @@ impl Device {
     fn launch_command(&self, port: Option<u16>, audio: bool) -> Command {
         let bin = emu_binary();
         let signer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign-run.sh");
+        // emu runs from a path containing `emulator` (#984): sign-run.sh signs `bin` and then
+        // links it there (signing replaces the file, so the link comes after); started directly,
+        // it is linked here.
         let mut cmd = if cfg!(target_os = "macos") && signer.is_file() {
             let mut c = Command::new(signer);
             c.arg(&bin);
             c
         } else {
-            Command::new(&bin)
+            Command::new(emulator_launch_path(&bin))
         };
         cmd.args(["-avd", &self.info.udid, "-no-boot-anim"]);
         if !audio {
@@ -2056,6 +2118,44 @@ mod tests {
         );
         // Nothing found: the PATH.
         assert_eq!(choose(None, "/opt/simee/bin/simee", &[]), PathBuf::from("emu"));
+    }
+
+    #[test]
+    fn emu_runs_from_a_path_containing_emulator() {
+        assert_eq!(emulator_path(Path::new("/repo/target/release/emu")), Some(PathBuf::from("/repo/target/release/emulator/emu")));
+        assert_eq!(emulator_path(Path::new("/opt/simee/bin/emu")), Some(PathBuf::from("/opt/simee/bin/emulator/emu")));
+        // Already there: the SDK overlay's, or a staged one.
+        assert_eq!(emulator_path(Path::new("/home/me/.simee/sdk/emulator/emulator")), None);
+        assert_eq!(emulator_path(Path::new("/repo/target/release/emulator/emu")), None);
+        // A bare name from the PATH has no directory to stage in.
+        assert_eq!(emulator_path(Path::new("emu")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_links_emu_once_and_follows_a_rebuild() {
+        use sim_core::hostfs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("sa-stage-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu");
+        std::fs::write(&bin, b"one").expect("emu");
+        let ino = |p: &Path| std::fs::metadata(p).expect("stat").ino();
+        let staged = stage_emulator_path(&bin).expect("staged");
+        assert_eq!(staged, root.join("emulator/emu"));
+        assert_eq!(ino(&staged), ino(&bin), "a hard link, not a copy");
+        assert_eq!(stage_emulator_path(&bin).expect("again"), staged, "kept when current");
+        // A rebuild writes a new file (cargo replaces it): the link moves to it.
+        std::fs::remove_file(&bin).expect("rm");
+        std::fs::write(&bin, b"two").expect("rebuilt");
+        assert_ne!(ino(&staged), ino(&bin));
+        stage_emulator_path(&bin).expect("relinked");
+        assert_eq!(std::fs::read(&staged).expect("read"), b"two");
+        assert_eq!(std::fs::read_dir(root.join("emulator")).expect("dir").count(), 1, "no temporary left");
+        // Already under `emulator`: run as is.
+        assert_eq!(stage_emulator_path(&staged).expect("as is"), staged);
+        // Missing: an error, so the caller falls back.
+        assert!(stage_emulator_path(&root.join("none/emu")).is_err());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
