@@ -1275,8 +1275,15 @@ mod tests {
                 (named(c"AVVideoHeightKey"), &h),
             ]);
             if let Some(n) = keyframes {
+                // The interval in frames and in seconds (`frames / fps`): the encoder honours
+                // whichever is tighter, so both are set to the clip's length.
+                let secs = number(n / fps.max(1) as u32);
                 let n = number(n);
-                let compression = dictionary(&[(named(c"AVVideoMaxKeyFrameIntervalKey"), &n)]);
+                let compression = dictionary(&[
+                    (named(c"AVVideoMaxKeyFrameIntervalKey"), &n),
+                    (named(c"AVVideoMaxKeyFrameIntervalDurationKey"), &secs),
+                    (named(c"AVVideoAllowFrameReorderingKey"), &number(0)),
+                ]);
                 // SAFETY: `setObject:forKey:` on the mutable dictionary `dictionary` returned,
                 // with a non-nil value and a copyable key.
                 let _: () = unsafe { msg_send![&*settings, setObject: &*compression, forKey: named(c"AVVideoCompressionPropertiesKey")] };
@@ -1423,25 +1430,46 @@ mod tests {
         let _ = std::fs::remove_file(&text);
     }
 
-    /// A 10 s, 30 fps H.264 clip with one keyframe, at its start: frame `i` is grey level
-    /// `i * 255 / 299`, so a picture says roughly which frame it is. The key interval is only a
-    /// maximum, and the encoder cuts a keyframe of its own now and then when the host is busy
-    /// (seen with other encodes running), so a clip is written again until it has just the one.
+    /// The seeks `a_reader_started_mid_gop_gives_frames_from_its_start` makes, in milliseconds.
+    const MID_GOP_SEEKS: [u64; 2] = [5_000, 8_000];
+
+    /// Frames either side of a seek target that must hold no keyframe, so the seek lands mid-GOP.
+    const MID_GOP_MARGIN: usize = 15;
+
+    /// Whether a clip of `samples` frames at 30 fps with keyframes at the decode-order `keys`
+    /// has every seek of `MID_GOP_SEEKS` well inside a GOP: a keyframe before it, none near it.
+    fn seeks_land_mid_gop(samples: usize, keys: &[usize]) -> bool {
+        samples == 300
+            && keys.first() == Some(&0)
+            && MID_GOP_SEEKS.iter().all(|ms| {
+                let at = (*ms as usize * 30 / 1000).min(samples - 1);
+                !keys.iter().any(|k| k.abs_diff(at) <= MID_GOP_MARGIN)
+            })
+    }
+
+    /// A 10 s, 30 fps H.264 clip with long GOPs: frame `i` is grey level `i * 255 / 299`, so a
+    /// picture says roughly which frame it is. The key interval is only a maximum, and the
+    /// encoder may cut a keyframe of its own when the host is busy, so the clip is what the test
+    /// needs, not exactly one keyframe: none within a second of either seek. It is written again
+    /// (a bounded number of times) until it is.
     fn long_gop_clip(path: &std::path::Path) {
         // One at a time: the encoder cuts the most keyframes when several encodes run at once.
         static ENCODING: Mutex<()> = Mutex::new(());
         let _one = ENCODING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = Vec::new();
         for _ in 0..8 {
-            write_movie(path, 64, 48, 30, IDENTITY, Some(3000), 300, |i, _| {
+            write_movie(path, 64, 48, 30, IDENTITY, Some(300), 300, |i, _| {
                 let g = (i * 255 / 299) as u8;
                 [g, g, g, 255]
             });
             let reader = ok(autoreleasepool(|_| VideoReader::open("video:long-gop", path)));
-            if samples_and_keyframes(&reader.track) == (300, 1) {
+            let (samples, keys) = sample_keyframes(&reader.track);
+            if seeks_land_mid_gop(samples, &keys) {
                 return;
             }
+            seen.push((samples, keys));
         }
-        panic!("the encoder would not write a clip with a single keyframe");
+        panic!("the encoder would not write a clip with its seeks mid-GOP; (samples, keyframes) per try: {seen:?}");
     }
 
     /// `AVSampleCursorSyncInfo`.
@@ -1458,20 +1486,22 @@ mod tests {
         const ENCODING: Encoding = Encoding::Struct("?", &[Bool::ENCODING; 3]);
     }
 
-    /// The samples of `track` and how many of them are keyframes (full sync samples), walking an
-    /// `AVSampleCursor` through the file's samples in decode order.
-    fn samples_and_keyframes(track: &AnyObject) -> (usize, usize) {
+    /// The samples of `track` and the decode-order indices of the keyframes (full sync samples
+    /// among them), walking an `AVSampleCursor` through the file's samples in decode order.
+    fn sample_keyframes(track: &AnyObject) -> (usize, Vec<usize>) {
         // SAFETY: `makeSampleCursorAtFirstSampleInDecodeOrder` returns a cursor or nil;
         // `currentSampleSyncInfo` returns the sync struct and `stepInDecodeOrderByCount:`
         // the number of samples stepped (0 at the last), on that cursor.
         unsafe {
             let cursor: Option<Obj> = msg_send![track, makeSampleCursorAtFirstSampleInDecodeOrder];
             let cursor = cursor.expect("an AVSampleCursor for the track");
-            let (mut samples, mut keyframes) = (0, 0);
+            let (mut samples, mut keyframes) = (0, Vec::new());
             loop {
                 let info: SyncInfo = msg_send![&*cursor, currentSampleSyncInfo];
+                if info.full.as_bool() {
+                    keyframes.push(samples);
+                }
                 samples += 1;
-                keyframes += usize::from(info.full.as_bool());
                 let stepped: i64 = msg_send![&*cursor, stepInDecodeOrderByCount: 1i64];
                 if stepped == 0 {
                     return (samples, keyframes);
@@ -1480,16 +1510,27 @@ mod tests {
         }
     }
 
-    /// The long-GOP clip really is one: 300 samples, a single keyframe (so a seek into it lands
-    /// in a GOP that starts at the clip's first frame, not in one the encoder cut short).
-    /// `long_gop_clip` retries until it is, so this pins the helper and the keyframe count.
+    /// The long-GOP clip really is one: 300 samples, a first keyframe and none near either seek
+    /// (so a seek into it lands in a GOP the encoder didn't cut short). `long_gop_clip` retries
+    /// until it is, so this pins the helper and the keyframe check.
     #[test]
-    fn the_long_gop_clip_has_a_single_keyframe() {
+    fn the_long_gop_clip_has_its_seeks_mid_gop() {
         let path = temp_clip("long-gop-keyframes.mov");
         long_gop_clip(&path);
         let reader = ok(autoreleasepool(|_| VideoReader::open("video:long-gop", &path)));
-        assert_eq!(samples_and_keyframes(&reader.track), (300, 1));
+        let (samples, keys) = sample_keyframes(&reader.track);
+        assert!(seeks_land_mid_gop(samples, &keys), "{samples} samples, keyframes at {keys:?}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mid_gop_check_rejects_a_keyframe_near_a_seek() {
+        assert!(seeks_land_mid_gop(300, &[0]));
+        assert!(seeks_land_mid_gop(300, &[0, 100, 200]));
+        assert!(!seeks_land_mid_gop(300, &[0, 150]));
+        assert!(!seeks_land_mid_gop(300, &[0, 240]));
+        assert!(!seeks_land_mid_gop(300, &[5]));
+        assert!(!seeks_land_mid_gop(299, &[0]));
     }
 
     /// A reader started mid-GOP gives frames from the time it starts at, not from the keyframe
