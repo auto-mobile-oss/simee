@@ -30,31 +30,7 @@ pub trait Api {
 pub enum RecordCmd {
     /// Record a device's screen. In the foreground until Ctrl-C, then stops and prints the
     /// recording's id and directory; with `--detach` a running `simee serve` holds it.
-    Start {
-        device: String,
-        /// Frames per second (default: the device's running encoder's, else 30).
-        #[arg(long)]
-        fps: Option<u32>,
-        /// The longest side of the encoded picture in pixels (default: the running encoder's, else 1280; 0 is full size).
-        #[arg(long)]
-        max_size: Option<u32>,
-        /// Target bitrate in bits per second (default 2500000).
-        #[arg(long)]
-        bitrate: Option<u32>,
-        /// Hand the recording to a running `simee serve` and return: it ends at `record stop`,
-        /// when its lease (`--lease`, renewed by `record status --lease-token`) lapses, or when
-        /// the server exits.
-        #[arg(long)]
-        detach: bool,
-        /// With `--detach`: the lease in seconds (default 120; 0 is none).
-        #[arg(long, requires = "detach")]
-        lease: Option<u64>,
-        /// Don't pin the recording against pruning (it is pinned by default).
-        #[arg(long)]
-        no_keep: bool,
-        #[arg(long)]
-        json: bool,
-    },
+    Start(StartArgs),
     /// Stop a recording this process or the server holds: seals its last segment and prints it.
     Stop {
         id: String,
@@ -62,28 +38,71 @@ pub enum RecordCmd {
         json: bool,
     },
     /// Put a labelled marker on a running recording (by id, or every one on a device).
-    Mark {
-        label: String,
-        #[arg(long, conflicts_with = "device", required_unless_present = "device")]
-        id: Option<String>,
-        #[arg(long)]
-        device: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
+    Mark(MarkArgs),
     /// A recording's state, or every recording running on a device. With `--lease-token` it
     /// renews that recording's lease.
-    Status {
-        #[arg(conflicts_with = "device", required_unless_present = "device")]
-        id: Option<String>,
-        #[arg(long)]
-        device: Option<String>,
-        /// The token `record start --detach` printed (also `SIMEE_LEASE_TOKEN`): the only thing that renews a lease.
-        #[arg(long, env = "SIMEE_LEASE_TOKEN", hide_env_values = true, requires = "id")]
-        lease_token: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
+    Status(StatusArgs),
+}
+
+/// `simee record start`'s arguments (their own types, so clap builds each in a frame of its own).
+#[derive(clap::Args, Debug)]
+pub struct StartArgs {
+    device: String,
+    /// Frames per second (default: the device's running encoder's, else 30).
+    #[arg(long)]
+    fps: Option<u32>,
+    /// The longest side of the encoded picture in pixels (default: the running encoder's, else 1280; 0 is full size).
+    #[arg(long)]
+    max_size: Option<u32>,
+    /// Target bitrate in bits per second (default 2500000).
+    #[arg(long)]
+    bitrate: Option<u32>,
+    /// Hand the recording to a running `simee serve` and return: it ends at `record stop`,
+    /// when its lease (`--lease`, renewed by `record status --lease-token`) lapses, or when
+    /// the server exits.
+    #[arg(long)]
+    detach: bool,
+    /// With `--detach`: the lease in seconds (default 120; 0 is none).
+    #[arg(long, requires = "detach")]
+    lease: Option<u64>,
+    /// Don't pin the recording against pruning (it is pinned by default).
+    #[arg(long)]
+    no_keep: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+impl StartArgs {
+    /// Whether the recording goes to a server instead of living in this process.
+    pub fn detach(&self) -> bool {
+        self.detach
+    }
+}
+
+/// `simee record mark`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct MarkArgs {
+    label: String,
+    #[arg(long, conflicts_with = "device", required_unless_present = "device")]
+    id: Option<String>,
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee record status`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct StatusArgs {
+    #[arg(conflicts_with = "device", required_unless_present = "device")]
+    id: Option<String>,
+    #[arg(long)]
+    device: Option<String>,
+    /// The token `record start --detach` printed (also `SIMEE_LEASE_TOKEN`): the only thing that renews a lease.
+    #[arg(long, env = "SIMEE_LEASE_TOKEN", hide_env_values = true, requires = "id")]
+    lease_token: Option<String>,
+    #[arg(long)]
+    json: bool,
 }
 
 /// `simee recording`'s commands.
@@ -106,7 +125,7 @@ pub enum RecordingCmd {
 pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
-        RecordCmd::Start { device, fps, max_size, bitrate, detach, lease, no_keep, json } => {
+        RecordCmd::Start(StartArgs { device, fps, max_size, bitrate, detach, lease, no_keep, json }) => {
             let mut params = json!({"device": device});
             let video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
                 .into_iter()
@@ -161,7 +180,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             write!(out, "{}", stopped_text(&r))?;
         }
-        RecordCmd::Mark { label, id, device, json } => {
+        RecordCmd::Mark(MarkArgs { label, id, device, json }) => {
             let mut params = json!({"label": label});
             match (id, device) {
                 (Some(id), _) => params["id"] = json!(id),
@@ -174,7 +193,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             writeln!(out, "marked at {:.3} s", number(&r["t_ns"]) / 1e9)?;
         }
-        RecordCmd::Status { id, device, lease_token, json } => {
+        RecordCmd::Status(StatusArgs { id, device, lease_token, json }) => {
             let mut params = json!({});
             match (id, device) {
                 (Some(id), _) => params["id"] = json!(id),
@@ -381,7 +400,7 @@ mod tests {
     }
 
     fn start(device: &str, fps: Option<u32>, max_size: Option<u32>, no_keep: bool, detach: bool, lease: Option<u64>) -> RecordCmd {
-        RecordCmd::Start { device: device.into(), fps, max_size, bitrate: None, detach, lease, no_keep, json: false }
+        RecordCmd::Start(StartArgs { device: device.into(), fps, max_size, bitrate: None, detach, lease, no_keep, json: false })
     }
 
     fn run_cmd(command: RecordCmd, api: &mut Fake, stops_after: usize) -> String {
@@ -430,16 +449,17 @@ mod tests {
     #[test]
     fn stop_mark_and_status_name_their_recording_or_device() {
         let mut api = Fake::default();
-        let out = run_cmd(RecordCmd::Mark { label: "tap".into(), id: Some("rec-1".into()), device: None, json: false }, &mut api, 0);
+        let out =
+            run_cmd(RecordCmd::Mark(MarkArgs { label: "tap".into(), id: Some("rec-1".into()), device: None, json: false }), &mut api, 0);
         assert_eq!(out, "marked at 1.500 s\n");
-        run_cmd(RecordCmd::Mark { label: "tap".into(), id: None, device: Some("pixel".into()), json: false }, &mut api, 0);
+        run_cmd(RecordCmd::Mark(MarkArgs { label: "tap".into(), id: None, device: Some("pixel".into()), json: false }), &mut api, 0);
         let out = run_cmd(
-            RecordCmd::Status { id: Some("rec-1".into()), device: None, lease_token: Some("tok".into()), json: false },
+            RecordCmd::Status(StatusArgs { id: Some("rec-1".into()), device: None, lease_token: Some("tok".into()), json: false }),
             &mut api,
             0,
         );
         assert_eq!(out, "rec-1 pixel recording t=3.0s 1 segment(s) 2 unit(s) dropped lease 90s\n");
-        run_cmd(RecordCmd::Status { id: None, device: Some("pixel".into()), lease_token: None, json: false }, &mut api, 0);
+        run_cmd(RecordCmd::Status(StatusArgs { id: None, device: Some("pixel".into()), lease_token: None, json: false }), &mut api, 0);
         run_cmd(RecordCmd::Stop { id: "rec-1".into(), json: true }, &mut api, 0);
         let sent: Vec<(&str, &Value)> = api.calls.iter().map(|(_, m, p)| (m.as_str(), p)).collect();
         assert_eq!(sent[0], ("record_mark", &json!({"label": "tap", "id": "rec-1"})));

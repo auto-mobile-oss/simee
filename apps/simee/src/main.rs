@@ -1142,6 +1142,22 @@ impl stream_cli::Api for ServerOnly<'_> {
     }
 }
 
+/// `simee record ...`, in a frame of its own: the dispatcher's holds every arm's locals at once, and a
+/// debug test thread's stack (Windows: 1 MiB) has little to spare.
+#[inline(never)]
+fn record(transport: &mut Transport, command: record_cli::RecordCmd, out: &mut dyn Write) -> Result<()> {
+    let mut wait = match &command {
+        record_cli::RecordCmd::Start(args) if !args.detach() => Some(record_cli::ctrl_c_to_stop()?),
+        _ => None,
+    };
+    let mut api = RecordApi(transport);
+    let mut never = |_: Duration| true;
+    match wait.as_mut() {
+        Some(wait) => record_cli::run(command, &mut api, wait, out),
+        None => record_cli::run(command, &mut api, &mut never, out),
+    }
+}
+
 /// The record commands' view of the transport: a take of the foreground `record start` runs in this
 /// process; everything else goes where any method goes (a matching server, else here).
 struct RecordApi<'a>(&'a mut Transport);
@@ -1655,18 +1671,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut stop = stream_cli::enter_to_stop();
             stream_cli::run(command, &mut api, &mut stop, out)?;
         }
-        Cmd::Record { command } => {
-            let mut wait = match &command {
-                record_cli::RecordCmd::Start { detach: false, .. } => Some(record_cli::ctrl_c_to_stop()?),
-                _ => None,
-            };
-            let mut api = RecordApi(transport);
-            let mut never = |_: Duration| true;
-            match wait.as_mut() {
-                Some(wait) => record_cli::run(command, &mut api, wait, out)?,
-                None => record_cli::run(command, &mut api, &mut never, out)?,
-            }
-        }
+        Cmd::Record { command } => record(transport, command, out)?,
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
