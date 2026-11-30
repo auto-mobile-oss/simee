@@ -982,8 +982,6 @@ type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String
 pub(crate) struct Feeds {
     serve: Box<Serve>,
     live: Mutex<HashMap<String, Box<dyn LiveFeed>>>,
-    /// One lock per simulator: a link, an unlink or a boot's reapply of it runs whole, one at a time.
-    devices: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The feeds running devices read were served again ([`resume_feeds`]): once per server.
     resumed: AtomicBool,
 }
@@ -993,12 +991,7 @@ static FEEDS: OnceLock<Arc<Feeds>> = OnceLock::new();
 
 impl Feeds {
     pub(crate) fn new(serve: impl Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
-        Feeds {
-            serve: Box::new(serve),
-            live: Mutex::new(HashMap::new()),
-            devices: Mutex::new(HashMap::new()),
-            resumed: AtomicBool::new(false),
-        }
+        Feeds { serve: Box::new(serve), live: Mutex::new(HashMap::new()), resumed: AtomicBool::new(false) }
     }
 
     /// This process's feeds: real ones, all reading one capture hub (so two cameras linked to one
@@ -1011,10 +1004,11 @@ impl Feeds {
         self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `udid`'s lock: hold it across a whole link or unlink (feed, injection and saved links).
+    /// `udid`'s lock: hold it across a whole link or unlink (feed, injection and saved links). It is
+    /// [`crate::launchd_env::lock`], the one the CarPlay shim and the network shaper hold to edit the
+    /// device's launchd environment.
     pub(crate) fn device(&self, udid: &str) -> Arc<Mutex<()>> {
-        let mut devices = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        devices.entry(udid.to_owned()).or_default().clone()
+        crate::launchd_env::lock(udid)
     }
 
     /// Serves `source` to `udid`'s shim on `socket`: relinks its running feed live (every reader
@@ -1259,11 +1253,6 @@ fn insertable(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The first line of `stderr` that says dyld couldn't load an inserted library.
-pub(crate) fn dyld_failure(stderr: &str) -> Option<&str> {
-    stderr.lines().find(|l| l.starts_with("dyld[") || l.contains("Library not loaded"))
-}
-
 /// Copies the shim and its hooks to a stable path in the device's data directory
 /// (`<data>/simee/camera-<hash of both>/`), which the injection inserts instead of the build's
 /// own: a rebuild, a `cargo clean` or a removed worktree can no longer leave the device inserting a
@@ -1325,79 +1314,34 @@ fn prune_staged(data_dir: &Path, keep: &Path) {
     }
 }
 
-/// `DYLD_INSERT_LIBRARIES` with the camera shim (any build of it, by file name) taken out, and
-/// `shim` put in: another inserted library, the network shaper's, is kept.
-fn with_shim(current: &str, shim: Option<&Path>) -> String {
-    let mut parts: Vec<String> =
-        current.split(':').filter(|p| !p.is_empty() && Path::new(p).file_name().is_none_or(|n| n != SHIM)).map(str::to_owned).collect();
-    parts.extend(shim.map(|s| s.display().to_string()));
-    parts.join(":")
-}
+/// The camera shim in launchd's `DYLD_INSERT_LIBRARIES`: any build of it, by file name.
+const LIBRARY: crate::launchd_env::Library =
+    crate::launchd_env::Library { what: "the iOS camera shim", owned: sim_core::dyld::Owned::Name(SHIM) };
 
-/// The device launchd's `key`. A `launchctl` that prints anything on stderr didn't answer (when
-/// dyld can't load an inserted library it kills every process the device starts, `launchctl`
-/// too): an error, never "unset".
+/// The device launchd's `key` ([`crate::launchd_env::getenv`]).
 fn getenv(ios: &mut dyn IosHost, udid: &str, key: &str) -> Result<String, String> {
-    let (out, stderr) = ios.launchctl(udid, &["getenv".to_owned(), key.to_owned()], &[])?;
-    let stderr = stderr.trim();
-    if stderr.is_empty() {
-        return Ok(out.trim().to_owned());
-    }
-    Err(match dyld_failure(stderr) {
-        Some(line) => format!(
-            "the device's DYLD_INSERT_LIBRARIES holds a library dyld can't load ({line}), so none of its processes start: reboot it \
-             (`simee shutdown`, then `simee boot`)"
-        ),
-        None => format!("launchctl getenv {key} in the device failed: {stderr}"),
-    })
+    crate::launchd_env::getenv(&mut |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e), key)
 }
 
 /// Injects the shim device-wide (launchd's environment, which every process started from now on
-/// inherits), keeping another inserted library. The shim must load first: a library dyld can't
-/// load would stop every process the device starts, `launchctl` too, like the network shaper's
-/// (`shaper_loads`). True when the environment changed (apps already running don't have the camera
-/// until relaunched); false when it was already so.
+/// inherits) through [`crate::launchd_env::insert`], keeping every other inserted library (the
+/// network shaper's, the CarPlay shim's). True when the environment changed (apps already running
+/// don't have the camera until relaunched); false when it was already so. The caller holds the
+/// device's lock.
 fn inject(ios: &mut dyn IosHost, udid: &str, shim: &Path, socket: &Path) -> Result<bool, String> {
-    let dyld = getenv(ios, udid, DYLD_INSERT)?;
-    let want = with_shim(&dyld, Some(shim));
-    let want_socket = socket.display().to_string();
-    if dyld == want && getenv(ios, udid, SOCKET_ENV)? == want_socket {
-        return Ok(false);
-    }
-    let probe = [(DYLD_INSERT.to_owned(), want.clone()), (SOCKET_ENV.to_owned(), want_socket.clone())];
-    let (_, stderr) = ios.launchctl(udid, &["getenv".to_owned(), SOCKET_ENV.to_owned()], &probe)?;
-    if let Some(line) = dyld_failure(&stderr) {
-        return Err(format!("the iOS camera shim doesn't load on this device's runtime (nothing was injected): {}", line.trim()));
-    }
-    let args = ["setenv", DYLD_INSERT, want.as_str(), SOCKET_ENV, want_socket.as_str()].map(str::to_owned);
-    let (_, stderr) = ios.launchctl(udid, &args, &[])?;
-    // `exec` reports no exit status: read the environment back.
-    if getenv(ios, udid, DYLD_INSERT)? != want || getenv(ios, udid, SOCKET_ENV)? != want_socket {
-        return Err(format!("launchctl setenv in the device didn't take: {}", stderr.trim()));
-    }
-    Ok(true)
+    let socket = socket.display().to_string();
+    let mut launchctl = |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e);
+    crate::launchd_env::insert(&mut launchctl, LIBRARY, &shim.display().to_string(), &[(SOCKET_ENV, &socket)])
 }
 
 /// Takes the shim out of the device's launchd environment (another inserted library stays), then
-/// reads it back: an environment that still holds the shim is an error.
+/// reads it back: an environment that still holds the shim is an error. The caller holds the
+/// device's lock.
 fn uninject(ios: &mut dyn IosHost, udid: &str) -> Result<(), String> {
-    let dyld = getenv(ios, udid, DYLD_INSERT)?;
-    let rest = with_shim(&dyld, None);
-    if rest != dyld {
-        let args: Vec<String> =
-            if rest.is_empty() { vec!["unsetenv".into(), DYLD_INSERT.into()] } else { vec!["setenv".into(), DYLD_INSERT.into(), rest] };
-        ios.launchctl(udid, &args, &[])?;
-    }
-    if !getenv(ios, udid, SOCKET_ENV)?.is_empty() {
-        ios.launchctl(udid, &["unsetenv".to_owned(), SOCKET_ENV.to_owned()], &[])?;
-    }
-    let (after, socket) = (getenv(ios, udid, DYLD_INSERT)?, getenv(ios, udid, SOCKET_ENV)?);
-    if with_shim(&after, None) != after || !socket.is_empty() {
-        return Err("the camera shim is still in the device's launchd environment after launchctl removed it: nothing was unlinked; try \
-             again, or reboot the device"
-            .into());
-    }
-    Ok(())
+    let mut launchctl = |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e);
+    crate::launchd_env::remove(&mut launchctl, LIBRARY, &[SOCKET_ENV])
+        .map(|_| ())
+        .map_err(|e| format!("{e}: nothing was unlinked; try again, or reboot the device"))
 }
 
 /// The error for a booted simulator's link in a process whose feed would end with the call.
@@ -1621,9 +1565,9 @@ pub(crate) fn ios_stopped(udid: &str) {
 fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) -> Vec<Value> {
     let saved = saved_cameras(&t.data_dir);
     let live = if t.booted { env.feeds.source(&t.udid) } else { None };
-    // What the device's launchd inserts now (a network_shape or network_clear replaces the whole
-    // variable): read when a feed serves it, and only once.
-    let injected = live.as_ref().map(|_| getenv(ios, &t.udid, DYLD_INSERT).map(|d| with_shim(&d, None) != d));
+    // What the device's launchd inserts now (a tool outside simee may have replaced the variable):
+    // read when a feed serves it, and only once.
+    let injected = live.as_ref().map(|_| getenv(ios, &t.udid, DYLD_INSERT).map(|d| sim_core::dyld::holds(&d, LIBRARY.owned)));
     let mut cameras: Option<Option<Vec<HostCamera>>> = None;
     let mut rows = Vec::new();
     for facing in CAMERA_FACINGS {
@@ -1640,8 +1584,8 @@ fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) ->
                     match &injected {
                         Some(Ok(false)) => {
                             row["fix"] = json!(
-                                "the camera shim is no longer in the device's DYLD_INSERT_LIBRARIES (network_shape or network_clear \
-                                 replaced it): link it again"
+                                "the camera shim is no longer in the device's DYLD_INSERT_LIBRARIES (something outside simee, such as \
+                                 `simctl spawn launchctl`, replaced it): link it again"
                             );
                             "shim missing"
                         }
@@ -2790,16 +2734,14 @@ mod tests {
 
     #[test]
     fn the_shim_joins_another_inserted_library_and_leaves_it_behind() {
-        let shim = Path::new("/b/libsimee-camera.dylib");
-        assert_eq!(super::with_shim("", Some(shim)), "/b/libsimee-camera.dylib");
-        assert_eq!(super::with_shim(SHAPER, Some(shim)), format!("{SHAPER}:/b/libsimee-camera.dylib"));
-        // An older build's path is replaced, not added to.
-        assert_eq!(
-            super::with_shim(&format!("/a/libsimee-camera.dylib:{SHAPER}"), Some(shim)),
-            format!("{SHAPER}:/b/libsimee-camera.dylib")
-        );
-        assert_eq!(super::with_shim(&format!("{SHAPER}:/b/libsimee-camera.dylib"), None), SHAPER);
-        assert_eq!(super::with_shim("/b/libsimee-camera.dylib", None), "");
+        use super::LIBRARY;
+        let (shim, with) = ("/b/libsimee-camera.dylib", |current: &str, path| sim_core::dyld::with(current, LIBRARY.owned, path));
+        assert_eq!(with("", Some(shim)), shim);
+        assert_eq!(with(SHAPER, Some(shim)), format!("{SHAPER}:{shim}"));
+        // An older build's path is replaced where it was, not added to.
+        assert_eq!(with(&format!("/a/libsimee-camera.dylib:{SHAPER}"), Some(shim)), format!("{shim}:{SHAPER}"));
+        assert_eq!(with(&format!("{SHAPER}:{shim}"), None), SHAPER);
+        assert_eq!(with(shim, None), "");
     }
 
     // ---- Android cameras on another device's screen: a feed from the server (#325) ----

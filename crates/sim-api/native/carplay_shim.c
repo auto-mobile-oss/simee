@@ -28,7 +28,13 @@ __attribute__((constructor)) static void simee_carplay_shim(void) {
     }
     Class session = objc_getClass("CARSession");
     SEL sel = sel_registerName("appearancePreference");
-    if (session == Nil || class_respondsToSelector(session, sel)) {
+    if (session == Nil) {
+        return;
+    }
+    if (class_respondsToSelector(session, sel)) {
+        // The runtime's CarKit has the method: Apple fixed the bug, and the shim isn't needed
+        // (scripts/bench/carplay-check.sh looks for this line).
+        os_log(OS_LOG_DEFAULT, "simee-carplay-shim: not needed, CARSession has appearancePreference");
         return;
     }
     if (class_addMethod(session, sel, (IMP)simee_appearance_preference, "q16@0:8")) {

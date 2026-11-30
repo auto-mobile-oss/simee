@@ -94,8 +94,8 @@ such as the Duo-only ones) with `simee --set`, boots it, calls `carplay on`, tak
 `screenshot --display carplay` and calls it rendered when over 1% of the pixels are lit; it prints
 the rows below and deletes everything it created. Paste the rows into the table and record the
 Xcode build. When Apple fixes CarPlayApp the shim does nothing (it adds the method only where it
-is missing); to see whether a release still needs it, look for `simee-carplay-shim: added` in the
-device's log after `carplay on`. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
+is missing); the script reads the shim's log line and adds "shim added" (the release still needs
+it) or "shim not needed" (Apple fixed it) to the Renders column. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
 
 | Date | Xcode | Runtime | `carplay on` | Renders |
 | --- | --- | --- | --- | --- |

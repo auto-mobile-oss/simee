@@ -317,6 +317,12 @@ fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Resul
     Ok(out)
 }
 
+/// The variable that names the shaper's profile file in an injected process.
+pub const PROFILE_ENV: &str = "SIMEE_NETSHAPE";
+
+/// The shaper's builds in a `DYLD_INSERT_LIBRARIES` (`netshape-<source hash>.dylib`, [`dylib`]).
+pub const DYLIB: sim_core::dyld::Owned<'static> = sim_core::dyld::Owned::Build { prefix: "netshape-", suffix: ".dylib" };
+
 /// Builds (or reuses) the shaper dylib for `sdk`'s simulator and returns its path.
 pub fn dylib(sdk: Sdk) -> Result<PathBuf, String> {
     // The resolver hook binds to libdns_services, which lives in the simulator runtime, not the SDK:
@@ -365,12 +371,21 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 /// The environment that makes a launched simulator process shaped by `udid`'s profile.
 pub fn launch_env(udid: &str, dylib: &Path) -> Vec<(String, String)> {
-    vec![("DYLD_INSERT_LIBRARIES".into(), dylib.display().to_string()), ("SIMEE_NETSHAPE".into(), profile_path(udid).display().to_string())]
+    vec![(sim_core::dyld::VAR.into(), dylib.display().to_string()), (PROFILE_ENV.into(), profile_path(udid).display().to_string())]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shapers_builds_are_known_in_dyld_insert_libraries() {
+        // `build` names them `<name>-<source hash><ext>`.
+        let built = cache_dir().join(format!("netshape-{:016x}.dylib", fnv1a(SOURCE)));
+        assert!(DYLIB.owns(&built.display().to_string()));
+        assert!(!DYLIB.owns(&cache_dir().join("carplay_shim-0001.dylib").display().to_string()));
+        assert!(!DYLIB.owns("/d/simee/camera-1/libsimee-camera.dylib"));
+    }
 
     #[test]
     fn each_runtime_gets_its_own_simulator_sdk() {

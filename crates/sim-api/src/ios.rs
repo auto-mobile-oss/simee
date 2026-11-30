@@ -672,7 +672,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
 /// afterwards, `launchctl` too, so injection couldn't be undone without a reboot.
 fn shaper_loads(device: &Device, env: &[(String, String)]) -> Result<(), String> {
     let out = device.exec("launchctl", &["getenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], env).map_err(err)?;
-    match crate::camera::dyld_failure(&out.stderr) {
+    match crate::launchd_env::dyld_failure(&out.stderr) {
         Some(line) => Err(format!("the network shaper doesn't load on this device's runtime: {}", line.trim())),
         None => Ok(()),
     }
@@ -710,20 +710,25 @@ fn shape_steps(inject_mode: &str, proxy: bool, booted: bool) -> Vec<ShapeStep> {
     steps
 }
 
-/// Sets or removes device-wide socket-shaper injection for processes started from now on.
+/// The network shaper in launchd's `DYLD_INSERT_LIBRARIES`: any build of it.
+const SHAPER: crate::launchd_env::Library = crate::launchd_env::Library { what: "the network shaper", owned: sim_netshape::DYLIB };
+
+/// Sets or removes device-wide socket-shaper injection for processes started from now on: the
+/// shaper's entry in launchd's `DYLD_INSERT_LIBRARIES` and `SIMEE_NETSHAPE`, keeping every other
+/// inserted library (the camera's and CarPlay's shims), under the device's
+/// [`crate::launchd_env::lock`].
 fn device_inject(device: &Device, on: bool) -> Result<(), String> {
-    let args: Vec<String> = if on {
-        let mut a = vec!["setenv".to_owned()];
-        for (k, v) in shaper_env(device)? {
-            a.extend([k, v]);
-        }
-        a
+    let mut launchctl =
+        |args: &[String], env: &[(String, String)]| device.exec("launchctl", args, env).map(|o| (o.stdout, o.stderr)).map_err(err);
+    let udid = device.info().udid;
+    if on {
+        let dylib = sim_netshape::dylib(shaper_sdk(device)?)?;
+        let profile = sim_netshape::profile_path(&udid).display().to_string();
+        crate::launchd_env::locked(&udid, || {
+            crate::launchd_env::insert(&mut launchctl, SHAPER, &dylib.display().to_string(), &[(sim_netshape::PROFILE_ENV, &profile)])
+        })?;
     } else {
-        vec!["unsetenv".into(), "DYLD_INSERT_LIBRARIES".into()]
-    };
-    device.exec("launchctl", &args, &[]).map_err(err)?;
-    if !on {
-        device.exec("launchctl", &["unsetenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], &[]).map_err(err)?;
+        crate::launchd_env::locked(&udid, || crate::launchd_env::remove(&mut launchctl, SHAPER, &[sim_netshape::PROFILE_ENV]))?;
     }
     Ok(())
 }
@@ -1693,17 +1698,25 @@ fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
 }
 
 /// Puts the CarPlayApp shim an iOS 27 runtime needs ([`crate::carplay_shim`]) into the device, or
-/// takes it out.
+/// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::lock`]).
 fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     use crate::carplay_shim as shim;
     let mut launchctl =
         |args: &[String], env: &[(String, String)]| device.exec("launchctl", args, env).map(|o| (o.stdout, o.stderr)).map_err(err);
-    if !on {
-        return shim::uninject(&mut launchctl);
-    }
-    let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
-    let staged = shim::stage(Path::new(&device.data_path()), &built)?;
-    shim::inject(&mut launchctl, &staged)
+    let staged = if on {
+        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        Some(shim::stage(Path::new(&device.data_path()), &built)?)
+    } else {
+        None
+    };
+    crate::launchd_env::locked(&device.info().udid, || match &staged {
+        Some(staged) => {
+            shim::inject(&mut launchctl, staged)?;
+            shim::prune(Path::new(&device.data_path()), staged);
+            Ok(())
+        }
+        None => shim::uninject(&mut launchctl),
+    })
 }
 
 /// Plays samples on a built-in screen: the main digitizer, or the screen `screen_id` names (an
@@ -2999,27 +3012,30 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "carplay" => {
             let on = need_bool(p, "on")?;
             let device = s.device(p)?;
+            let shim = sim_core::carplay::plan(&device.info().runtime_id).is_ok_and(|plan| plan.shim);
+            if !on {
+                // The shim comes out even when detaching fails part way (#1060): the first error wins.
+                let detached = device.set_carplay(false).map_err(err);
+                let removed = if shim { carplay_shim(&device, false) } else { Ok(()) };
+                return detached.and(removed).map(|_| Value::Null);
+            }
             // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). It goes in before
             // the display attaches, since the attach launches CarPlayApp: attaching first crashed
             // that launch. A shim that can't go in leaves CarPlay off rather than attached and black.
-            let shim = sim_core::carplay::plan(&device.info().runtime_id).is_ok_and(|plan| plan.shim);
-            if on && shim {
+            if shim {
                 carplay_shim(&device, true)?;
             }
-            let plan = match device.set_carplay(on) {
+            let plan = match device.set_carplay(true) {
                 Ok(plan) => plan,
                 Err(e) => {
-                    if on && shim {
+                    if shim {
                         let _ = carplay_shim(&device, false);
                     }
                     return Err(err(e));
                 }
             };
-            if !on && plan.shim {
-                carplay_shim(&device, false)?;
-            }
             let size = carplay_screen(plan);
-            Ok(if on { json!({"display": "carplay", "width": size.width, "height": size.height}) } else { Value::Null })
+            Ok(json!({"display": "carplay", "width": size.width, "height": size.height}))
         }
         "open_url" => ok(s.device(p)?.open_url(need_str(p, "url")?)),
         "install" => ok(s.device(p)?.install(need_str(p, "path")?)),

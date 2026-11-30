@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use sim_core::carplay::{CARPLAY_APP_JOB, SHIM_NAME};
 
+use crate::launchd_env::{Launchctl, Library};
+
 /// The shim's C source, compiled on demand.
 pub(crate) const SOURCE: &str = include_str!("../native/carplay_shim.c");
 /// The cache name its builds get (`sim_netshape::c_dylib`).
@@ -19,10 +21,11 @@ pub(crate) const BUILD_NAME: &str = "carplay_shim";
 /// What the build links: the Objective-C runtime only.
 pub(crate) const BUILD_FLAGS: &[&str] = &["-lobjc"];
 
-const DYLD_INSERT: &str = "DYLD_INSERT_LIBRARIES";
+/// The shim in launchd's `DYLD_INSERT_LIBRARIES`: any staged build of it, by file name.
+const LIBRARY: Library = Library { what: "the CarPlay shim", owned: sim_core::dyld::Owned::Name(SHIM_NAME) };
 
-/// Runs the device's own `launchctl` with `args` and `env` added: its stdout and stderr.
-pub(crate) type Launchctl<'a> = dyn FnMut(&[String], &[(String, String)]) -> Result<(String, String), String> + 'a;
+/// The prefix of a staged build's directory in `<data>/simee/`.
+const STAGED_PREFIX: &str = "carplay-";
 
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
@@ -36,7 +39,7 @@ pub(crate) fn stage(data_dir: &Path, built: &Path) -> Result<PathBuf, String> {
     let bytes = std::fs::read(built).map_err(|e| format!("reading {}: {e}", built.display()))?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
-    let dir = data_dir.join("simee").join(format!("carplay-{:016x}", hasher.finish()));
+    let dir = data_dir.join("simee").join(format!("{STAGED_PREFIX}{:016x}", hasher.finish()));
     let staged = dir.join(SHIM_NAME);
     let text = staged.display().to_string();
     if text.contains([':', '\n', '\r', '\0']) {
@@ -53,37 +56,28 @@ pub(crate) fn stage(data_dir: &Path, built: &Path) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
-/// The device launchd's `DYLD_INSERT_LIBRARIES`. A `launchctl` that prints on stderr didn't answer
-/// (dyld kills every process when an inserted library can't load): an error, never "unset".
-fn inserted(launchctl: &mut Launchctl<'_>) -> Result<String, String> {
-    let (out, stderr) = launchctl(&strings(&["getenv", DYLD_INSERT]), &[])?;
-    match stderr.trim() {
-        "" => Ok(out.trim().to_owned()),
-        stderr => Err(format!("launchctl getenv {DYLD_INSERT} in the device failed: {stderr}")),
+/// Removes the staged builds of the shim other than `keep`'s (call it once `keep` is the one
+/// launchd inserts: a build it still inserted must stay, or dyld would stop every process the
+/// device starts).
+pub(crate) fn prune(data_dir: &Path, keep: &Path) {
+    let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
+    let Ok(entries) = std::fs::read_dir(data_dir.join("simee")) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name != keep && name.to_string_lossy().starts_with(STAGED_PREFIX) {
+            std::fs::remove_dir_all(entry.path()).ok();
+        }
     }
 }
 
-/// Inserts `shim` into processes the device starts from now on. `carplay on` calls this before it
-/// attaches the car display, so the CarPlayApp the attach launches loads the shim: attaching first
-/// let that launch crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already
-/// running without the shim is restarted. The shim must load first: one dyld can't load would stop
-/// every process the device starts.
+/// Inserts `shim` into processes the device starts from now on (every other inserted library
+/// stays: [`crate::launchd_env::insert`]). `carplay on` calls this before it attaches the car
+/// display, so the CarPlayApp the attach launches loads the shim: attaching first let that launch
+/// crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already running
+/// without the shim is restarted (`-k`); one not running is left alone (the attach launches it,
+/// with the shim). The caller holds the device's [`crate::launchd_env::lock`].
 pub(crate) fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), String> {
-    let current = inserted(launchctl)?;
-    let want = sim_core::carplay::dyld_insert_with(&current, SHIM_NAME, Some(&shim.display().to_string()));
-    let changed = want != current;
-    if changed {
-        let (_, stderr) = launchctl(&strings(&["getenv", DYLD_INSERT]), &[(DYLD_INSERT.to_owned(), want.clone())])?;
-        if let Some(line) = crate::camera::dyld_failure(&stderr) {
-            return Err(format!("the CarPlay shim doesn't load on this device's runtime (nothing was injected): {}", line.trim()));
-        }
-        let (_, stderr) = launchctl(&strings(&["setenv", DYLD_INSERT, &want]), &[])?;
-        if inserted(launchctl)? != want {
-            return Err(format!("launchctl setenv in the device didn't take: {}", stderr.trim()));
-        }
-    }
-    // A CarPlayApp started before the shim went in runs without it: `-k` restarts it. One not
-    // running is left alone (the display's attach launches it, with the shim).
+    let changed = crate::launchd_env::insert(launchctl, LIBRARY, &shim.display().to_string(), &[])?;
     if changed && carplay_app_running(launchctl)? {
         launchctl(&strings(&["kickstart", "-k", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
     }
@@ -97,57 +91,17 @@ fn carplay_app_running(launchctl: &mut Launchctl<'_>) -> Result<bool, String> {
     Ok(out.lines().any(|l| l.trim() == "state = running"))
 }
 
-/// Takes the shim out of the device launchd's environment (another inserted library stays).
+/// Takes the shim out of the device launchd's environment (every other inserted library stays).
+/// The caller holds the device's [`crate::launchd_env::lock`].
 pub(crate) fn uninject(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
-    let current = inserted(launchctl)?;
-    let rest = sim_core::carplay::dyld_insert_with(&current, SHIM_NAME, None);
-    if rest == current {
-        return Ok(());
-    }
-    let args = if rest.is_empty() { strings(&["unsetenv", DYLD_INSERT]) } else { strings(&["setenv", DYLD_INSERT, &rest]) };
-    launchctl(&args, &[])?;
-    if inserted(launchctl)? != rest {
-        return Err("the CarPlay shim is still in the device's launchd environment after launchctl removed it".into());
-    }
-    Ok(())
+    crate::launchd_env::remove(launchctl, LIBRARY, &[]).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A device launchd: its `DYLD_INSERT_LIBRARIES`, each call, and whether dyld refuses the shim.
-    #[derive(Default)]
-    struct Launchd {
-        dyld: String,
-        calls: Vec<Vec<String>>,
-        shim_fails: bool,
-        app_running: bool,
-    }
-
-    impl Launchd {
-        fn run(&mut self, args: &[String], env: &[(String, String)]) -> Result<(String, String), String> {
-            self.calls.push(args.to_vec());
-            if !env.is_empty() {
-                let refused = self.shim_fails && env.iter().any(|(_, v)| v.contains(SHIM_NAME));
-                return Ok((String::new(), if refused { "dyld[42]: Library not loaded: shim\n".into() } else { String::new() }));
-            }
-            match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-                ["getenv", _] => Ok((format!("{}\n", self.dyld), String::new())),
-                ["setenv", _, v] => {
-                    self.dyld = (*v).to_owned();
-                    Ok(Default::default())
-                }
-                ["unsetenv", _] => {
-                    self.dyld.clear();
-                    Ok(Default::default())
-                }
-                ["kickstart", "-k", _] => Ok(Default::default()),
-                ["print", _] => Ok((format!("\tstate = {}\n", if self.app_running { "running" } else { "not running" }), String::new())),
-                other => panic!("launchctl {other:?}"),
-            }
-        }
-    }
+    use crate::launchd_env::tests::Launchd;
 
     const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
 
@@ -155,9 +109,9 @@ mod tests {
     fn inject_keeps_other_libraries_and_restarts_only_a_running_carplayapp() {
         let kicked = |d: &Launchd| d.calls.iter().any(|c| c[0] == "kickstart");
         // Not running (the attach that follows launches it): set, no restart, so no crash.
-        let mut d = Launchd { dyld: "/data/simee/camera-1/libsimee-camera.dylib".into(), ..Default::default() };
+        let mut d = Launchd::with_dyld("/data/simee/camera-1/libsimee-camera.dylib");
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("inject");
-        assert_eq!(d.dyld, format!("/data/simee/camera-1/libsimee-camera.dylib:{SHIM}"));
+        assert_eq!(d.dyld(), format!("/data/simee/camera-1/libsimee-camera.dylib:{SHIM}"));
         assert!(!kicked(&d), "{:?}", d.calls);
         // Already in: nothing set, nothing restarted, even with CarPlayApp running (it has the shim).
         d.calls.clear();
@@ -169,26 +123,26 @@ mod tests {
         inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("running");
         assert_eq!(d.calls.last().expect("kickstart"), &strings(&["kickstart", "-k", "system/com.apple.CarPlayApp"]));
         uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
-        assert_eq!(d.dyld, "");
+        assert_eq!(d.dyld(), "");
     }
 
     #[test]
     fn uninject_unsets_an_environment_of_the_shim_alone_and_skips_one_without_it() {
-        let mut d = Launchd { dyld: SHIM.into(), ..Default::default() };
+        let mut d = Launchd::with_dyld(SHIM);
         uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
-        assert_eq!(d.dyld, "");
+        assert_eq!(d.dyld(), "");
         assert!(d.calls.iter().any(|c| c[0] == "unsetenv"));
         d.calls.clear();
         uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("nothing to do");
-        assert_eq!(d.calls, vec![strings(&["getenv", DYLD_INSERT])]);
+        assert_eq!(d.calls, vec![strings(&["getenv", "DYLD_INSERT_LIBRARIES"])]);
     }
 
     #[test]
     fn a_shim_dyld_refuses_is_never_injected() {
-        let mut d = Launchd { shim_fails: true, ..Default::default() };
+        let mut d = Launchd { refuses: Some(SHIM_NAME), ..Default::default() };
         let e = inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect_err("refused");
         assert!(e.contains("doesn't load") && e.contains("Library not loaded"), "{e}");
-        assert_eq!(d.dyld, "");
+        assert_eq!(d.dyld(), "");
         assert!(!d.calls.iter().any(|c| c[0] == "setenv" || c[0] == "kickstart"));
     }
 
@@ -206,7 +160,12 @@ mod tests {
         assert_eq!(std::fs::read(&staged).expect("read"), b"shim");
         assert_eq!(stage(&dir, &built).expect("again"), staged);
         std::fs::write(&built, b"shim 2").expect("rebuild");
-        assert_ne!(stage(&dir, &built).expect("rebuilt"), staged);
+        let rebuilt = stage(&dir, &built).expect("rebuilt");
+        assert_ne!(rebuilt, staged);
+        // Pruning keeps the current build and what isn't the shim's (the camera's staged shim).
+        std::fs::create_dir_all(dir.join("simee/camera-1")).expect("camera");
+        prune(&dir, &rebuilt);
+        assert!(rebuilt.is_file() && !staged.exists() && dir.join("simee/camera-1").is_dir());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
