@@ -2,11 +2,15 @@
 //! on macOS; elsewhere the iOS side lists no devices and never connects, so the window, its
 //! headless scenes and its tests still build and run.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(any(target_os = "macos", test))]
+use std::sync::{Arc, Condvar};
+#[cfg(any(target_os = "macos", test))]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", test))]
 use sim_core::form_factor::FormFactor;
 use sim_core::hid::Orientation;
 use sim_core::rotation::Rotation;
@@ -16,11 +20,13 @@ pub use crate::ios::{Context, Live, boot, list, open_context};
 #[cfg(not(target_os = "macos"))]
 pub use unavailable::{Context, Live, boot, list, open_context};
 
+#[cfg(any(target_os = "macos", test))]
 /// How long after a Rotate a read that disagrees with it is taken as stale. Measured on an iPhone
 /// 17 Pro simulator (iOS 27.2, 12 turns polled every 2 ms): backboardd reports a new orientation
 /// 3.8 to 7.6 ms after `set_orientation` (median 5.0 ms), so this is 60x the worst.
 pub const TURN_SETTLE: Duration = Duration::from_millis(500);
 
+#[cfg(any(target_os = "macos", test))]
 /// How long a Rotate sent through the API (an iPhone Duo's, a display-tool sweep in the device)
 /// holds the window's turn while the call runs; its answer shortens the hold to [`TURN_SETTLE`]
 /// from then ([`Shared::settled`]), and a failure drops it ([`Shared::abandon_turn`]).
@@ -30,12 +36,14 @@ pub const SWEEP_HOLD: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     /// Which press it was ([`Shared::press`]): only that press's answer settles it.
+    #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only the Duo's rotate thread settles a press"))]
     press: u64,
     target: Orientation,
     turn: Rotation,
     until: Instant,
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// The turn the screen shown takes once the device is at `next`, for a Rotate to show at once:
 /// the API's rule ([`sim_core::rotation::ios_upright`] on its stored turn, as
 /// `sim_api::upright_turn` falls back to), from a screen `raw` pixels as stored. An iPhone's
@@ -48,6 +56,7 @@ pub fn turn_at(device_type_id: &str, form_factor: Option<FormFactor>, raw: (u32,
     sim_core::rotation::ios_upright(device_type_id, form_factor, raw, None, || next)
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// The interface orientation the turn `shown` of a screen `raw` pixels as stored stands for (the
 /// stored turn undone): where an iPhone Duo's next Rotate turns on from, as its interface
 /// follows the display tool's sweep (#880) while backboardd's orientation needn't.
@@ -238,6 +247,7 @@ impl Shared {
         (press, self.set_rotation(turn))
     }
 
+    #[cfg(any(target_os = "macos", test))]
     /// The device answered press `press` at `now` (an API call that ran for a while): if it is
     /// still the latest, a read that still disagrees is stale only for [`TURN_SETTLE`] from now.
     /// An earlier press's answer (the same target pressed twice) leaves the latest's hold alone.
@@ -248,6 +258,7 @@ impl Shared {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
     /// Press `press` failed: if it is still the latest, the next read is the truth again.
     pub fn abandon_turn(&self, press: u64) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -257,7 +268,7 @@ impl Shared {
     }
 }
 
-/// The iOS side on hosts without the simulator service: no devices, and no way to get one.
+/// The turn and the screen size as stored, packed in one word.
 fn pack_view(turn: Rotation, raw: Option<(u32, u32)>) -> u64 {
     let size = raw.map_or(0, |(w, h)| (w << 16) | (h & 0xffff));
     (u64::from(turn.quarters()) << 32) | u64::from(size)
@@ -269,6 +280,7 @@ fn unpack_view(v: u64) -> (Rotation, Option<(u32, u32)>) {
     (turn, (size != 0).then_some((size >> 16, size & 0xffff)))
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// An iPhone Duo's Rotate (#880), pressed at `now` on a screen `raw` pixels as stored: turns on
 /// from the interface the turn shown stands for (or the press still pending), shows at once the
 /// turn the API will read there and holds it for [`SWEEP_HOLD`] while the sweep runs. The
@@ -287,6 +299,7 @@ pub fn press_duo(
     (press, next, changed)
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// What an iPhone Duo's rotate thread does next: the latest press not yet started, only one
 /// (each is an absolute orientation, so a newer press replaces an older one still waiting), so
 /// at most one sweep runs and one waits however fast the Rotates come (a held ⌘→). Closed when
@@ -297,12 +310,14 @@ pub struct RotateQueue {
     ready: Condvar,
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 struct QueueState {
     next: Option<(u64, Orientation)>,
     closed: bool,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl RotateQueue {
     /// Press `press` asks for `target`, replacing any press still waiting. False once closed.
     pub fn push(&self, press: u64, target: Orientation) -> bool {
@@ -338,6 +353,7 @@ impl RotateQueue {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// An iPhone Duo's rotate thread ([`spawn_rotator`]): dropping it closes its queue without
 /// waiting for the sweep in progress, so a window closing never blocks on the device.
 pub struct Rotator {
@@ -347,12 +363,14 @@ pub struct Rotator {
     pub thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Drop for Rotator {
     fn drop(&mut self) {
         self.queue.close();
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// A thread that sends an iPhone Duo's Rotates through `call` (the API's `rotate`, made on the
 /// thread by `make`, so its service connection stays there): the zero-movement sweep that leaves
 /// its hinge where it is (#897), one at a time, the latest press only ([`RotateQueue`]). Each
@@ -390,6 +408,7 @@ where
     }
 }
 
+/// The iOS side on hosts without the simulator service: no devices, and no way to get one.
 #[cfg(not(target_os = "macos"))]
 mod unavailable {
     use std::convert::Infallible;
