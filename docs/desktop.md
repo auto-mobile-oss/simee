@@ -21,7 +21,10 @@ cargo run --release --features tooling -- --snap shot.png --scene demo   # the s
 ```
 
 `scripts/desktop-app.sh` builds the window as `simee.app`, a macOS bundle with simee's icon, so
-the Dock and Finder show the mark. The mark in the window ([brand.md](design/brand.md)) is the
+the Dock and Finder show the mark. It also builds the iOS camera shim (`shims/ios-camera/build.sh`,
+which needs Xcode's iOS simulator SDK) into `Contents/MacOS/ios-camera/`, beside the executable,
+where the Camera pane finds it as the CLI does (`SIMEE_CAMERA_SHIM` still overrides), and signs the
+bundle ad hoc with it inside; a shim that doesn't build fails the bundle. The mark in the window ([brand.md](design/brand.md)) is the
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 
