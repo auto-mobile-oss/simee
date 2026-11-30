@@ -449,6 +449,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 
 /// Rebuilds the bridges of saved pairs whose devices run, on a thread of its own: it asks adb, which
 /// the server's first connection shouldn't wait for.
+#[cfg(unix)]
 fn reconcile_pairs(make: &MakeSession) {
     let make = Arc::clone(make);
     std::thread::spawn(move || links::reconcile(&mut make()));
