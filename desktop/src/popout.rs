@@ -44,7 +44,8 @@ use crate::keys::KeyAction;
 use crate::settings::WindowFrame;
 use crate::{Action, Input, State, android, icons, work};
 
-/// The narrowest fitted pop-out, and the narrowest with no shape lock: its toolbar fits whole.
+/// The narrowest fitted pop-out, and the narrowest with no shape lock; narrower, its toolbar
+/// collapses into the "…" menu.
 /// A portrait phone's lock lets it narrower ([`min_size_for`]); its toolbar then overflows into
 /// its … menu ([`Bar`]).
 pub const MIN_W: f32 = 420.0;
@@ -426,7 +427,7 @@ impl Window {
     }
 
     /// Where this window is, from its native window (tests set one through
-    /// [`crate::panes::set_test_placement`]).
+    /// `panes::set_test_placement`).
     fn placement(&self) -> Option<rune::WindowPlacement> {
         #[cfg(test)]
         if let Some(p) = crate::panes::window_placement() {
