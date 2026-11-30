@@ -72,7 +72,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "name, platform?(ios|android), form_factor?, admission?(ignore|refuse); iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
-         as AutoMobile provisions a simulator; returned as `profile`, with `preset_error` when the write failed). \
+         as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
+         `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` \
+         on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with \
+         the profile applies it for certain). \
          Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails \
          fast, creating nothing, unless the verdict is admit",
     ),
@@ -153,8 +156,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "profile",
         "device, name(slim|automobile; automobile: iOS), undo?; iOS: set?",
         "Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages \
-         disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot; \
-         Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image). \
+         disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, \
+         except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's \
+         `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and \
+         those that weren't loaded (Android: not on this image). \
          Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). \
          iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
     ),
