@@ -239,6 +239,14 @@ fn every_image_a_page_shows_is_served() {
     for name in content::IMAGES {
         assert!(std::path::Path::new(&format!("{docs}/{name}")).is_file(), "docs/{name} is missing");
     }
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    for path in content::image_sources() {
+        assert!(std::path::Path::new(&format!("{root}/{path}")).is_file(), "{path} is missing");
+    }
+    let mut names: Vec<_> = content::image_sources().map(|p| p.rsplit('/').next().unwrap().to_owned()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), content::IMAGES.len() + content::FIGURES.len(), "two images share a name under /img/");
     let mut seen = 0;
     for (page, md) in page_markdown() {
         for event in Parser::new_ext(&md, Options::ENABLE_TABLES) {
@@ -392,4 +400,14 @@ fn further_reading_citations_use_the_full_width() {
             }
         }
     }
+}
+
+#[test]
+fn demos_show_every_figure_once() {
+    let mut shown: Vec<&str> = vec!["window.webp", "window-3d.webp"];
+    shown.extend(crate::demos::BODIES.iter().flat_map(|(_, panels, _)| panels.iter().map(|(name, _, _)| *name)));
+    let mut figures = content::FIGURES.to_vec();
+    shown.sort_unstable();
+    figures.sort_unstable();
+    assert_eq!(shown, figures, "/demos/ and content::FIGURES disagree: the build copies only FIGURES");
 }

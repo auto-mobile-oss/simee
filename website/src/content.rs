@@ -54,6 +54,40 @@ pub const GROUPS: [&str; 4] = ["Start", "Use", "Platforms", "Build"];
 /// The images under `docs/` the site serves at `/img/{name}`.
 pub const IMAGES: [&str; 2] = ["desktop.png", "desktop-android.png"];
 
+/// Where the site's own figures live (`/demos/`'s, rendered by the desktop: `website/README.md`),
+/// relative to the repository. The build serves them at `/img/{name}` beside [`IMAGES`].
+pub const FIGURES_DIR: &str = "website/assets/demos";
+
+/// The figures under [`FIGURES_DIR`] the site serves at `/img/{name}`.
+pub const FIGURES: [&str; 16] = [
+    "window.webp",
+    "window-3d.webp",
+    "iphone.webp",
+    "pixel.webp",
+    "duo-open.webp",
+    "duo-half.webp",
+    "duo-folded.webp",
+    "fold-open.webp",
+    "fold-half.webp",
+    "fold-folded.webp",
+    "apple-watch.webp",
+    "wear-os.webp",
+    "ipad.webp",
+    "apple-tv.webp",
+    "carplay.webp",
+    "automotive.webp",
+];
+
+/// Every image the site serves at `/img/{name}`, as its path in the repository.
+pub fn image_sources() -> impl Iterator<Item = String> {
+    IMAGES.iter().map(|n| format!("docs/{n}")).chain(FIGURES.iter().map(|n| format!("{FIGURES_DIR}/{n}")))
+}
+
+/// The repository path of the image served at `/img/{name}`.
+pub fn image_source(name: &str) -> Option<String> {
+    image_sources().find(|p| p.rsplit('/').next() == Some(name))
+}
+
 impl Doc {
     pub fn find(slug: &str) -> Option<&'static Doc> {
         DOCS.iter().find(|d| d.slug == slug)
