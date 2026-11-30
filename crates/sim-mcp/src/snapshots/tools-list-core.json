@@ -64,6 +64,25 @@
               ],
               "type": "string"
             },
+            "runner": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stock"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "simee"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "runtime_id": {
               "type": "string"
             },
@@ -89,7 +108,8 @@
             "available",
             "platform",
             "form_factor",
-            "sub_platform"
+            "sub_platform",
+            "runner"
           ],
           "type": "object"
         },
@@ -1340,6 +1360,25 @@
                 ],
                 "type": "string"
               },
+              "runner": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "stock"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      "simee"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runtime_id": {
                 "type": "string"
               },
@@ -1365,7 +1404,8 @@
               "available",
               "platform",
               "form_factor",
-              "sub_platform"
+              "sub_platform",
+              "runner"
             ],
             "type": "object"
           },

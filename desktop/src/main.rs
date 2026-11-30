@@ -707,6 +707,7 @@ fn info(udid: &str, name: &str, device_type: &str, runtime: &str, state: DeviceS
         platform: Platform::Ios,
         form_factor: None,
         sub_platform: None,
+        runner: None,
     }
     .with_kind(kind)
 }
@@ -724,6 +725,7 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
         platform: Platform::Android,
         form_factor: None,
         sub_platform: None,
+        runner: None,
     }
     .with_kind(Kind::new(Platform::Android, form_factor).ok())
 }

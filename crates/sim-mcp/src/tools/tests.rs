@@ -275,7 +275,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         (
             "devices",
             json!([{"udid": "a", "name": "n", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
-            "platform": "ios", "form_factor": "phone", "sub_platform": null}]),
+            "platform": "ios", "form_factor": "phone", "sub_platform": null, "runner": null}]),
         ),
         ("logs", json!(["a line"])),
         ("defaults_read", json!("{ key = 1; }")),
@@ -293,7 +293,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         (
             "create",
             json!({"udid": "u", "name": "n", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
-            "platform": "ios", "form_factor": "phone", "sub_platform": null, "admission": admission()}),
+            "platform": "ios", "form_factor": "phone", "sub_platform": null, "runner": null, "admission": admission()}),
         ),
         ("admission_check", admission()),
         ("screen", json!({"width": 2, "height": 1})),

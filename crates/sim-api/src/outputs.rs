@@ -29,7 +29,8 @@ const DEFS: &[(&str, &str)] = &[
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
-            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null"#,
+            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null,
+            runner: "stock"|"simee"|null"#,
     ),
     (
         "admission",

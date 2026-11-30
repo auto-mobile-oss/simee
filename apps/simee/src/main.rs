@@ -1754,7 +1754,8 @@ fn list_text(devices: &[DeviceInfo]) -> String {
             out.push_str(&format!("-- {runtime} --\n"));
         }
         let note = if d.available { "" } else { " (unavailable)" };
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]\n", d.name, d.udid, d.state.as_str(), d.label()));
+        let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
+        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}\n", d.name, d.udid, d.state.as_str(), d.label()));
     }
     out
 }
@@ -1897,6 +1898,23 @@ mod tests {
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
+    }
+
+    #[test]
+    fn list_names_the_emulator_of_running_android_devices() {
+        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+            {"udid": "p1", "name": "p1", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "simee"},
+            {"udid": "p2", "name": "p2", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "stock"},
+            {"udid": "p3", "name": "p3", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null},
+        ]))
+        .expect("devices");
+        let out = list_text(&devices);
+        assert!(out.contains("p1 (p1) (Booted) [Android · Phone] (emulator: simee)\n"), "{out}");
+        assert!(out.contains("(emulator: stock)\n"), "{out}");
+        assert!(out.contains("p3 (p3) (Shutdown) [Android · Phone]\n"), "{out}");
     }
 
     #[test]

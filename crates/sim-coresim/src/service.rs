@@ -684,6 +684,7 @@ impl Device {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
     }
 
@@ -705,6 +706,7 @@ impl Device {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
         .with_kind(kind)
     }
