@@ -164,8 +164,9 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 12] = [
+pub const SHARED_LABELS: [&str; 13] = [
     "xcode-env test",
+    "mac pool test",
     "desktop-app test",
     "bench-summary test",
     "fmt",
@@ -199,10 +200,20 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     // The stub tests need bash only, not any linter.
     if !have.bash {
         steps.push(skip("xcode-env test", "bash not installed"));
+        steps.push(skip("mac pool test", "bash not installed"));
         steps.push(skip("desktop-app test", "bash not installed"));
         steps.push(skip("bench-summary test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
+        // Needs jq, like scripts/check.sh's step: with none it says so and passes.
+        steps.push(step(
+            "mac pool test",
+            "bash",
+            &[
+                "-c",
+                "command -v jq >/dev/null 2>&1 || { echo 'skipped: jq not installed'; exit 0; }; exec bash scripts/ci/test-mac-pool.sh",
+            ],
+        ));
         steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
     }
@@ -506,8 +517,8 @@ mod tests {
                 .collect()
         };
         // Bash with no linter installed still runs every stub test; no bash skips them all with the reason.
-        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true, true]);
-        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false, false]);
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: true, ..all_tools() }), [true, true, true, true]);
+        assert_eq!(stub_tests(&Tools { linters: vec![], bash: false, ..all_tools() }), [false, false, false, false]);
         let steps = plan(Mode::Quick, &linux(), &Tools { linters: vec![], bash: true, ..all_tools() }, &[]);
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "shellcheck not installed"));
     }
