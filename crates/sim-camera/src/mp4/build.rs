@@ -34,15 +34,32 @@ fn fixed(v: i32) -> i32 {
     v << 16
 }
 
-/// The matrix of a clockwise rotation by `quarter_turns`, or a flipped one.
-pub(crate) fn matrix(quarter_turns: u8, flip: bool) -> [i32; 9] {
+/// The matrix of a clockwise rotation by `quarter_turns`, after a mirror of x when `mirror`.
+pub(crate) fn matrix(quarter_turns: u8, mirror: bool) -> [i32; 9] {
     let (a, b, c, d) = match quarter_turns % 4 {
         0 => (1, 0, 0, 1),
         1 => (0, 1, -1, 0),
         2 => (-1, 0, 0, -1),
         _ => (0, -1, 1, 0),
     };
-    [fixed(a), fixed(b), 0, fixed(c), fixed(if flip { -d } else { d }), 0, 0, 0, 0x4000_0000]
+    // The rotation times the mirror `diag(-1, 1)` negates its first column.
+    let (a, b) = if mirror { (-a, -b) } else { (a, b) };
+    [fixed(a), fixed(b), 0, fixed(c), fixed(d), 0, 0, 0, 0x4000_0000]
+}
+
+/// One edit of an edit list: the segment's length in the movie's time scale, where it starts in
+/// the media (-1 for an empty edit), and its rate (16.16).
+#[derive(Clone, Copy)]
+pub(crate) struct Edit {
+    pub duration: u64,
+    pub media_time: i64,
+    pub rate: i32,
+}
+
+impl Edit {
+    pub(crate) fn new(duration: u64, media_time: i64) -> Edit {
+        Edit { duration, media_time, rate: 0x0001_0000 }
+    }
 }
 
 /// A movie to write.
@@ -74,6 +91,11 @@ pub(crate) struct Build {
     pub handler: [u8; 4],
     /// A `mvex` box in `moov`, as a fragmented file has.
     pub fragmented: bool,
+    /// The track's edit list, if any, and whether it is a version 1 (64-bit) one.
+    pub edits: Option<Vec<Edit>>,
+    pub edits_v1: bool,
+    /// The movie's time scale (`mvhd`), when it isn't the media's.
+    pub movie_timescale: Option<u32>,
 }
 
 impl Build {
@@ -95,6 +117,9 @@ impl Build {
             moov_first: false,
             handler: *b"vide",
             fragmented: false,
+            edits: None,
+            edits_v1: false,
+            movie_timescale: None,
         }
     }
 
@@ -114,7 +139,7 @@ impl Build {
                 &zero4,
                 &zero4,
                 &zero4,
-                &be32(self.timescale),
+                &be32(self.movie_timescale.unwrap_or(self.timescale)),
                 &be32(total),
                 &be32(0x0001_0000),
                 &be16(0x0100),
@@ -239,7 +264,30 @@ impl Build {
         let minf = atom(b"minf", &[&vmhd, &hdlr(b"dhlr", ALIAS), &dinf, &stbl]);
         let mdia = atom(b"mdia", &[&mdhd, &hdlr(b"mhlr", &self.handler), &minf]);
         let mvex = if self.fragmented { atom(b"mvex", &[&atom(b"trex", &[&[0; 24]])]) } else { Vec::new() };
-        atom(b"moov", &[&mvhd, &atom(TRACK, &[&tkhd, &mdia]), &mvex])
+        let edts = self
+            .edits
+            .as_ref()
+            .map(|edits| {
+                let body: Vec<u8> = edits
+                    .iter()
+                    .flat_map(|e| {
+                        let mut v = Vec::new();
+                        if self.edits_v1 {
+                            v.extend_from_slice(&e.duration.to_be_bytes());
+                            v.extend_from_slice(&e.media_time.to_be_bytes());
+                        } else {
+                            v.extend_from_slice(&be32(e.duration as u32));
+                            v.extend_from_slice(&(e.media_time as i32).to_be_bytes());
+                        }
+                        v.extend_from_slice(&e.rate.to_be_bytes());
+                        v
+                    })
+                    .collect();
+                let version = [u8::from(self.edits_v1), 0, 0, 0];
+                atom(b"edts", &[&atom(b"elst", &[&version, &be32(edits.len() as u32), &body])])
+            })
+            .unwrap_or_default();
+        atom(b"moov", &[&mvhd, &atom(TRACK, &[&tkhd, &edts, &mdia]), &mvex])
     }
 
     /// The file's bytes.
