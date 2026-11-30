@@ -48,6 +48,8 @@ pub enum Target {
     Screenshot(String),
     /// `simee://devices/{device}/logs`: the newest [`LOG_TAIL_LINES`] lines of the last `LOG_WINDOW`.
     Logs(String),
+    /// `simee://devices/{device}/network`: the device's logged requests, without bodies.
+    Network(String),
     /// `simee://devices/{device}/apps`
     Apps(String),
     /// `simee://devices/{device}/processes`
@@ -75,6 +77,7 @@ impl Target {
             Target::Device(_) => "info",
             Target::Screen(_) | Target::Screenshot(_) => "screenshot",
             Target::Logs(_) => "logs",
+            Target::Network(_) => "network_flows",
             Target::Apps(_) => "apps",
             Target::Processes(_) => "processes",
             Target::Prefs { .. } => "prefs_read",
@@ -96,6 +99,7 @@ impl Target {
             Target::Screen(d) => leaf(d, "screen"),
             Target::Screenshot(d) => leaf(d, "screenshot"),
             Target::Logs(d) => leaf(d, "logs"),
+            Target::Network(d) => leaf(d, "network"),
             Target::Apps(d) => leaf(d, "apps"),
             Target::Processes(d) => leaf(d, "processes"),
             Target::Prefs { device, bundle_id, store } => {
@@ -192,6 +196,7 @@ pub fn parse(uri: &str) -> Option<Target> {
         "screen" => Target::Screen(device),
         "screenshot" => Target::Screenshot(device),
         "logs" => Target::Logs(device),
+        "network" => Target::Network(device),
         "apps" => Target::Apps(device),
         "processes" => Target::Processes(device),
         "prefs" => {
@@ -220,6 +225,11 @@ pub fn templates(toolsets: &Toolsets) -> Value {
         {"uriTemplate": "simee://devices/{device}/logs", "name": "logs", "title": "Device logs", "mimeType": "text/plain",
          "description": "The newest 200 lines of the last 5 seconds of the device's unified log (the `logs` method; iOS). A \
                          subscription says when new lines arrived, once a second at most."},
+        {"uriTemplate": "simee://devices/{device}/network", "name": "network", "title": "Device requests", "mimeType": "application/json",
+         "description": "The requests the device's inspection or shaping proxy has logged, newest last, without bodies and with credential \
+                         headers redacted (the `network_flows` method, as it answers by default; iOS and Android). A subscription \
+                         says when a request was logged, once a second at most: read `network_flows` with `since` (the last `seq` you \
+                         saw) for what is new, and with `seq` for one request's bodies."},
         {"uriTemplate": "simee://devices/{device}/apps", "name": "apps", "title": "Installed apps", "mimeType": "application/json",
          "description": "The device's installed bundle ids (the `apps` method; iOS)."},
         {"uriTemplate": "simee://devices/{device}/processes", "name": "processes", "title": "Device processes", "mimeType": "application/json",
@@ -270,6 +280,10 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
             out.push(json!({"uri": device_uri(udid, "screen"), "name": label("screen"), "mimeType": "image/png",
                 "description": format!("{name}'s screen, agent-sized")}));
             out.push(json!({"uri": device_uri(udid, "screenshot"), "name": label("screenshot"), "mimeType": "image/png"}));
+        }
+        if booted {
+            out.push(json!({"uri": device_uri(udid, "network"), "name": label("requests"), "mimeType": "application/json",
+                "description": format!("{name}'s logged requests, without bodies")}));
         }
         if platform == "ios" {
             if booted {
@@ -365,6 +379,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::FormFactors => json_text(uri, &call("form_factors", json!({}))?),
         Target::CameraSources => json_text(uri, &call("camera_sources", json!({}))?),
         Target::Device(d) => json_text(uri, &call("info", json!({"device": d}))?),
+        Target::Network(d) => json_text(uri, &call("network_flows", json!({"device": d}))?),
         Target::Apps(d) => json_text(uri, &call("apps", json!({"device": d}))?),
         Target::Processes(d) => json_text(uri, &call("processes", json!({"device": d}))?),
         Target::Prefs { device, bundle_id, store } => json_text(uri, &prefs_call(backend, uri, &device, &bundle_id, store.as_deref())?),
@@ -389,12 +404,18 @@ fn hash_of(text: &str) -> u64 {
 /// A resource's contents as a number that changes when what a subscriber cares about does
 /// (`None` when it can't be read). Most resources change with their bytes. The others skip what
 /// moves without meaning: a screen is compared as the device made it, so an unchanged frame is
-/// never shrunk; logs by their newest line, so lines aging out of the window say nothing; the
+/// never shrunk; logs by their newest line, so lines aging out of the window say nothing; the network feed by its newest request; the
 /// processes by who is running, not by how busy they are.
 pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
     match parse(uri)? {
         Target::Screen(d) | Target::Screenshot(d) => screenshot_png(backend, uri, &d).ok().map(|png| hash_of(&png)),
         Target::Logs(d) => log_tail(backend, uri, &d).ok().map(|text| hash_of(text.lines().rev().find(|l| !l.is_empty()).unwrap_or(""))),
+        Target::Network(d) => {
+            // The newest request's `seq` and how many are held: a flow logged is a change; the log aging is not.
+            let flows = passive_call(backend, "network_flows", json!({"device": d})).ok()?;
+            let newest = flows.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
+            Some(hash_of(&format!("{newest:?}")))
+        }
         Target::Processes(d) => {
             let list = passive_call(backend, "processes", json!({"device": d})).ok()?;
             let Some(rows) = list.as_array() else { return Some(hash_of(&list.to_string())) };
@@ -525,7 +546,7 @@ mod tests {
     fn templates_cover_the_per_device_resources() {
         let templates = templates(&Toolsets::all());
         let names: Vec<&str> = templates.as_array().expect("array").iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, ["device", "screen", "screenshot", "logs", "apps", "processes", "prefs", "prefs-store"]);
+        assert_eq!(names, ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "prefs", "prefs-store"]);
         for t in templates.as_array().expect("array") {
             let uri =
                 t["uriTemplate"].as_str().expect("template").replace("{device}", "d").replace("{bundle_id}", "b").replace("{store}", "s");
@@ -726,12 +747,45 @@ mod tests {
             templates(sets).as_array().expect("array").iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
         };
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps"]);
-        assert_eq!(names(&Toolsets::all()).len(), 8);
+        assert_eq!(names(&Toolsets::all()).len(), 9);
         // Without `devices` no device is named at all, and the device calls aren't made.
         let none = Fake::with_devices();
         let blind = Toolsets::parse("debug").expect("sets");
         assert!(list(&none, &blind).iter().all(|r| r["uri"].as_str().is_some_and(|u| !u.contains("/devices/"))));
         assert!(none.called("devices").is_empty());
+    }
+
+    #[test]
+    fn a_devices_network_feed_reads_network_flows_without_bodies_and_changes_with_its_newest_flow() {
+        let fake = Fake::with_devices();
+        let uri = "simee://devices/phone/network";
+        assert_eq!(parse(uri), Some(Target::Network("phone".into())));
+        assert_eq!(parse("simee://device/phone/network"), Some(Target::Network("phone".into())));
+        assert_eq!(parse("simee://devices/phone/network/more"), None);
+        assert_eq!(device_uri("phone", "network"), uri);
+        // The read is the flow log as `network_flows` lists it by default: no bodies, no secrets.
+        fake.answer("network_flows", Ok(json!([{"seq": 1, "method": "GET", "host": "a.test"}])));
+        let read1 = read(&fake, &Toolsets::all(), uri).expect("read").remove(0);
+        assert_eq!(read1["mimeType"], "application/json");
+        assert!(read1["text"].as_str().is_some_and(|t| t.contains("a.test")));
+        assert_eq!(fake.called("network_flows"), [json!({"device": "phone", sim_api::PASSIVE: true})]);
+        // A new flow is a change; the same newest flow (a log that only aged) is not.
+        let print = || fingerprint(&fake, uri);
+        let before = print();
+        assert!(before.is_some());
+        fake.answer("network_flows", Ok(json!([{"seq": 1, "host": "a.test"}, {"seq": 2, "host": "b.test"}])));
+        assert_ne!(print(), before);
+        let two = print();
+        fake.answer("network_flows", Ok(json!([{"seq": 2, "host": "b.test"}])));
+        assert_eq!(print(), two);
+        // No proxy yet is a state, not an error.
+        fake.answer("network_flows", Err("no shaping proxy for this device".into()));
+        assert_eq!(print(), None);
+        // It is listed by template and per booted device, and served only with the tool's toolset.
+        assert!(templates(&Toolsets::all()).as_array().expect("array").iter().any(|t| t["name"] == "network"));
+        assert!(list(&fake, &Toolsets::all()).iter().any(|r| r["uri"] == uri));
+        let core = Toolsets::default();
+        assert_eq!(canonical(uri, &core).is_some(), core.contains("network_flows"));
     }
 
     #[test]

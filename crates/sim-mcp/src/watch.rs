@@ -1,7 +1,7 @@
 //! Change notifications. The API has nothing to subscribe to, so a watcher re-reads what it was
 //! asked to watch and speaks up when it differs: the same read a client would do, without the
 //! client polling. Each kind of resource is re-read at its own pace, which is also the most
-//! often it can be announced: a screen once a second by default (up to 30 with `SIMEE_MCP_SCREEN_FPS`), logs once a second, a process list
+//! often it can be announced: a screen once a second by default (up to 30 with `SIMEE_MCP_SCREEN_FPS`), logs and requests once a second, a process list
 //! every couple of seconds, so a burst of changes is one notification with the latest state.
 //!
 //! A watcher runs only while something is subscribed (a connection with no subscriptions has no
@@ -26,7 +26,7 @@ const MAX_SCREEN_FPS: f64 = 30.0;
 pub struct Pace {
     /// A screen or screenshot: the most often `updated` is sent for one. Default 1 s.
     pub screen: Duration,
-    /// Logs, which are batched: everything since the last notification is one.
+    /// Logs and a device's requests, which are batched: everything since the last notification is one.
     pub logs: Duration,
     /// The device list, and so `list_changed`.
     pub state: Duration,
@@ -67,7 +67,7 @@ impl Pace {
     fn of(&self, uri: &str) -> Duration {
         match resources::parse(uri) {
             Some(Target::Screen(_) | Target::Screenshot(_)) => self.screen,
-            Some(Target::Logs(_)) => self.logs,
+            Some(Target::Logs(_) | Target::Network(_)) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
         }
@@ -273,6 +273,7 @@ mod tests {
     const MS: Duration = Duration::from_millis(1);
     const SCREEN: &str = "simee://devices/phone/screen";
     const LOGS: &str = "simee://devices/phone/logs";
+    const NETWORK: &str = "simee://devices/phone/network";
     const PROCESSES: &str = "simee://devices/phone/processes";
 
     /// A schedule on a clock the test moves, so seconds pass in no time.
@@ -360,6 +361,22 @@ mod tests {
         });
         assert_eq!(run.updates(LOGS), [1000]);
         assert_eq!(fake.called("logs").len(), 4, "once a second");
+    }
+
+    #[test]
+    fn requests_that_arrive_in_a_burst_are_one_notification_each_second() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([{"seq": 1}])));
+        let mut run = Stepped::new(Pace::default(), spec(&[NETWORK], false));
+        // Five requests in the second after the baseline, none after.
+        run.run(&fake, 3000, |t| {
+            if t > 0 && t <= 500 && t % 100 == 0 {
+                let flows: Vec<Value> = (1..=1 + t / 100).map(|n| json!({"seq": n})).collect();
+                fake.answer("network_flows", Ok(json!(flows)));
+            }
+        });
+        assert_eq!(run.updates(NETWORK), [1000]);
+        assert_eq!(fake.called("network_flows").len(), 4, "once a second");
     }
 
     #[test]
