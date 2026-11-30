@@ -255,7 +255,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing.
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
   on-demand gfxstream renderer; `local.rs` (an installed package's revision and who installed
-  it); `stage.rs` (stage, then apply: `staged/` with `staged.json`,
+  it); `tracing.rs` (`libtracing_perfetto.so` from Google's Maven on `emu -provision-tracing`: pinned size and SHA-256 per version, #730); `stage.rs` (stage, then apply: `staged/` with `staged.json`,
   one rollback copy per package in `simee/previous/` kept until the next apply or 7 days,
   `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package
   `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.

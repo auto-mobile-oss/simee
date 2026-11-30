@@ -14,6 +14,7 @@ pub mod local;
 pub(crate) mod manifest;
 pub mod renderer;
 pub mod stage;
+pub mod tracing;
 pub mod update;
 
 use std::ffi::OsString;

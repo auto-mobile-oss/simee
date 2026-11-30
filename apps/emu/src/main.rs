@@ -314,6 +314,10 @@ fn real_main() -> Result<ExitCode> {
         provision::provision_renderer(&env, &opts)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Some(version) = &opts.provision_tracing {
+        provision::provision_tracing(&env, version, &opts)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if opts.provision_dhu {
         provision::provision_dhu(&env, &opts)?;
         return Ok(ExitCode::SUCCESS);

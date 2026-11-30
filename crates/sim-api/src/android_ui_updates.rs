@@ -38,7 +38,8 @@ const MAX_SECONDS: f64 = 300.0;
 /// frame (`sim_core::compose_trace::config`).
 const TRACE_MAX_SECONDS: f64 = 120.0;
 /// Names `libtracing_perfetto.so` (or the `jni` directory of `tracing-perfetto-binary`) for an
-/// app that bundles Compose up to 1.12's runtime-tracing without it (source `trace`).
+/// app that bundles Compose up to 1.12's runtime-tracing without it (source `trace`). Unset, the
+/// copy `emu -provision-tracing` fetched is used.
 const TRACING_LIB_VAR: &str = "SIMEE_TRACING_PERFETTO";
 /// How many nodes a result lists when `top` isn't given.
 const DEFAULT_TOP: usize = 50;
@@ -140,7 +141,10 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
         }
         Source::Trace => {
             let tracing_lib = std::env::var_os(TRACING_LIB_VAR).filter(|v| !v.is_empty()).map(PathBuf::from);
-            let request = Request { package: app, duration: window, top, tracing_lib: tracing_lib.as_deref() };
+            // What `emu -provision-tracing` fetched, used when the variable is unset.
+            let tracing_root = android.env.sdk_root.as_deref().map(emu_sdk::tracing::root);
+            let request =
+                Request { package: app, duration: window, top, tracing_lib: tracing_lib.as_deref(), tracing_root: tracing_root.as_deref() };
             let captured = d.adb(android)?.compose_trace(&request)?;
             let mut result = trace_result(app, &captured.summary);
             let span = trace_span(captured.started_ms, captured.summary.duration_ms, wall_ms());

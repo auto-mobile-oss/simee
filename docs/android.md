@@ -230,6 +230,7 @@ emu -provision 34 -tag android-automotive               # no plain 34 image: pic
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
 emu -provision-dhu -accept-licenses [-dhu-beta]         # install it into <sdk>/extras/google/auto
+emu -provision-tracing 1.0.1 [-dry-run]                    # libtracing_perfetto.so for ui_updates trace: URL, size, SHA-256 pinned
 emu -create-avd NAME -sysdir system-images/android-36/google_apis/arm64-v8a -lcd 720x1280@320
 emu -create-avd NAME -sysdir ... -no-golden             # a pristine first boot: no golden user data
 emu -create-avd NAME -sysdir ... -profile software-lite # a phone for software mode: 540x960, 30 Hz (below)
@@ -252,6 +253,13 @@ that are absolute or contain `..` are refused, and so is a program that is a sym
 SDK's own `extras/google/auto`, so an install by Android Studio's SDK Manager is reused when it is
 the requested revision. simee records the revision and channel it installed in `.simee-dhu`; a
 newer revision, or `-dhu-beta` over a stable install (or the reverse), installs over it.
+
+`-provision-tracing VERSION` fetches `libtracing_perfetto.so` (Apache-2.0, from Google's Maven)
+only when asked, for `ui_updates {source: "trace"}` on apps that bundle Compose's runtime-tracing
+without it. Each pinned version carries the AAR's size and SHA-256 in `emu-sdk`'s `tracing.rs`; an
+archive that differs is deleted and never unpacked, and a version that isn't pinned is refused
+naming those that are. `jni/<abi>/` is unpacked into `<sdk>/simee/tracing-perfetto/<version>/` and
+moved in whole. `$SIMEE_MAVEN_BASE_URL` points at a mirror (the pin still applies).
 
 `crates/emu-sdk` reads Google's repository manifests (`repository2-3.xml`, and
 `sys-img/<tag>/sys-img2-3.xml` per tag), picks the newest stable archive for the host
