@@ -1503,7 +1503,7 @@ mod tests {
             (reg.id, reg.name, reg.pane) == ("camera", "Camera", PaneId::Camera) && reg.popout.is_some(),
             "one row, with its pop-out body"
         );
-        assert!(std::ptr::eq(reg, &PANES[PaneId::ALL.len() - 1]), "the last row");
+        assert!(std::ptr::eq(reg, &PANES[PaneId::Camera as usize]), "its row");
         assert_eq!(PaneId::Camera.digit(), None, "the tenth pane has no digit chord");
         let rt = runtime(scene);
         assert!(rt.find("sidebar-tab-camera").is_some(), "its tab is on the bar (selected, so it is named)");

@@ -81,6 +81,7 @@ mod signals;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
+mod tooling_pane;
 mod tools;
 mod view;
 mod work;
@@ -145,6 +146,8 @@ pub enum Action {
     TogglePane(sidebar::PaneId),
     /// The dev overlays: grid, safe area, ruler, magnifier ([`overlays`], #190).
     Overlay(overlays::Command),
+    /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
+    Tooling(tooling_pane::Op),
 }
 
 /// Device input, in device pixels.
@@ -284,6 +287,8 @@ pub struct State {
     pub panes: panes::Panes,
     /// The resource panel's samples and its line to the API ([`resources`]).
     pub resources: resources::Resources,
+    /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
+    pub tooling: tooling_pane::Tooling,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The check before a boot and its warning sheet ([`admission`]).
@@ -654,6 +659,7 @@ fn init() -> State {
         prefs: settings::Store::default(),
         panes: panes::Panes::default(),
         resources: resources::Resources::default(),
+        tooling: tooling_pane::Tooling::default(),
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
         new_device: new_device::NewDevice::default(),
@@ -1183,6 +1189,7 @@ fn setup(s: &mut State, waker: Waker) {
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
         s.resources.connect(w.clone());
+        s.tooling.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
         s.admission.connect(w);
@@ -1463,6 +1470,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::Tooling(op) => s.tooling.perform(op),
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
                     s.debug.aim(&udid, android);
@@ -1634,6 +1642,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= tooling_pane::poll(s, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
@@ -2114,6 +2123,8 @@ static SCENES: &[Scene] = &[
     ("tool-confirm", palette::confirm_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
     ("camera-blocked", camera_tool::blocked_scene),
+    ("tooling-running", tooling_pane::running_scene),
+    ("tooling-confirm", tooling_pane::confirm_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),

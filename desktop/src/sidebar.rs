@@ -57,11 +57,13 @@ pub enum PaneId {
     Memory,
     /// Each camera's linked source, with previews (#324, [`crate::camera_tool`]).
     Camera,
+    /// The Android SDK's inventory, updates and cleanup plan (#868, [`crate::tooling_pane`]).
+    Tooling,
 }
 
 impl PaneId {
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 10] = [
+    pub const ALL: [PaneId; 11] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -72,6 +74,7 @@ impl PaneId {
         PaneId::Certificates,
         PaneId::Memory,
         PaneId::Camera,
+        PaneId::Tooling,
     ];
 
     /// Its registration in [`PANES`].
@@ -156,7 +159,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 10] = [
+pub static PANES: [Pane; 11] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -209,6 +212,7 @@ pub static PANES: [Pane; 10] = [
         body: camera_body,
         popout: Some(crate::camera_tool::popout_body),
     },
+    Pane { pane: PaneId::Tooling, id: "tooling", name: "Tooling", icon: &icons::SLIDERS, body: tooling_body, popout: None },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -770,6 +774,10 @@ fn memory_body(s: &State, t: Theme) -> El {
     col().w_full().gap(6.0).child(header(PaneId::Memory, reload::<State>(&s.debug, t), t)).child(crate::data::memory(&s.debug, t))
 }
 
+fn tooling_body(s: &State, t: Theme) -> El {
+    crate::tooling_pane::body(s, t)
+}
+
 fn camera_body(s: &State, t: Theme) -> El {
     crate::camera_tool::main_body(s, why_empty(s, PaneId::Camera), t)
 }
@@ -789,6 +797,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     s.prefs.current.pane = Some(pane);
     s.debug.pane = Some(pane);
     crate::data::demo(&mut s.debug, pane, on_android);
+    if pane == PaneId::Tooling {
+        crate::tooling_pane::demo(&mut s.tooling);
+    }
 }
 
 macro_rules! pane_scenes {
@@ -803,7 +814,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 40] = pane_scenes![
+pub static SCENES: [crate::Scene; 44] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -814,6 +825,7 @@ pub static SCENES: [crate::Scene; 40] = pane_scenes![
     Certificates "certificates",
     Memory "memory",
     Camera "camera",
+    Tooling "tooling",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

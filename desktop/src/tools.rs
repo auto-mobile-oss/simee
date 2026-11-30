@@ -194,6 +194,9 @@ pub fn does(method: &str) -> Does {
         "connections" | "traffic" | "network_state" | "network_shape" => Does::Pane(PaneId::Network),
         "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Pane(PaneId::Storage),
         "console" => Does::Pane(PaneId::Logs),
+        "tooling_inventory" | "tooling_check" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" => {
+            Does::Pane(PaneId::Tooling)
+        }
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Does::Pane(PaneId::Camera),
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Does::Pane(PaneId::Preferences),
         "screenshot" => Does::Act(Action::Screenshot),
