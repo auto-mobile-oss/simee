@@ -141,7 +141,7 @@ fn parse_unified_wall(s: &str) -> Option<u64> {
     let mut t = clock.splitn(3, ':');
     let (hh, mm): (i64, i64) = (t.next()?.parse().ok()?, t.next()?.parse().ok()?);
     let ss = parse_seconds(t.next()?)?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 {
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 {
         return None;
     }
     let offset_s = match zone.as_bytes() {
@@ -154,6 +154,7 @@ fn parse_unified_wall(s: &str) -> Option<u64> {
         }
         _ => return None,
     };
+    // The year is bounded, so this arithmetic cannot overflow; the final ns product is checked.
     let secs = crate::cert::days_from_civil(y, m, day) * 86_400 + hh * 3600 + mm * 60 - offset_s;
     u64::try_from(secs).ok()?.checked_mul(1_000_000_000)?.checked_add(ss)
 }
@@ -187,7 +188,9 @@ pub fn parse_unified_ndjson(line: &str) -> Option<LogLine> {
 }
 
 /// Joins consecutive lines of one message: logcat prints a multi-line message as one line per
-/// message line, each with its own header and the same stamp, pid, tid, level and tag.
+/// message line, each with its own header and the same stamp, pid, tid, level and tag. Logcat
+/// stamps to the microsecond, so two separate messages from one thread, at one level and tag, in
+/// the same microsecond look the same and are joined; that is rare and not told apart here.
 #[derive(Debug, Default)]
 pub struct Joiner {
     pending: Option<LogLine>,
@@ -221,7 +224,9 @@ pub struct Clocks<'a> {
     pub timebase: Option<Timebase>,
 }
 
-/// `line` on the recording clock, and the warning it raises, if any. The mapped time is trusted
+/// `line` on the recording clock, and the warning it raises, if any. The time is the host's
+/// monotonic nanoseconds (the same base as `arrival_mono_ns`), not time from the recording's
+/// origin: the tap subtracts `origin_mono_ns` to get a row's `t`. The mapped time is trusted
 /// unless it is more than [`SKEW_NS`] from `arrival_mono_ns` (when the line was read): then the
 /// line is stamped on arrival with a skew warning. A stamp with no mapping yet (no guest pair,
 /// no timebase) is stamped on arrival too, with an `unmapped` warning.
@@ -276,11 +281,12 @@ impl Staging {
     /// larger than the whole queue is dropped itself.
     pub fn push(&mut self, line: LogLine, t: u64) {
         let w = line.weight();
+        if w > self.cap {
+            self.dropped += 1;
+            return;
+        }
         while self.bytes + w > self.cap {
-            let Some((old, _)) = self.lines.pop_front() else {
-                self.dropped += 1;
-                return;
-            };
+            let Some((old, _)) = self.lines.pop_front() else { break };
             self.bytes -= old.weight();
             self.dropped += 1;
         }
@@ -469,11 +475,25 @@ mod tests {
     }
 
     #[test]
+    fn an_absurd_year_is_skipped_not_an_overflow() {
+        for y in ["999999999999", "9223372036854775807", "1969", "10000"] {
+            let l = format!(r#"{{"timestamp":"{y}-01-01 00:00:00.000000+0000","eventMessage":"x"}}"#);
+            assert_eq!(parse_unified_ndjson(&l), None, "{y}");
+        }
+        let ok = r#"{"timestamp":"2500-12-31 23:59:59.999999+0000","eventMessage":"x"}"#;
+        assert!(parse_unified_ndjson(ok).is_some());
+    }
+
+    #[test]
     fn a_line_bigger_than_the_queue_is_dropped_alone() {
-        let mut q = Staging::new(100);
-        let mut l = parse_logcat(MONO, LogcatFormat::Monotonic).unwrap();
-        l.msg = "x".repeat(1000);
-        q.push(l, 1);
-        assert_eq!(q.drain(), Drained { lines: Vec::new(), gap: Some((GAP_LOGS, 1)) });
+        let small = parse_logcat(MONO, LogcatFormat::Monotonic).unwrap();
+        let mut q = Staging::new(small.weight() * 2);
+        q.push(small.clone(), 1);
+        let mut big = small.clone();
+        big.msg = "x".repeat(10_000);
+        q.push(big, 2);
+        let d = q.drain();
+        assert_eq!(d.lines, vec![(small, 1)], "the queued line survives");
+        assert_eq!(d.gap, Some((GAP_LOGS, 1)));
     }
 }
