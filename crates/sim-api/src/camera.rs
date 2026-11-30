@@ -2637,7 +2637,7 @@ mod tests {
         let asked = stand_in_server(&path, true, false);
         let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another environment");
         assert!(e.contains("another build or environment"), "{e}");
-        assert!(super::call_peer(&[path.clone()], "camera_unlink", &json!({})).is_none());
+        assert!(super::call_peer(std::slice::from_ref(&path), "camera_unlink", &json!({})).is_none());
         assert!(asked.lock().expect("asked").iter().all(|m| m.starts_with("identity")), "nothing but identity was asked");
         std::fs::remove_file(&path).ok();
     }
