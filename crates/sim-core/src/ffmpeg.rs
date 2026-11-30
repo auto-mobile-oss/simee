@@ -2,15 +2,17 @@
 //!
 //! simee doesn't ship or download one: it uses the user's own install (their licence choice).
 //! [`locate`] finds it, an explicit `SIMEE_FFMPEG` path first, else `PATH` by [`crate::exe`]'s rules
-//! (so `ffmpeg.exe` on Windows); [`probe`] runs it once for its version and encoders and
-//! [`status`] caches what it learned per path. A recording works without ffmpeg (its segments stay
+//! (so `ffmpeg.exe` on Windows); [`probe`] runs it, bounded by [`PROBE_TIMEOUT`], for its version and
+//! encoders and [`status`] caches what it learned per path until the file changes. A recording works without ffmpeg (its segments stay
 //! H.264, `transcode_off`); only the transcode and save steps need it, and [`Status::require`] is
 //! the error they give when it is missing or lacks an encoder, with [`install_hint_for`] for the host.
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The variable that names the `ffmpeg` to use, ahead of `PATH`.
 pub const ENV: &str = "SIMEE_FFMPEG";
@@ -18,6 +20,10 @@ pub const ENV: &str = "SIMEE_FFMPEG";
 pub const VIDEO_ENCODER: &str = "libvpx-vp9";
 /// The audio encoders the transcode accepts, best first: `libopus`, else ffmpeg's own `opus`.
 pub const AUDIO_ENCODERS: [&str; 2] = ["libopus", "opus"];
+
+/// How long one probe command may run: a hung ffmpeg must not hang the caller (the API's
+/// `tooling_inventory`, a transcode's preflight).
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where a binary came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +83,22 @@ impl Report {
         out
     }
 
+    /// ffmpeg's own `opus` encoder is the one it keeps experimental: it only encodes with
+    /// `-strict experimental`, and libopus is the better one.
+    pub fn experimental_audio(&self) -> bool {
+        self.audio == Some("opus")
+    }
+
+    /// The audio arguments for the transcode with the encoder found: `-c:a libopus`, or for ffmpeg's
+    /// own encoder `-c:a opus -strict experimental`. Empty when there is no Opus encoder.
+    pub fn audio_args(&self) -> Vec<&'static str> {
+        match self.audio {
+            Some("opus") => vec!["-c:a", "opus", "-strict", "experimental"],
+            Some(name) => vec!["-c:a", name],
+            None => Vec::new(),
+        }
+    }
+
     /// Whether it can do the transcode.
     pub fn usable(&self) -> bool {
         self.video && self.audio.is_some()
@@ -111,19 +133,51 @@ pub fn report(path: &Path, origin: Origin, version_output: &str, encoders_output
     Ok(Report { path: path.to_path_buf(), origin, version, video: encoders.contains(VIDEO_ENCODER), audio })
 }
 
-/// Runs `path -version` and `path -hide_banner -encoders`.
+/// Runs `path -version` and `path -hide_banner -encoders`, each for at most [`PROBE_TIMEOUT`].
 pub fn probe(path: &Path, origin: Origin) -> Result<Report, String> {
+    probe_within(path, origin, PROBE_TIMEOUT)
+}
+
+/// [`probe`] with each command bounded by `limit`: one that outruns it is killed and reported.
+pub fn probe_within(path: &Path, origin: Origin, limit: Duration) -> Result<Report, String> {
     let run = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new(path)
+        let mut child = Command::new(path)
             .args(args)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            .spawn()
             .map_err(|e| format!("can't run {}: {e}", path.display()))?;
-        if !out.status.success() {
-            return Err(format!("`{} {}` exited with {}", path.display(), args.join(" "), out.status));
+        // Drained on its own thread, so output larger than the pipe can't stall the child.
+        let mut stdout = child.stdout.take().ok_or_else(|| format!("can't read {}'s output", path.display()))?;
+        let reader = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.read_to_end(&mut out);
+            out
+        });
+        let deadline = Instant::now() + limit;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "`{} {}` didn't answer within {}s, so it isn't used",
+                        path.display(),
+                        args.join(" "),
+                        limit.as_secs_f32()
+                    ));
+                }
+                Err(e) => return Err(format!("can't wait for {}: {e}", path.display())),
+            }
+        };
+        let out = reader.join().unwrap_or_default();
+        if !status.success() {
+            return Err(format!("`{} {}` exited with {status}", path.display(), args.join(" ")));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&out).into_owned())
     };
     let version = run(&["-hide_banner", "-version"])?;
     let encoders = run(&["-hide_banner", "-encoders"])?;
@@ -170,19 +224,56 @@ pub fn install_hint_for(os: &str) -> String {
     format!("install ffmpeg with {how}, or point {ENV} at one")
 }
 
-/// [`status_with`] on this process's environment, probing a path once and keeping what it said.
-/// A missing ffmpeg isn't cached: installing one takes effect on the next call.
-pub fn status() -> Status {
-    static CACHE: OnceLock<Mutex<Vec<Report>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Mutex::default);
-    status_with(locate(), |path, origin| {
-        let mut seen = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(r) = seen.iter().find(|r| r.path == path && r.origin == origin) {
+/// What the file was when it was probed: a changed one (an in-place upgrade) is probed again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub modified: SystemTime,
+    pub len: u64,
+}
+
+impl Stamp {
+    /// The file's stamp; `None` when it can't be read (a bare name only the OS resolves), which
+    /// is never cached.
+    pub fn of(path: &Path) -> Option<Stamp> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(Stamp { modified: m.modified().ok()?, len: m.len() })
+    }
+}
+
+/// A probed binary kept by path, origin and [`Stamp`].
+#[derive(Default)]
+pub struct Cache(Vec<(Stamp, Report)>);
+
+impl Cache {
+    /// The cached report for `path` when its `stamp` is the one probed, else `probe`'s, which
+    /// replaces any older entry for the path. Without a stamp it always probes.
+    pub fn get(
+        &mut self,
+        path: &Path,
+        origin: Origin,
+        stamp: Option<Stamp>,
+        probe: impl FnOnce(&Path, Origin) -> Result<Report, String>,
+    ) -> Result<Report, String> {
+        let Some(stamp) = stamp else { return probe(path, origin) };
+        if let Some((_, r)) = self.0.iter().find(|(s, r)| *s == stamp && r.path == path && r.origin == origin) {
             return Ok(r.clone());
         }
         let r = probe(path, origin)?;
-        seen.push(r.clone());
+        self.0.retain(|(_, old)| !(old.path == path && old.origin == origin));
+        self.0.push((stamp, r.clone()));
         Ok(r)
+    }
+}
+
+/// [`status_with`] on this process's environment, probing a path once and keeping what it said
+/// until the file's modification time or size changes. A missing ffmpeg isn't cached: installing
+/// one takes effect on the next call.
+pub fn status() -> Status {
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    status_with(locate(), |path, origin| {
+        let stamp = Stamp::of(path);
+        cache.lock().unwrap_or_else(|e| e.into_inner()).get(path, origin, stamp, probe)
     })
 }
 
@@ -237,7 +328,14 @@ mod tests {
 
         // ffmpeg's own opus encoder is accepted when libopus is absent.
         let native = ENCODERS.replace("libopus", "opus");
-        assert_eq!(report(&path(), Origin::Path, VERSION, &native).expect("report").audio, Some("opus"));
+        let r = report(&path(), Origin::Path, VERSION, &native).expect("report");
+        assert_eq!(r.audio, Some("opus"));
+        // ...but only with -strict experimental (#1141).
+        assert!(r.experimental_audio());
+        assert_eq!(r.audio_args(), ["-c:a", "opus", "-strict", "experimental"]);
+        let good = report(&path(), Origin::Path, VERSION, ENCODERS).expect("report");
+        assert!(!good.experimental_audio());
+        assert_eq!(good.audio_args(), ["-c:a", "libopus"]);
 
         let none = " ------\n A....D aac AAC\n";
         let r = report(&path(), Origin::Path, VERSION, none).expect("report");
@@ -262,6 +360,30 @@ mod tests {
 
         let ok = status_with(Some((path(), Origin::Path)), |p, o| report(p, o, VERSION, ENCODERS));
         assert_eq!(ok.require().expect("usable").version, "7.1.1");
+    }
+
+    /// #1141: a probed binary is probed again once its file changes, not before.
+    #[test]
+    fn the_cache_follows_the_file_not_just_the_path() {
+        let stamp = |secs: u64, len: u64| Some(Stamp { modified: SystemTime::UNIX_EPOCH + Duration::from_secs(secs), len });
+        let mut calls = 0;
+        let mut cache = Cache::default();
+        let mut get = |cache: &mut Cache, stamp: Option<Stamp>, encoders: &str| {
+            cache
+                .get(&path(), Origin::Path, stamp, |p, o| {
+                    calls += 1;
+                    report(p, o, VERSION, encoders)
+                })
+                .expect("report")
+        };
+        assert!(get(&mut cache, stamp(1, 10), " ------\n V....D libvpx-vp9 VP9\n").audio.is_none());
+        assert!(get(&mut cache, stamp(1, 10), ENCODERS).audio.is_none(), "unchanged file: the cached answer");
+        assert_eq!(get(&mut cache, stamp(2, 10), ENCODERS).audio, Some("libopus"), "upgraded in place: probed again");
+        assert_eq!(get(&mut cache, stamp(2, 11), ENCODERS).audio, Some("libopus"));
+        get(&mut cache, None, ENCODERS);
+        get(&mut cache, None, ENCODERS);
+        assert_eq!(calls, 5, "no stamp, no caching");
+        assert_eq!(cache.0.len(), 1, "one entry per path");
     }
 
     #[test]
@@ -300,6 +422,30 @@ mod tests {
             assert!(probe(&dir.join("absent"), Origin::Path).expect_err("absent").contains("can't run"));
             let not = fake(&dir.join("not"), "hello\n", ENCODERS, 0);
             assert!(probe(&not, Origin::Path).expect_err("not ffmpeg").contains("isn't used"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// #1141: an ffmpeg that never answers is killed and reported, not waited on.
+        #[test]
+        fn probe_gives_up_on_a_hung_ffmpeg() {
+            let dir = std::env::temp_dir().join(format!("simee-ffmpeg-hung-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("dir");
+            let bin = dir.join("ffmpeg");
+            std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").expect("write");
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let started = Instant::now();
+            // A parallel test's fork can briefly hold the fresh script open for writing (ETXTBSY).
+            let mut tries = 0;
+            let e = loop {
+                let e = probe_within(&bin, Origin::Path, Duration::from_millis(200)).expect_err("hung");
+                tries += 1;
+                if !e.contains("Text file busy") || tries == 20 {
+                    break e;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(e.contains("didn't answer within") && started.elapsed() < Duration::from_secs(10), "{e} after {:?}", started.elapsed());
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

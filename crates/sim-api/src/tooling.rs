@@ -777,6 +777,12 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
             item.extra.insert("origin".into(), json!(r.origin.as_str()));
             item.extra.insert("encoders".into(), json!({VIDEO_ENCODER: r.video, "audio": r.audio}));
             item.extra.insert("usable".into(), json!(r.usable()));
+            item.extra.insert("experimental_audio".into(), json!(r.experimental_audio()));
+            if r.usable() && r.experimental_audio() {
+                item.note = Some(
+                    "has ffmpeg's own opus encoder, which is experimental (encoded with -strict experimental); libopus is better".into(),
+                );
+            }
             if !r.usable() {
                 let need = format!("{VIDEO_ENCODER} and {}", AUDIO_ENCODERS.join(" or "));
                 item.note = Some(format!("lacks {} (the transcode needs {need}); recordings stay H.264", r.missing().join(", ")));
