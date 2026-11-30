@@ -1011,7 +1011,7 @@ impl Advertisement {
     }
 
     /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
-    fn write_in(
+    pub(crate) fn write_in(
         dir: &std::path::Path,
         avd_name: &str,
         avd_dir: &std::path::Path,

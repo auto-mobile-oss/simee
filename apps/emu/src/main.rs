@@ -66,6 +66,11 @@ const ADB_REANNOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg_attr(not(hv), allow(dead_code))]
 const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// What an overrun stop waits, past logcat's drain, for an orderly exit already writing out its
+/// logs.
+#[cfg(hv)]
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`).
 #[cfg_attr(not(hv), allow(dead_code))]
 const EXITING: &str = "exiting after the machine stopped";
@@ -155,6 +160,21 @@ impl Held {
     }
 }
 
+/// Removes the advertisement when `boot` returns early (an error after it was written): the stop
+/// watcher keeps [`Held`] for the life of the process, so nothing else would. The exits
+/// (`exit_after_stop`, `exit_forced`) remove it in their own order and `_exit`, so this never
+/// runs on them.
+#[cfg(boots)]
+#[cfg_attr(not(hv), allow(dead_code))]
+struct AdvertGuard<'a>(&'a Held);
+
+#[cfg(boots)]
+impl Drop for AdvertGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take_advert());
+    }
+}
+
 /// What a booted instance holds until it exits.
 #[cfg(boots)]
 struct Shutdown<'a> {
@@ -188,8 +208,9 @@ struct Forced<'a>(&'a Held);
 #[cfg(hv)]
 impl Exiting for Forced<'_> {
     fn flush_logs(&mut self) {
-        // console.log is written unbuffered; logcat's queue, stdout and stderr are what's held.
-        instance::flush_output(self.0.logcat.get());
+        // console.log is written unbuffered; logcat's queue and stderr are what's held (stdout's
+        // lock may be held by a stuck logcat writer, and its lines already flushed).
+        instance::flush_output(self.0.logcat.get(), true);
     }
     fn remove_advertisement(&mut self) {
         drop(self.0.take_advert());
@@ -471,6 +492,11 @@ fn boot(
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
             }
+            if emu_vmm::teardown_status().is_some_and(|(s, _)| s == EXITING) {
+                // The orderly exit is writing out its logs (a bounded drain) before its `_exit`:
+                // give it that long rather than racing it with a spurious overrun.
+                std::thread::sleep(instance::LOGCAT_DRAIN_LIMIT + EXIT_GRACE);
+            }
             let step = emu_vmm::teardown_status();
             // The orderly path prints the counts once the machine is down; it didn't get there.
             let counts = verbose && step.as_ref().is_none_or(|(s, _)| s != EXITING);
@@ -535,6 +561,7 @@ fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;
+    let _advert_guard = AdvertGuard(&held);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
@@ -696,6 +723,34 @@ mod tests {
             assert_eq!(*exited.expect_err("it exits").downcast::<i32>().expect("the exit code"), code);
             assert_eq!(steps.0, ["flush logs", "remove advertisement", &format!("exit {code}")]);
         }
+    }
+
+    /// A `boot` that fails after writing the advertisement (#933's review: `machine_config` or
+    /// `emu_vmm::run` returning an error) removes it on the way out, though the stop watcher
+    /// still holds `Held`.
+    #[cfg(boots)]
+    #[test]
+    fn an_early_return_removes_the_advertisement() {
+        let dir = std::env::temp_dir().join(format!("emu-advert-guard-{}", std::process::id())).join("running");
+        let ad = console::Advertisement::write_in(
+            &dir,
+            "Guard_AVD",
+            std::path::Path::new("/avds/Guard_AVD.avd"),
+            5706,
+            Duration::from_secs(3600),
+        );
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(path.exists(), "written");
+        let held = std::sync::Arc::new(Held::with_advert(ad));
+        let watcher = held.clone();
+        let failed_boot = || -> anyhow::Result<()> {
+            let _guard = AdvertGuard(&held);
+            anyhow::bail!("the renderer didn't start")
+        };
+        assert!(failed_boot().is_err());
+        assert!(!path.exists(), "removed while the stop watcher still holds Held");
+        assert!(watcher.take_advert().is_none(), "taken, so a later exit can't remove it twice");
+        let _ = std::fs::remove_dir_all(dir.parent().expect("root"));
     }
 
     #[test]

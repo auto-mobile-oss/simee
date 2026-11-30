@@ -157,11 +157,13 @@ impl Spool {
             (tap.lock().unwrap_or_else(|e| e.into_inner()))(data);
         }
         let Some(tx) = &self.tx else { return };
+        // Counted before the writer can take it, so the count is never behind the chunk the
+        // writer holds (a `drain` covers it); undone when the chunk isn't queued.
+        self.progress.queued.fetch_add(1, Relaxed);
         if tx.try_send(data.to_vec()).is_err() {
+            self.progress.queued.fetch_sub(1, Relaxed);
             self.dropped.fetch_add(data.len() as u64, Relaxed);
             self.unreported.fetch_add(data.len() as u64, Relaxed);
-        } else {
-            self.progress.queued.fetch_add(1, Relaxed);
         }
     }
 
@@ -813,6 +815,44 @@ mod tests {
         assert!(took < Duration::from_secs(3), "and no longer: {took:?}");
         drop(release);
         assert!(spool.drain(Duration::from_secs(10)), "caught up once unstuck");
+    }
+
+    /// A chunk is counted before the writer can take it (#933), so the writer never holds one the
+    /// count is missing; a chunk the full queue drops isn't counted, so a drain still catches up.
+    #[test]
+    fn the_queued_count_covers_the_writers_chunk_and_skips_dropped_ones() {
+        type Seen = Arc<std::sync::OnceLock<Arc<Progress>>>;
+        struct Checked(Seen, std::sync::mpsc::Receiver<()>, Arc<std::sync::atomic::AtomicBool>);
+        impl std::io::Write for Checked {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                let p = self.0.get().expect("progress");
+                let written = *p.written.lock().expect("written");
+                if p.queued.load(std::sync::atomic::Ordering::Relaxed) <= written {
+                    self.2.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                // Held until the test lets go (drops the sender).
+                let _ = self.1.recv();
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let seen: Seen = Arc::default();
+        let uncounted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release, rx) = std::sync::mpsc::channel();
+        let spool = Spool::new("test-count", Box::new(Checked(seen.clone(), rx, uncounted.clone())), 1).expect("spool");
+        assert!(seen.set(spool.progress.clone()).is_ok());
+        // One taken by the writer, at most one more queued; the rest dropped.
+        for _ in 0..20 {
+            spool.send(b"0123456789");
+        }
+        assert!(spool.dropped() >= 170, "the queue dropped: {}", spool.dropped());
+        let queued = spool.progress.queued.load(std::sync::atomic::Ordering::Relaxed);
+        assert!((1..=2).contains(&queued), "only what reached the queue is counted: {queued}");
+        drop(release);
+        assert!(spool.drain(Duration::from_secs(10)), "caught up: dropped chunks aren't waited for");
+        assert!(!uncounted.load(std::sync::atomic::Ordering::Relaxed), "the writer held a chunk the count missed");
     }
 
     #[test]

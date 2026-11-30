@@ -147,7 +147,7 @@ impl Instance {
     /// `-show-kernel`) and `console.log`. The process exits without flushing them
     /// (`emu_hvf::host::exit_now`), so this runs first.
     pub fn flush_logs(&self) {
-        flush_output(self.logcat.as_ref());
+        flush_output(self.logcat.as_ref(), false);
         let _ = (&self.console_log).flush();
     }
 
@@ -587,10 +587,14 @@ pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_mi
 /// didn't reach is said on stderr), then stdout and stderr flushed. A writer that didn't catch up
 /// may be stuck inside a write to stdout (`-logcat` into a pipe nobody reads), holding its lock,
 /// so stdout is left as it is then: its own lines end in newlines, which already flushed them.
+/// A `forced` exit (the guest may still be logging) never flushes stdout: the writer can be
+/// stuck in a chunk sent after the drain looked, and a forced exit must not wait on that lock.
 #[cfg_attr(not(boots), allow(dead_code))]
-pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>) {
+pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool) {
     if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
-        let _ = std::io::stdout().flush();
+        if !forced {
+            let _ = std::io::stdout().flush();
+        }
     } else {
         eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", LOGCAT_DRAIN_LIMIT.as_millis());
     }
@@ -1949,10 +1953,33 @@ mod tests {
             spool.send(line.as_bytes());
             want.push_str(&line);
         }
-        flush_output(Some(&spool));
+        flush_output(Some(&spool), false);
         assert_eq!(spool.dropped(), 0);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A forced exit never waits on stdout's lock (#933): logcat's writer may hold it, stuck in a
+    /// write to a pipe nobody reads, on a chunk the drain didn't count.
+    #[test]
+    fn a_forced_flush_never_waits_on_stdouts_lock() {
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _held = std::io::stdout().lock();
+            locked.send(()).expect("locked");
+            let _ = released.recv();
+        });
+        is_locked.recv().expect("stdout locked");
+        let (done, is_done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            flush_output(None, true);
+            let _ = done.send(());
+        });
+        let returned = is_done.recv_timeout(std::time::Duration::from_secs(5));
+        drop(release);
+        holder.join().expect("holder");
+        assert!(returned.is_ok(), "the forced flush waited on stdout's lock");
     }
 
     /// The rotation watch reads the guest's log as it's sent, not behind the spool's queue (whose
