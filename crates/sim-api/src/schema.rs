@@ -410,7 +410,7 @@ fn property(method: &str, param: &Param) -> Value {
     }
     let mut notes = Vec::new();
     if param.name == "device" {
-        notes.push("A device's UDID, name or `booted`".to_owned());
+        notes.push("UDID, name or `booted`".to_owned());
     }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
         assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
-        assert_eq!(tap["properties"]["device"]["description"], "A device's UDID, name or `booted`");
+        assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
     }

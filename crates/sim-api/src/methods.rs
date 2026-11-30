@@ -81,7 +81,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's defaults). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -471,7 +471,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?",
-        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show. Android: the console's critical lines, then logcat (info and up), at most lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else what emu wrote to the AVD",
+        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, a predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log",
     ),
     (
         "processes",
@@ -829,10 +829,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, SpringBoard is told the orientation with a \
-         sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too: where simee last left the hinge \
-         (about 1.5 s; dropped when the lit screen contradicts it, as after another tool's fold, and replaced by any pose SpringBoard logged since it was kept), else the last pose the running SpringBoard logged in its last hour (about 3.5 s), else, on a SpringBoard up longer than that, its whole life (about 6 s per day of uptime), else the lit screen; refused when none says. \
-         A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once); the 32 most recent are kept",
+        "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, the orientation is sent with a \
+         sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too. That pose is, in order: where simee last left the hinge \
+         (about 1.5 s; dropped when the lit screen contradicts it, or a newer pose was logged), else the last pose SpringBoard logged in the past hour (about 3.5 s), \
+         else its whole log if it has been up longer (about 6 s per day of uptime), else the lit screen; refused when none says. \
+         A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once)",
     ),
     (
         "fold",
