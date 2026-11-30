@@ -137,7 +137,7 @@ crate:
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
-  `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. (A test checks that this list names every tool whose `destructiveHint` is true.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention` (a shorter retention deletes history) (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may

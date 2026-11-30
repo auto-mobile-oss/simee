@@ -754,10 +754,10 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             // An op that isn't an object is the method's to refuse; one that says `delete` at all is asked about.
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
-        // `network_flows {reveal}` and a `network_har` that writes bodies or credential headers: sim-api's one rule.
+        // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
+        // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)
-        "network_flows" | "network_har" => sim_api::reveals_secrets(tool, args).then_some(Destructive::Reveals),
-        _ => None,
+        _ => sim_api::reveals_secrets(tool, args).then_some(Destructive::Reveals),
     }
 }
 

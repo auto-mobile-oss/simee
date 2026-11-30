@@ -778,7 +778,7 @@ fn main() -> Result<()> {
         }
         Cmd::Mcp { action: Some(action), .. } => {
             let stdout = std::io::stdout();
-            return mcp_install::run(action, &mcp_install::Host::current()?, &mut stdout.lock());
+            return mcp_install::run(action, &mcp_install::Host::current()?, &mut stdout.lock(), &mut std::io::stderr().lock());
         }
         Cmd::Mcp { http: None, safety, .. } => {
             safety.install()?;

@@ -159,9 +159,10 @@ fn whole_characters(layout: Charset, bytes: &[u8]) -> &[u8] {
 }
 
 /// `bytes` as text, or `None` when they are binary: by the content type's kind, then by the
-/// byte order mark or `charset` (UTF-8, ISO-8859-1, Windows-1252 and ASCII (a subset of both) as
-/// UTF-8 or Windows-1252, UTF-16 either way round; another charset is read as UTF-8), the mark
-/// dropped. Bytes that don't decode under their layout (invalid UTF-8, an odd UTF-16 length, an
+/// byte order mark or `charset` (UTF-8; ISO-8859-1 and Windows-1252 as Windows-1252; `ascii` and
+/// `us-ascii` also as Windows-1252, which agrees with ASCII on every ASCII byte and reads the
+/// rest as its own characters rather than refusing them; UTF-16 either way round; another charset
+/// is read as UTF-8), the mark dropped. Bytes that don't decode under their layout (invalid UTF-8, an odd UTF-16 length, an
 /// unpaired surrogate) are binary.
 pub fn decode(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
     decode_body(content_type, bytes, false)
@@ -339,7 +340,7 @@ mod tests {
         for big in [false, true] {
             let all = utf16(s, big, true);
             for n in 0..=all.len() {
-                let got = decode_body(None, &all[..n], true).unwrap_or_default();
+                let got = decode_body(None, &all[..n], true).expect("text");
                 assert!(s.starts_with(&got), "big={big} {n}: {got:?}");
             }
             // Cut inside the pair: the emoji is dropped, "aé" stays.
