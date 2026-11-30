@@ -879,7 +879,7 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
         .fill(t.card)
         .border(1.0, t.card_border)
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.45))
-        .anchored(CUSTOMIZE_KEY, Side::Bottom, Align::End, 4.0)
+        .anchored_fit(CUSTOMIZE_KEY, Side::Bottom, Align::End, 4.0)
         .modal(true, |s: &mut State| s.tool_ui.customizing = false)
         .child(text("Sections").font(type_::SECTION).color(t.text_secondary));
     // The sections scroll, so the pins and the reset button stay in the window however many there are.
@@ -918,7 +918,7 @@ pub fn customize(s: &State, t: Theme) -> Option<El> {
                 )),
         );
     }
-    card = card.child(sections.scroll(rune::ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).max_h(440.0));
+    card = card.child(sections.scroll(rune::ScrollSpec { stick_bottom: false }).shrink().min_h(0.0));
     card = card.child(text("Pinned tools").font(type_::SECTION).color(t.text_secondary).pt(4.0));
     let pinned = reg.favorites(&ctx, prefs);
     if pinned.is_empty() {
@@ -1252,6 +1252,21 @@ mod tests {
             assert!(info(&rt, tool_in_audio).is_some(), "expanded again");
             assert!(rt.state.prefs.current.tool_layout.collapsed.is_empty());
         }
+    }
+
+    /// In a window too short for the whole list, Customize stays inside the window and its
+    /// sections scroll (`anchored_fit`), instead of running off the bottom.
+    #[test]
+    fn customize_fits_a_short_window() {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::view::view, (1240.0, 400.0), rune::Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+        settle(&mut rt);
+        press(&mut rt, CUSTOMIZE_KEY);
+        settle(&mut rt);
+        let [_, y, _, h] = info(&rt, "tools-customize-menu").expect("the menu is open").rect;
+        assert!(y >= 0.0 && y + h <= 400.0 + 0.5, "inside the window: y {y}, h {h}");
     }
 
     /// Customize hides and shows a section and moves it up and down; the pane follows.
