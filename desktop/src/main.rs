@@ -323,6 +323,17 @@ impl State {
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
     }
 
+    /// [`State::screen_size`] and [`State::screen_rotation`] read together, as a redraw sizes and
+    /// turns the screen: a live iOS screen's from one snapshot ([`live_view_of`]), so a fold swap
+    /// or a turn between the two reads can't pair one screen's size with another's turn (#957).
+    pub fn screen_view(&self) -> ((u32, u32), Rotation) {
+        let (live, turn) = match &self.live {
+            Some(l) => live_view_of(Some(&l.shared)),
+            None => (None, self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)),
+        };
+        (live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size), turn)
+    }
+
     /// How far to turn the screen's pixels (as a turned Android device's panel lies, as an iPhone
     /// Duo's inner screen is stored, as a turned iOS device's panel lies) clockwise to show them
     /// upright.
@@ -1857,6 +1868,14 @@ pub fn live_turn_of(shared: Option<&device::Shared>) -> Rotation {
     shared.map_or(Rotation::Deg0, device::Shared::rotation)
 }
 
+/// A live iOS screen's upright size (`None` before its first frame) and its turn
+/// ([`live_turn_of`]), from one snapshot of the screen shown (`device::Shared::view`): what a
+/// redraw sizes and turns the screen by, in the main window and a pop-out (#957).
+pub fn live_view_of(shared: Option<&device::Shared>) -> (Option<(u32, u32)>, Rotation) {
+    let (turn, raw) = shared.map_or((Rotation::Deg0, None), device::Shared::view);
+    (raw.map(|raw| turn.turned(raw)), turn)
+}
+
 /// A touch at `p` on a live screen shown upright as the `raw` panel turned `turn` takes it, with
 /// the edge a bezel drag starts on (`sim_core::rotation::Rotation::touch_on_panel`); as it is
 /// before the first frame.
@@ -2352,6 +2371,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let (w, h) = sim_core::duo::INNER_PX;
         assert_eq!((rt.state.screen_size(), rt.state.screen_rotation()), ((h, w), DUO_INNER_TURN), "upright: landscape");
+        assert_eq!(rt.state.screen_view(), ((h, w), DUO_INNER_TURN), "read together, the same (#957)");
         let body = scene::body_for(&rt.state).expect("the Duo's body");
         let open = scene::place(&body, rt.state.screen_size(), rt.state.screen_rotation()).expect("placed");
         assert_eq!((open.display, open.quarters), (sim_core::body::Display::Inner, 0), "unfolded: the body unrolled");
@@ -2362,6 +2382,27 @@ mod tests {
         let [_, _, bw, bh] = hinge_el(&flat, "device-screen").rect;
         assert!(bw > bh, "a landscape screen: {bw}x{bh}");
         assert!(flat.find("device-pixels").is_some(), "the turned picture");
+    }
+
+    /// #957 item 1: a redraw takes a live screen's size and turn from one snapshot of the screen
+    /// shown, so an iPhone Duo's fold swap between two reads can't box the cover and turn it as
+    /// the inner screen. Before a device connects or its first frame, as it was.
+    #[test]
+    fn a_redraw_reads_a_live_screens_size_and_turn_once() {
+        let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
+        let shared = device::Shared::default();
+        shared.follow_screen(Some(DUO_INNER_TURN), Some(inner), false);
+        let before = shared.view_reads.load(Ordering::Relaxed);
+        assert_eq!(live_view_of(Some(&shared)), (Some(DUO_INNER_TURN.turned(inner)), DUO_INNER_TURN), "the inner screen, upright");
+        assert_eq!(shared.view_reads.load(Ordering::Relaxed) - before, 1, "one snapshot");
+        shared.follow_screen(Some(Rotation::Deg0), Some(outer), false);
+        assert_eq!(live_view_of(Some(&shared)), (Some(outer), Rotation::Deg0), "folded: the cover, as it is");
+        // The same answers as the size and the turn read apart, once the screen rests (#958).
+        assert_eq!(live_view_of(Some(&shared)), (shared.size(), live_turn_of(Some(&shared))));
+        let unframed = device::Shared::default();
+        unframed.follow(Some(DUO_INNER_TURN), false);
+        assert_eq!(live_view_of(Some(&unframed)), (None, DUO_INNER_TURN), "before its first frame");
+        assert_eq!(live_view_of(None), (None, Rotation::Deg0), "before a device connects");
     }
 
     /// The live touch path on an iPhone Duo (#880): `apply` and `edge_touch` send a live device

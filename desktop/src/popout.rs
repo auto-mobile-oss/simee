@@ -269,6 +269,16 @@ impl Popped {
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size)
     }
 
+    /// [`Popped::screen_size`] and the turn its pixels take, read together: a live iOS screen's
+    /// from one snapshot ([`crate::live_view_of`]), as the main window's redraw reads them (#957).
+    fn screen_view(&self) -> ((u32, u32), Rotation) {
+        let (live, turn) = match self.shared() {
+            Some(shared) => crate::live_view_of(Some(shared)),
+            None => (None, self.rotation()),
+        };
+        (live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size), turn)
+    }
+
     /// How far to turn the screen's pixels clockwise to show them upright: a live iOS device's
     /// turn (the Duo's inner screen, then the device's orientation), a turned Android panel's, or
     /// a headless scene's.
@@ -1339,11 +1349,11 @@ fn device_key(w: &mut Window, k: &KeyEvent, _: &mut Tx) -> bool {
 /// The live screen, flat, filling the window at the device's aspect ratio. Pointer positions are
 /// local to it, so they map to device pixels by scaling alone.
 fn screen(d: &Popped) -> El {
-    let (w, h) = d.screen_size();
+    // One snapshot of the size and the turn, as the main window's redraw takes them (#957).
+    let ((w, h), turn) = d.screen_view();
     let ratio = w as f32 / h.max(1) as f32;
     let corners = crate::view::screen_radius(d.shape, 10_000.0);
     let device = el().key("popout-screen").aspect_fit(ratio).radius(corners);
-    let turn = d.rotation();
     let device = match (&d.live, &d.screen) {
         // Turned upright as the main window does: the Duo's inner screen, a turned iPhone (#800).
         (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners, "popout-pixels"),
@@ -2706,6 +2716,7 @@ mod tests {
         let win = take_window(&mut main, "H8");
         let d = win.state.device.as_ref().expect("the popped Duo");
         assert_eq!((d.screen_size(), d.rotation()), ((h, w), crate::DUO_INNER_TURN));
+        assert_eq!(d.screen_view(), ((h, w), crate::DUO_INNER_TURN), "read together, the same (#957)");
         let r = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-screen")).expect("the screen").rect;
         assert!(r[2] > r[3], "landscape: {r:?}");
     }

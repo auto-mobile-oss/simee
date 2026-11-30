@@ -1009,7 +1009,7 @@ fn is_image(b: &Body) -> bool {
 /// A body's text as shown: JSON pretty-printed, other text as it is; `None` for binary
 /// ([`sim_core::http_body::decode`] says which bodies are text).
 pub fn body_text(b: &Body) -> Option<String> {
-    let data = sim_core::http_body::decode(b.content_type.as_deref(), &b.bytes())?;
+    let data = sim_core::http_body::decode_body(b.content_type.as_deref(), &b.bytes(), b.truncated)?;
     let json = b.content_type.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("json"))
         || matches!(data.trim_start().chars().next(), Some('{' | '['));
     if json && let Some(pretty) = pretty_json(&data) {
@@ -1028,7 +1028,7 @@ type Shown = Option<std::sync::Arc<str>>;
 fn body_key(b: &Body) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&b.content_type, &b.encoding, b.data.len()).hash(&mut h);
+    (&b.content_type, &b.encoding, b.truncated, b.data.len()).hash(&mut h);
     b.data.hash(&mut h);
     h.finish()
 }
@@ -1203,7 +1203,8 @@ fn export_button<S: Streams>(t: Theme) -> El {
     crate::debug::icon_button("requests-export", &icons::EXPORT, "Export HAR", false, t, act::<S>(DebugAction::ExportHar)).help(
         "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
          [redacted] and bodies are left out. The API's `network_har` with bodies: true or reveal: true writes them, but only the \
-         process that holds the proxy (this window) can answer it"
+         process that holds the proxy (this window) can answer it: send it to the window's socket, `$TMPDIR/simee-desktop.sock` \
+         (or `$SIMEE_SOCKET`)"
             .to_owned(),
     )
 }
@@ -1847,6 +1848,11 @@ mod tests {
             ..Body::default()
         };
         assert!(is_image(&png) && body_text(&png).is_none());
+        // A body cut inside a character (#977) is text up to it; the same bytes whole are binary.
+        let cut = Body { content_type: Some("text/plain".into()), encoding: "base64".into(), data: "YcOp".into(), ..Body::default() };
+        let cut = Body { data: "YcM=".into(), ..cut };
+        assert!(body_text(&cut).is_none());
+        assert_eq!(body_text(&Body { truncated: true, ..cut }).as_deref(), Some("a"));
         assert_eq!(
             body_summary(&Body { truncated: true, decoded: Some("gzip".into()), ..body }),
             "application/json · 26 B · gzip decoded · first 24 B kept"

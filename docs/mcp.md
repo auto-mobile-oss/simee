@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates`, `rotate` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -133,11 +133,11 @@ crate:
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, `screenshot`. Settings are idempotent;
   `exec`, `launch`, `push`, `notify`, `network_shape`, `network_inspect`, `cert_install`, `console`, `kill`, `export`,
-  `audio_capture_start` and `stream_start` are marked destructive (they run code, reboot or restart
+  `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
-  `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. A call's arguments can raise it: `network_flows` is read-only, but with
+  `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention` (a shorter retention deletes history) and the other overwrites. (A test checks that this list names every tool whose `destructiveHint` is true.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may

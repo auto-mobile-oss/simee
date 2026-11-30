@@ -120,14 +120,19 @@ fn why_not(c: &Candidate) -> &'static str {
 pub fn not_found(candidates: &[Candidate]) -> String {
     let tried: Vec<String> = candidates.iter().map(|c| format!("{} {} ({})", c.source.label(), c.dir, why_not(c))).collect();
     let tried = if tried.is_empty() { "nothing was selected and no Xcode*.app is installed".to_owned() } else { tried.join("; ") };
-    // Only an Xcode `choose` would pick: it exists, has SimulatorKit, and isn't a beta.
-    let hint = candidates
+    // `choose` found no Xcode with SimulatorKit, so the best one to name is the best installed
+    // Xcode (the order `choose` uses), which lacks it.
+    let best = candidates
         .iter()
-        .filter(|c| c.source == Source::Installed && c.exists && c.simulator_kit && !is_beta(&c.dir))
-        .max_by_key(|c| c.version)
-        .and_then(|c| crate::support::xcode_app(&c.dir))
-        .map_or_else(|| "/Applications/Xcode-<version>.app".to_owned(), str::to_owned);
-    format!("no Xcode with SimulatorKit found (tried {tried}). Install Xcode, or run `sudo xcode-select -s {hint}`, or set DEVELOPER_DIR")
+        .filter(|c| c.source == Source::Installed && c.exists)
+        .max_by(|a, b| a.version.cmp(&b.version).then_with(|| is_beta(&b.dir).cmp(&is_beta(&a.dir))).then_with(|| b.dir.cmp(&a.dir)));
+    let fix = match best.and_then(|c| crate::support::xcode_app(&c.dir)) {
+        Some(app) => format!(
+            "run `sudo xcode-select -s {app}`; that Xcode has no SimulatorKit, so run `xcodebuild -runFirstLaunch` after it to finish its install"
+        ),
+        None => "run `sudo xcode-select -s /Applications/Xcode-<version>.app`".to_owned(),
+    };
+    format!("no Xcode with SimulatorKit found (tried {tried}). Install Xcode, or {fix}, or set DEVELOPER_DIR")
 }
 
 #[cfg(test)]
@@ -216,16 +221,45 @@ mod tests {
         let msg = not_found(&cs);
         assert!(msg.contains("Xcode.app/Contents/Developer (missing)"), "{msg}");
         assert!(msg.contains(&format!("{CLT} (no SimulatorKit)")), "{msg}");
-        // The hint skips an Xcode without SimulatorKit (X27 above) and a beta.
-        let cs = [
-            c(X27, Source::Installed, true, false, Some((27, 2, 0))),
-            c("/Applications/Xcode-28.0-beta.app/Contents/Developer", Source::Installed, true, true, Some((28, 0, 0))),
-            c(X26, Source::Installed, true, true, Some((26, 6, 0))),
-        ];
-        assert!(not_found(&cs[..2]).contains("sudo xcode-select -s /Applications/Xcode-<version>.app"));
-        let hint = not_found(&cs);
-        assert!(hint.contains("sudo xcode-select -s /Applications/Xcode-26.6.app`"), "{hint}");
+    }
+
+    const RUN_FIRST_LAUNCH: &str = "xcodebuild -runFirstLaunch";
+
+    #[test]
+    fn the_hint_keeps_the_placeholder_only_when_no_xcode_is_installed() {
+        let msg = not_found(&[c(CLT, Source::XcodeSelect, true, false, None)]);
+        assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-<version>.app"), "{msg}");
+        assert!(!msg.contains(RUN_FIRST_LAUNCH), "{msg}");
+        // A dangling install isn't an Xcode to name either.
+        let msg = not_found(&[c(X27, Source::Installed, false, false, None)]);
+        assert!(msg.contains("Xcode-<version>.app") && !msg.contains(RUN_FIRST_LAUNCH), "{msg}");
         assert!(not_found(&[]).contains("sudo xcode-select -s /Applications/Xcode-<version>.app"));
+    }
+
+    #[test]
+    fn the_hint_names_the_one_installed_xcode_and_says_it_lacks_simulator_kit() {
+        let cs = [c(CLT, Source::XcodeSelect, true, false, None), c(X27, Source::Installed, true, false, Some((27, 2, 0)))];
+        assert_eq!(choose(&cs), None);
+        let msg = not_found(&cs);
+        assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-27.2.0.app`"), "{msg}");
+        assert!(msg.contains("no SimulatorKit") && msg.contains(RUN_FIRST_LAUNCH), "{msg}");
+        assert!(!msg.contains("<version>"), "{msg}");
+    }
+
+    #[test]
+    fn the_hint_names_the_best_of_several_xcodes_without_simulator_kit() {
+        let beta = "/Applications/Xcode-28.0-beta.app/Contents/Developer";
+        let cs = [
+            c(X26, Source::Installed, true, false, Some((26, 6, 0))),
+            c(beta, Source::Installed, true, false, Some((28, 0, 0))),
+            c(X27, Source::Installed, true, false, Some((27, 2, 0))),
+        ];
+        assert_eq!(choose(&cs), None);
+        // The newest wins, as `choose` would order them, beta or not.
+        let msg = not_found(&cs);
+        assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-28.0-beta.app`") && msg.contains(RUN_FIRST_LAUNCH), "{msg}");
+        let msg = not_found(&[cs[0].clone(), cs[2].clone()]);
+        assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-27.2.0.app`") && !msg.contains("Xcode-26.6.app`"), "{msg}");
     }
 
     #[test]
