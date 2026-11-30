@@ -166,6 +166,7 @@ mod tests {
             platform,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
         .with_kind(Kind::new(platform, form_factor).ok())
     }

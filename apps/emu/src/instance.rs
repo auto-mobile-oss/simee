@@ -125,6 +125,10 @@ pub struct Instance {
     pub xr: Option<std::sync::Arc<emu_vmm::pipe::xr::Xr>>,
     /// The vehicle HAL channel, for Automotive images only (as stock).
     pub car: Option<std::sync::Arc<emu_vmm::pipe::car::Car>>,
+    /// The virtio-balloon's handle (`-balloon`), shared by the machine and the console's
+    /// `memory`: its size and target and the guest's statistics. Only a hypervisor boot has the
+    /// device; software mode leaves it out.
+    pub balloon: Option<std::sync::Arc<emu_vmm::virtio::balloon::Control>>,
     /// The adb port, bound for the life of the process so a guest reset reboots on it.
     adb: std::sync::Arc<emu_vmm::pipe::adb::AdbListener>,
     _lock: Option<File>,
@@ -138,6 +142,15 @@ pub struct Instance {
 
 #[cfg(boots)]
 impl Instance {
+    /// Writes out what emu's logs still hold in this process: stdout and stderr (`emu.log` when a
+    /// launcher redirects them, the kernel's lines with `-show-kernel`) and `console.log`. The
+    /// process exits without flushing them (`emu_hvf::host::exit_now`), so this runs first.
+    pub fn flush_logs(&self) {
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        let _ = (&self.console_log).flush();
+    }
+
     pub fn prepare(avd: &Avd, opts: &Opts) -> Result<Instance> {
         let dir = emu_avd::state_dir(&avd.dir);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -308,6 +321,7 @@ impl Instance {
             audio_tap: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
+            balloon: (cfg!(hv) && opts.balloon).then(Default::default),
             adb: std::sync::Arc::new(adb),
             _lock: lock,
             _port_claim: port_claim,
@@ -317,7 +331,13 @@ impl Instance {
     }
 
     pub fn plan(&self, opts: &Opts) -> BootPlan {
-        BootPlan::new(&self.avd, opts, self.gpu_lib64.clone())
+        let mut plan = BootPlan::new(&self.avd, opts, self.gpu_lib64.clone());
+        for (k, v) in &mut plan.boot_props {
+            if k == WIFI_MAC_PREFIX {
+                *v = self.console_port.to_string();
+            }
+        }
+        plan
     }
 
     /// The GPU this boot gets, if any (`emu_vmm::start_renderer` takes it early, `run` again).
@@ -368,6 +388,7 @@ impl Instance {
             disks: plan.disks,
             disk_fsync: opts.disk_fsync,
             rng: true,
+            balloon: self.balloon.clone(),
             adb: Some(self.adb.clone()),
             gpu: self.gpu_spec(opts),
             boot_props: plan.boot_props,
@@ -384,6 +405,7 @@ impl Instance {
             telephony: self.telephony.clone(),
             network: self.network.clone(),
             net_segment: opts.net_segment.clone(),
+            wifi: plan.wifi,
             car: self.car.clone(),
             sound: plan.sound.then_some(emu_vmm::audio::Options {
                 output: !opts.no_audio,
@@ -743,6 +765,8 @@ pub struct BootPlan {
     pub x86: bool,
     /// `-net-segment`: the second NIC on a link subnet (#539).
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
+    pub wifi: bool,
 }
 
 impl BootPlan {
@@ -768,7 +792,7 @@ impl BootPlan {
             ramdisk: avd.ramdisk(),
             cmdline,
             bootconfig: BootConfig::new(),
-            boot_props: boot_props(avd),
+            boot_props: boot_props(avd, &opts.props),
             disks: vec![
                 disk(slots::SYSTEM, avd.system_image(), DiskMode::Ephemeral, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
@@ -790,8 +814,15 @@ impl BootPlan {
             pipe_gles: pipe_gles(avd),
             x86: avd.is_x86_64(),
             net_segment: opts.net_segment.clone(),
+            wifi: wifi(avd),
         };
-        let bc = bootconfig(avd, opts, plan.renderer.is_some());
+        let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
+        if plan.wifi {
+            // The guest's init.ranchu-net.sh creates its radio when both are set: the radio is
+            // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
+            bc.set("androidboot.qemu.virtiowifi", "1");
+            plan.boot_props.push((WIFI_MAC_PREFIX.to_string(), opts.port.unwrap_or(5554).to_string()));
+        }
         if takes_bootconfig(avd) {
             plan.bootconfig = bc;
         } else {
@@ -859,6 +890,9 @@ impl BootPlan {
         if self.sound {
             out.push("virtio-snd");
         }
+        if self.wifi {
+            out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
+        }
         out.push(if self.x86 { "QEMU's pc board (8250 UART, RTC), CPU in TCG" } else { "goldfish battery, PL011, PL031" });
         out.extend(["qemud:sensors", "qemud:gps", "qemud:fingerprintlisten", "qemud:camera", "qemud:boot-properties", "clipboard"]);
         if self.xr {
@@ -912,6 +946,26 @@ impl std::fmt::Display for BootPlan {
         Ok(())
     }
 }
+
+/// Whether the guest gets Wi-Fi (#836): a virtio mac80211_hwsim radio, an open access point
+/// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
+/// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
+/// default for now; `EMU_VIRTIO_WIFI=1` turns it on for such images, `0` keeps it off. Not in
+/// software mode, whose board is QEMU's.
+fn wifi(avd: &Avd) -> bool {
+    let wanted = match std::env::var("EMU_VIRTIO_WIFI").as_deref() {
+        Ok("1" | "on" | "yes") => true,
+        Ok("0" | "off" | "no") => false,
+        _ => WIFI_BY_DEFAULT,
+    };
+    wanted && !avd.is_x86_64() && takes_bootconfig(avd) && avd.image_feature("VirtioWifi").unwrap_or(false)
+}
+
+/// Wi-Fi without `EMU_VIRTIO_WIFI`.
+const WIFI_BY_DEFAULT: bool = false;
+
+/// The boot property `qemu-props` sets as `vendor.net.wifi_mac_prefix`.
+const WIFI_MAC_PREFIX: &str = "net.wifi_mac_prefix";
 
 /// The virtio-snd card, as stock adds it: for images that enable `VirtioSndCard` (phone, Wear,
 /// TV, XR from API 34; their ranchu audio HAL plays through ALSA card 0), and always for
@@ -1237,13 +1291,20 @@ fn virtual_queue(egl: &str, image: AngleImage) -> bool {
     egl == "angle" && image.virtual_queue
 }
 
-/// What the stock host hands `qemu-props` at boot.
-fn boot_props(avd: &Avd) -> Vec<(String, String)> {
+/// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
+/// replaces an earlier entry of the same name in place, so the guest sees each name once.
+fn boot_props(avd: &Avd, extra: &[(String, String)]) -> Vec<(String, String)> {
     let mut props = avd.qemu_props();
     if let Ok(tz) = std::fs::read_link("/etc/localtime")
         && let Some(name) = tz.to_str().and_then(|s| s.split("zoneinfo/").nth(1))
     {
         props.push(("qemu.timezone".to_string(), name.to_string()));
+    }
+    for (k, v) in extra {
+        match props.iter_mut().find(|(name, _)| name == k) {
+            Some(entry) => entry.1 = v.clone(),
+            None => props.push((k.clone(), v.clone())),
+        }
     }
     props
 }
@@ -1585,6 +1646,26 @@ mod tests {
         assert!(!t.pipe_gles);
         assert!(t.devices().iter().any(|d| d.starts_with("virtio-gpu")), "{:?}", t.devices());
         assert_eq!(transport(&t).as_deref(), Some("virtio-gpu-asg"));
+    }
+
+    #[test]
+    fn prop_flags_reach_qemu_props_after_the_avds_own() {
+        let s = sdk("props");
+        let avd = s.env.load("phone").expect("load");
+        let default = BootPlan::new(&avd, &Opts::default(), None).boot_props;
+        assert!(!default.iter().any(|(k, _)| k.starts_with("ro.surface_flinger.")), "off unless asked: {default:?}");
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let opts = Opts {
+            props: vec![pair("ro.surface_flinger.set_idle_timer_ms", "500"), pair("qemu.hw.mainkeys", "1"), pair("debug.sf.a", "b")],
+            ..Opts::default()
+        };
+        let props = BootPlan::new(&avd, &opts, None).boot_props;
+        // The AVD's entries keep their places; a -prop of the same name replaces the value there.
+        assert_eq!(props.len(), default.len() + 2, "{props:?}");
+        let at = |k: &str| props.iter().position(|(n, _)| n == k);
+        assert_eq!(at("qemu.hw.mainkeys"), default.iter().position(|(n, _)| n == "qemu.hw.mainkeys"));
+        assert!(props.contains(&pair("qemu.hw.mainkeys", "1")) && !props.contains(&pair("qemu.hw.mainkeys", "0")));
+        assert_eq!(&props[default.len()..], [pair("ro.surface_flinger.set_idle_timer_ms", "500"), pair("debug.sf.a", "b")]);
     }
 
     #[test]

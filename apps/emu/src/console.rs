@@ -35,6 +35,13 @@ pub struct ConsoleInfo {
     pub audio: Arc<emu_vmm::audio::tap::Tap>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
+    /// The virtio-balloon's handle (`-balloon`), for `memory`.
+    pub balloon: Option<Arc<emu_vmm::virtio::balloon::Control>>,
+    /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
+    /// asks the balloon for more than this less its headroom, even before the guest says its own.
+    pub guest_ram_bytes: u64,
+    /// Software mode (QEMU's TCG): no balloon device, whatever `-balloon` says.
+    pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
     pub rotation_unknown: bool,
@@ -585,7 +592,90 @@ const HELP: &[(&str, &str)] = &[
     ("xr", "Android XR head pose, room, input mode and pointer (simee)"),
     ("car", "get or set vehicle HAL properties on Automotive images (simee)"),
     ("camera", "list or relink the back and front cameras' sources (simee)"),
+    ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
 ];
+
+/// How long `memory` waits for the guest to answer a request for fresh statistics. Linux's
+/// driver answers from a workqueue at once; a guest that doesn't leaves the last set standing.
+const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// simee extension: `memory` reports the emu process's resident memory and, with `-balloon`, the
+/// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
+/// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
+/// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
+/// A target is bounded by `ram_bytes`, the guest's RAM as booted, and once the guest reports it,
+/// by its `MemTotal` (`sim_core::memory::target_refusal`). `software` names why there's no
+/// balloon when there isn't one.
+fn memory(
+    balloon: Option<&emu_vmm::virtio::balloon::Control>,
+    ram_bytes: u64,
+    software: bool,
+    args: &[&str],
+    host_rss: Option<u64>,
+) -> String {
+    use emu_vmm::virtio::balloon::stat;
+    use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
+    const USAGE: &str = "KO: usage: memory | memory target <MiB>";
+    let Some(b) = balloon else {
+        return match args {
+            [] => format!("{}\r\nOK", Report::without_balloon(host_rss).to_line()),
+            ["target", ..] if software => "KO: no balloon: software mode has no balloon device (-balloon needs a hypervisor boot)".into(),
+            ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
+            _ => USAGE.into(),
+        };
+    };
+    match args {
+        [] => {}
+        ["target", mib] => {
+            let Ok(mib) = mib.parse::<u64>() else { return USAGE.into() };
+            let pages = match target_pages(mib) {
+                Ok(p) => p,
+                Err(e) => return format!("KO: {e}"),
+            };
+            if let Some(why) = target_refusal(mib, ram_bytes, b.snapshot().stat(stat::MEMTOT)) {
+                return format!("KO: {why}");
+            }
+            b.set_target(pages);
+        }
+        _ => return USAGE.into(),
+    }
+    let before = b.snapshot().stats_updates;
+    if b.request_stats() {
+        let deadline = std::time::Instant::now() + FRESH_STATS_WAIT;
+        while b.snapshot().stats_updates == before && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let snap = b.snapshot();
+    let report = Report {
+        host_rss_bytes: host_rss,
+        balloon: if snap.active { Balloon::Active } else { Balloon::Waiting },
+        reporting: snap.reporting,
+        balloon_bytes: u64::from(snap.actual_pages) * PAGE_BYTES,
+        target_bytes: u64::from(snap.target_pages) * PAGE_BYTES,
+        reported_bytes: snap.reported_bytes,
+        released_bytes: snap.released_bytes,
+        guest_total_bytes: snap.stat(stat::MEMTOT),
+        guest_free_bytes: snap.stat(stat::MEMFREE),
+        guest_available_bytes: snap.stat(stat::AVAIL),
+        guest_caches_bytes: snap.stat(stat::CACHES),
+    };
+    format!("{}\r\nOK", report.to_line())
+}
+
+/// This process's resident memory: `/proc/self/status` on Linux, `ps` elsewhere (macOS has no
+/// safe call for it; `ps` reads the same `proc_pidinfo` the kernel keeps). `None` if neither
+/// answers (Windows).
+fn host_rss() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string("/proc/self/status").ok().and_then(|s| sim_core::memory::rss_from_proc_status(&s));
+    }
+    if !cfg!(unix) {
+        return None;
+    }
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
+    out.status.success().then(|| sim_core::memory::rss_from_ps(&String::from_utf8_lossy(&out.stdout))).flatten()
+}
 
 /// `camera list` (each camera's source) and `camera link <back|front> <source>`: a relink takes
 /// effect on the guest's next frame, at the size its camera is open at.
@@ -619,52 +709,78 @@ fn token_path() -> Option<PathBuf> {
     std::env::home_dir().map(|h| h.join(".emulator_console_auth_token"))
 }
 
-/// The auth token, creating one like the stock emulator does when the file is missing.
-/// An empty file disables authentication.
-fn auth_token() -> Option<String> {
-    token_at(&token_path()?)
-}
-
-/// [`auth_token`] for the file at `path`.
+/// The auth token in the file at `path`, creating one like the stock emulator does when the file
+/// is missing. An empty file disables authentication.
 fn token_at(path: &std::path::Path) -> Option<String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
         Err(_) => {
             let token = sim_core::entropy::hex(12).ok()?[..16].to_string();
-            std::fs::write(path, &token).ok()?;
+            write_atomically(path, &token).ok()?;
             Some(token)
         }
     }
 }
 
+/// Writes `contents` to `path` through a temporary file in the same directory and a rename, so a
+/// concurrent reader sees the old file or the whole new one, never an empty one (which would turn
+/// authentication off).
+fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let written = std::fs::write(&tmp, contents).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 pub fn serve(port: u16, info: ConsoleInfo) -> Result<()> {
-    // Before any client can connect, as stock makes it at startup: a client reads the token file
-    // first, and one made by its own connection would leave it unauthenticated (every command
-    // then answers `KO: unknown command`).
-    let _ = auth_token();
+    serve_with(port, info, token_path()).map(|_| ())
+}
+
+/// [`serve`] with the token file at `token_file`; returns the port it listens on (`port` 0 picks
+/// one). The token file exists before the port is bound, as stock makes it at startup: a client
+/// that connects the moment the port opens reads the token first, and a file made by its own
+/// connection would leave it unauthenticated (every command then answers `KO: unknown command`).
+fn serve_with(port: u16, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<u16> {
+    if let Some(path) = &token_file {
+        let _ = token_at(path);
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| format!("binding console port {port}"))?;
+    let bound = listener.local_addr()?.port();
+    serve_on(listener, info, token_file)?;
+    Ok(bound)
+}
+
+/// Serves on a listener already bound, authenticating with the token file at `token_file`, which
+/// the caller has created before binding (see [`serve_with`]).
+fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<()> {
     let info = Arc::new(info);
     std::thread::Builder::new().name("console".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let info = info.clone();
+            let token_file = token_file.clone();
             let _ = std::thread::Builder::new().name("console-session".into()).spawn(move || {
-                let _ = session(stream, &info);
+                let _ = session(stream, &info, token_file.as_deref());
             });
         }
     })?;
     Ok(())
 }
 
-fn session(stream: TcpStream, info: &ConsoleInfo) -> std::io::Result<()> {
+fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
     let mut out = stream.try_clone()?;
-    let token = auth_token();
+    let token = token_file.and_then(token_at);
     let mut authed = token.is_none();
     if authed {
         out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n")?;
     } else {
-        let path = token_path().map(|p| p.display().to_string()).unwrap_or_default();
+        let path = token_file.map(|p| p.display().to_string()).unwrap_or_default();
         out.write_all(
             format!(
                 "Android Console: Authentication required\r\nAndroid Console: type 'auth <auth_token>' to authenticate\r\n\
@@ -737,6 +853,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
+        "memory" => memory(info.balloon.as_deref(), info.guest_ram_bytes, info.software_mode, &words[1..], host_rss()),
         "fold" if words.get(1) == Some(&"status") => crate::fold::status(info.fold.as_deref()),
         "fold" | "unfold" | "posture" => crate::fold::console(info.fold.as_deref(), words),
         // Stock: rotate the device 90° clockwise. Gravity in device coordinates turns the
@@ -874,15 +991,35 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
 }
 
 /// `<discovery dir>/avd/running/pid_<pid>.ini`, which tools read to find running instances.
+///
+/// The directory is the one the stock emulator and the SDK tools use
+/// (`~/Library/Caches/TemporaryItems/avd/running` on macOS), so it can't move; but something can
+/// empty it while emu runs (#832: macOS's temporary-items purge, a cache cleaner), and then
+/// discovery says the device isn't running. While the advertisement lives, a thread checks
+/// every [`ADVERTISEMENT_REFRESH`] and writes it back when it is gone.
 pub struct Advertisement {
     path: PathBuf,
+    keeper: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 }
+
+/// How often a running emu checks that its advertisement is still there: one `stat`.
+const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Advertisement {
     pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16) -> Option<Advertisement> {
-        let dir = emu_avd::running_dir()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        prune_stale(&dir);
+        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, ADVERTISEMENT_REFRESH)
+    }
+
+    /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
+    fn write_in(
+        dir: &std::path::Path,
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        console_port: u16,
+        every: std::time::Duration,
+    ) -> Option<Advertisement> {
+        std::fs::create_dir_all(dir).ok()?;
+        prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
@@ -891,9 +1028,32 @@ impl Advertisement {
             avd_dir.display(),
             cmdline.join("\" \"")
         );
-        std::fs::write(&path, body).ok()?;
-        Some(Advertisement { path })
+        write_atomically(&path, &body).ok()?;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let keeper = {
+            let path = path.clone();
+            std::thread::Builder::new()
+                .name("advertisement".into())
+                .spawn(move || {
+                    // Until the sender drops (or sends): `Drop` stops this before it removes the file.
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
+                        restore(&path, &body);
+                    }
+                })
+                .ok()
+                .map(|handle| (tx, handle))
+        };
+        Some(Advertisement { path, keeper })
     }
+}
+
+/// Writes the advertisement `body` back to `path` (and its directory) when something removed it;
+/// whether it did. One in place is left as it is.
+fn restore(path: &std::path::Path, body: &str) -> bool {
+    if path.symlink_metadata().is_ok() {
+        return false;
+    }
+    path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && write_atomically(path, body).is_ok()
 }
 
 /// Removes simee advertisements whose process is gone (a teardown that hit the hard-exit
@@ -910,8 +1070,17 @@ fn prune_stale(dir: &std::path::Path) {
     }
 }
 
+/// Every way `run` ends (power-off, console `kill`, a signal, an error) drops this; a forced
+/// `process::exit` skips it, and the next start's [`prune_stale`] removes the file. Dropping the
+/// sender wakes the refresh thread out of its wait at once, so the join is bounded by one `stat`
+/// (or one rewrite), never by [`ADVERTISEMENT_REFRESH`]; the file goes only after the thread has
+/// stopped, so it can't be written back.
 impl Drop for Advertisement {
     fn drop(&mut self) {
+        if let Some((tx, handle)) = self.keeper.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -954,6 +1123,9 @@ mod tests {
             network: Arc::default(),
             audio: Arc::default(),
             fold,
+            balloon: None,
+            guest_ram_bytes: 2 << 30,
+            software_mode: false,
             rotation_unknown: false,
         }
     }
@@ -1000,11 +1172,15 @@ mod tests {
     #[test]
     fn the_golden_builds_console_stop_authenticates_and_kills() {
         use std::sync::atomic::Ordering;
-        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("free port").local_addr().expect("addr").port();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-stop-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
         let info = console(FormFactor::Phone);
         let stop = info.stop.clone();
-        serve(port, info).expect("serve");
-        let token = auth_token().expect("token");
+        serve_on(listener, info, Some(token_file.clone())).expect("serve");
+        let token = token_at(&token_file).expect("token");
         assert!(crate::golden::console_kill_with(port, Some("wrong")).is_err(), "a wrong token is refused");
         assert!(!stop.load(Ordering::SeqCst));
         crate::golden::console_kill_with(port, Some(&token)).expect("kill");
@@ -1013,6 +1189,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(stop.load(Ordering::SeqCst), "the console's kill requested a stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A client that connects as soon as `serve` returns finds the token file, and is asked to
+    /// authenticate rather than let in unauthenticated.
+    #[test]
+    fn a_client_connecting_right_after_serve_finds_the_token_file() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("emu-console-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        let port = serve_with(0, console(FormFactor::Phone), Some(token_file.clone())).expect("serve");
+        let token = std::fs::read_to_string(&token_file).expect("token file exists once serve returns");
+        assert_eq!(token.trim().len(), 16, "{token}");
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        s.write_all(format!("auth {}\r\nquit\r\n", token.trim()).as_bytes()).expect("write");
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("read");
+        assert!(out.starts_with("Android Console: Authentication required\r\n"), "{out}");
+        assert!(out.contains("type 'help' for a list of commands\r\nOK\r\n"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The token exists, as stock's does, before a client reads it: a missing file gets one (16 hex
@@ -1032,6 +1230,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A token written while another thread reads the file is never seen empty, and no temporary
+    /// file is left behind.
+    #[test]
+    fn the_token_file_is_written_atomically() {
+        let dir = std::env::temp_dir().join(format!("emu-console-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join(".emulator_console_auth_token");
+        write_atomically(&path, "0123456789abcdef").expect("first");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (path, stop) = (path.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    assert_eq!(std::fs::read_to_string(&path).expect("read").len(), 16, "never empty or partial");
+                }
+            })
+        };
+        for i in 0..500 {
+            write_atomically(&path, &format!("{i:016x}")).expect("rewrite");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        reader.join().expect("reader");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Round trips through the real console server, as `adb emu` and simee make them: one TCP
     /// session per call, pipelined commands, then `quit`.
     ///     cargo test --release -p simee-emu console_latency -- --ignored --nocapture
@@ -1042,7 +1266,7 @@ mod tests {
         use std::time::Instant;
         let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("probe").local_addr().expect("addr").port();
         serve(port, console(FormFactor::Phone)).expect("serve");
-        let auth = auth_token().map(|t| format!("auth {t}\r\n")).unwrap_or_default();
+        let auth = token_path().and_then(|p| token_at(&p)).map(|t| format!("auth {t}\r\n")).unwrap_or_default();
         for commands in [1usize, 10] {
             let script = format!("{auth}{}quit\r\n", "ping\r\n".repeat(commands));
             let n = 50;
@@ -1121,6 +1345,49 @@ mod tests {
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
         assert_eq!(run(&info, "redir list"), "KO: 'redir' is not implemented in simee yet");
+    }
+
+    #[test]
+    fn memory_reports_the_host_and_sizes_the_balloon() {
+        use sim_core::memory::{Balloon, Report};
+        let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
+        // Without -balloon: the host's side only, and no target to set.
+        const RAM: u64 = 2 << 30;
+        let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20)));
+        assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
+        assert!(memory(None, RAM, false, &["target", "256"], None).contains("start emu with -balloon"));
+        // Software mode takes -balloon but has no device: say so, not "start emu with -balloon".
+        let soft = memory(None, RAM, true, &["target", "256"], None);
+        assert!(soft.starts_with("KO: ") && soft.contains("software mode has no balloon"), "{soft}");
+        assert_eq!(parse(&memory(None, RAM, true, &[], None)).balloon, Balloon::None);
+        // A balloon no driver has taken yet: the target is kept for when one does.
+        let b = emu_vmm::virtio::balloon::Control::default();
+        let r = parse(&memory(Some(&b), RAM, false, &[], None));
+        assert_eq!((r.balloon, r.target_bytes, r.guest_free_bytes, r.host_rss_bytes), (Balloon::Waiting, 0, None, None));
+        let r = parse(&memory(Some(&b), RAM, false, &["target", "256"], Some(1 << 30)));
+        assert_eq!((r.target_bytes, r.balloon_bytes, r.host_rss_bytes), (256 << 20, 0, Some(1 << 30)));
+        assert_eq!(b.snapshot().target_pages, 65_536, "4 KiB pages");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "0"], None)).target_bytes, 0, "0 lets it all go");
+        for bad in [&["target"][..], &["target", "-1"], &["target", "lots"], &["size"], &["target", "1", "2"]] {
+            assert_eq!(memory(Some(&b), RAM, false, bad, None), "KO: usage: memory | memory target <MiB>", "{bad:?}");
+        }
+        assert!(memory(Some(&b), RAM, false, &["target", "99999999999"], None).contains("past the 16 TiB"));
+        // Still waiting, so MemTotal is unknown: the booted RAM bounds the target, with headroom,
+        // and a refused target leaves the one before it standing.
+        memory(Some(&b), RAM, false, &["target", "512"], None);
+        for over in ["999999", "2048", "1793"] {
+            let r = memory(Some(&b), RAM, false, &["target", over], None);
+            assert!(r.starts_with("KO: ") && r.contains("give at most 1792 MiB"), "{over}: {r}");
+        }
+        assert_eq!((b.snapshot().active, b.snapshot().target_pages), (false, 512 * 256), "the refused targets weren't stored");
+        assert_eq!(parse(&memory(Some(&b), RAM, false, &["target", "1792"], None)).target_bytes, 1792 << 20, "RAM less 256 MiB fits");
+        // The console's own command reads this process's memory.
+        let info = console(FormFactor::Phone);
+        let r = parse(&run(&info, "memory"));
+        assert_eq!(r.balloon, Balloon::None);
+        if cfg!(target_os = "linux") {
+            assert!(r.host_rss_bytes.is_some_and(|b| b > 0), "{r:?}");
+        }
     }
 
     /// AutoMobile's `setDeviceState --networkCondition`: a profile's delay and speed, the
@@ -1661,5 +1928,78 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(reply, format!("{} (1x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((1, 1)));
+    }
+
+    /// A fresh `avd/running` directory under the temp dir, named for `what`.
+    fn running_dir(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("emu-advert-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("avd/running")
+    }
+
+    /// Something empties the discovery directory while emu runs (#832): the advertisement comes
+    /// back, with the same contents, and an advertisement still in place is left alone.
+    #[test]
+    fn a_removed_advertisement_is_restored() {
+        let dir = running_dir("restore");
+        let path = dir.join("pid_42.ini");
+        let body = "port.serial=5700\navd.name=x\n";
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&path, body).expect("ad");
+        assert!(!restore(&path, body), "in place: not rewritten");
+        std::fs::remove_file(&path).expect("rm ad");
+        assert!(restore(&path, body), "file removed: rewritten");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), body);
+        let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("rm whole tree");
+        assert!(restore(&path, body), "whole tree removed: rewritten");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A running emu keeps its advertisement: removed, it is back within a few refresh periods;
+    /// dropped (emu stopping), it is gone and stays gone. Readers see it as a live simee instance.
+    #[test]
+    fn the_advertisement_is_kept_while_emu_runs() {
+        let dir = running_dir("keep");
+        let every = Duration::from_millis(20);
+        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, every).expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        let found = emu_avd::running_instances_in(&dir);
+        assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702 && r.simee), "{found:?}");
+        let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("clean the tree");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(every);
+        }
+        let found = emu_avd::running_instances_in(&dir);
+        assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702), "restored: {found:?}");
+        drop(ad);
+        assert!(!path.exists(), "dropped: removed");
+        std::thread::sleep(every * 5);
+        assert!(!path.exists(), "dropped: not restored");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
+    /// thread is mid-wait on an hour-long period, the advertisement stops the thread, joins it and
+    /// removes the file at once.
+    #[test]
+    fn dropping_the_advertisement_mid_wait_returns_at_once() {
+        let dir = running_dir("drop");
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, Duration::from_secs(3600))
+            .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        assert!(ad.keeper.is_some(), "the refresh thread runs");
+        // Long enough for the thread to be parked in its wait.
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        drop(ad);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(100), "drop took {took:?}");
+        assert!(!path.exists(), "dropped: removed");
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 }

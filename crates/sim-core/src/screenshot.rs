@@ -141,6 +141,48 @@ impl Shape {
     }
 }
 
+/// A `scale` argument as text (a CLI flag), checked like [`Shape::new`]'s `scale`. A command
+/// line must refuse `nan` and `inf` itself: JSON can't carry them, so they would reach the method
+/// as no `scale` at all and come back full size (#799).
+pub fn parse_scale(text: &str) -> Result<f64, String> {
+    let s: f64 = text.trim().parse().map_err(|_| format!("`scale` must be a number, not `{text}`"))?;
+    Shape::new(Some(s), None, None, None)?;
+    Ok(s)
+}
+
+/// The format a file name's extension implies (`.png`; `.jpg`, `.jpeg`), any case.
+pub fn path_format(path: &std::path::Path) -> Option<Format> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(Format::Png),
+        "jpg" | "jpeg" => Some(Format::Jpeg),
+        _ => None,
+    }
+}
+
+/// A note when `format` disagrees with the image extension `path` ends in (JPEG into `.png`, PNG
+/// into `.jpg`), since viewers and agents that go by the extension would misread it (#801).
+pub fn extension_note(path: &std::path::Path, format: Format) -> Option<String> {
+    let named = path_format(path)?;
+    let upper = |f: Format| f.name().to_ascii_uppercase();
+    (named != format).then(|| format!("writing {} to {}, whose extension says {}", upper(format), path.display(), upper(named)))
+}
+
+/// Why writing an image to `path` failed, naming the path and, for the common causes, the fix
+/// (#801): a bare OS error doesn't say which file, nor which process tried to write it.
+pub fn write_error(path: &std::path::Path, e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    let why = match (e.kind(), dir) {
+        (ErrorKind::NotFound, Some(dir)) => format!("its directory {} doesn't exist", dir.display()),
+        (ErrorKind::NotFound, None) => "its directory doesn't exist".to_owned(),
+        (ErrorKind::PermissionDenied, _) => "permission denied".to_owned(),
+        (ErrorKind::IsADirectory, _) => "it is a directory; name a file in it".to_owned(),
+        (ErrorKind::NotADirectory, _) => "part of its directory is a file".to_owned(),
+        _ => e.to_string(),
+    };
+    format!("can't write {}: {why}", path.display())
+}
+
 /// `frame` shrunk to `width` x `height` (each at most the frame's) by area averaging: each output
 /// pixel is the mean of the source area it covers, fractional edges weighted. Reads the frame
 /// once, keeping one source-width row of sums, never a full-size copy. A whole factor that
@@ -336,5 +378,57 @@ mod tests {
         assert!(low.len() < high.len(), "{} vs {}", low.len(), high.len());
         assert!(encode_jpeg(&Frame { width: 0, height: 4, rgba: Vec::new() }, 80).expect_err("empty").contains("1-65535"));
         assert!(encode_jpeg(&Frame { width: 70_000, height: 1, rgba: Vec::new() }, 80).is_err());
+    }
+
+    /// #799: a `scale` from a command line is refused when it isn't a finite factor in (0, 1],
+    /// with `Shape::new`'s message, `nan` and `inf` included.
+    #[test]
+    fn a_scale_flag_must_be_a_finite_factor() {
+        assert_eq!(parse_scale("0.5"), Ok(0.5));
+        assert_eq!(parse_scale("1"), Ok(1.0));
+        for (text, shown) in
+            [("nan", "NaN"), ("NaN", "NaN"), ("inf", "inf"), ("-inf", "-inf"), ("infinity", "inf"), ("0", "0"), ("1.5", "1.5")]
+        {
+            let e = parse_scale(text).expect_err(text);
+            assert_eq!(e, format!("`scale` must be over 0 and at most 1 (screenshots only shrink), not {shown}"), "{text}");
+        }
+        assert_eq!(parse_scale("half"), Err("`scale` must be a number, not `half`".into()));
+    }
+
+    /// #801: a format that disagrees with an image extension is named; an unknown extension isn't.
+    #[test]
+    fn a_format_that_disagrees_with_the_extension_is_noted() {
+        use std::path::Path;
+        assert_eq!(
+            extension_note(Path::new("shot.png"), Format::Jpeg).as_deref(),
+            Some("writing JPEG to shot.png, whose extension says PNG")
+        );
+        assert_eq!(
+            extension_note(Path::new("a/shot.JPG"), Format::Png).as_deref(),
+            Some("writing PNG to a/shot.JPG, whose extension says JPEG")
+        );
+        assert_eq!(extension_note(Path::new("shot.jpeg"), Format::Jpeg), None);
+        assert_eq!(extension_note(Path::new("shot.PNG"), Format::Png), None);
+        assert_eq!(extension_note(Path::new("shot"), Format::Jpeg), None);
+        assert_eq!(extension_note(Path::new("shot.img"), Format::Jpeg), None);
+        assert_eq!(path_format(Path::new("x.Jpeg")), Some(Format::Jpeg));
+    }
+
+    /// #801: a failed write names the path and, for the common causes, what to fix.
+    #[test]
+    fn a_write_error_names_the_path_and_the_cause() {
+        use std::io::{Error, ErrorKind};
+        use std::path::Path;
+        let e = |kind| Error::from(kind);
+        let missing = Path::new("/nonexistent/dir/e.png");
+        assert_eq!(
+            write_error(missing, &e(ErrorKind::NotFound)),
+            "can't write /nonexistent/dir/e.png: its directory /nonexistent/dir doesn't exist"
+        );
+        assert_eq!(write_error(Path::new("e.png"), &e(ErrorKind::NotFound)), "can't write e.png: its directory doesn't exist");
+        assert_eq!(write_error(Path::new("/r/e.png"), &e(ErrorKind::PermissionDenied)), "can't write /r/e.png: permission denied");
+        assert!(write_error(Path::new("/tmp"), &e(ErrorKind::IsADirectory)).ends_with("it is a directory; name a file in it"));
+        let other = write_error(Path::new("/x.png"), &Error::other("disk full"));
+        assert_eq!(other, "can't write /x.png: disk full");
     }
 }

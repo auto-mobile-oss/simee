@@ -16,7 +16,7 @@ use sim_core::duo::Screen;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::Phase;
 use sim_core::hid::Direction;
-use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke, Orientation};
+use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke};
 use sim_core::pacing::{Pacer, Pacing};
 pub use sim_coresim::Context;
 use sim_coresim::{Appearance, Device, Display, Frame, FrameWatch, Hid, Surface};
@@ -35,7 +35,6 @@ pub struct Live {
     /// Set while the window is hidden: the capture thread drops its frame watch and parks.
     hidden: Arc<AtomicBool>,
     pub dark: bool,
-    orientation: Orientation,
     /// Where the touch in progress goes, so a switch of screen mid-drag lifts the old one.
     route: std::sync::Mutex<TouchRoute>,
 }
@@ -59,13 +58,12 @@ impl Live {
             kicked,
             hidden,
             dark: false,
-            orientation: Orientation::Portrait,
             route: std::sync::Mutex::default(),
         })
     }
 
     fn screen(&self) -> Option<Size> {
-        self.shared.size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
+        self.shared.panel_size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
     }
 
     /// The window went off screen or came back (#205). Hidden, the capture thread drops its frame
@@ -83,8 +81,9 @@ impl Live {
         }
     }
 
-    /// Sends a touch at a point given in device pixels, on the screen shown (an iPhone Duo's inner
-    /// screen while it is unfolded, the CarPlay display while it shows, through its HID service).
+    /// Sends a touch at a point given in the panel's pixels (as stored: the window undoes the turn
+    /// it shows, `crate::live_point_of`), on the screen shown (an iPhone Duo's inner screen while
+    /// it is unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
@@ -122,11 +121,18 @@ impl Live {
         self.kick();
     }
 
-    /// Rotates the device 90° clockwise from the orientation this window last set.
+    /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
+    /// turns the screen at once (the capture thread's next read agrees).
     pub fn rotate(&mut self) {
-        let next = self.orientation.clockwise();
+        let now = Instant::now();
+        let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
         match self.device.set_orientation(next) {
-            Ok(()) => self.orientation = next,
+            Ok(()) => {
+                let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
+                if self.shared.turned_to(next, carplay, now) {
+                    self.shared.wake();
+                }
+            }
             Err(e) => eprintln!("rotate: {e}"),
         }
         self.kick();
@@ -229,6 +235,8 @@ fn spawn_capture(
                 Ok(d) => d,
                 Err(e) => return eprintln!("capture: {e}"),
             };
+            // Only an iPhone or iPad turns; a watch, TV or headset keeps its panel's orientation.
+            let turns = device.info().form_factor.is_none_or(sim_core::rotation::turns);
             let announced = Arc::new(AtomicBool::new(false));
             let watch_frames = |display: &Display| {
                 let (announced, this) = (announced.clone(), std::thread::current());
@@ -251,6 +259,7 @@ fn spawn_capture(
             let mut last_seed = None;
             let mut frame_id = 0u64;
             let mut next_check = Instant::now();
+            let mut watched_blank = false;
             while !shared.stop.load(Ordering::Relaxed) {
                 if hidden.load(Ordering::Acquire) {
                     drop((watch, inner_watch));
@@ -302,6 +311,13 @@ fn spawn_capture(
                             }
                             (None, None) => &main,
                         };
+                        // The device's orientation, whoever turned it (#800): one call to the
+                        // service per look, and the window redraws only when it changed.
+                        let on_carplay = carplay.is_some();
+                        let orientation = if on_carplay || !turns { None } else { device.orientation().ok().flatten() };
+                        if shared.follow(orientation, on_carplay) {
+                            shared.wake();
+                        }
                         if let Some(surface) = display.surface_handle()
                             && current.as_ref().is_none_or(|(s, _)| s.as_raw() != surface.as_raw())
                         {
@@ -337,6 +353,20 @@ fn spawn_capture(
                     if matches!((before, change), (Change::Unverified(_), Change::Contents(_))) {
                         eprintln!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
                     }
+                    // While the window asks (a foldable's posture change in 3D), each frame's verdict
+                    // goes before it does, and once at the ask: blank or lit (sim_core::screen_hold).
+                    let watching = shared.watch_blank.load(Ordering::Relaxed);
+                    if !watching {
+                        shared.blank.store(false, Ordering::Relaxed);
+                    } else if first || fresh || !watched_blank {
+                        let lit = match (&carplay, &inner) {
+                            (Some(_), _) => true,
+                            (None, Some(inner)) if shown == Screen::Inner => sim_coresim::autoreleasepool(|| inner.lit()),
+                            _ => sim_coresim::autoreleasepool(|| main.lit()),
+                        };
+                        shared.blank.store(!lit, Ordering::Relaxed);
+                    }
+                    watched_blank = watching;
                     if first || fresh {
                         changed = fresh;
                         frame_id += 1;

@@ -64,6 +64,25 @@
               ],
               "type": "string"
             },
+            "runner": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stock"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "simee"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "runtime_id": {
               "type": "string"
             },
@@ -89,7 +108,8 @@
             "available",
             "platform",
             "form_factor",
-            "sub_platform"
+            "sub_platform",
+            "runner"
           ],
           "type": "object"
         },
@@ -105,7 +125,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (also wait for the CPU to settle), profile (daemons to leave off). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS when set, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: admission refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(\"slim\"), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -134,7 +154,7 @@
             "type": "string"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "env": {
@@ -147,7 +167,8 @@
           "profile": {
             "description": "iOS only",
             "enum": [
-              "slim"
+              "slim",
+              "automobile"
             ],
             "type": "string"
           },
@@ -381,7 +402,7 @@
             "type": "boolean"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -412,11 +433,11 @@
         "readOnlyHint": true,
         "title": "screen"
       },
-      "description": "Screen size in pixels, the space tap, swipe and touch take; display car is Android Auto's head unit (car_start). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, observe.",
+      "description": "Screen size in pixels, the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned); display car is Android Auto's head unit (car_start). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "display": {
@@ -428,6 +449,10 @@
               "car"
             ],
             "type": "string"
+          },
+          "panel": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -463,11 +488,11 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The device's screen as an image, returned in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, a small fraction of the full PNG's bytes (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are the screenshot's own size at full resolution; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width to get them. tap and swipe take the units of the `screen` tool, which equal width and height except on a folded Android foldable (screenshot: its outer screen as scanned out; screen: the size its guest lays out for). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?. Toolsets: core, observe.",
+      "description": "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are the full-resolution size; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer screen as scanned out; screen: the size its guest lays out for). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "display": {
@@ -541,11 +566,11 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "display": {
@@ -602,11 +627,11 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are device pixels, the space `screen` reports (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "display": {
@@ -631,6 +656,10 @@
               "left",
               "right"
             ]
+          },
+          "panel": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -711,7 +740,7 @@
             "type": "string"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "hold_ms": {
@@ -753,7 +782,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -794,7 +823,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -835,7 +864,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -876,7 +905,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "path": {
@@ -924,7 +953,7 @@
             "type": "boolean"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -958,7 +987,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app (iOS: args, env, shaped, malloc_stack_logging); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, set?. Toolsets: core, apps.",
+      "description": "Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "args": {
@@ -972,7 +1001,7 @@
             "type": "string"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "env": {
@@ -994,6 +1023,10 @@
             "type": "string"
           },
           "shaped": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
+          "ui_trace": {
             "description": "iOS only",
             "type": "boolean"
           }
@@ -1039,7 +1072,7 @@
             "type": "string"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -1079,7 +1112,7 @@
             "type": "boolean"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -1113,7 +1146,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "mode": {
@@ -1157,7 +1190,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "latitude": {
@@ -1196,7 +1229,7 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` for the boot and later calls answer from it; a window before the stream, a predicate or a `last` other than <n>s|m|h|d is answered by log show. Android: the console's critical lines, then logcat (info and up), at most lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else what emu wrote to the AVD. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?. Toolsets: core, observe.",
+      "description": "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, a predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -1204,7 +1237,7 @@
             "type": "string"
           },
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "last": {
@@ -1286,7 +1319,7 @@
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "set": {
@@ -1335,6 +1368,25 @@
                 ],
                 "type": "string"
               },
+              "runner": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "stock"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      "simee"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runtime_id": {
                 "type": "string"
               },
@@ -1360,7 +1412,8 @@
               "available",
               "platform",
               "form_factor",
-              "sub_platform"
+              "sub_platform",
+              "runner"
             ],
             "type": "object"
           },
@@ -1485,11 +1538,11 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate the device 90° clockwise, or to an orientation (iOS). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate the device 90° clockwise, or to an orientation (iOS). On an iPhone Duo, the orientation is sent with a sweep to where the hinge rests, so the hinge doesn't move and the inner screen turns too. That pose is, in order: where simee last left the hinge (about 1.5 s; dropped when the lit screen contradicts it, or a newer pose was logged), else the last pose SpringBoard logged in the past hour (about 3.5 s), else its whole log if it has been up longer (about 6 s per day of uptime), else the lit screen; refused when none says. A new hinge angle and orientation pair first parses SpringBoard's settings (about 4 s more, once). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
-            "description": "A device's UDID, name or `booted`",
+            "description": "UDID, name or `booted`",
             "type": "string"
           },
           "orientation": {

@@ -1,15 +1,19 @@
 //! Pure, dependency-light simee building blocks. No FFI, no I/O (`net` and `hostfs` name the
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
+pub mod agtrace;
 pub mod androidmem;
 pub mod body;
+pub mod ca_trust;
 pub mod carplay;
+pub mod cert;
 pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
 pub mod contrast;
 pub mod debug;
 pub mod device;
+pub mod device_icons;
 pub mod duo;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
@@ -25,8 +29,10 @@ pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
 pub mod hid;
+pub mod hinge;
 pub mod hostfs;
 pub mod hprof;
+pub mod http_body;
 pub mod idle;
 pub mod indigo;
 pub mod launchd;
@@ -34,6 +40,7 @@ pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
 pub mod mark;
+pub mod memory;
 pub mod net;
 pub mod network;
 pub mod overlay;
@@ -51,6 +58,7 @@ pub mod pointer;
 pub mod r8;
 pub mod reuse;
 pub mod rotation;
+pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
 pub mod shot;
@@ -61,5 +69,8 @@ pub mod vhal;
 pub mod wear;
 pub mod window;
 pub mod worker;
+pub mod xcode;
+pub mod xcode_host;
+pub mod xctrace;
 pub mod xr;
 pub mod yuv;

@@ -14,6 +14,8 @@
 //! whose guests rotate ([`turns`]) are followed.
 
 use crate::form_factor::FormFactor;
+use crate::gesture::ScreenEdge;
+use crate::hid::Orientation;
 
 /// Quarter turns clockwise, from the device's natural orientation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -60,6 +62,12 @@ impl Rotation {
         Self::from_quarters(self.quarters() + 1)
     }
 
+    /// This turn, then `next` on top of it: an iPhone Duo's inner screen, stored a quarter from
+    /// upright, on a device turned to landscape shows its frames turned by both.
+    pub fn then(self, next: Rotation) -> Rotation {
+        Self::from_quarters(self.quarters() + next.quarters())
+    }
+
     /// The turn that undoes this one.
     pub fn inverse(self) -> Rotation {
         Self::from_quarters(4 - self.quarters())
@@ -96,6 +104,44 @@ impl Rotation {
         // Undoing the turn on the screen's own size gives the panel pixel.
         self.inverse().panel_to_screen((sx, sy), (sw, sh))
     }
+
+    /// Where point `(x, y)` of the upright screen lies on the `raw` panel (its pixels as stored),
+    /// as a continuous position: what an API touch in upright pixels becomes before it is
+    /// normalized against the panel (#943). Unlike [`Rotation::screen_to_panel`] it keeps the
+    /// fraction (a point at a pixel's centre stays at the centre of the panel pixel shown there);
+    /// points off the screen are clamped onto its edge.
+    pub fn upright_to_panel(self, (x, y): (f64, f64), raw: (u32, u32)) -> (f64, f64) {
+        let (w, h) = (f64::from(raw.0), f64::from(raw.1));
+        let (sw, sh) = if self.is_sideways() { (h, w) } else { (w, h) };
+        let along = |v: f64, n: f64| if v.is_finite() { v.clamp(0.0, n) } else { 0.0 };
+        let (x, y) = (along(x, sw), along(y, sh));
+        match self {
+            Self::Deg0 => (x, y),
+            Self::Deg90 => (y, h - x),
+            Self::Deg180 => (w - x, h - y),
+            Self::Deg270 => (w - y, x),
+        }
+    }
+
+    /// The edge of a panel turned this far clockwise to show upright that shows as the screen's
+    /// `edge`: a drag from the screen's edge starts on that edge of the panel (an iPhone Duo's
+    /// inner home edge, the screen's bottom, is its stored frame's right).
+    pub fn panel_edge(self, edge: ScreenEdge) -> ScreenEdge {
+        use ScreenEdge::{Bottom, Left, Right, Top};
+        let order = [Top, Right, Bottom, Left];
+        let at = order.iter().position(|e| *e == edge).unwrap_or(0);
+        order[(at + 4 - self.quarters() as usize) % 4]
+    }
+
+    /// A touch at point `p` of the upright screen as the `raw` panel (its pixels as stored) takes
+    /// it, with the screen edge a drag from the bezel starts on: unchanged unturned.
+    pub fn touch_on_panel(self, (x, y): (f32, f32), edge: Option<ScreenEdge>, raw: (u32, u32)) -> ((f32, f32), Option<ScreenEdge>) {
+        if self == Self::Deg0 {
+            return ((x, y), edge);
+        }
+        let (px, py) = self.screen_to_panel((f64::from(x), f64::from(y)), raw);
+        ((px as f32, py as f32), edge.map(|e| self.panel_edge(e)))
+    }
 }
 
 /// Whether a device of `form_factor` turns its display: phones, tablets and foldables. A TV, a
@@ -103,6 +149,47 @@ impl Rotation {
 /// guests don't rotate, and simee never turns their frames).
 pub fn turns(form_factor: FormFactor) -> bool {
     matches!(form_factor, FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)
+}
+
+/// How far an iOS device's screen frames (`raw` pixels, as its framebuffer stores them) turn
+/// clockwise to show upright (#913, #899).
+///
+/// `screen` is the screen's own interface orientation (`uiOrientation`, [`Orientation::from_ui`]),
+/// what simctl's screenshot turns by. It is the whole turn: it already counts an iPhone Duo's inner
+/// screen's stored quarter (that screen reports landscape-left's value in portrait, checked on iOS
+/// 27.2), and it stays put where the interface doesn't follow the device (an iPhone held upside
+/// down keeps its last interface orientation). Where the screen doesn't say, the turn is the
+/// screen's stored turn ([`crate::duo::stored_turn`]) then the `device`'s interface orientation
+/// (backboardd's through [`ios_interface`], read only then), as the desktop composes them, so an
+/// iPhone held upside down doesn't turn by 180° there either. A device
+/// whose form factor doesn't turn ([`turns`]: a watch, a TV, a headset) shows its panel as stored.
+pub fn ios_upright(
+    device_type_id: &str,
+    form_factor: Option<FormFactor>,
+    raw: (u32, u32),
+    screen: Option<Orientation>,
+    device: impl FnOnce() -> Orientation,
+) -> Rotation {
+    if !form_factor.is_none_or(turns) {
+        return Rotation::Deg0;
+    }
+    match screen {
+        Some(ui) => ui.rotation(),
+        None => crate::duo::stored_turn(device_type_id, raw).then(device().rotation()),
+    }
+}
+
+/// The interface orientation an iOS device of `form_factor` shows while backboardd reports the
+/// device at `device`, for [`ios_upright`]'s fallback: an iPhone's interface doesn't follow the
+/// device upside down (simctl's screenshot of an iPhone 17 turned landscape-right then upside down
+/// stays 2622x1206 on iOS 27.2), so there it stays at `last`, the interface orientation last
+/// known, or portrait without one. Every other orientation, and every other form factor, is the
+/// device's.
+pub fn ios_interface(form_factor: Option<FormFactor>, device: Orientation, last: Option<Orientation>) -> Orientation {
+    if device == Orientation::PortraitUpsideDown && form_factor == Some(FormFactor::Phone) {
+        return last.filter(|o| *o != Orientation::PortraitUpsideDown).unwrap_or(Orientation::Portrait);
+    }
+    device
 }
 
 /// The logcat tags whose lines say the guest rotated its display ([`guest_rotation`]), and the
@@ -183,6 +270,205 @@ pub fn rotate_rgba_into(src: &[u8], width: u32, height: u32, rotation: Rotation,
 mod tests {
     use super::*;
 
+    const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+    const DUO: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+    /// An iPhone 17's framebuffer: portrait in every orientation (rotating turns the picture, not
+    /// the surface).
+    const IPHONE_PX: (u32, u32) = (1206, 2622);
+
+    /// The turn for each orientation, in [`Orientation::ALL`]'s order: a turned iPhone, an iPhone
+    /// Duo's outer screen (stored upright) and its inner screen (stored a quarter turn from upright,
+    /// then turned with the device: #903's "the Duo inner screen in LandscapeRight: 180°").
+    #[test]
+    fn an_ios_screen_turns_by_its_stored_turn_then_the_orientation() {
+        use Rotation::{Deg0, Deg90, Deg180, Deg270};
+        let phone = Some(FormFactor::Phone);
+        type Case<'a> = (&'a str, Option<FormFactor>, (u32, u32), [Rotation; 4]);
+        let cases: [Case; 4] = [
+            (IPHONE, phone, IPHONE_PX, [Deg0, Deg90, Deg180, Deg270]),
+            (DUO, Some(FormFactor::Foldable), crate::duo::OUTER_PX, [Deg0, Deg90, Deg180, Deg270]),
+            (DUO, Some(FormFactor::Foldable), crate::duo::INNER_PX, [Deg90, Deg180, Deg270, Deg0]),
+            // A device of unknown form factor turns, as the desktop does.
+            (IPHONE, None, IPHONE_PX, [Deg0, Deg90, Deg180, Deg270]),
+        ];
+        for (device_type, form_factor, raw, want) in cases {
+            for (o, want) in Orientation::ALL.into_iter().zip(want) {
+                assert_eq!(ios_upright(device_type, form_factor, raw, None, || o), want, "{device_type} {raw:?} {o:?}");
+            }
+        }
+    }
+
+    /// The screen's own interface orientation wins and is the whole turn, as read on iOS 27.2:
+    /// an iPhone held upside down after landscape-right keeps its landscape interface (simctl's
+    /// screenshot is 2622x1206), and an iPhone Duo's inner screen reports its stored quarter
+    /// already (portrait reads `uiOrientation` 3), agreeing with the composed turn.
+    #[test]
+    fn the_screens_interface_orientation_is_the_whole_turn() {
+        let phone = Some(FormFactor::Phone);
+        let upside_down = || Orientation::PortraitUpsideDown;
+        let kept = Orientation::from_ui(3);
+        assert_eq!(ios_upright(IPHONE, phone, IPHONE_PX, kept, upside_down), Rotation::Deg90);
+        assert_eq!(ios_upright(IPHONE, phone, IPHONE_PX, kept, upside_down).turned(IPHONE_PX), (2622, 1206));
+        let read = |o: Orientation| -> Orientation { panic!("backboardd isn't read when the screen says ({o:?})") };
+        // The Duo's inner screen: the device's orientation and the `uiOrientation` read with it.
+        let inner = crate::duo::INNER_PX;
+        let ff = Some(FormFactor::Foldable);
+        for (device, ui) in [
+            (Orientation::Portrait, 3),
+            (Orientation::LandscapeLeft, 1),
+            (Orientation::LandscapeRight, 2),
+            (Orientation::PortraitUpsideDown, 4),
+        ] {
+            let turn = ios_upright(DUO, ff, inner, Orientation::from_ui(ui), || read(device));
+            assert_eq!(turn, ios_upright(DUO, ff, inner, None, || device), "{device:?}: the screen agrees with the composed turn");
+        }
+        // Where it doesn't say (0, ambiguous), backboardd's orientation decides.
+        assert_eq!(ios_upright(IPHONE, phone, IPHONE_PX, Orientation::from_ui(0), || Orientation::LandscapeLeft), Rotation::Deg270);
+    }
+
+    /// A watch, a TV and a headset keep their panel's orientation whatever backboardd reports, and
+    /// only an iPhone Duo's inner-screen-sized framebuffer has a stored turn.
+    #[test]
+    fn screens_that_dont_turn_stay_as_stored() {
+        for ff in [FormFactor::Watch, FormFactor::Tv, FormFactor::Vision] {
+            for o in Orientation::ALL {
+                let some = "com.apple.CoreSimulator.SimDeviceType.Some-Device";
+                assert_eq!(ios_upright(some, Some(ff), (400, 500), None, || o), Rotation::Deg0);
+                assert_eq!(ios_upright(some, Some(ff), (400, 500), Some(o), || o), Rotation::Deg0);
+            }
+        }
+        assert_eq!(crate::duo::stored_turn(IPHONE, crate::duo::INNER_PX), Rotation::Deg0, "not a Duo");
+        assert_eq!(crate::duo::stored_turn(DUO, crate::duo::OUTER_PX), Rotation::Deg0, "the outer screen");
+        assert_eq!(crate::duo::stored_turn(DUO, (100, 100)), Rotation::Deg0, "CarPlay's display");
+        assert_eq!(crate::duo::stored_turn(DUO, crate::duo::INNER_PX), crate::duo::INNER_TURN);
+    }
+
+    /// The picture a screenshot gives (#913, #899): the stored frame turned by [`ios_upright`]
+    /// has simctl's size and the interface's top-left corner at its own. A device turned
+    /// landscape-right draws its interface a quarter turn counter-clockwise on the panel (its
+    /// top-left at the panel's bottom-left), landscape-left a quarter clockwise (the panel's
+    /// top-right), upside down a half (the bottom-right); the Duo's inner screen is stored as the
+    /// former before any turn.
+    #[test]
+    fn a_turned_screen_comes_out_upright_at_simctls_size() {
+        let (w, h) = (6, 13);
+        let mark = [255, 0, 0, 255];
+        let panel = |(x, y): (u32, u32), (w, h): (u32, u32)| {
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&mark);
+            crate::frame::Frame { width: w, height: h, rgba }
+        };
+        let phone = Some(FormFactor::Phone);
+        let cases = [
+            ("iPhone portrait", IPHONE, Orientation::Portrait, (0, 0), (w, h)),
+            ("iPhone landscape-right", IPHONE, Orientation::LandscapeRight, (0, h - 1), (h, w)),
+            ("iPhone landscape-left", IPHONE, Orientation::LandscapeLeft, (w - 1, 0), (h, w)),
+            ("iPhone upside down", IPHONE, Orientation::PortraitUpsideDown, (w - 1, h - 1), (w, h)),
+        ];
+        for (what, device_type, o, top_left, size) in cases {
+            let turn = ios_upright(device_type, phone, (w, h), Some(o), || o);
+            let shot = crate::overlay::upright(panel(top_left, (w, h)), turn);
+            assert_eq!((shot.width, shot.height), size, "{what}");
+            assert_eq!(shot.rgba[..4], mark, "{what}: the interface's top-left corner is the picture's");
+        }
+        // The iPhone 17 in landscape: simctl's 2622x1206, not the stored 1206x2622.
+        assert_eq!(ios_upright(IPHONE, phone, IPHONE_PX, None, || Orientation::LandscapeLeft).turned(IPHONE_PX), (2622, 1206));
+        // The Duo's inner screen: landscape (2853x2007) in portrait and upside down, tall turned.
+        let inner = crate::duo::INNER_PX;
+        let ff = Some(FormFactor::Foldable);
+        for (o, size, top_left) in [
+            (Orientation::Portrait, (2853, 2007), (0, inner.1 - 1)),
+            (Orientation::LandscapeRight, (2007, 2853), (inner.0 - 1, inner.1 - 1)),
+            (Orientation::PortraitUpsideDown, (2853, 2007), (inner.0 - 1, 0)),
+            (Orientation::LandscapeLeft, (2007, 2853), (0, 0)),
+        ] {
+            let turn = ios_upright(DUO, ff, inner, None, || o);
+            assert_eq!(turn.turned(inner), size, "Duo inner {o:?}");
+            // The interface's top-left corner, where the stored turn then the orientation put it.
+            assert_eq!(turn.panel_to_screen(top_left, inner), (0, 0), "Duo inner {o:?}");
+        }
+    }
+
+    /// An upright point lands on the panel pixel shown there, keeping its fraction, in every turn:
+    /// the centre of each upright pixel is the centre of the panel pixel [`Rotation::panel_to_screen`]
+    /// shows at it, and a point off the screen is clamped onto its edge (#943).
+    #[test]
+    fn an_upright_point_lands_where_the_panel_shows_it() {
+        let raw = (6, 13);
+        for turn in Rotation::ALL {
+            let (sw, sh) = turn.turned(raw);
+            for px in 0..raw.0 {
+                for py in 0..raw.1 {
+                    let (sx, sy) = turn.panel_to_screen((px, py), raw);
+                    let at = turn.upright_to_panel((f64::from(sx) + 0.5, f64::from(sy) + 0.5), raw);
+                    assert_eq!(at, (f64::from(px) + 0.5, f64::from(py) + 0.5), "{turn:?} panel ({px}, {py})");
+                }
+            }
+            // The screen's corners are the panel's, and off-screen points stay on it.
+            for (x, y) in [(-5.0, -5.0), (f64::from(sw) + 9.0, f64::from(sh) + 9.0), (f64::NAN, 1.0)] {
+                let (px, py) = turn.upright_to_panel((x, y), raw);
+                assert!((0.0..=6.0).contains(&px) && (0.0..=13.0).contains(&py), "{turn:?} ({x}, {y}) -> ({px}, {py})");
+            }
+        }
+        // An iPhone 17 in landscape-right (a quarter turn to upright): the upright top-left corner
+        // is the panel's bottom-left, the upright top-right its top-left.
+        let iphone = (1206, 2622);
+        assert_eq!(Rotation::Deg90.upright_to_panel((0.0, 0.0), iphone), (0.0, 2622.0));
+        assert_eq!(Rotation::Deg90.upright_to_panel((2622.0, 0.0), iphone), (0.0, 0.0));
+        assert_eq!(Rotation::Deg270.upright_to_panel((0.0, 0.0), iphone), (1206.0, 0.0));
+        assert_eq!(Rotation::Deg0.upright_to_panel((12.5, 7.25), iphone), (12.5, 7.25), "unturned: as it is");
+    }
+
+    /// Without the screen's own orientation, an iPhone held upside down keeps the interface it
+    /// had (landscape after landscape, portrait with nothing known), so its screenshot and its
+    /// touches don't turn by 180°; an iPad and an iPhone Duo do turn upside down (review of #913).
+    #[test]
+    fn an_iphone_upside_down_keeps_its_last_interface() {
+        use Orientation::*;
+        let phone = Some(FormFactor::Phone);
+        assert_eq!(ios_interface(phone, PortraitUpsideDown, Some(LandscapeRight)), LandscapeRight);
+        assert_eq!(ios_interface(phone, PortraitUpsideDown, None), Portrait);
+        assert_eq!(ios_interface(phone, PortraitUpsideDown, Some(PortraitUpsideDown)), Portrait);
+        for o in [Portrait, LandscapeLeft, LandscapeRight] {
+            assert_eq!(ios_interface(phone, o, Some(LandscapeRight)), o, "{o:?} follows the device");
+        }
+        for ff in [Some(FormFactor::Tablet), Some(FormFactor::Foldable), None] {
+            assert_eq!(ios_interface(ff, PortraitUpsideDown, Some(LandscapeLeft)), PortraitUpsideDown, "{ff:?}");
+        }
+        // Composed as the API does: an iPhone 17 turned landscape-right then upside down, its
+        // screen saying nothing, stays a quarter turn (2622x1206), as simctl's screenshot does.
+        let iphone = (1206, 2622);
+        let turn = ios_upright(IPHONE, phone, iphone, None, || ios_interface(phone, PortraitUpsideDown, Some(LandscapeRight)));
+        assert_eq!((turn, turn.turned(iphone)), (Rotation::Deg90, (2622, 1206)));
+    }
+
+    /// Each screen edge maps to the panel edge whose middle shows there ([`Rotation::panel_to_screen`]).
+    #[test]
+    fn screen_edges_map_to_the_panel_edge_shown_there() {
+        let (w, h) = (10, 20);
+        let middle = |e: ScreenEdge, (w, h): (u32, u32)| match e {
+            ScreenEdge::Top => (w / 2, 0),
+            ScreenEdge::Bottom => (w / 2, h - 1),
+            ScreenEdge::Left => (0, h / 2),
+            ScreenEdge::Right => (w - 1, h / 2),
+        };
+        let on_edge = |e: ScreenEdge, (x, y): (u32, u32), (sw, sh): (u32, u32)| match e {
+            ScreenEdge::Top => y == 0,
+            ScreenEdge::Bottom => y == sh - 1,
+            ScreenEdge::Left => x == 0,
+            ScreenEdge::Right => x == sw - 1,
+        };
+        for turn in Rotation::ALL {
+            for edge in [ScreenEdge::Top, ScreenEdge::Right, ScreenEdge::Bottom, ScreenEdge::Left] {
+                let panel = turn.panel_edge(edge);
+                let shown = turn.panel_to_screen(middle(panel, (w, h)), (w, h));
+                assert!(on_edge(edge, shown, turn.turned((w, h))), "{turn:?}: panel {panel:?} shows at {shown:?}, not on {edge:?}");
+            }
+        }
+        assert_eq!(Rotation::Deg90.panel_edge(ScreenEdge::Top), ScreenEdge::Left);
+    }
+
     /// A frame whose every pixel is its own index, so a turned frame says where each came from.
     fn indexed(w: u32, h: u32) -> Vec<u8> {
         (0..w * h).flat_map(|i| i.to_le_bytes()).collect()
@@ -203,6 +489,24 @@ mod tests {
         for r in Rotation::ALL {
             assert_eq!(Rotation::from_degrees(r.degrees()), Some(r));
             assert_eq!(Rotation::from_quarters(r.quarters() + r.inverse().quarters()), Rotation::Deg0);
+            assert_eq!(r.then(r.inverse()), Rotation::Deg0);
+            assert_eq!((r.then(Rotation::Deg0), Rotation::Deg0.then(r)), (r, r));
+        }
+        assert_eq!(Rotation::Deg90.then(Rotation::Deg270), Rotation::Deg0);
+        assert_eq!(Rotation::Deg90.then(Rotation::Deg90), Rotation::Deg180);
+        // A turned frame turned again is the frame turned by both.
+        let (w, h) = (3, 2);
+        let src = indexed(w, h);
+        for a in Rotation::ALL {
+            for b in Rotation::ALL {
+                let mut once = vec![0; src.len()];
+                let (w1, h1) = rotate_rgba_into(&src, w, h, a, &mut once);
+                let mut twice = vec![0; src.len()];
+                let (w2, h2) = rotate_rgba_into(&once, w1, h1, b, &mut twice);
+                let mut both = vec![0; src.len()];
+                assert_eq!(rotate_rgba_into(&src, w, h, a.then(b), &mut both), (w2, h2));
+                assert_eq!(both, twice, "{a:?} then {b:?}");
+            }
         }
         // Android's ROTATION_270 (a phone turned with its top to the right, as after stock's
         // first `rotate`) is the panel turned a quarter clockwise.
@@ -351,5 +655,19 @@ mod tests {
                 println!("{w}x{h} {r:?}: median {:.2} ms", times[times.len() / 2]);
             }
         }
+    }
+
+    #[test]
+    fn screen_edges_and_touches_map_onto_a_turned_panel() {
+        use ScreenEdge::{Bottom, Left, Right, Top};
+        assert_eq!([Top, Right, Bottom, Left].map(|e| Rotation::Deg0.panel_edge(e)), [Top, Right, Bottom, Left]);
+        assert_eq!([Top, Right, Bottom, Left].map(|e| Rotation::Deg90.panel_edge(e)), [Left, Top, Right, Bottom]);
+        assert_eq!([Top, Right, Bottom, Left].map(|e| Rotation::Deg180.panel_edge(e)), [Bottom, Left, Top, Right]);
+        // An iPhone Duo's inner screen (2007x2853 stored, a quarter turn to upright): the upright
+        // bottom-left corner is the stored frame's bottom-right, and the home edge its right.
+        let raw = (2007, 2853);
+        assert_eq!(Rotation::Deg90.touch_on_panel((0.0, 2006.0), Some(Bottom), raw), ((2006.0, 2852.0), Some(Right)));
+        assert_eq!(Rotation::Deg90.touch_on_panel((2852.0, 0.0), None, raw), ((0.0, 0.0), None));
+        assert_eq!(Rotation::Deg0.touch_on_panel((12.5, 7.25), Some(Top), raw), ((12.5, 7.25), Some(Top)), "unturned: as it is");
     }
 }

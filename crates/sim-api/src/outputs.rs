@@ -29,7 +29,8 @@ const DEFS: &[(&str, &str)] = &[
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
-            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null"#,
+            platform: "ios"|"android", form_factor: string|null, sub_platform: string|null,
+            runner: "stock"|"simee"|null"#,
     ),
     (
         "admission",
@@ -139,6 +140,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("devices", "[{...@device_fields, parked?: boolean, parked_since?: string|null}]"),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
+        "tooling_inventory",
+        r#"{platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+            running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
+            items: [{kind: "system_image"|"renderer"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
+                id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
+                in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
+                home?: string, image?: string|null, loaded?: boolean, image_installed?: boolean, empty?: boolean,
+                entries?: number, partial?: [string]}],
+            totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
+    ),
+    (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",
@@ -165,6 +177,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [string]}",
     ),
     ("admission_check", "@admission"),
+    (
+        "farm_status",
+        r#"{ceiling: number|null, running: number, devices: [object], queue: [{position: number, pid: number, method: string,
+            subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
+            headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
+            reasons: [string]}], dir: string|null}"#,
+    ),
+    ("farm_ceiling", "{ceiling: number|null}"),
     ("settle", "{settle_s: number, ...@load}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),
@@ -357,7 +377,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "network_state",
         "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
-            inspecting?: boolean, pinned?: [string], inspected_by?: number, stale?: {pid?: number, since_ms?: number,
+            inspecting?: boolean, pinned?: [string], trust_note?: string, inspected_by?: number, stale?: {pid?: number, since_ms?: number,
             ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),
     (
@@ -369,12 +389,34 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string}]"#,
     ),
     (
+        "network_har",
+        "{path: string, bytes: number, entries: number, tunnels_skipped: number, flows_dropped: number, bodies_dropped: number,
+            headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
+    ),
+    (
         "network_inspect",
         r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
-            certificate: string}, trust?: string, body_limit?: number, was_inspecting?: boolean, ca_removed?: boolean,
-            proxy_cleared?: boolean, recovered?: boolean}"#,
+            certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
+            ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
     ("network_clear", "null"),
+    (
+        "certs",
+        r#"{platform: "android"|"ios", system: number, user: number, certs: [{sha256: string, label: string, subject: string,
+            issuer: string, not_before: number, not_after: number, expires: string, expired: boolean, is_ca: boolean,
+            store: "system"|"user", removable: boolean, simee: boolean, file?: string, added?: boolean, disabled?: boolean}],
+            inspection_ca: {present: boolean, trusted: boolean|null, sha256: string|null, subject: string|null, expires: string|null, known_sha256: [string]},
+            notes: [string], system_store?: string, overlay?: boolean}"#,
+    ),
+    (
+        "cert_install",
+        r#"{installed: boolean, already: boolean, sha256: string, label: string, subject: string, store: "system"|"user",
+            file?: string, note?: string}"#,
+    ),
+    (
+        "cert_remove",
+        r#"{removed: [{store: "system"|"user", file?: string}], sha256: string, label: string, subject: string, note?: string}"#,
+    ),
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),
     ("audio_volume", "null"),
     ("audio_route", "null"),
@@ -406,10 +448,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", "null"),
+    (
+        "memory",
+        r#"{host_rss_bytes: number|null, balloon: "none"|"waiting"|"active", reporting: boolean, balloon_bytes: number,
+            target_bytes: number, reported_bytes: number, released_bytes: number,
+            guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
+    ),
     ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
     (
         "fold",
-        "{angle?: number|null, posture?: string, folded?: boolean, display?: string, width?: number, height?: number, postures?: [string]}",
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, folded?: boolean, display?: string, \
+         width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
+         duration?: number|null, orientation?: string|null, seconds?: number}",
     ),
     ("xr", "[string]"),
     ("touchpad", "null"),

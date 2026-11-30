@@ -9,7 +9,11 @@ use crate::methods::Session;
 
 /// Every running device's usage, costliest first, with simee's own and the host's totals.
 pub fn devices_usage(s: &mut Session) -> Result<Value, String> {
-    let report = sim_host::global().usage();
+    labelled(s, &sim_host::global().usage())
+}
+
+/// `report` as `devices_usage` returns it: each row labelled from its backend's listing.
+pub(crate) fn labelled(s: &mut Session, report: &Report) -> Result<Value, String> {
     // The simulator listing only when a simulator is running; an AVD's config only for AVDs running.
     let ios: Vec<DeviceInfo> = if report.devices.iter().any(|d| d.kind == Some(Kind::Simulator)) {
         crate::ios::call(&mut s.ios, "devices", &json!({"booted": true}))
@@ -20,7 +24,7 @@ pub fn devices_usage(s: &mut Session) -> Result<Value, String> {
         Vec::new()
     };
     let android = s.android.backend();
-    rows(&report, &ios, |avd| android.running_info(avd))
+    rows(report, &ios, |avd| android.running_info(avd))
 }
 
 /// `report` as JSON, each device labelled from `ios` (by UDID) or `android` (by AVD name); a
@@ -63,6 +67,7 @@ mod tests {
             platform,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
         .with_kind(kind)
     }

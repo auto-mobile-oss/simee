@@ -138,7 +138,11 @@ apps one by injecting a capture shim (`shims/ios-camera`) and feeding it live fr
   is over the 103-byte socket limit (`ios_feed::socket_path`, which creates and checks a private 0700 per-user directory there; the socket itself is 0600). Each reader says the size and rate it
   wants and is sent BGRA frames, each with its size, the source's frame number and the link's
   generation, as the source produces them. Readers of one source share one capture. Relinking
-  (`Feed::set_source`) moves every reader to the new source without a reconnect.
+  (`Feed::set_source`) moves every reader to the new source without a reconnect. The shim asks for
+  protocol 2: each frame crosses into the app as an IOSurface (a Mach name the shim checks in to the
+  device's launchd_sim, found from the host with `-[SimDevice lookup:error:]`) instead of socket
+  bytes, about a tenth of the CPU ([research/camera-feed-v2.md](research/camera-feed-v2.md)); it
+  falls back to bytes on a feed without surfaces, and `SIMEE_CAMERA_PROTOCOL=1` asks for bytes.
 - `libsimee-camera.dylib` is the library to insert. It links only libSystem and does nothing unless
   `SIMEE_CAMERA_SOCKET` is set and the process is a user-installed app (its executable is under
   `Containers/Bundle/Application`, not in an `.appex`). Then it loads `libsimee-camera-hooks.dylib`
@@ -245,6 +249,13 @@ through, and what common app flows need though a slim clone still spends CPU on 
 table at compile time and rejects an entry that isn't an Apple launchd label (`com.apple.` and a
 name), one listed twice, one on the keep list, and one with no `why` or no `breaks`. The profile's
 labels are the table's, in order; `sim-api` reads them from it.
+
+A second table, `AUTOMOBILE`, is what AutoMobile turns off in every simulator it creates
+(PosterBoard, chronod and liveactivitiesd: wallpaper, widgets and Live Activities), copied with
+AutoMobile's own measurements rather than measured here. `create {profile: "automobile"}` writes it
+before the first boot as AutoMobile does; `boot` and `profile` take it like `slim`. `slim` keeps
+liveactivitiesd (`SLIM_KEPT`). [research/automobile-ios-defaults.md](research/automobile-ios-defaults.md)
+has AutoMobile's defaults, the comparison and the device check.
 
 An entry is added only with evidence: its cost measured on its own, and the app flows a test needs
 (launch, the keyboard, push, the photos picker, the AutoMobile harness) checked on a device

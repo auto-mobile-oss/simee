@@ -32,6 +32,7 @@ to use fewer resources.
 | Bluetooth & UWB | A built-in Bluetooth 4.2 controller on stock's `bluetooth` port and a UCI responder on its `uwb` port (a named console, the guest's `hvc2`), with no peers: the stack starts at boot and stays up, `cmd bluetooth_manager disable`/`enable` both work, UWB reports READY, and `IUwb` is looked up once instead of about once a second (API 36, 5 minutes of logcat, 2026-11-25). Discovery finds nothing; pairing needs netsim ([research](research/bluetooth.md), [#31](https://github.com/kaeawc/simee/issues/31)) |
 | Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36) |
 | Network | virtio-net at stock's net slot (26, MAC `52:54:00:12:34:56`), so the guest has the `eth0` the radio HAL configures from the modem's `+CGCONTRDP` reply (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Behind it, a user-mode NAT in the emu process (`crates/emu-vmm/src/net`, smoltcp for TCP; no root, entitlement or host interface): TCP, UDP and ping (unprivileged ICMP sockets) to anywhere the host reaches; 10.0.2.2 is the host's loopback and 10.0.2.3 forwards to the host's resolver (`/etc/resolv.conf`), as on stock. The cellular network validates (NetworkMonitor's HTTPS probe returns 204). The guest is untrusted, so its flows are capped by emu's open-file limit (raised at start to 10240 on macOS): 1024 TCP connections (256 still connecting; a SYN past that is reset), 512 UDP and 64 ICMP flows, with 128 descriptors kept for the console, adb bridge and display; a DNS flow closes at its last answer. `EMU_NET=link` keeps the link and drops the NAT (for `scripts/net-bench.sh`). Not yet: IPv6, inbound port forwarding (`redir`), IP fragments from the guest, VPN-scoped resolvers |
+| Wi-Fi | Images that enable `VirtioWifi` (API 31 and later), with `EMU_VIRTIO_WIFI=1`: a virtio mac80211_hwsim radio (slot 13; stock's `virtio-wifi` on PCI), so the guest's `wlan0` (`02:<port>:00:00:00`) associates with an open access point in emu, "AndroidWifi" (stock's BSSID, channel 6, legacy rates to 54 Mbps), and gets 10.0.2.16/24 from the AP's DHCP server; its traffic goes through a second NAT with eth0's limits split between the two and the console's `network` conditions applied to both. Android saves the network at every boot (`googlesdksetup`) and makes it the validated default network, as on stock; `svc wifi disable` falls back to `eth0`. Code: `crates/emu-vmm/src/net/wifi/` (802.11, hwsim's netlink messages, DHCP; unit-tested on any host) and `virtio/wifi.rs`. Stock comparison: `docs/reference/stock-board.md` "Wi-Fi". Not yet: on by default, WPA networks, more than one station, IPv6, Wi-Fi between devices |
 | Images | Phone API 35, 36, 37 and Wear boot (5–8 s warm; Wear gets stock's +512 MB below 1 GB). Phone API 31, 32 and 33 (`google_apis`) boot to the launcher and API 31 and 33 show Gboard (2026-11-26; boot times not yet measured); the Bluetooth stack on API 31 and 32 stays up since the controller answers Read Encryption Key Size (#78; an API 32 phone's adapter stayed on for 5 minutes with no stack restart and 0 crashes, 2026-11-26), and `screenrecord` records on both since they draw over the goldfish pipe (#64; 5 s while swiping: 159 frames at 720x1280 on API 31, 168 on API 32, 2026-11-26). AutoMobile's harness (booted `-no-audio`): API 31 and 33 pass 40 of 43 tools and API 32 39 (all fail the two audio tools and snapshots; API 32 also `recentApps`, over virtio-gpu too, 2026-11-26). Automotive: the vehicle HAL channel (`qemud:car`) and the virtio-snd card are implemented but not yet booted ([Automotive](#automotive)). Android XR (`google-xr`, `android-xr-*`, `ai-glasses`; provisioned from the `google_xr` site) gets the dual-mode mouse and `qemud:xr_service` (console `xr`), not yet booted: it gets the virtio-snd card too |
 | Wear OS | New AVDs: 512 MB (booted with stock's +512 MB), `hw.mainKeys=yes`, no D-pad, and for round screens `boot.prop`'s `ro.emulator.circular=true`, which reaches the guest as a `qemu-props` property and bootconfig `androidboot.emulator.circular=1`. The rotary turns 15 units (degrees) per click, like stock; the console's `EV_REL:REL_WHEEL:<n>` stays raw |
 | TV | New AVDs: 2 GB, `hw.mainKeys=yes`, `hw.dPad=yes`. The D-pad keys, centre included, reach the guest through `qwerty2.kl`; not yet checked on a running TV image |
@@ -56,7 +57,8 @@ simee list --platform android                          # the same AVDs through s
 
 Flags: `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only` (all disk writes kept in
 memory, several instances per AVD), `-wipe-data`, `-show-kernel`, `-verbose` (prints vCPU exit
-counts at shutdown), `-no-boot-anim`. The rest of the SDK emulator's flags are accepted and
+counts at shutdown), `-no-boot-anim`, `-prop NAME=VALUE` (to the guest's `qemu-props`, as stock;
+recent images set most names as `vendor.NAME`, so it can't change the image's own properties). The rest of the SDK emulator's flags are accepted and
 ignored for now.
 
 ## Linux hosts with KVM
@@ -143,9 +145,10 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 `fastboot.forceColdBoot = yes`, which made every stock boot of such an AVD cold: 15 s instead of
 2.8 s. Delete that line from an older AVD's `config.ini` to get quick boots back.)
 
-AVDs the stock emulator runs list as `Booted`. The stock emulator (36.x, macOS) does not write the
-`pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`; it
-holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
+AVDs the stock emulator runs list as `Booted`. The stock emulator 36.x (macOS) does not write the
+`pid_<pid>.ini` that simee's `emu` writes to `~/Library/Caches/TemporaryItems/avd/running`
+(the stock discovery directory, which macOS or a cache cleaner may empty: `emu` checks every 2 s
+and writes its file back, #832); stock 37.x writes its own `pid_<pid>.ini` there too (#927); it holds `<avd>/multiinstance.lock` and writes the qemu PID to `<avd>/hardware-qemu.ini.lock`. simee
 reads that PID, checks it is alive and a qemu started with the exact pair `-avd <name>`, and takes
 the ports from `-port N` (adb is N + 1) or `-ports C,A`, else from the emulator-range port it
 listens on. The process facts come from the kernel for that one PID, with nothing spawned:
@@ -244,7 +247,19 @@ newer revision, or `-dhu-beta` over a stable install (or the reverse), installs 
 (platform-tools for the machine it runs on; system images are host-independent; the renderer is
 Apple silicon's on macOS and the host's own elsewhere, so Linux x86_64 gets the `.so` one; Google
 publishes none for arm64 Linux), downloads it with the system's `/usr/bin/curl` (resumable, into `$ANDROID_HOME/.downloads`),
-checks size and sha1, unpacks it with `/usr/bin/unzip` and moves it into the standard SDK layout.
+checks size and sha1, unpacks it with `/usr/bin/unzip` into a staged directory
+(`.downloads/staged/<package-path>/<revision>/`, with a `staged.json` naming the package,
+revision, sha1, URL, time and size; built in a hidden directory beside it and renamed into
+place whole) and then applies it: a rename into the standard SDK layout.
+A complete install it replaces is kept as the package's one rollback copy
+(`simee/previous/<package-path>/<revision>-<unique>/`, its `previous.json` written before the
+copy moves in), until the next apply of that package or 7 days, and every apply and rollback is
+a line in `simee/tooling/history.jsonl` (revisions as the manifest writes them: `36`, not
+`36.0.0`). Staging, applying and rolling back a package hold its lock
+(`simee/locks/<package>.lock`), so two installs of one package take turns. What an interrupted
+run leaves (scratch under `.downloads/scratch/`, half-built stages, rollback entries with no
+package) is removed by the next run on that package or by pruning, except a scratch directory
+marked `KEPT` after an undo failed, which holds what to move back by hand.
 Installed packages are skipped, manifests are cached for a day, and the archive is deleted once
 unpacked. Disk images (`*.img`) don't go through a plain unzip: each streams out of the archive
 (`unzip -p`) into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
@@ -267,11 +282,13 @@ the Vulkan loader, ICDs (MoltenVK, lavapipe with its LLVM, SwiftShader) and vali
 It goes to `$ANDROID_HOME/simee/renderer/<revision>/` (with a `renderer.properties` marker
 recording revision and sha1, and a `current` symlink to the newest), never `emulator/`, so
 sdkmanager's own package tracking is never confused. `-provision` installs it unless the SDK
-already has a renderer; `-provision-renderer` updates to the newest stable revision and removes
-older ones.
+already has a renderer; `-provision-renderer` updates to the newest stable revision. Older revisions
+are not removed at install (a running emu may still load a library from the one it started
+with): the one `current` named before is recorded in `simee/renderer/previous.json` as the
+rollback copy, and pruning (`Sdk::prune`) removes the others, and that one after 7 days.
 
-At boot emu uses the SDK's own `emulator/lib64` when present, else the newest
-`simee/renderer/*/lib64`, and points gfxstream's launcher directory at its parent (where it
+At boot emu uses the SDK's own `emulator/lib64` when present, else the revision `current`
+names (the newest complete one if `current` names none), and points gfxstream's launcher directory at its parent (where it
 finds `lib64/vulkan` and `lib64/gles_*`). `emu-gfxstream` preloads the backend's dependencies
 leaves-first from that directory (`@rpath` load commands on macOS, `DT_NEEDED` on Linux, whose
 backend has no `RUNPATH`), so they resolve without any rpath. On macOS libraries gfxstream
@@ -365,6 +382,11 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   `hw.lcd.vsync=30` in the AVD's `config.ini` (emu honours it as stock does) settles 0.12 cores
   lower, with no frames lost at software mode's rate
   ([benchmarks](benchmarks.md#software-mode-through-emu--avd)).
+  Under the hypervisor, vsync is not worth adapting: an idle API 36 device takes about 0.05 of a
+  host core, SurfaceFlinger and the composer about 0.01 of it, and the image's composer offers one
+  display mode, so SurfaceFlinger's idle timer has nothing to drop to. emu also can't set those
+  properties at boot (qemu-props' `vendor.` prefix and SELinux). Measured 2026-11-29 on a loaded
+  host, not publishable: [research/idle-vsync.md](research/idle-vsync.md).
 - **The software-lite profile** (`emu -create-avd NAME -sysdir system-images/android-36/default/x86_64
   -profile software-lite`, also with `-provision … -create-avd`): a 540x960 screen at 240 dpi and
   `hw.lcd.vsync=30` together, for hosts where the guest and SwiftShader share a few cores. Measured
@@ -808,6 +830,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
+     running-instance advertisement and the display socket, then calls `_exit` with the same code
+     (#829): the renderer's C++ static destructors no longer run beside threads the guest started
+     in it. It moved no time: SIGINT to process gone took 140, 162 and 162 ms before (median
+     162) and 140, 170 and 179 ms after (median 170), on an API 36 google_apis phone 20 s after
+     `sys.boot_completed` (M3 Max, 2026-11-29, host load 17 to 27, no quiet gate, so not a
+     `docs/benchmarks.md` row). Console `kill` and the guest's power-off still exit 0, SIGINT
+     130, and none left the advertisement or `display.sock` behind.
 - **Plain `fsync` for guest flushes.** `std`'s `sync_data` is `F_FULLFSYNC` on macOS, which
   drains the drive cache. It was 75% of the userdata disk thread's time, and APEX
   decompression on first boot took more than 270 s; with plain `fsync` it takes about 70 s.
@@ -1177,6 +1207,43 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   all-black test (0.3 s a screenshot) ran on every poll of the black screen, and it timed
   `sys.boot_completed` only after the first frame. Numbers in
   [benchmarks](benchmarks.md#emulator-internals).
+
+- **CPU profiling in the guest (simpleperf, #745).** The software clock events sample as they do
+  on stock; hardware events work on neither. Both emulators ran the same commands on two fresh
+  AVDs of the API 36 `google_apis` arm64 image (M3 Max, macOS 26.6.2, stock emulator 37.2.13,
+  2026-11-29, 1-minute host load about 11), with a debuggable Compose app scrolled by
+  `adb shell input swipe`:
+
+  | Command (`adb shell simpleperf ...`) | emu | stock |
+  |---|---|---|
+  | `record --app <pkg>` (default event `cpu-cycles`) | `Event type 'cpu-cycles' is not supported` | the same |
+  | `list hw` | empty | empty |
+  | `record --app <pkg> -e cpu-clock -f 1000 -g --duration 6`, app scrolling | 1,526 samples | 1,917 samples |
+  | the same, app idle on its first screen (`--duration 8`) | 0 samples | 0 samples |
+  | `record -e cpu-clock -f 1000 -p <busy loop> --duration 3` (root) | 3,009, 3,007 | 3,007, 3,005 |
+  | `record -e task-clock`, the same loop | 3,011, 3,008 | 3,005, 2,994 |
+  | `record -a -e cpu-clock -f 1000 --duration 3` (4 vCPUs, mostly idle) | 11,818, 11,064 | 12,032, 12,033 |
+
+  - `Samples recorded: 0` means the app used no CPU while recording: an idle Compose screen draws
+    nothing, and its process's `utime` and `stime` didn't move over 3 s. Sample counts follow how
+    long the app runs, so the scrolling rows differ by run, not by emulator. Under a 1-minute host
+    load near 60 both emulators got about a third of the 1 kHz rate for a busy loop (emu 1,168,
+    stock 971 in 3 s).
+  - `cpu-cycles` needs the guest's armv8 PMU driver, which binds only when `ID_AA64DFR0_EL1.PMUVer`
+    is non-zero. Hypervisor.framework's default vCPU reports `PMUVer` 0
+    (`hv_vcpu_config_get_feature_reg` gives `ID_AA64DFR0_EL1` = `0x10305006`). Stock's device
+    tree has a `pmu` node (`arm,armv8-pmuv3`, PPI 7) and its kernel has `CONFIG_ARM_PMUV3=y`, but
+    the driver never binds: `/sys/bus/platform/devices/pmu` has no `driver`, and
+    `/sys/bus/event_source/devices` lists no `armv8_pmuv3`. emu's board has no `pmu` node; adding
+    one would change nothing while `PMUVer` is 0.
+  - The framework emulates a PMU only for a VM with EL2 enabled (`hv_vm_config_set_el2_enabled`,
+    macOS 15 and later; this M3 Max's `hv_vm_config_get_el2_supported` says yes). With EL2
+    disabled, as both emulators run, PMU registers trap to the VMM, and emu reads them as zero and
+    ignores writes. Running guests at EL2 changes the boot contract and puts the guest kernel
+    under nested virtualization. Its cost, and whether the emulated counters raise the overflow
+    interrupts sampling needs, are not yet measured.
+  - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
+    callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
 ## Development
 

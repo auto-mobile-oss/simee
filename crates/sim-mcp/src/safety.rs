@@ -33,7 +33,8 @@ use crate::tools::{self, VIEW_TOOL};
 /// app and its data, a container, the keychain, a preference), kill a process, (for `shutdown`)
 /// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
 /// down and erase as it does, (`network_inspect`) add a root CA to a device and decrypt its
-/// HTTPS, or take both away, or delete performance history nothing replaces (`perf_record_delete`
+/// HTTPS, or take both away, (`cert_install`, `cert_remove`) add any root CA to a device, which
+/// lets whoever holds its key read the device's TLS, or take one away, or delete performance history nothing replaces (`perf_record_delete`
 /// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
 /// at `records_gb: 0`). A policy may add tools (`confirm`).
 pub const CONFIRM: &[&str] = &[
@@ -48,14 +49,18 @@ pub const CONFIRM: &[&str] = &[
     "shutdown",
     "unlink",
     "network_inspect",
+    "cert_install",
+    "cert_remove",
     "perf_record_delete",
     "perf_retention",
 ];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
-/// `console` for a command that stops the emulator or deletes a snapshot, and `network_flows`
-/// with `reveal: true` (decrypted bodies and credential headers as sent).
-pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows"];
+/// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
+/// with `reveal: true` (decrypted bodies and credential headers as sent), `network_har` with
+/// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
+/// host's ceiling for a client limited to some devices (it limits every device).
+pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -75,6 +80,8 @@ pub fn confirm_sentence(tool: &str) -> String {
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
+        "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         _ => "every time",
     };
     format!(
@@ -202,7 +209,7 @@ impl Safety {
         {
             return Verdict::Refuse(refusal);
         }
-        let sometimes = destructive_args(tool, args);
+        let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
         let asks = CONFIRM.contains(&tool) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());
@@ -611,15 +618,56 @@ fn what_it_does(
                              `records_gb: 0` deletes every record"
             .to_owned(),
         "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
+        "farm_ceiling" => format!(
+            "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
+             only this client's devices",
+            text("ceiling")
+        ),
         "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
         "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
+        "network_inspect" if args.get("on") == Some(&Value::Bool(true)) && args.get("trust").and_then(Value::as_str) == Some("manual") => {
+            format!(
+                "route {on}'s HTTPS through simee's proxy and leave its simee root CA in Download for you to install from \
+                 Settings: simee adds nothing to the device's stores itself, and a CA you install stays trusted after inspection \
+                 is turned off until you remove it in Settings; whoever holds that CA's key can read and change the device's TLS \
+                 traffic. Requests' headers and bodies (tokens, cookies) are recorded once the device trusts it"
+            )
+        }
         "network_inspect" if args.get("on") == Some(&Value::Bool(true)) => format!(
             "make {on} trust this host's simee root CA and decrypt its HTTPS: requests' headers and bodies (tokens, cookies) are \
              recorded"
         ),
         "network_inspect" => format!("turn HTTPS inspection off on {on}: its simee CA and proxy setting are removed"),
+        "cert_install" => {
+            let scope = match args.get("scope").and_then(Value::as_str) {
+                Some("user") => "its user CA store (apps that opt in trust it)",
+                _ => "its trusted roots (on Android, the system store every app trusts, until reboot)",
+            };
+            // Name the CA from the PEM, so a person approves a certificate, not "a root CA".
+            let ca = match args.get("pem").and_then(Value::as_str).map(sim_core::cert::Cert::parse_text) {
+                Some(Ok(c)) => format!("the root CA `{}` (subject `{}`, SHA-256 `{}`)", c.label(), c.subject, c.sha256),
+                Some(Err(e)) => format!("a root CA simee can't read ({e})"),
+                None => "a root CA".to_owned(),
+            };
+            format!("add {ca} to {scope} on {on}: whoever holds that CA's key can read and change the device's TLS traffic")
+        }
+        "cert_remove" => {
+            // `certs` prints only the start of a SHA-256, and the call takes that: say which it is.
+            let print = text("fingerprint");
+            let digits = print.chars().filter(char::is_ascii_hexdigit).count();
+            let which = if digits >= 64 { format!("with SHA-256 `{print}`") } else { format!("whose SHA-256 starts `{print}`") };
+            format!("remove the CA {which} from {on}: apps stop trusting it, and inspection through it stops working")
+        }
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
+        }
+        "network_har" => {
+            let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
+                (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
+                (true, false) => "request and response bodies (which may hold tokens and personal data)",
+                _ => "bearer tokens, cookies and API keys",
+            };
+            format!("write the decrypted HTTPS of {on} to `{}` (mode 0600): {what}", text("path"))
         }
         "console" => {
             let commands = console_commands(args).join("; ").replace(['\r', '\n'], " ");
@@ -670,8 +718,18 @@ enum Destructive {
     Console(sim_core::console::Effects),
     /// A batch of preferences with a delete in it.
     Deletes,
-    /// A `network_flows` that reveals secrets (`reveal: true`).
+    /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
+    /// them (`bodies` or `reveal`).
     Reveals,
+    /// A `farm_ceiling` that sets the ceiling, from a client limited to some devices.
+    Ceiling,
+}
+
+/// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
+/// holds every boot of this user's simee processes, so it asks first. Reading it doesn't.
+fn ceiling_for_some(policy: &ClientPolicy, tool: &str, args: &Value) -> Option<Destructive> {
+    let sets = args.get("ceiling").is_some_and(|v| !v.is_null());
+    (tool == "farm_ceiling" && sets && policy.devices.is_some()).then_some(Destructive::Ceiling)
 }
 
 /// The commands a `console` call sends.
@@ -697,6 +755,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
         "network_flows" => (!tools::read_only_call(tool, args)).then_some(Destructive::Reveals),
+        "network_har" => {
+            (sim_api::catalog::call_effect(tool, args) == Some(sim_api::catalog::Effect::Danger)).then_some(Destructive::Reveals)
+        }
         _ => None,
     }
 }
@@ -826,6 +887,16 @@ impl Backend for Guard {
                 "devices_usage" => {
                     if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "id"));
+                    }
+                }
+                // The farm's devices as `devices_usage`'s, and a queued boot only when the client
+                // may see every device it boots (`running` still counts them all: the ceiling does).
+                "farm_status" => {
+                    if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "id"));
+                    }
+                    if let Some(rows) = result.get_mut("queue").and_then(Value::as_array_mut) {
+                        rows.retain(|q| q["devices"].as_array().into_iter().flatten().all(|d| self.visible(&json!({"id": d}), "id")));
                     }
                 }
                 // A link shows both its members: one the client may not see hides it.

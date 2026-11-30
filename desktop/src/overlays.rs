@@ -14,11 +14,11 @@
 //! All of it is drawn by Rune over the screen, never into the device's frames (screenshots,
 //! streams and recordings don't have it), and the layers over the screen are inert. The loupe
 //! draws the screen again, larger and point-sampled: Android's shown pixels, upright or turned,
-//! and on iOS the last capture (Rune samples a zero-copy native surface bilinearly whatever its
-//! `image_filter`, so the loupe can't reuse it). Pixels are read for a press in ruler or
-//! magnifier mode, and on iOS when the magnifier first comes over the screen: one capture (iOS)
-//! or one read of the shown frame (Android), kept until the next press and dropped by Clear, a
-//! device switch, or the overlays hiding. Off, none of it is built, sampled or polled. It is the
+//! and on iOS the live zero-copy native surface itself (Rune point-samples a native surface under
+//! `image_filter(Nearest)` since rune#2823, so the loupe copies nothing and shows the screen as it
+//! is now). Pixels are read only for a press in ruler or magnifier mode, for a snap or a pick: one
+//! capture (iOS) or one read of the shown frame (Android), kept until the next press and dropped
+//! by Clear, a device switch, or the overlays hiding. Off, none of it is built, sampled or polled. It is the
 //! main window's: pop-outs and the 3D view don't show it.
 
 use rune::tok::{radius, type_};
@@ -68,8 +68,8 @@ pub enum Command {
     Clear,
 }
 
-/// The frame a press read, upright, and the device it was read from. Kept as Rune pixels, so the
-/// iOS loupe draws it and a pick or a snap reads it in place.
+/// The frame a press read, upright, and the device it was read from. Kept as Rune pixels, so a
+/// pick or a snap reads it in place.
 #[derive(Clone, Debug)]
 struct Snapshot {
     udid: String,
@@ -299,15 +299,12 @@ fn pick(picks: &mut Vec<Rgb>, c: Rgb) {
     picks.push(c);
 }
 
-/// The pointer over the screen: the loupe follows it in magnifier mode. On iOS the loupe draws
-/// a capture, so one is taken when the loupe first comes over the screen.
+/// The pointer over the screen: the loupe follows it in magnifier mode. Hovering reads no pixels:
+/// the loupe draws the screen as it is drawn.
 pub fn on_pointer(s: &mut State, p: &PointerEvent) {
     if s.overlays.mode == Mode::Loupe && shown(s) {
         let (w, h) = s.screen_size();
         s.overlays.pointer = Some((p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
-        if s.live.is_some() && snapshot_of(s).is_none() {
-            s.overlays.snapshot = snapshot(s);
-        }
     }
 }
 
@@ -317,17 +314,18 @@ pub fn on_leave(s: &mut State) {
 }
 
 /// The frame on screen, upright: a capture of the iOS framebuffer, or the Android (or headless)
-/// frame the view shows. Read once per press, never per frame.
+/// frame the view shows, turned as the view turns it (an iPhone Duo's inner screen is stored a
+/// quarter turn from upright, as a turned Android panel lies). Read once per press, never per frame.
 fn snapshot(s: &State) -> Option<Snapshot> {
     let udid = s.selected.clone()?;
     let frame = match &s.live {
         Some(live) => live.capture().ok()?,
         None => {
             let pixels = s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels);
-            let frame = pixels.with_rgba(|width, height, rgba| Frame { width, height, rgba: rgba.to_vec() })?;
-            geo::upright(frame, s.screen_rotation())
+            pixels.with_rgba(|width, height, rgba| Frame { width, height, rgba: rgba.to_vec() })?
         }
     };
+    let frame = geo::upright(frame, s.screen_rotation());
     let pixels = Pixels::new();
     pixels.set(frame.width, frame.height, frame.rgba);
     Some(Snapshot { udid, pixels })
@@ -488,14 +486,27 @@ pub fn layer(device: El, s: &State) -> El {
     device.children(out)
 }
 
-/// The pixels the loupe draws and how they lie: on iOS (`live`) the capture, upright (a native
-/// surface can't be point-sampled); otherwise the shown frame as the panel lies.
-fn loupe_source(s: &State, live: bool) -> Option<(&Pixels, Rotation)> {
-    if live {
-        return snapshot_of(s).map(|sn| (&sn.pixels, Rotation::Deg0));
-    }
-    Some((s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels), s.screen_rotation()))
+/// What the loupe draws.
+#[derive(Debug)]
+enum LoupeSource<'a> {
+    /// The live iOS screen: the native surface the screen element presents, and how far it turns
+    /// to show upright (an iPhone Duo's inner screen), as the screen element turns it.
+    Native(Rotation),
+    /// The shown frame and how the panel lies (Android, or a headless scene).
+    Pixels(&'a Pixels, Rotation),
 }
+
+/// What the loupe draws: on iOS (`live`) the native surface, point-sampled under
+/// [`LOUPE_FILTER`]; otherwise the shown frame as the panel lies.
+fn loupe_source(s: &State, live: bool) -> LoupeSource<'_> {
+    if live {
+        return LoupeSource::Native(s.screen_rotation());
+    }
+    LoupeSource::Pixels(s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels), s.screen_rotation())
+}
+
+/// How the loupe samples the screen, native surface or pixels: one block per device pixel.
+const LOUPE_FILTER: ImageFilter = ImageFilter::Nearest;
 
 /// The key of the loupe's turned picture: not the screen's `device-pixels`.
 pub const LOUPE_PIXELS: &str = "overlay-loupe-pixels";
@@ -506,13 +517,18 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
     let (w, h) = s.screen_size();
     let zoom = s.overlays.zoom as f32;
     let [cl, ct, cw, ch] = loupe_content(p, (w, h), zoom);
-    let content = el().key("overlay-loupe-screen").absolute(cl, ct).size(cw, ch).image_filter(ImageFilter::Nearest).inert();
+    let content = el().key("overlay-loupe-screen").absolute(cl, ct).size(cw, ch).image_filter(LOUPE_FILTER).inert();
     let content = match loupe_source(s, s.live.is_some()) {
-        Some((pixels, turn)) if turn != Rotation::Deg0 => {
-            crate::view::turned_as(content, pixels, turn, cw / ch.max(1.0), 0.0, LOUPE_PIXELS, ImageFilter::Nearest)
+        LoupeSource::Native(turn) if turn != Rotation::Deg0 => {
+            crate::view::turned_with(content, turn, cw / ch.max(1.0), 0.0, LOUPE_PIXELS, LOUPE_FILTER, |e| {
+                e.native_surface(&s.native, SurfaceFit::Fill)
+            })
         }
-        Some((pixels, _)) => content.pixels_fit(pixels, SurfaceFit::Fill),
-        None => content,
+        LoupeSource::Native(_) => content.native_surface(&s.native, SurfaceFit::Fill),
+        LoupeSource::Pixels(pixels, turn) if turn != Rotation::Deg0 => {
+            crate::view::turned_as(content, pixels, turn, cw / ch.max(1.0), 0.0, LOUPE_PIXELS, LOUPE_FILTER)
+        }
+        LoupeSource::Pixels(pixels, _) => content.pixels_fit(pixels, SurfaceFit::Fill),
     };
     // The pixel under the pointer.
     let (px, py) = (cl + p.0.floor() * zoom, ct + p.1.floor() * zoom);
@@ -936,6 +952,40 @@ mod tests {
         assert_eq!(p, Some((200.0, 400.0)));
     }
 
+    /// An iPhone Duo's inner screen is stored a quarter turn from upright (#880): the colour pick,
+    /// the ruler's snap and the loupe read the frame the view shows, upright, through the same turn
+    /// the screen takes (`State::screen_rotation`, the live device's turn when it is live).
+    #[test]
+    fn overlays_on_a_duos_inner_screen_read_the_upright_frame() {
+        let mut rt = window(crate::duo_scene);
+        run(&mut rt, Command::Loupe);
+        rt.poll = None;
+        let (raw, turn) = (sim_core::duo::INNER_PX, crate::DUO_INNER_TURN);
+        assert_eq!((rt.state.screen_size(), rt.state.screen_rotation()), (turn.turned(raw), turn));
+        // The live loupe turns the native surface as the screen does.
+        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(t) if t == turn));
+        let screen = info(&rt, "device-screen").expect("the screen").rect;
+        let (w, h) = rt.state.screen_size();
+        let k = screen[2] / w as f32;
+        assert!((screen[3] / h as f32 - k).abs() < 1e-3, "an upright landscape box");
+        for (px, py) in [(100.0, 1800.0), (2700.0, 150.0), (1426.0, 1003.0)] {
+            let (x, y) = (screen[0] + (px + 0.5) * k, screen[1] + (py + 0.5) * k);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            // The stored pixel shown there: the scene's gradient runs across the stored frame.
+            let (sx, sy) = turn.screen_to_panel((f64::from(px), f64::from(py)), raw);
+            let want = [(sx * 255 / raw.0) as u8, (sy * 255 / raw.1) as u8, 200];
+            let got = *rt.state.overlays.picks.last().expect("a pick");
+            let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
+            assert!(near(got[0], want[0]) && near(got[1], want[1]) && got[2] == 200, "({px}, {py}): {got:?} vs {want:?}");
+        }
+        let snap = rt.state.overlays.snapshot.as_ref().expect("the snapshot");
+        assert_eq!(snap.pixels.size(), (w, h), "the snapshot is upright, the screen's size");
+        assert!(info(&rt, LOUPE_PIXELS).is_some(), "the loupe draws the turned picture");
+    }
+
     #[test]
     fn the_snapshot_goes_with_clear_a_device_switch_and_hiding() {
         let press = |rt: &mut Runtime<State>| {
@@ -969,18 +1019,24 @@ mod tests {
     }
 
     #[test]
-    fn the_ios_loupe_draws_the_capture_point_sampled_and_a_turned_one_its_own_picture() {
-        // On iOS the loupe draws the capture, never the native surface: nothing before one.
+    fn the_ios_loupe_draws_the_native_surface_point_sampled_and_a_turned_one_its_own_picture() {
+        // On iOS the loupe draws the live native surface, point-sampled (rune#2823), from the
+        // first hover: no capture is taken to draw it.
+        assert_eq!(LOUPE_FILTER, ImageFilter::Nearest);
         let mut rt = window(crate::demo);
         run(&mut rt, Command::Loupe);
-        assert!(loupe_source(&rt.state, true).is_none(), "no capture yet");
+        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(Rotation::Deg0)), "the native surface, before any press");
         let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
         rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        assert!(info(&rt, "overlay-loupe-screen").is_some() && rt.state.overlays.snapshot.is_none(), "a hover reads no pixels");
         rt.pointer_down(x + w * 0.5, y + h * 0.5);
         rt.pointer_up(x + w * 0.5, y + h * 0.5);
         rt.frame(1.0 / 60.0);
-        let (pixels, turn) = loupe_source(&rt.state, true).expect("the capture");
-        assert_eq!((pixels.size(), turn), ((402, 874), Rotation::Deg0), "the capture, upright");
+        assert!(rt.state.overlays.snapshot.is_some(), "a pick still reads the screen");
+        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(Rotation::Deg0)), "and the loupe still draws the live surface");
+        // Off iOS the loupe draws the shown frame.
+        assert!(matches!(loupe_source(&rt.state, false), LoupeSource::Pixels(p, Rotation::Deg0) if p.size() == (402, 874)));
         // A turned Android screen: the loupe's turned picture has its own key, beside the
         // screen's one `device-pixels`.
         fn turned(s: &mut State) {

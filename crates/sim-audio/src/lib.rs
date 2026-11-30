@@ -38,7 +38,7 @@ pub fn helper() -> Result<PathBuf, String> {
     let src = dir.join("simaudio.swift");
     std::fs::write(&src, HELPER_SOURCE).map_err(|e| e.to_string())?;
     let tmp = dir.join("simaudio.building");
-    let built = Command::new("/usr/bin/xcrun").args(["swiftc", "-O", "-o"]).arg(&tmp).arg(&src).output().map_err(|e| e.to_string())?;
+    let built = sim_core::xcode_host::xcrun().args(["swiftc", "-O", "-o"]).arg(&tmp).arg(&src).output().map_err(|e| e.to_string())?;
     if !built.status.success() {
         return Err(format!("building the audio helper failed: {}", String::from_utf8_lossy(&built.stderr).trim()));
     }

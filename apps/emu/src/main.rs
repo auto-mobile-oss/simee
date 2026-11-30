@@ -94,6 +94,58 @@ fn exit_lines(exits: &[Vec<(&'static str, u64)>]) -> Vec<String> {
         .collect()
 }
 
+/// The steps between a machine that stopped and the process's exit, which [`exit_after_stop`]
+/// runs in this order (#829).
+#[cfg_attr(not(boots), allow(dead_code))]
+trait Exiting {
+    /// `emu.log` (stdout and stderr) and `console.log`.
+    fn flush_logs(&mut self);
+    /// The running-instance file (`console::Advertisement`).
+    fn remove_advertisement(&mut self);
+    /// `<avd>/simee/display.sock` and this process's frame rings.
+    fn remove_display_socket(&mut self);
+    /// Ends the process with `code`.
+    fn exit(&mut self, code: i32) -> !;
+}
+
+/// Ends a process whose machine stopped (a signal, the console's `kill`, the guest's power-off or
+/// a fault): its logs written out, its advertisement and display socket removed, then `_exit` with
+/// the code it always had. No C++ static destructor runs, so the renderer's can't race threads the
+/// guest started in it (a crash or a hang at exit).
+#[cfg_attr(not(boots), allow(dead_code))]
+fn exit_after_stop(code: i32, steps: &mut impl Exiting) -> ! {
+    steps.flush_logs();
+    steps.remove_advertisement();
+    steps.remove_display_socket();
+    steps.exit(code)
+}
+
+/// What a booted instance holds until it exits.
+#[cfg(boots)]
+struct Shutdown<'a> {
+    inst: &'a instance::Instance,
+    advert: Option<console::Advertisement>,
+    display: Option<display_server::DisplayServer>,
+}
+
+#[cfg(boots)]
+impl Exiting for Shutdown<'_> {
+    fn flush_logs(&mut self) {
+        self.inst.flush_logs();
+    }
+    fn remove_advertisement(&mut self) {
+        // Dropped, not only its file removed: its Drop stops whatever keeps the file current
+        // before removing it, so nothing writes it back.
+        drop(self.advert.take());
+    }
+    fn remove_display_socket(&mut self) {
+        drop(self.display.take());
+    }
+    fn exit(&mut self, code: i32) -> ! {
+        emu_hvf::host::exit_now(code)
+    }
+}
+
 fn main() -> ExitCode {
     match real_main() {
         Ok(code) => code,
@@ -416,12 +468,15 @@ fn boot(
             network: inst.network.clone(),
             audio: inst.audio_tap.clone(),
             fold: fold.clone(),
+            balloon: inst.balloon.clone(),
+            guest_ram_bytes: inst.plan(opts).ram_bytes,
+            software_mode: false,
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;
-    let _advert = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    let advert = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
-    let _display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
+    let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.console_port + 1);
     let mut cfg = inst.machine_config(opts, launched)?;
@@ -433,7 +488,7 @@ fn boot(
     if let Some(gpu) = inst.gpu_spec(opts) {
         emu_vmm::start_renderer(gpu);
     }
-    loop {
+    let code = loop {
         let out = emu_vmm::run(cfg, stop.clone())?;
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
             // Power-off, a signal, `kill` or a fault: write out what is queued and finish a WAV's sizes.
@@ -452,7 +507,8 @@ fn boot(
             }
         }
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
-            // What runs from here to the exit: instance state, the renderer's static teardown.
+            // What runs from here to the exit: the logs flushed, the advertisement and display
+            // socket removed (`exit_after_stop`; no static destructors).
             emu_vmm::teardown_step(Some(EXITING), opts.verbose);
         }
         match out.reason {
@@ -468,12 +524,13 @@ fn boot(
             }
             emu_vmm::StopReason::Fault(msg) => {
                 eprintln!("emu: guest fault: {msg}");
-                return Ok(ExitCode::FAILURE);
+                break 1;
             }
             // 130 or 143 when a signal stopped it.
-            _ => return Ok(on_signal::stopped()),
+            _ => break on_signal::stopped_code(),
         }
-    }
+    };
+    exit_after_stop(code, &mut Shutdown { inst: &inst, advert, display })
 }
 
 #[cfg(test)]
@@ -516,6 +573,37 @@ mod tests {
         let soft = was.current.unwrap_or(u64::MAX);
         if soft >= want {
             assert_eq!(raise_nofile(), soft);
+        }
+    }
+
+    /// The order #829 asks for: the logs out first, then the files that tell tools an instance is
+    /// running, then the exit, with the code the stop chose.
+    #[test]
+    fn a_stopped_machine_flushes_its_logs_removes_its_files_then_exits_with_its_code() {
+        #[derive(Default)]
+        struct Steps(Vec<String>);
+        impl Exiting for Steps {
+            fn flush_logs(&mut self) {
+                self.0.push("flush logs".into());
+            }
+            fn remove_advertisement(&mut self) {
+                self.0.push("remove advertisement".into());
+            }
+            fn remove_display_socket(&mut self) {
+                self.0.push("remove display socket".into());
+            }
+            fn exit(&mut self, code: i32) -> ! {
+                self.0.push(format!("exit {code}"));
+                // Unwinds without the panic hook's message.
+                std::panic::resume_unwind(Box::new(code))
+            }
+        }
+        for code in [0, 1, 130, 143] {
+            let mut steps = Steps::default();
+            let exited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exit_after_stop(code, &mut steps)));
+            let got = exited.expect_err("it exits").downcast::<i32>().expect("the exit code");
+            assert_eq!(*got, code);
+            assert_eq!(steps.0, ["flush logs", "remove advertisement", "remove display socket", &format!("exit {code}")]);
         }
     }
 

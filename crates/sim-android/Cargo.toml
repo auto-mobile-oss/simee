@@ -16,6 +16,8 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/native"]
 doctest = false
 
 [dependencies]
+# `certs`: CA store files come back from the guest as base64.
+base64.workspace = true
 emu-avd.workspace = true
 png.workspace = true
 sim-core.workspace = true

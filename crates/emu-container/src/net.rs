@@ -730,9 +730,14 @@ pub fn wait_ready(child: &mut Child, ready: &Ready, log: &Path, deadline: Durati
 
 /// Sends one JSON line to an API socket and requires a `return` in the answer.
 pub fn api_call(socket: &Path, call: &str) -> Result<()> {
+    api_call_with(socket, call, Duration::from_secs(5))
+}
+
+/// [`api_call`] with the read timeout as a parameter.
+pub fn api_call_with(socket: &Path, call: &str, timeout: Duration) -> Result<()> {
     let net = |what: &str, e: std::io::Error| Error::Net(format!("{what} {}: {e}", socket.display()));
     let mut s = UnixStream::connect(socket).map_err(|e| net("connecting to", e))?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| net("configuring", e))?;
+    s.set_read_timeout(Some(timeout)).map_err(|e| net("configuring", e))?;
     s.write_all(call.as_bytes()).and_then(|()| s.write_all(b"\n")).map_err(|e| net("writing to", e))?;
     s.shutdown(Shutdown::Write).map_err(|e| net("writing to", e))?;
     let mut answer = String::new();
@@ -1231,7 +1236,8 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
                 c.write_all(reply.as_bytes()).expect("reply");
                 req
             });
-            let r = api_call(&socket, r#"{"execute":"add_hostfwd"}"#);
+            // A generous timeout: a loaded runner may not schedule the server thread for seconds.
+            let r = api_call_with(&socket, r#"{"execute":"add_hostfwd"}"#, Duration::from_secs(60));
             assert_eq!(server.join().expect("server").trim(), r#"{"execute":"add_hostfwd"}"#);
             assert_eq!(r.is_ok(), ok, "{answer}: {r:?}");
         }

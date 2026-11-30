@@ -13,8 +13,8 @@ use sim_core::hid::Direction;
 use sim_core::xr::XrCommand;
 
 use crate::params::{
-    button, need_str, opt_bool, opt_u64, reading_json, shaped_png_result, shot_shape, str_param, swipe_samples, tap_samples, touch_sample,
-    vehicle_area, vehicle_value,
+    button, need_str, opt_bool, opt_u64, reading_json, shaped_png_result, shot_path_ready, shot_shape, str_param, swipe_samples,
+    tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -59,6 +59,7 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("env", "an Android app starts from an intent, with the environment its zygote gives it"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("malloc_stack_logging", "MallocStackLogging is a simulator process's environment"),
+    ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
 ];
 
 /// Rejects iOS-only boot parameters that ask for something (a `false`, `null`, empty or absent
@@ -498,9 +499,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
         // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
         "screenshot" => match str_param(p, "path") {
-            Some(path) if shot_shape(p)?.is_default() => {
+            Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path).and_then(|()| {
                 d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
-            }
+            }),
             _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
         },
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
@@ -532,9 +533,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
         m if crate::android_controls::METHODS.contains(&m) => crate::android_controls::call(&d, m, p),
-        "network_shape" | "network_state" | "network_clear" | "network_flows" | "network_inspect" | "connections" | "traffic" => {
-            crate::android_net::call(&android, &d, method, p)
-        }
+        "network_shape" | "network_state" | "network_clear" | "network_flows" | "network_har" | "network_inspect" | "connections"
+        | "traffic" => crate::android_net::call(&android, &d, method, p),
+        m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
@@ -832,9 +833,13 @@ mod tests {
     #[test]
     fn launch_refuses_what_only_ios_has() {
         let (mut s, root, adb, _emulator) = session("iosonly");
-        for (key, value) in
-            [("args", json!(["-x"])), ("env", json!({"A": "b"})), ("shaped", json!(true)), ("malloc_stack_logging", json!(true))]
-        {
+        for (key, value) in [
+            ("args", json!(["-x"])),
+            ("env", json!({"A": "b"})),
+            ("shaped", json!(true)),
+            ("malloc_stack_logging", json!(true)),
+            ("ui_trace", json!(true)),
+        ] {
             let err = run(&mut s, "launch", json!({"bundle_id": "com.example.app", key: value})).expect_err(key);
             assert!(err.starts_with(&format!("`launch` takes `{key}` for iOS devices only")), "{err}");
         }

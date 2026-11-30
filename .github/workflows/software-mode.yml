@@ -31,6 +31,7 @@ on:
       - "crates/emu-hvf/**"
       - "crates/emu-kvm/**"
       - "crates/emu-sdk/**"
+      - "crates/emu-sparse/**"
       - "crates/emu-vmm/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
@@ -69,6 +70,7 @@ on:
       - "!crates/emu-gfxstream/src/macho.rs"
       - "!crates/emu-hvf/src/ffi.rs"
       - "!crates/emu-hvf/src/hv.rs"
+      - "!crates/emu-sparse/src/macos.rs"
       - "!crates/emu-vmm/src/hv/**"
       - "!crates/emu-vmm/src/machine.rs"
       - "!crates/sim-api/native/displaytool.entitlements"
@@ -86,7 +88,8 @@ on:
 
 concurrency:
   group: software-mode-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

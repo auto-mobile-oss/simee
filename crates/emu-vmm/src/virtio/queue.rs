@@ -178,6 +178,12 @@ impl Queue {
         Ok(self.pop_into(mem, &mut chain)?.then_some(chain))
     }
 
+    /// Puts back the chain the last [`Queue::pop`] returned, unused: the driver's buffer stays
+    /// available. Only valid right after a successful pop, before its `add_used`.
+    pub fn unpop(&mut self) {
+        self.next_avail = self.next_avail.wrapping_sub(1);
+    }
+
     /// [`Queue::pop`] into `chain` (its descriptors replaced), reusing its allocation: a device
     /// that keeps one `Chain` pops without allocating. Returns whether a chain was popped; on
     /// `false` or an error `chain` holds nothing useful.

@@ -1,6 +1,5 @@
 //! Service context, device sets and devices.
 
-use std::process::Command;
 use std::ptr;
 
 use block2::{Block, RcBlock};
@@ -20,52 +19,16 @@ use crate::rt::{self, CGSize, Library, Obj};
 
 const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
 
-/// Where `xcode-select -s` records the selected developer directory.
-const XCODE_SELECT_LINK: &str = "/var/db/xcode_select_link";
-
-/// The active developer directory: `DEVELOPER_DIR`, else the directory `xcode-select -s` linked,
-/// else `xcode-select -p` (read once per process: every context, API connection, capture and boot
-/// thread asks). Reading the link spares each CLI run a process spawn.
+/// The developer directory to use: `DEVELOPER_DIR`, else the first Xcode that has SimulatorKit
+/// (the selection link, `xcode-select -p`, an installed Xcode; `sim_core::xcode`), resolved once per
+/// process. The error names what was tried.
 pub fn developer_dir() -> Result<String> {
-    if let Ok(dir) = std::env::var("DEVELOPER_DIR")
-        && !dir.is_empty()
-    {
-        return Ok(dir);
-    }
-    static SELECTED: std::sync::OnceLock<std::result::Result<String, String>> = std::sync::OnceLock::new();
-    SELECTED
-        .get_or_init(|| {
-            if let Some(dir) = linked_dir(std::fs::read_link(XCODE_SELECT_LINK).ok(), |p| p.is_dir()) {
-                return Ok(dir);
-            }
-            let out = Command::new("/usr/bin/xcode-select").arg("-p").output().map_err(|e| format!("xcode-select -p: {e}"))?;
-            let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if out.status.success() && !dir.is_empty() { Ok(dir) } else { Err("xcode-select -p returned nothing".to_owned()) }
-        })
-        .clone()
-        .map_err(Error::Unavailable)
+    sim_core::xcode_host::developer_dir().map_err(Error::Unavailable)
 }
 
-/// The developer directory the selection link names, when it is usable as is: an absolute path to
-/// an existing directory, as `xcode-select -p` would print it. Anything else (no link, a relative
-/// or dangling target) leaves the answer to `xcode-select -p` itself.
-fn linked_dir(target: Option<std::path::PathBuf>, is_dir: impl Fn(&std::path::Path) -> bool) -> Option<String> {
-    let target = target?;
-    let dir = target.to_str()?.trim_end_matches('/');
-    (target.is_absolute() && !dir.is_empty() && is_dir(&target)).then(|| dir.to_owned())
-}
-
-/// SimulatorKit inside a frameworks directory.
-const SIMULATOR_KIT: &str = "SimulatorKit.framework/SimulatorKit";
-
-/// Where SimulatorKit may be for a developer directory, in the order to try: Xcode 27 ships it in
-/// the app's `Contents/SharedFrameworks`, earlier Xcodes in `Contents/Developer/Library/
-/// PrivateFrameworks`. A developer directory that isn't an app's `Contents/Developer` (the
-/// Command Line Tools, which have none) gets only the second.
+/// Where SimulatorKit may be for a developer directory, in the order to try.
 fn simulator_kit_candidates(developer_dir: &str) -> Vec<String> {
-    let dir = developer_dir.trim_end_matches('/');
-    let shared = dir.strip_suffix("/Contents/Developer").map(|app| format!("{app}/Contents/SharedFrameworks/{SIMULATOR_KIT}"));
-    shared.into_iter().chain([format!("{dir}/Library/PrivateFrameworks/{SIMULATOR_KIT}")]).collect()
+    sim_core::xcode::simulator_kit_paths(developer_dir)
 }
 
 /// Loads the first SimulatorKit of [`simulator_kit_candidates`] that opens, else
@@ -177,23 +140,7 @@ mod boot_options_tests {
 
 #[cfg(test)]
 mod developer_dir_tests {
-    use std::path::PathBuf;
-
     use super::*;
-
-    #[test]
-    fn the_selection_link_is_used_only_when_it_names_a_directory() {
-        let xcode = PathBuf::from("/Applications/Xcode.app/Contents/Developer");
-        assert_eq!(linked_dir(Some(xcode.clone()), |_| true).as_deref(), Some("/Applications/Xcode.app/Contents/Developer"));
-        assert_eq!(
-            linked_dir(Some(PathBuf::from("/Library/Developer/CommandLineTools/")), |_| true).as_deref(),
-            Some("/Library/Developer/CommandLineTools")
-        );
-        assert_eq!(linked_dir(Some(xcode), |_| false), None, "a removed Xcode: ask xcode-select");
-        assert_eq!(linked_dir(Some(PathBuf::from("Xcode.app/Contents/Developer")), |_| true), None, "relative");
-        assert_eq!(linked_dir(Some(PathBuf::from("/")), |_| true), None);
-        assert_eq!(linked_dir(None, |_| true), None, "no link");
-    }
 
     #[test]
     fn simulator_kit_is_looked_for_where_xcode_27_moved_it_then_where_it_was() {
@@ -228,31 +175,6 @@ mod developer_dir_tests {
         };
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/SharedFrameworks/"), "{msg}");
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/Developer/Library/PrivateFrameworks/"), "{msg}");
-    }
-
-    /// The link against the spawn this replaces (no simulator service is touched).
-    ///     cargo test --release -p simee-coresim developer_dir_cost -- --ignored --nocapture
-    #[test]
-    #[ignore = "benchmark"]
-    fn developer_dir_cost() {
-        let median = |f: &dyn Fn() -> String| {
-            let mut runs: Vec<(f64, String)> = (0..15)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    let dir = f();
-                    (t.elapsed().as_secs_f64() * 1000.0, dir)
-                })
-                .collect();
-            runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            runs.swap_remove(runs.len() / 2)
-        };
-        let (spawn, printed) = median(&|| {
-            let out = Command::new("/usr/bin/xcode-select").arg("-p").output().expect("xcode-select");
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        });
-        let (link, linked) = median(&|| linked_dir(std::fs::read_link(XCODE_SELECT_LINK).ok(), |p| p.is_dir()).unwrap_or_default());
-        assert_eq!(linked, printed, "the link names what xcode-select prints");
-        println!("developer dir: xcode-select -p {spawn:.3} ms, link {link:.3} ms ({linked})");
     }
 }
 
@@ -762,6 +684,7 @@ impl Device {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
     }
 
@@ -783,6 +706,7 @@ impl Device {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
         .with_kind(kind)
     }
@@ -1252,6 +1176,42 @@ impl Device {
         }
     }
 
+    /// A send right to the Mach service `name` in the device's launchd_sim namespace
+    /// (`-[SimDevice lookup:error:]`): a name the device's own processes registered or checked in,
+    /// which the host's bootstrap can't see. The caller owns the right (release it, or hand it to
+    /// [`crate::SurfaceOutbox::from_send_right`]).
+    pub fn look_up_port(&self, name: &str) -> Result<u32> {
+        let sel = sel!(lookup:error:);
+        rt::require(&self.obj, sel)?;
+        let mut error: *mut NSError = std::ptr::null_mut();
+        // SAFETY: `lookup:error:` takes (NSString, NSError**) and returns a mach_port_t (0 on failure).
+        let port: u32 = unsafe { msg_send![&*self.obj, lookup: &*rt::nsstring(name), error: &mut error] };
+        if port == 0 {
+            return Err(rt::raw_error("look up a device service", error));
+        }
+        Ok(port)
+    }
+
+    /// The device's orientation as backboardd holds it: whatever last rotated it (simee, another
+    /// simee process, Simulator.app), read from the `com.apple.backboardd.orientation` Darwin
+    /// notification state in the device. One call to the service, no process in the device.
+    /// None while the device lies face up or down.
+    pub fn orientation(&self) -> Result<Option<Orientation>> {
+        let sel = sel!(darwinNotificationGetState:name:error:);
+        rt::require(&self.obj, sel)?;
+        let name = rt::nsstring("com.apple.backboardd.orientation");
+        let mut state: u64 = 0;
+        let mut error: *mut NSError = std::ptr::null_mut();
+        // SAFETY: the device responds to the selector (checked above), which takes
+        // (unsigned long long *, NSString *, NSError **) and returns BOOL; `state` and `error`
+        // outlive the call.
+        let ok: bool = unsafe { msg_send![&*self.obj, darwinNotificationGetState: &mut state, name: &*name, error: &mut error] };
+        if !ok {
+            return Err(rt::raw_error("read the orientation", error));
+        }
+        Ok(Orientation::from_backboard(state))
+    }
+
     /// Rotates the device's interface to `orientation`: a GSEvent to SpringBoard's
     /// PurpleWorkspacePort, what Simulator.app's Rotate Left/Right send.
     pub fn set_orientation(&self, orientation: Orientation) -> Result<()> {
@@ -1261,14 +1221,7 @@ impl Device {
         if !matches!(info.form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable) | None) {
             return Err(Error::Invalid(format!("only an iPhone or iPad rotates; {} is {}", info.name, info.label())));
         }
-        let sel = sel!(lookup:error:);
-        rt::require(&self.obj, sel)?;
-        let mut error: *mut NSError = std::ptr::null_mut();
-        // SAFETY: `lookup:error:` takes (NSString, NSError**) and returns a mach_port_t (0 on failure).
-        let port: u32 = unsafe { msg_send![&*self.obj, lookup: &*rt::nsstring("PurpleWorkspacePort"), error: &mut error] };
-        if port == 0 {
-            return Err(rt::raw_error("look up PurpleWorkspacePort", error));
-        }
+        let port = self.look_up_port("PurpleWorkspacePort")?;
         let mut message = orientation.purple_message(port);
         // SAFETY: `message` is a complete 108-byte mach message (header included) in a 112-byte
         // buffer; a send-only call with a timeout doesn't touch receive arguments.

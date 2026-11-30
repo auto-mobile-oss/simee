@@ -148,6 +148,10 @@ impl Backend for TwoSets {
                 Ok(json!({"device": {"udid": udid, "name": q, "state": "Shutdown"}}))
             }
             "links" => Ok(json!([])),
+            "farm_status" => {
+                Ok(json!({"running": 2, "devices": [{"id": "U-A-PHONE", "name": "phone"}, {"id": "U-B-PHONE", "name": "phone"}],
+                "queue": [{"position": 1, "devices": ["U-B-PHONE"]}, {"position": 2, "devices": ["U-A-PHONE"]}]}))
+            }
             _ => Ok(json!({})),
         }
     }
@@ -171,6 +175,38 @@ fn the_policy_judges_a_named_device_in_the_set_the_call_acts_in() {
     assert!(guarded.call("tap", &json!({"device": "phone", "x": 1, "y": 1})).is_ok());
     let refused = guarded.call("tap", &json!({"device": "phone", "set": "B", "x": 1, "y": 1})).expect_err("set B");
     assert!(refused.starts_with(REFUSED), "{refused}");
+}
+
+/// `farm_status` under a policy (#207): the devices and queued boots a client may not touch are
+/// left out; the running count, which the ceiling judges by, still counts them.
+#[test]
+fn the_farm_shows_a_restricted_client_only_its_devices() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(TwoSets), "agent");
+    let st = guarded.call("farm_status", &json!({})).expect("status");
+    assert_eq!(st["devices"], json!([{"id": "U-A-PHONE", "name": "phone"}]));
+    assert_eq!(st["queue"], json!([{"position": 2, "devices": ["U-A-PHONE"]}]));
+    assert_eq!(st["running"], 2);
+    assert!(tools::read_only("farm_status") && !tools::read_only("farm_ceiling"));
+    assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
+}
+
+/// The farm's ceiling (#207) holds every boot of this user's simee processes, so a client limited
+/// to some devices that sets it is asked first; reading it isn't, and an unrestricted client isn't.
+#[test]
+fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let limited = Arc::new(Safety::new(policy, None));
+    let set = limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1}));
+    let Verdict::Confirm(c, _) = set else { panic!("a limited client's farm_ceiling must be confirmed") };
+    assert!(c.message.contains("ceiling to 1") && c.message.contains("every boot"), "{}", c.message);
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1, "confirm": true})), Verdict::Confirm(..)));
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({})), Verdict::Go(..)), "a read");
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": null})), Verdict::Go(..)), "a read");
+    let open = Safety::default();
+    assert!(matches!(open.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1})), Verdict::Go(..)), "any device: its own call");
+    assert!(may_confirm("farm_ceiling") && !may_confirm("farm_status"));
+    assert!(confirm_sentence("farm_ceiling").contains("limited to some devices"));
 }
 
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
@@ -230,4 +266,89 @@ fn inspection_is_confirmed_and_revealing_secrets_is_not_a_read() {
     assert!(guarded.call("network_flows", &json!({"device": "phone", "reveal": true})).expect_err("guard").contains("read-only"));
     assert!(guarded.call("network_flows", &json!({"device": "phone"})).is_ok());
     assert!(confirm_sentence("network_flows").contains("reveal: true"));
+    // A HAR export writes a file: not a read, but asked about only when it writes secrets.
+    let har = json!({"device": "phone", "path": "/tmp/x.har"});
+    assert!(matches!(safety.check(&TwoSets, "agent", "network_har", &har), Verdict::Go(..)));
+    for (extra, says) in [("bodies", "bodies"), ("reveal", "bearer tokens")] {
+        let mut args = har.clone();
+        args[extra] = json!(true);
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "network_har", &args) else { panic!("{extra} must be confirmed") };
+        assert!(c.message.contains("/tmp/x.har") && c.message.contains(says), "{}", c.message);
+    }
+    assert!(may_confirm("network_har") && confirm_sentence("network_har").contains("bodies: true"));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "network_har", &har) else { panic!("a read-only client writes no file") };
+    assert!(why.contains("read-only"), "{why}");
+}
+
+/// `trust: "manual"` is for an image without root (the API refuses it elsewhere), so its confirmation
+/// says the person installs the CA.
+#[test]
+fn inspection_on_the_manual_path_says_the_person_installs_the_ca() {
+    let safety = Arc::new(Safety::default());
+    let ask = |args: Value| match safety.check(&TwoSets, "agent", "network_inspect", &args) {
+        Verdict::Confirm(c, _) => c.message,
+        _ => panic!("network_inspect must be confirmed"),
+    };
+    let manual = ask(json!({"device": "phone", "on": true, "trust": "manual"}));
+    assert!(manual.contains("for you to install") && manual.contains("stays trusted after inspection is turned off"), "{manual}");
+    assert!(!manual.contains("make `phone` trust"), "simee makes nothing trusted on this path: {manual}");
+    assert!(ask(json!({"device": "phone", "on": true})).contains("trust this host's simee root CA"));
+}
+
+/// A root CA's prompt names it (#885): the subject and SHA-256 parsed from the PEM, and the store.
+#[test]
+fn installing_a_ca_names_its_subject_and_fingerprint() {
+    const PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
+    let safety = Arc::new(Safety::default());
+    let ask = |args: Value| match safety.check(&TwoSets, "agent", "cert_install", &args) {
+        Verdict::Confirm(c, _) => c.message,
+        _ => panic!("cert_install must be confirmed"),
+    };
+    let m = ask(json!({"device": "phone", "pem": PEM, "scope": "user"}));
+    let cert = sim_core::cert::Cert::parse(PEM.as_bytes()).expect("fixture parses");
+    assert!(m.contains(&cert.subject) && m.contains(&cert.sha256) && m.contains("user CA store"), "{m}");
+    assert!(m.contains("Example Root CA") && m.contains("f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0"), "{m}");
+    let junk = ask(json!({"device": "phone", "pem": "nope"}));
+    assert!(junk.contains("can't read"), "{junk}");
+}
+
+/// A root CA changes what the device trusts as much as inspection does (#685): installing and
+/// removing one are confirmed for every client, whatever its arguments say, and a read-only
+/// client is refused both; listing is a read.
+#[test]
+fn installing_or_removing_a_ca_is_confirmed() {
+    let safety = Arc::new(Safety::default());
+    let install = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "-----BEGIN CERTIFICATE-----"}));
+    let Verdict::Confirm(c, _) = install else { panic!("cert_install must be confirmed") };
+    assert!(c.message.contains("add a root CA") && c.message.contains("system store") && c.message.contains("`phone`"), "{}", c.message);
+    let user = safety.check(&TwoSets, "agent", "cert_install", &json!({"device": "phone", "pem": "x", "scope": "user", "confirm": true}));
+    let Verdict::Confirm(c, _) = user else { panic!("an agent's own confirm: true doesn't skip the question") };
+    assert!(c.message.contains("user CA store"), "{}", c.message);
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": "f17c965e96132e56"}));
+    let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
+    assert!(c.message.contains("whose SHA-256 starts `f17c965e96132e56`"), "{}", c.message);
+    let full = "f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0";
+    let remove = safety.check(&TwoSets, "agent", "cert_remove", &json!({"device": "phone", "fingerprint": full}));
+    let Verdict::Confirm(c, _) = remove else { panic!("cert_remove must be confirmed") };
+    assert!(c.message.contains(&format!("with SHA-256 `{full}`")) && !c.message.contains("starts"), "{}", c.message);
+    assert!(matches!(safety.check(&TwoSets, "agent", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
+    assert!(may_confirm("cert_install") && may_confirm("cert_remove") && !may_confirm("certs"));
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "certs", &json!({"device": "phone"})), Verdict::Go(..)));
+    for tool in ["cert_install", "cert_remove"] {
+        let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", tool, &json!({"device": "phone"})) else { panic!("{tool} must be refused") };
+        assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    }
 }

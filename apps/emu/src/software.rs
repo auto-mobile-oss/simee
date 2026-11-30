@@ -157,22 +157,28 @@ pub fn boot(
             audio: inst.audio_tap.clone(),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
+            // Always `None` here (software mode has no balloon): `memory` reports the host's side,
+            // and `memory target` says software mode has no balloon device.
+            balloon: inst.balloon.clone(),
+            guest_ram_bytes: inst.plan(opts).ram_bytes,
+            software_mode: true,
             rotation_unknown: instance::rotation_unknown(&avd),
         },
     )?;
-    let _advert = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
-    let _display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
+    let advert = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
     let cfg = inst.soft_config(opts, qemu, accel)?;
-    match emu_vmm::soft::run(cfg, stop)? {
+    let code = match emu_vmm::soft::run(cfg, stop)? {
         // 130 or 143 when a signal stopped it.
-        emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => Ok(crate::on_signal::stopped()),
+        emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
         emu_vmm::soft::Exit::Failed(why) => {
             eprintln!("emu: {why}");
-            Ok(ExitCode::FAILURE)
+            1
         }
-    }
+    };
+    crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, advert, display })
 }
 
 #[cfg(test)]

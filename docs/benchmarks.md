@@ -1373,6 +1373,16 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
+  bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the
+  quiet-host protocol. Only a spike run on a busy shared host exists
+  ([research/camera-feed-v2.md](research/camera-feed-v2.md)), which is not publishable.
+- Per-pane cost of a split device canvas (#843, docs/research/split-screen.md): host CPU and GPU per live pane for 1, 4, 9 and 16 panes of mixed iOS and Android devices, focused vs unfocused panes (lower fps) and parked hidden panes, with frame pacing, under the quiet-host protocol. The research doc's figures are estimates.
+
+- What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
+  idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
+  protocol; and any vCPU stall while the guest reports free pages during settle.
+
 - What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
   cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
   the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
@@ -1447,6 +1457,10 @@ Claims that would belong in the README once someone runs them:
 - Host CPU of an idle booted device with and without the virtio-snd card (`EMU_VIRTIO_SND=0`),
   median of 3 boots each on the same host and day (an earlier sample on API 36 showed no
   difference, but its boots and command weren't recorded).
+- Host CPU of an idle booted device with and without Wi-Fi (`EMU_VIRTIO_WIFI=1` and `0`), median
+  of 3 boots each on a quiet host: the AP beacons ten times a second, and Wi-Fi stays off by
+  default until this is measured (#836; two unrecorded samples on a loaded host suggested a few
+  percent of a core more).
 - A farm of SDK emulators on the same host, to compare with the emu farm above.
 - Linux KVM (arm64 host): emu against the SDK emulator on the same host and day, median of at
   least 3 cold boots to `sys.boot_completed`, idle host CPU, RSS per device, launcher frame

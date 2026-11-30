@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{self, Body, Bounds, Face, Mesh, Role};
+use sim_core::body::{self, Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
+use sim_core::hinge::{face_source, rigid_inverse};
+use sim_core::screen_hold::{Hold, Show};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
 use super::layout::{self, STRIDE};
@@ -37,6 +39,16 @@ struct Job {
     body: Arc<Body>,
     mesh: Arc<Mesh>,
     placement: Placement,
+    /// The hinge angle drawn this frame ([`super::hinge_angle`]): the screen's rest angle until
+    /// the view tracks the hinge. The camera frames the body open flat (`placement.hinge` is
+    /// flat), so neither a fold in motion nor a swap of screens moves the camera or swaps the
+    /// model: one body at every angle.
+    hinge: f32,
+    /// Where the hinge rests for the screen shown (`super::place`): where the live screen's box
+    /// is for a face-on view.
+    rest: f32,
+    /// The device whose screens the faces show (each display's last frame is kept per device).
+    device: String,
     camera: Camera,
     turn: Turn,
     /// The screen shown faces away from the front once the hinge is set (a book's cover screen
@@ -44,6 +56,9 @@ struct Job {
     back: bool,
     /// A second body standing beside this one, at its real size (#506).
     mate: Option<Mate>,
+    /// Which frames of each display to stage and keep, and whether the live face shows its
+    /// display's kept frame (a blank frame mid-posture-change, #896): `super::Hinge::hold`.
+    hold: Hold<Display>,
 }
 
 /// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
@@ -109,10 +124,13 @@ impl Item<'_> {
         camera::rot_z(if self.back { -quarter } else { quarter })
     }
 
-    /// Each panel's transform: panel 1 turns about the hinge.
+    /// Each panel's transform: the one the body's motion profile holds still stays put, and the
+    /// other turns about the hinge (panel 1 by the hinge's transform, panel 0 by its inverse).
     fn panel(&self, root: &Mat4, panel: usize) -> Mat4 {
-        match (&self.body.fold, panel) {
-            (Some(f), 1) => camera::mul(root, &f.hinge.transform(self.placement.hinge)),
+        let Some(f) = &self.body.fold else { return *root };
+        match (panel, super::fixed_panel(self.body)) {
+            (1, 0) => camera::mul(root, &f.hinge.transform(self.placement.hinge)),
+            (0, 1) => camera::mul(root, &rigid_inverse(&f.hinge.transform(self.placement.hinge))),
             _ => *root,
         }
     }
@@ -135,11 +153,26 @@ impl Item<'_> {
 impl Job {
     fn from_state(s: &State) -> Option<Job> {
         let body = super::active(s)?;
-        let placement = super::place(&body, s.screen_size(), s.screen_rotation())?;
+        let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
         let mesh = sim_core::body::cached_mesh(&body);
-        let back = facing_back(&body, &placement);
+        let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
-        Some(Job { body, mesh, placement, camera: view.camera_now(), turn: view.turn_now(), back, mate: super::mate(s) })
+        let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
+        let placement = Placement { hinge: HingeAxis::FLAT, ..raw };
+        let device = s.selected.clone().unwrap_or_default();
+        Some(Job {
+            body,
+            mesh,
+            placement,
+            hinge,
+            rest: raw.hinge,
+            device,
+            camera: view.camera_now(),
+            turn: view.turn_now(),
+            back,
+            mate: super::mate(s),
+            hold: s.hinge.hold.clone(),
+        })
     }
 
     fn item(&self) -> Item<'_> {
@@ -154,16 +187,18 @@ impl Job {
         self.item().root()
     }
 
-    fn panel(&self, root: &Mat4, panel: usize) -> Mat4 {
-        self.item().panel(root, panel)
+    /// Each panel's transform as drawn this frame: panel 1 turned to the drawn hinge angle.
+    fn drawn_panel(&self, root: &Mat4, panel: usize) -> Mat4 {
+        Item { placement: Placement { hinge: self.hinge, ..self.placement }, ..self.item() }.panel(root, panel)
     }
 
     fn bounds(&self, root: &Mat4) -> Bounds {
         self.item().bounds(root)
     }
 
+    /// The live screen's box where it lies at rest (a cover screen over the closed body).
     fn screen_box(&self, root: &Mat4) -> Bounds {
-        self.item().screen_box(root)
+        Item { placement: Placement { hinge: self.rest, ..self.placement }, ..self.item() }.screen_box(root)
     }
 
     /// Where the second body's centre moves to stand beside the first, placed and not turned.
@@ -225,7 +260,23 @@ const BLEED_SLACK: f32 = 0.001;
 /// made from this always holds the body.
 pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32; 3] {
     let mesh = sim_core::body::cached_mesh(&body);
-    Job { back: facing_back(&body, &placement), body, mesh, placement, camera: Camera::default(), turn: Turn::default(), mate }.bleed()
+    let (back, rest) = (facing_back(&body, &placement), placement.hinge);
+    let placement = Placement { hinge: HingeAxis::FLAT, ..placement };
+    let device = String::new();
+    Job {
+        back,
+        body,
+        mesh,
+        placement,
+        hinge: rest,
+        rest,
+        device,
+        camera: Camera::default(),
+        turn: Turn::default(),
+        mate,
+        hold: Hold::default(),
+    }
+    .bleed()
 }
 
 impl Job {
@@ -252,16 +303,25 @@ impl Job {
     }
 }
 
+/// What the scene draws for the state, for tests: the body and mesh (by address), the framing
+/// placement, the drawn hinge and whether the camera looks from behind.
+#[cfg(test)]
+pub fn drawn(s: &State) -> Option<(*const Body, *const Mesh, Placement, f32, bool)> {
+    let j = Job::from_state(s)?;
+    Some((Arc::as_ptr(&j.body), Arc::as_ptr(&j.mesh), j.placement, j.hinge, j.back))
+}
+
 /// Whether the screen `placement` shows faces -z with the hinge where it puts it: its face's
-/// normal turned by its panel's transform.
+/// normal turned by its panel's transform (the panel that swings, `super::fixed_panel`).
 pub fn facing_back(body: &Body, placement: &Placement) -> bool {
     let Some(screen) = body.screen(placement.display) else { return false };
     let z = if screen.face == Face::Front { 1.0 } else { -1.0 };
     let m = match &body.fold {
-        Some(f) if body.panel_at(screen.center) == 1 => f.hinge.transform(placement.hinge),
+        Some(f) if body.panel_at(screen.center) != super::fixed_panel(body) => f.hinge.transform(placement.hinge),
         _ => return z < 0.0,
     };
-    // The normal's z after the panel's turn: the third column's z.
+    // The normal's z after the panel's turn: the third column's z, the same for the inverse turn
+    // (a rotation's transpose keeps its diagonal).
     m[2][2] * z < 0.0
 }
 
@@ -300,9 +360,11 @@ impl Compositor<State> for Scene {
     fn render(&mut self, f: &mut Frame<'_, State>) {
         let Some(job) = Job::from_state(&f.rt.state) else {
             self.drew = false;
-            // 3D is off: the MSAA, depth and resolve targets (~107 MB at 2x) go until it is on again.
+            // 3D is off (or nothing is selected): the MSAA, depth and resolve targets (~107 MB at
+            // 2x) and the displays' last frames go until it is on again.
             if let Some(gpu) = self.gpu.as_mut() {
                 gpu.targets = None;
+                gpu.cache.clear();
             }
             f.draw_ui();
             return;
@@ -378,8 +440,37 @@ struct Gpu {
     blit_module: wgpu::ShaderModule,
     blits: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     blit_u: wgpu::Buffer,
+    /// Each display's kept frame of the device on show, so a foldable's face whose display is
+    /// off keeps its picture while the other display is live, and the live face keeps its
+    /// picture through a posture change's blank frames (`Cached`).
+    cache: Vec<Cached>,
     /// The scene was drawn this frame, so the slot shows it.
     ready: bool,
+}
+
+/// One display's copies of its live frame, made as the job's [`Hold`] asks: a staged copy of the
+/// live screen's rect of the backdrop, kept once its verdict holds (`sim_core::screen_hold`), and
+/// the kept one drawn on its face while another display is live, or on the live face while that
+/// one's frame is blank mid-posture-change.
+struct Cached {
+    device: String,
+    display: Display,
+    format: wgpu::TextureFormat,
+    /// The kept copy's own frame uniform: the scene's, sampling the whole texture.
+    frame_u: wgpu::Buffer,
+    staged: Option<FrameCopy>,
+    kept: Option<FrameCopy>,
+    /// The copy the last keep replaced, reused by the next stage of the same size.
+    spare: Option<FrameCopy>,
+}
+
+/// One copy of a display's frame and the [`Hold`] generation it holds.
+struct FrameCopy {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The body's roll when it was copied (its frame lies on the face so).
+    quarters: u32,
+    generation: u64,
 }
 
 fn uniform_entry(binding: u32, dynamic: bool, size: u64) -> wgpu::BindGroupLayoutEntry {
@@ -526,6 +617,7 @@ impl Gpu {
             blit_module,
             blits: Vec::new(),
             blit_u: uniform_buffer(device, "simee scene blit", 48),
+            cache: Vec::new(),
             ready: false,
         }
     }
@@ -632,12 +724,20 @@ impl Gpu {
         let parts = job.mesh.parts.len();
         let mate_parts = job.mate.as_ref().map_or(0, |m| m.mesh.parts.len());
         self.draws(device, parts + mate_parts + 1);
-        let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return None };
-
-        let root = job.root();
         // The stage's right margin: the one `data` carries for a body alone, a pair's own.
         let right = if job.mate.is_some() { job.bleed()[1] } else { site.data[2] };
         let [x, y, w, h] = super::screen_rect_sides(r, site.scale, site.data, right);
+        // A foldable keeps each display's last lit frame for its face while the other is live, and
+        // for the live face through a posture change's blank frames.
+        if job.body.fold.is_some() {
+            self.cache_live(device, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
+        } else {
+            // A body that doesn't fold keeps no last frames: a foldable's go with it.
+            self.cache.clear();
+        }
+        let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return None };
+
+        let root = job.root();
         let flat_screen = [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h];
         let Solved { view_proj, eye, turn, shift, screen, body: (center, half) } = job.solve(size, flat_screen);
         // The studio is fixed to the camera: its axes in the world.
@@ -675,9 +775,45 @@ impl Gpu {
             let at = i * self.draw_stride as usize;
             draws[at..at + DRAW_BYTES as usize].copy_from_slice(&bytes(&d));
         };
+        // The displays with a kept frame: the faces of those not live this frame show it, and so
+        // does the live one's while its frame is blank mid-posture-change (#896).
+        let live = job.placement.display;
+        let held = job.hold.show() == Show::Kept;
+        let cached: Vec<(&Cached, &FrameCopy)> = self
+            .cache
+            .iter()
+            .filter(|c| c.device == job.device && (c.display != live || held))
+            .filter_map(|c| c.kept.as_ref().map(|k| (c, k)))
+            .collect();
+        for (c, k) in &cached {
+            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters));
+        }
+        let kept: Vec<Display> = cached.iter().map(|(c, _)| c.display).collect();
+        // The live picture: the live frame, or the live display's kept one while held. A face
+        // whose display has nothing kept shows it too.
+        let live_cached = kept.iter().position(|k| *k == live);
+        let cached_face = |role: Role| match face_source(role, live, &kept).filter(|_| job.body.fold.is_some()) {
+            Some(d) if d != live => kept.iter().position(|k| *k == d),
+            Some(_) => live_cached,
+            None => None,
+        };
+        // How lit each display is at the drawn angle: both between closed and open.
+        let light = |d: Display| match &job.body.fold {
+            Some(f) => {
+                let range = f.hinge.range;
+                super::hinge::face_light(d, job.hinge, range, super::hinge::opened(super::hinge::profile(&job.body.id), range))
+            }
+            None => 1.0,
+        };
         for (i, part) in job.mesh.parts.iter().enumerate() {
-            let m = layout::material(part.role, job.placement.display, &job.body.finish);
-            put(i, &camera::mul(&turn, &job.panel(&root, part.panel)), &m, 0.0);
+            // Every screen face shows a picture: its display live, its last frame, or the live one.
+            let (m, dim) = match (part.role, face_source(part.role, job.placement.display, &kept)) {
+                (Role::Screen(d), Some(_)) if job.body.fold.is_some() || d == job.placement.display => {
+                    (layout::material(part.role, d, &job.body.finish), 1.0 - light(d))
+                }
+                _ => (layout::material(part.role, job.placement.display, &job.body.finish), 0.0),
+            };
+            put(i, &camera::mul(&turn, &job.drawn_panel(&root, part.panel)), &m, dim);
         }
         if let Some(m) = &job.mate {
             let item = job.mate_item().expect("a mate");
@@ -701,6 +837,20 @@ impl Gpu {
             })
         };
         let (frame_group, mate_group) = (frame_group(&self.frame_u), job.mate.as_ref().map(|_| frame_group(&self.mate_frame_u)));
+        let cached_groups: Vec<wgpu::BindGroup> = cached
+            .iter()
+            .map(|(c, k)| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("simee scene display cache frame"),
+                    layout: &self.frame_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: c.frame_u.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&k.view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                })
+            })
+            .collect();
         let [cr, cg, cb] = [bg.r, bg.g, bg.b].map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
@@ -736,7 +886,16 @@ impl Gpu {
                 pass.draw_indexed(part.first..part.first + part.count, 0, 0..1);
             }
         };
-        draw_body(&mut pass, mesh, &frame_group, 0..parts, &job.mesh);
+        // The first body, each face whose display isn't live showing that display's kept frame
+        // (its cache's frame group), and the live face its own while held.
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (i, part) in job.mesh.parts.iter().enumerate() {
+            pass.set_bind_group(0, cached_face(part.role).map_or(&frame_group, |k| &cached_groups[k]), &[]);
+            pass.set_bind_group(1, draw_group, &[(i as u64 * self.draw_stride) as u32]);
+            pass.draw_indexed(part.first..part.first + part.count, 0, 0..1);
+        }
+        pass.set_bind_group(0, &frame_group, &[]);
         if let (Some(m), Some(buffers), Some(mate_group)) = (&job.mate, &self.mate_mesh, &mate_group) {
             draw_body(&mut pass, buffers, mate_group, parts..parts + mate_parts, &m.mesh);
             // Back to the first body's buffers, where the floor's quad is.
@@ -758,31 +917,11 @@ impl Gpu {
         if !self.ready {
             return;
         }
-        let Some(t) = &self.targets else { return };
-        if !self.blits.iter().any(|(f, _)| *f == site.format) {
-            let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("simee scene blit"),
-                layout: Some(&self.blit_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &self.blit_module,
-                    entry_point: Some("blit_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.blit_module,
-                    entry_point: Some("blit_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: site.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            self.blits.push((site.format, p));
+        if self.targets.is_none() {
+            return;
         }
+        self.blit_pipeline(device, site.format);
+        let Some(t) = &self.targets else { return };
         let Some((_, pipeline)) = self.blits.iter().find(|(f, _)| *f == site.format) else { return };
         let r = site.instance.rect;
         let u = [
@@ -804,6 +943,169 @@ impl Gpu {
         pass.set_bind_group(0, &t.blit, &[]);
         pass.draw(0..4, 0..1);
     }
+
+    /// The blit's pipeline for target `format`, made once.
+    fn blit_pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        if !self.blits.iter().any(|(f, _)| *f == format) {
+            let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("simee scene blit"),
+                layout: Some(&self.blit_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.blit_module,
+                    entry_point: Some("blit_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.blit_module,
+                    entry_point: Some("blit_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            self.blits.push((format, p));
+        }
+    }
+
+    /// Makes the copies `job`'s [`Hold`] asks of the live display, for `job`'s device: keeps the
+    /// staged copy of the generation it says is kept, and copies the live screen's rect of the
+    /// backdrop (`rect`, backdrop pixels) into a new staged copy when it names a new generation,
+    /// as a texture copy. Drops the caches of other devices. A copy the hold asks to keep that
+    /// was never made keeps nothing.
+    fn cache_live(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        backdrop: &wgpu::TextureView,
+        job: &Job,
+        rect: [f32; 4],
+    ) {
+        self.cache.retain(|c| c.device == job.device);
+        let format = backdrop.texture().format();
+        let size = ((rect[2].round() as u32).max(1), (rect[3].round() as u32).max(1));
+        let display = job.placement.display;
+        if !self.cache.iter().any(|c| c.display == display) {
+            self.cache.push(Cached {
+                device: job.device.clone(),
+                display,
+                format,
+                frame_u: uniform_buffer(device, "simee scene display cache frame", FRAME_BYTES),
+                staged: None,
+                kept: None,
+                spare: None,
+            });
+        }
+        let Some(c) = self.cache.iter_mut().find(|c| c.display == display) else { return };
+        if c.format != format {
+            (c.format, c.staged, c.kept, c.spare) = (format, None, None, None);
+        }
+        let generation = |copy: &Option<FrameCopy>| copy.as_ref().map(|k| k.generation);
+        if let Some(keep) = job.hold.kept(display)
+            && generation(&c.kept) != Some(keep)
+            && generation(&c.staged) == Some(keep)
+        {
+            c.spare = std::mem::replace(&mut c.kept, c.staged.take());
+        }
+        let Some(stage) = job.hold.staged(display) else { return };
+        if generation(&c.staged) == Some(stage) {
+            return;
+        }
+        let fits = |k: &FrameCopy| (k.texture.width(), k.texture.height()) == size;
+        let (texture, view) = match c.staged.take().filter(fits).or_else(|| c.spare.take().filter(fits)) {
+            Some(k) => (k.texture, k.view),
+            None => {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("simee scene display cache"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    // A render target too, only to clear what a clipped copy leaves.
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                (texture, view)
+            }
+        };
+        let bd = backdrop.texture();
+        let crop = crop_of(rect, size, (bd.width(), bd.height()));
+        // A screen partly off the backdrop: what the copy doesn't reach is black, not an older
+        // frame's pixels (a reused texture still holds one).
+        if crop.as_ref().is_none_or(|k| !k.covers(size)) {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("simee scene display cache clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            drop(pass);
+        }
+        if let Some(crop) = crop {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: bd,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: crop.src.0, y: crop.src.1, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: crop.dst.0, y: crop.dst.1, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d { width: crop.extent.0, height: crop.extent.1, depth_or_array_layers: 1 },
+            );
+        }
+        c.staged = Some(FrameCopy { texture, view, quarters: job.placement.quarters, generation: stage });
+    }
+}
+
+/// The part of a screen's rect that lies on the backdrop, as a texel copy into the screen's
+/// cache texture (whose pixel (0, 0) is the rect's top-left corner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Crop {
+    /// Where the visible part starts on the backdrop.
+    src: (u32, u32),
+    /// Where it lands in the cache: past the rect's part off the left or top edge.
+    dst: (u32, u32),
+    extent: (u32, u32),
+}
+
+impl Crop {
+    /// Whether the copy fills a cache texture of `size`.
+    fn covers(&self, size: (u32, u32)) -> bool {
+        self.dst == (0, 0) && self.extent == size
+    }
+}
+
+/// The copy of `rect` (backdrop pixels: x, y, width, height) into a cache of `size` from a
+/// backdrop of `backdrop` pixels: only the visible sub-rect, at its own offset in the cache, so a
+/// screen past an edge is cropped rather than shifted. None when none of it is on the backdrop.
+fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Crop> {
+    let axis = |start: f32, len: u32, room: u32| {
+        let start = start.round() as i64;
+        let lo = start.max(0);
+        let hi = (start + i64::from(len)).min(i64::from(room));
+        (hi > lo).then(|| (lo as u32, (lo - start) as u32, (hi - lo) as u32))
+    };
+    let (sx, dx, w) = axis(rect[0], size.0, backdrop.0)?;
+    let (sy, dy, h) = axis(rect[1], size.1, backdrop.1)?;
+    Some(Crop { src: (sx, sy), dst: (dx, dy), extent: (w, h) })
 }
 
 #[cfg(test)]
@@ -811,13 +1113,66 @@ mod tests {
     use super::camera::IDENTITY;
     use super::*;
 
+    /// #886: a screen past the backdrop's left or top edge is cropped into the cache at its own
+    /// offset, not shifted to the cache's corner; one past the right or bottom is cut short; both
+    /// leave the rest to be cleared. One inside is copied whole.
+    #[test]
+    fn a_clipped_screen_is_cropped_into_its_cache() {
+        let bd = (1000, 800);
+        let inside = crop_of([100.0, 50.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(inside, Crop { src: (100, 50), dst: (0, 0), extent: (300, 600) });
+        assert!(inside.covers((300, 600)));
+        let left_top = crop_of([-10.0, -20.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(left_top, Crop { src: (0, 0), dst: (10, 20), extent: (290, 580) });
+        assert!(!left_top.covers((300, 600)));
+        let right_bottom = crop_of([800.0, 500.0, 300.0, 600.0], (300, 600), bd).expect("on the backdrop");
+        assert_eq!(right_bottom, Crop { src: (800, 500), dst: (0, 0), extent: (200, 300) });
+        assert!(!right_bottom.covers((300, 600)));
+        // Rounding past the edge by a pixel is cut, not copied out of bounds.
+        let by_one = crop_of([700.6, 0.0, 299.6, 800.0], (300, 800), bd).expect("on the backdrop");
+        assert_eq!(by_one.extent, (299, 800));
+        assert_eq!(crop_of([-400.0, 0.0, 300.0, 600.0], (300, 600), bd), None, "wholly off");
+        assert_eq!(crop_of([1000.0, 0.0, 300.0, 600.0], (300, 600), bd), None, "wholly off");
+    }
+
+    #[test]
+    fn the_duos_camera_half_holds_still_and_its_cover_faces_the_camera_shut() {
+        let duo = sim_core::body::get("iPhone-Duo").unwrap();
+        assert_eq!(super::super::fixed_panel(&duo), 1);
+        let at = |display, hinge| Placement { display, face: duo.screen(display).unwrap().face, quarters: 0, hinge };
+        // Shut, the cover half has swung over: its back (the cover screen) faces the camera, no flip.
+        assert!(!facing_back(&duo, &at(sim_core::body::Display::Outer, 0.0)));
+        assert!(!facing_back(&duo, &at(sim_core::body::Display::Inner, 177.0)));
+        let mesh = sim_core::body::cached_mesh(&duo);
+        let item = |hinge| Item { body: &duo, mesh: &mesh, placement: at(sim_core::body::Display::Inner, hinge), back: false };
+        for angle in [0.0, 60.0, 120.0, 177.0] {
+            let i = item(angle);
+            assert_eq!(i.panel(&camera::IDENTITY, 1), camera::IDENTITY, "the camera half never moves");
+            // The cover half's transform undoes the hinge's: together they are the identity.
+            let f = duo.fold.unwrap().hinge.transform(angle);
+            let both = camera::mul(&f, &i.panel(&camera::IDENTITY, 0));
+            for (c, col) in both.iter().enumerate() {
+                for (r, v) in col.iter().enumerate() {
+                    assert!((v - camera::IDENTITY[c][r]).abs() < 1e-4, "{angle}: {both:?}");
+                }
+            }
+        }
+        // A Pixel Fold the same way: its cover is on panel 0, so panel 1 holds still and the cover
+        // faces the camera shut; a phone has no hinge.
+        let fold = sim_core::body::get("pixel_fold").unwrap();
+        assert_eq!(super::super::fixed_panel(&fold), 1);
+        let at = |display, hinge| Placement { display, face: fold.screen(display).unwrap().face, quarters: 0, hinge };
+        assert!(!facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
+    }
+
     #[test]
     fn the_camera_faces_the_screen_shown_with_the_hinge_set() {
         let fold = sim_core::body::get("pixel_fold").unwrap();
         let at = |display, hinge| Placement { display, face: fold.screen(display).unwrap().face, quarters: 0, hinge };
         assert!(!facing_back(&fold, &at(sim_core::body::Display::Inner, 180.0)));
-        // Shut, a book's cover screen is on panel 0's back.
-        assert!(facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
+        // Shut, a book's cover screen (on panel 0's back) has swung over the still half: it
+        // faces the camera, with no flip of the view.
+        assert!(!facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
         // A flip (an AVD's horizontal hinge): its cover screen is on the lid's back, which faces
         // the front once shut.
         let config: std::collections::HashMap<&str, &str> = [
@@ -877,7 +1232,19 @@ mod tests {
         let body = sim_core::body::get("iPhone-17").unwrap();
         let placement = super::super::place(&body, (1206, 2622), sim_core::rotation::Rotation::Deg0).unwrap();
         let mesh = sim_core::body::cached_mesh(&body);
-        Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn, mate: None }
+        Job {
+            back: facing_back(&body, &placement),
+            body,
+            mesh,
+            hinge: placement.hinge,
+            rest: placement.hinge,
+            device: String::new(),
+            placement,
+            camera,
+            turn,
+            mate: None,
+            hold: Hold::default(),
+        }
     }
 
     /// A 1700x1500 px slot (850x750 points at 2x) whose flat screen is the one the view lays out
@@ -935,12 +1302,14 @@ mod tests {
     #[test]
     fn face_on_adds_no_reflection_to_the_screen_so_its_pixels_are_the_flat_views() {
         // The shader's live branch returns `frame + min(glass, 0.2) * 0.45 * sheen`, and never
-        // multiplies the frame: with sheen 0 it is the backdrop's pixel exactly.
+        // multiplies the frame but by a display's fade (1 unless a fold is ending, `hinge::face_light`):
+        // with sheen 0 and no fade it is the backdrop's pixel exactly.
         assert_eq!(screen_sheen(&Camera::preset(super::super::Preset::Face)), 0.0);
         // Off axis the reflection returns, and it is the only term that does.
         assert!(screen_sheen(&Camera::preset(super::super::Preset::ThreeQuarter)) > 0.0);
         let wgsl = include_str!("scene.wgsl");
-        assert!(wgsl.contains("return vec4f(frame + vec3f(min(glass, 0.2) * SCREEN_SHEEN * fr.eye.w), 1.0);"));
+        assert!(wgsl.contains("let shown = frame * (1.0 - clamp(dr.params.w, 0.0, 1.0));"));
+        assert!(wgsl.contains("return vec4f(shown + vec3f(min(glass, 0.2) * SCREEN_SHEEN * fr.eye.w), 1.0);"));
     }
 
     #[test]
@@ -985,7 +1354,19 @@ mod tests {
         let placement = super::super::place(&body, shown, turn).unwrap();
         let mesh = sim_core::body::cached_mesh(&body);
         let camera = Camera::preset(super::super::Preset::Face);
-        let job = Job { back: facing_back(&body, &placement), body, mesh, placement, camera, turn: Turn::default(), mate: None };
+        let job = Job {
+            back: facing_back(&body, &placement),
+            body,
+            mesh,
+            hinge: placement.hinge,
+            rest: placement.hinge,
+            device: String::new(),
+            placement,
+            camera,
+            turn: Turn::default(),
+            mate: None,
+            hold: Hold::default(),
+        };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)
     }

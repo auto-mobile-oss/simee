@@ -8,7 +8,8 @@ One window for iOS and Android devices.
 cd desktop
 cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
 cargo run -- --snap shot.png --scene demo   # headless render; scenes: demo, android, foldable,
-                                            # folded, tablet, ipad, watch, tv, apple-watch, apple-tv,
+                                            # folded, duo, duo-half, duo-17, foldable-half,
+                                            # tablet, ipad, watch, tv, apple-watch, apple-tv,
                                             # iphone-pro, pixel-pro, watch-ultra, empty, resources,
                                             # network, network-android, pane-<pane> (and its
                                             # -light, -android, -android-light), sidebar-narrow,
@@ -20,7 +21,10 @@ cargo run --release --features tooling -- --snap shot.png --scene demo   # the s
 ```
 
 `scripts/desktop-app.sh` builds the window as `simee.app`, a macOS bundle with simee's icon, so
-the Dock and Finder show the mark. The mark in the window ([brand.md](design/brand.md)) is the
+the Dock and Finder show the mark. It also builds the iOS camera shim (`shims/ios-camera/build.sh`,
+which needs Xcode's iOS simulator SDK) into `Contents/MacOS/ios-camera/`, beside the executable,
+where the Camera pane finds it as the CLI does (`SIMEE_CAMERA_SHIM` still overrides), and signs the
+bundle ad hoc with it inside; a shim that doesn't build fails the bundle. The mark in the window ([brand.md](design/brand.md)) is the
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 
@@ -157,12 +161,41 @@ housing, keys, knob and dash estimated).
   today (one capture at a time, #505), so the live window can't feed both at once yet; the
   `carplay-pair` scene feeds both with synthetic frames. Touches on the 3D screens are #156.
 
-When a screen is on the back of the device (a folded book's cover screen), every view looks at
-the back. A turned device rolls the body with its panel, so the screen reads as the flat view
-shows it. A foldable lies flat while it streams its inner screen. When it streams its cover
-screen, emu has folded it, so the body is shown shut. The desktop doesn't know a half-open
-angle (#154). The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
-keeps the keyboard on the device. Turning the 3D view off frees its render targets, and the
+When a screen is on the back of a device that doesn't fold, every view looks at the back. A
+turned device rolls the body with its panel, so the screen reads as the flat view shows it. An
+iPhone Duo's inner screen, which the simulator stores a quarter turn from upright, is turned
+upright (landscape) in the flat view and in 3D, its touches and edge swipes mapped back (#880).
+
+A foldable (#154) gets a hinge bar over the stage's bottom-left corner in 3D: an Open/Close
+toggle and a slider across the body's whole hinge range (the logic is `sim_core::hinge`). Both set
+one target angle, and the drawn hinge sweeps to it about the hinge's axis: the half without the
+cover screen holds still and the cover half swings, so the camera never flips; a sweep follows
+the body's motion profile (the iPhone Duo's is its runtime's recorded hand fold, about 0.6 s,
+open resting at 177°; others a 0.3 s ease), and a drag retargets it as it goes. The body, its
+mesh and the camera's framing are the same at every angle. Between closed and open both
+displays are lit: the live one, and the other showing its last frame (kept once it has been live
+for half a second), or the live frame until it has been shown; each fades over the last 15% of
+travel to where it faces away. Through a posture change (a sweep, a `fold` call out, and 3 s after)
+a black live frame doesn't reach the faces: the iPhone Duo blanks both screens for about 1.5 s as
+it swaps them, and each face keeps its last lit frame until the device sends a lit one (#896,
+`sim_core::screen_hold`). Outside a change a black screen shows black. The angle goes to the device through the API's `fold`: an
+Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
+iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
+nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its
+way (closed, book, open), and a run of presses sends the last once they pause for 0.4 s. A Duo
+whose posture isn't known when 3D comes on (inner screen: the book or open) gets the first release
+whatever it is. The drawn hinge sweeps to that posture (closed at 0°, the book
+at 100°, open at 177°), so the drawn angle and the device's agree. A refused call is tried once
+more before its error shows, and an angle still waiting when 3D turns off or another device is
+selected goes to the device it was meant for. The device's own fold changes sweep the drawn
+hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
+shows it in the focused window, and every half second after an angle went out until two answers
+agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
+which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, colour
+pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
+`foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
+keeps the keyboard on the device. Turning the 3D view off frees its render targets and the
+foldable displays' last frames (selecting a body that doesn't fold frees those too), and the
 camera is where you left it when it comes back on.
 
 The toolbar's cube does what ⌘3 does and is pressed while 3D is on. For a device with no body, or
@@ -305,7 +338,7 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Processes | ⌘⌥5 | CPU and memory, with terminate | | |
 | Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
-| Certificates | ⌘⌥8 | empty: the trust store is #685 | — | — |
+| Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA, the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
 | Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
 | Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front, which share one feed on iOS | back and front independently |
 
@@ -337,8 +370,8 @@ sidebar's 280-point minimum the request detail's tabs wrap onto a second line, a
 host breaks inside the word, so nothing runs past the window's edge.
 
 **Width and persistence:** the sidebar's width is the inspector's: 440 points by default, the
-Network table's Time to Path columns (the table scrolls sideways when narrower), 280 at least and
-1100 at most, so it can widen to the whole table. The window opens 1340 points wide (100 more than
+Network table's columns on two lines a row (narrower than 380 points, that table scrolls
+sideways), 280 at least and 1100 at most, wide enough for the whole table on one line. The window opens 1340 points wide (100 more than
 before the panes), and a fitted window budgets the panes as they are: a landscape tablet, whose
 fit is capped at 1440 points for a laptop's display, gives its screen what the panes leave, which
 at the 440 default is 728 points (about 12% less than the 828 before #662). Narrowing the sidebar
@@ -415,19 +448,28 @@ window on screen; otherwise it asks for nothing.
 Its rows and columns follow AutoMobile's desktop network table:
 
 - **Columns:** Time, Method, Status, Host, Path, Size (sent and received), Duration, App, Category
-  and Error. The table scrolls sideways, its header stays on top, and the status is coloured by
-  outcome: green for 2xx or a request that went through, yellow for 3xx, red for 4xx, 5xx, 0, a
-  refusal or a failure.
+  and Error, on one line where the pane is wide enough for all of them (1074 points). In a
+  narrower pane (the sidebar's 440-point default) each row takes two lines: Status, Method, Host
+  and Path, then Time, Size, Duration and App; Category is the tabs' and Error the row's tooltip
+  (#803). The table scrolls sideways when even that doesn't fit, its header stays on top, and
+  the status is coloured by outcome: green for 2xx or a request that went through, yellow for
+  3xx, red for 4xx, 5xx, 0, a refusal or a failure.
 - **Around it:** a search over host, app, method, status and error; category tabs with counts
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
   at; "No network activity captured on this device" with nothing yet; and the listing's error with
   Retry.
+- **Export** (#710), at the end of the category tabs, saves the proxied requests as a HAR 1.2 file
+  on the Desktop (`simee-network-<ms>.har`, mode 0600) through `network_har`, which a browser's
+  network panel opens; the status line says where, how many requests, and what the file is
+  missing (flows the log had already dropped, tunnels it couldn't decode). Credential headers read
+  `[redacted]` and bodies are left out: `simee call network_har` with `bodies: true` or
+  `reveal: true` writes them.
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
   process id, protocol, content type, time to first byte, how inspection saw it, category, local
   and remote ends, and the API method it came from), Headers (each side's `name: value` lines),
   Request and Response (the body: JSON pretty-printed in the server's key order, an image drawn,
-  other text as it is, binary as its size, with a line giving its type, size, a gzip or deflate
+  other text as it is with a copy button (any text type, `+json`/`+xml`, form data, or no type with valid UTF-8; `sim_core::http_body`, #879), binary as its size, with a line giving its type, size, a gzip or deflate
   undone and how much was kept). Bodies load when the row is selected (`network_flows {seq}`).
   Run (replay) is there, dimmed with its reason (#648). With no row selected it says "Select a
   request to inspect headers and timing".
@@ -435,7 +477,10 @@ Its rows and columns follow AutoMobile's desktop network table:
   whether it is on and how many hosts are pinned; while on, or when left over, a line under the
   presets says so). It calls `network_inspect`: the device
   trusts this host's simee CA and its proxy decrypts HTTPS until it is turned off
-  ([api.md](api.md#https-inspection-network_inspect)). The macOS desktop is built with inspection;
+  ([api.md](api.md#https-inspection-network_inspect)). The desktop changes a device's proxy only when you
+  press the chip: it never turns inspection on by itself, not when it starts, lists devices or reloads the pane,
+  and when another client turns inspection off it shows off and leaves it. The chip's on press goes out only from a
+  state the window has read for that device that says off (#884). The macOS desktop is built with inspection;
   a Linux build says it has none when pressed. When a simee that exited (a crashed desktop, a
   one-shot `simee call`) left the device trusting its CA or pointed at its dead proxy, the line
   says so and the chip reads **Clean up** (**Clean up HTTPS inspection** to a screen reader), which turns it off from its record.
@@ -641,16 +686,29 @@ there are. The bottom toggles are what isn't about one device:
   headless scene `api-unserved` shows it). It is a status, not a switch: the window starts the
   server and can't stop it.
 
-**New device** opens a sheet (`desktop/src/new_device.rs`) for the platform, the device type
-(iOS) or hardware profile (Android), the runtime or system image, and a name, filled from the
-API's `device_types` and `runtimes`. Only the runtimes that fit the device type are offered: an
-iPhone's are iOS's, a watch's watchOS's, an Android phone's the mobile images (not Wear OS, TV or
-Automotive ones). Create calls the API's `create`: an iOS device in the default device set, or an
-AVD from the installed image (a foldable profile passes its hardware). An AVD's suggested name is
-the profile's with the API level (`pixel_fold_36`), unique in the list. The new device is listed
-under Not running; booting it goes through [admission](#admission-before-a-boot) as any boot does.
-A create the API refuses keeps the sheet open with its reason. The calls run on a thread of their
-own, so the window never waits.
+**New device** opens the create-device window (`desktop/src/new_device.rs`, #835), four steps
+with Back and Next, filled from the API's `device_types` and `runtimes`:
+
+1. **Form factor**: iOS or Android, then a tile per form factor with the device's icon, the same
+   ones the website's devices page draws (`sim_core::device_icons`). A pair the support matrix
+   refuses (`Kind::new`) is disabled with the matrix's reason as its tooltip and on the status
+   line when pressed; so is one the host lists no device type for (CarPlay says it is a display
+   an iPhone attaches).
+2. **Device type** (iOS) or **hardware profile** (Android) of that form factor.
+3. **Runtime** or **system image**: only the ones that fit the device type: an iPhone's are
+   iOS's, a watch's watchOS's, an Android phone's the mobile images (not Wear OS, TV or
+   Automotive ones). When none fits, the step says so with a hint and Next is refused.
+4. **Options**: the name, and what the device gets from its profile (screen, density, shape, the
+   fold, inputs). `create` takes no screen, density or input of its own, so those are shown,
+   not asked. An AVD's suggested name is the profile's with the API level (`pixel_fold_36`),
+   unique in the list; a typed name stays.
+
+←/→ (↑/↓ between rows) move between tiles, ↑/↓ through a list, Return is Next (Create on the last
+step) and Escape cancels. Create calls the API's `create`: an iOS device in the default device
+set, or an AVD from the installed image (a foldable profile passes its hardware). The new device
+is listed under Not running; booting it goes through [admission](#admission-before-a-boot) as any
+boot does. A create the API refuses keeps the window open with its reason. The calls run on a
+thread of their own, so the window never waits.
 
 Boots and other long jobs (shutting down, a Duo fold, CarPlay) belong to their device
 (`desktop/src/jobs.rs`, #558). The stage's "Waiting for the device to finish booting…" and the
@@ -680,8 +738,10 @@ lists no iOS device; it never falls back to the default set. The iOS part is che
 only off macOS.
 
 The headless scenes `list-booted` (a device booting from here, selected, at the top) and
-`list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` and
-`new-device-android` show the sheet with a stand-in API's lists.
+`list-search` ("17 26.5" typed, the second match highlighted) show the list, and `new-device` (step
+1 on iOS), `new-device-android` (step 1 on Android, the foldable chosen), `new-device-type`,
+`new-device-runtime` and `new-device-options` (an Android foldable) show the create-device window's
+steps with a stand-in API's lists.
 
 ### The device's actions menu
 
@@ -718,12 +778,25 @@ screen at least 420), double-click it for the default width. To hide and show th
 - their toggles (#601): while a pane is open its toggle is in that pane's top area, the list's
   beside the traffic lights and the panel's at its top-right; while it is closed (by hand or for
   room) the toggle docks to the stage's top edge at the same place. They stay there whatever the
-  stage shows and however crowded its toolbar is (the toolbar gives way, never them), are pressed
-  while their pane is open, and name their shortcut (⌘⌥S, ⌘⌥I) in their tooltips;
+  stage shows and however crowded its toolbar is (the toolbar gives way, never them), and name
+  what a press does and its shortcut in their tooltips ("Hide Device List ⌘⌥S", "Show Panel
+  ⌘⌥I"). They look like macOS's sidebar toggles (#846): a glyph with no fill, open or closed, a
+  faint neutral highlight under the pointer and a stronger one while pressed, never the accent;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
   checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
   screen, and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
 - the shortcuts alone on every platform.
+
+A pane slides in and out through its outer edge while the stage widens or narrows with it, on
+the curves measured from Finder's sidebar (#846): about 0.18 s easing out to open, 0.19 s easing
+in and out to close (`panes::SLIDE_OPEN`, `SLIDE_CLOSE`). The screen moves with the stage at its
+size, and the toggles stay put (a sheet, menu or the palette over the window dims them with the
+columns). Every way to show or hide a pane slides the same way: the toggles, the View menu and
+its shortcuts, the list's Resources item, the palette and the admission sheet's "why" alike
+(`panes::sliding`). When the window collapses or restores the other pane for room in the same
+change, the stage follows the curve of the pane that was asked for; a toggle pressed again
+mid-slide turns the pane back from where it is. Under Reduce Motion a pane lands at once, with no
+slide and no fade; dragging a pane's edge follows the pointer.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
@@ -879,7 +952,10 @@ its device on API lanes of its own, and the other panes say they're the main win
 by device. Its Logs pane on an Android device reads the guest's log on its own lane too
 ([Logs](#logs)). It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside
-the traffic lights, with no bar or line of its own, and its empty parts move the window.
+the traffic lights, with no bar or line of its own, and its empty parts move the window. A
+portrait phone's pop-out drags narrower than its toolbar (it keeps the device's shape down to 320
+points tall): the buttons that don't fit move to a … menu at the toolbar's end, the dimmed 3D
+toggle first and Pop Back In last.
 
 A popped device that stops, shut down from the resource panel, the CLI or a script, or an
 emulator that went away, lets go of its connection at once: the pop-out says the device stopped

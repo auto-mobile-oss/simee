@@ -8,8 +8,9 @@
 //! depth targets, sampling the screen element's rect of that copy, and draws the result into the
 //! slot, which hides the flat screen. So whatever the flat view shows (an iOS IOSurface sampled
 //! in place, Android's frames, a turned panel, an iPhone Duo's screen in use) is on the body,
-//! with no CPU copy of any pixel: the copy is one GPU texture copy per drawn frame. Rune can't
-//! hand a compositor a `NativeSurface`'s texture yet (anomalyco/rune#2546, simee#192).
+//! with no CPU copy of any pixel: the copy is one GPU texture copy per drawn frame.
+//! (`Frame::surface_texture` imports a `NativeSurface`'s texture, but only for the iOS IOSurface;
+//! the backdrop copy serves every device alike, so it stays the one path.)
 //!
 //! Both of Rune's backends draw it: its native Metal backend (macOS's default) has depth
 //! attachments and MSAA resolves since anomalyco/rune#2563 (simee#193), and wgpu's
@@ -24,7 +25,10 @@
 //! [`Turn`] (flipped, spun) moves the same way. Nothing runs while nothing moves: `poll` asks for
 //! frames only while a motion is on its way. One device, or a pair (#506): a second
 //! body stands beside the first at its real size ([`Companion`], `docs/desktop.md`); arranging more is #155's part 3.
-//! A foldable lies flat: the desktop doesn't track the hinge's angle (#154 animates it).
+//! A foldable's hinge ([`hinge`], #154): a slider over the stage and an open/closed toggle set
+//! one target angle, the drawn hinge eases to it along the hinge's own rotation (each panel
+//! carrying its half of the live screen), the angle goes to the device through the API's `fold`,
+//! and the device's own fold changes move the drawn hinge. The same path for every foldable body.
 
 // Live Rust editing (`hot`) runs the spec without a compositor.
 #![cfg_attr(feature = "hot", allow(dead_code))]
@@ -34,10 +38,17 @@ mod gpu;
 mod layout;
 mod motion;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+pub use sim_core::hinge;
+pub use sim_core::screen_hold;
 
-use rune::{Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use rune::tok::{radius, type_};
+use rune::{
+    Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
+    row, text,
+};
 use sim_core::body::{self, Body, Display, Face};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
@@ -652,7 +663,8 @@ fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
 /// frame a quarter turn clockwise, as `sim_core::body::Screen` documents: the body rolls a quarter
 /// counter-clockwise so the frame reads upright. A frame no screen matches goes on the first front screen.
 /// The hinge is closed when the frame is a foldable's outer screen (emu streams only that one
-/// folded) and flat otherwise: the desktop doesn't know a half-open angle (#154).
+/// folded) and flat otherwise: where a new hinge track rests ([`poll_hinge`]); the drawn angle
+/// is the track's ([`hinge_angle`]).
 pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement> {
     let panel = if turn.is_sideways() { (shown.1, shown.0) } else { shown };
     let hinge = |d: Display| match (d, &body.fold) {
@@ -676,6 +688,542 @@ pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement
         }
     }
     body.screens.iter().find(|s| s.face == Face::Front).map(|s| at(s, 0))
+}
+
+/// The 3D view's hinge for the selected foldable ([`hinge`]): its drawn track and the angles on
+/// their way to the device. Kept apart from [`Toggle`]: it holds the replies' mailbox.
+#[derive(Default)]
+pub struct Hinge {
+    pub track: Option<hinge::Track>,
+    throttle: hinge::Throttle,
+    /// When to ask the device for its own angle.
+    poller: hinge::Poller,
+    /// Where the track's angles go: the device it was made for, kept so an angle still owed when
+    /// the view lets go of the track reaches that device, not the one selected since.
+    dest: Option<Dest>,
+    inbox: Arc<Mutex<Inbox>>,
+    /// It moved at the last poll, so the next one draws where it landed.
+    moving: bool,
+    /// The posture a device that only takes postures was last sent (the toolbar's, or this
+    /// view's), by device: all the desktop knows of the device's own posture while its screen
+    /// says only which side of the swap it is on. Kept when the view lets go of its track.
+    known: Option<(String, f32)>,
+    /// Each display's kept frame and the posture change under way (#896): through the change a
+    /// blank live frame shows the display's last lit one, so both faces stay on.
+    pub hold: screen_hold::Hold<Display>,
+}
+
+/// The device a track's angles go to through the API's `fold`, and how it takes them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dest {
+    pub device: String,
+    pub android: bool,
+    pub sync: hinge::Sync,
+}
+
+/// What the threads that talk to the device leave for the next poll.
+#[derive(Default)]
+struct Inbox {
+    /// The `fold` call that sent the last angle returned.
+    replied: bool,
+    /// A `fold` call is out (set before its thread starts, cleared when it returns): an angle
+    /// flushed as the track goes waits for it, so the two land in order.
+    sending: bool,
+    /// The angle the device reported (a poll of simee's emulator).
+    angle: Option<f32>,
+    /// A poll is out.
+    polling: bool,
+    error: Option<String>,
+}
+
+fn inbox(m: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The hinge of the body the 3D view shows, its motion profile and the live screen's placement:
+/// any foldable.
+fn folding(s: &State) -> Option<(body::HingeAxis, &'static hinge::Profile, Placement)> {
+    let body = active(s)?;
+    let axis = body.fold.as_ref()?.hinge;
+    Some((axis, hinge::profile(&body.id), place(&body, s.screen_size(), s.screen_rotation())?))
+}
+
+/// Where a new track rests: as the screen shown says (`place`: shut, or flat), flat being where
+/// the profile's open rests.
+fn rest_angle(axis: &body::HingeAxis, profile: &hinge::Profile, placement: &Placement) -> f32 {
+    if placement.hinge >= body::HingeAxis::FLAT { hinge::opened(profile, axis.range) } else { placement.hinge }
+}
+
+/// Where a new track rests and what the throttle takes the device to be at. A device that reports
+/// its angle is where its screen says (`rest`). One that only takes postures is certain on its
+/// outer screen (shut), and on its inner one only when it was sent a posture there (`known`): the
+/// track then rests on that posture. Otherwise its posture is unknown (the book and open look
+/// alike), the track rests open and nothing is seeded, so a release always sends.
+fn seed_rest(profile: &hinge::Profile, placement: &Placement, rest: f32, known: Option<f32>, swap: Option<f32>) -> (f32, Option<f32>) {
+    let hinge::Sync::Postures(_) = profile.sync else { return (rest, Some(rest)) };
+    if placement.display == Display::Outer {
+        return (rest, Some(rest));
+    }
+    // Drawn at the last posture sent, but never seeded as sent: the device may have moved since
+    // (a fold with 3D off, from the CLI or an agent, or a send that failed), so a release always sends.
+    match known.filter(|a| swap.is_none_or(|w| *a >= w)) {
+        Some(a) => (a, None),
+        None => (rest, None),
+    }
+}
+
+/// The view's hinge track, when it is the selected device's.
+fn track(s: &State) -> Option<&hinge::Track> {
+    s.hinge.track.as_ref().filter(|k| s.selected.as_deref() == Some(k.device.as_str()))
+}
+
+/// The drawn angle of the hinge [`active`]'s body has, at the view's clock, while the view tracks it.
+pub fn hinge_angle(s: &State) -> Option<f32> {
+    track(s).map(|k| k.at(s.view3d.view.clock))
+}
+
+/// The panel that holds still while the hinge turns: the one without the cover screen, so the
+/// cover swings over it and faces the camera shut, with no flip of the view at any angle (the
+/// iPhone Duo's camera half, a Pixel Fold's right half, a flip's lid); panel 0 with no cover.
+pub fn fixed_panel(b: &Body) -> usize {
+    match (&b.fold, b.screen(Display::Outer)) {
+        (Some(_), Some(cover)) => 1 - b.panel_at(cover.center).min(1),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+pub use gpu::drawn;
+#[cfg(test)]
+pub use hinge::face_source;
+
+/// The selected foldable's hinge at rest at `angle` (held to its range): a headless scene's pose.
+pub fn rest_hinge(s: &mut State, angle: f32) {
+    if let (Some((axis, profile, _)), Some(device)) = (folding(s), s.selected.clone()) {
+        s.hinge.track = Some(hinge::Track::new(&device, axis.range, profile, angle));
+    }
+}
+
+/// The slider's drag and the toggle's one way in: the drawn hinge sets off toward `angle` at
+/// `now`, and the device gets it after. A device that only sweeps to postures gets one when the
+/// drag ends ([`release_hinge`]), not as it goes; the toggle's ends are postures already.
+pub fn set_hinge(s: &mut State, angle: f32, now: f64) {
+    let Some(k) = s.hinge.track.as_mut() else { return };
+    let streams = !k.dragging || k.profile.sync == hinge::Sync::Angles;
+    if let Some(to) = k.go(angle, now)
+        && streams
+    {
+        s.hinge.throttle.want(to);
+    }
+}
+
+/// A keyboard step or an accessibility set: as [`set_hinge`], but a device that only sweeps to
+/// postures gets the last of a run of steps once they settle ([`hinge::STEP_SETTLE`]): one sweep,
+/// not one per press.
+pub fn step_hinge(s: &mut State, angle: f32, now: f64) {
+    let Some(k) = s.hinge.track.as_mut() else { return };
+    match k.profile.sync {
+        hinge::Sync::Angles => {
+            if let Some(to) = k.go(angle, now) {
+                s.hinge.throttle.want(to);
+            }
+        }
+        hinge::Sync::Postures(postures) => {
+            // One step is one posture that way (or the nearest to a bigger jump, when that is
+            // farther): the drawn hinge sweeps there, and the device gets it once steps settle.
+            let from = k.target();
+            let Some(next) = hinge::step_posture(postures, from, angle) else { return };
+            let to = if (angle > from && angle > next) || (angle < from && angle < next) { hinge::resting(k.profile, angle) } else { next };
+            if let Some(to) = k.sweep(to, now) {
+                s.hinge.throttle.want_after(to, now + hinge::STEP_SETTLE);
+            }
+        }
+    }
+}
+
+/// The slider let go at `now`: the device gets where it ended. A posture device gets the nearest
+/// posture, and the drawn hinge sweeps there on the profile's curve, so the two agree.
+pub fn release_hinge(s: &mut State, now: f64) {
+    let Some(k) = s.hinge.track.as_mut() else { return };
+    k.dragging = false;
+    let to = hinge::resting(k.profile, k.target());
+    k.sweep(to, now);
+    s.hinge.throttle.want(to);
+}
+
+/// The toolbar's fold buttons (which send their own posture): the drawn hinge sweeps there (a
+/// posture device's rest for it), and the device's reports wait for that posture to land.
+pub fn hinge_follows(s: &mut State, angle: f32, now: f64) {
+    if let (Some((_, profile, _)), Some(device)) = (folding(s), s.selected.clone())
+        && let hinge::Sync::Postures(_) = profile.sync
+    {
+        s.hinge.known = Some((device, hinge::resting(profile, angle)));
+    }
+    let Some(k) = s.hinge.track.as_mut() else { return };
+    if let Some(to) = k.sweep(hinge::resting(k.profile, angle), now) {
+        s.hinge.throttle.note(to, now);
+        s.hinge.poller.sent();
+    }
+}
+
+/// The open/closed toggle: shut when open at all, else flat.
+pub fn toggle_hinge(s: &mut State, now: f64) {
+    if let Some(k) = track(s) {
+        let to = hinge::toggled(k.target(), k.range, k.profile);
+        set_hinge(s, to, now);
+    }
+}
+
+/// Where the selected device's angles go: its live iOS connection or its Android screen, once that
+/// is the selected device's (just after a switch the old one may still be up).
+fn dest_for(s: &State, profile: &hinge::Profile) -> Option<Dest> {
+    let selected = s.selected.as_deref()?;
+    let (device, android) = match (&s.live, &s.screen) {
+        (Some(l), _) if l.udid == selected => (l.udid.clone(), false),
+        (None, Some(sc)) if sc.udid == selected => (sc.udid.clone(), true),
+        _ => return None,
+    };
+    Some(Dest { device, android, sync: profile.sync })
+}
+
+/// The view lets go of its track (3D off, another device, a body that doesn't fold): an angle
+/// still owed goes to the device it was meant for, after any call still out, and the mailbox
+/// goes with the track. Nothing to drop costs nothing.
+fn drop_hinge(s: &mut State) {
+    if s.hinge.track.is_none() {
+        return;
+    }
+    if let (Some(angle), Some(dest)) = (s.hinge.throttle.pending(), &s.hinge.dest) {
+        flush_fold(dest, angle, s.api, s.hinge.inbox.clone());
+    }
+    s.hinge = Hinge { known: s.hinge.known.take(), ..Hinge::default() };
+}
+
+/// `poll` at clock `t`, after the view's step: the selected foldable's track (made at the angle
+/// its screen says, `place`), the device's replies and reports, the angle due to go out, and a
+/// frame for every step of the motion and one to land it. True when the frame must draw.
+pub fn poll_hinge(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let Some((axis, profile, placement)) = folding(s) else {
+        let had = s.hinge.track.is_some();
+        drop_hinge(s);
+        return had;
+    };
+    let range = axis.range;
+    let stale = s.hinge.track.as_ref().is_none_or(|k| s.selected.as_deref() != Some(k.device.as_str()) || k.range != range);
+    if stale {
+        // A fresh mailbox too: a reply still out for another device lands in the old one.
+        drop_hinge(s);
+        let device = s.selected.clone().unwrap_or_default();
+        let rest = rest_angle(&axis, profile, &placement);
+        let known = s.hinge.known.as_ref().filter(|(d, _)| *d == device).map(|(_, a)| *a);
+        let (rest, seed) = seed_rest(profile, &placement, rest, known, profile.swap);
+        s.hinge.track = Some(hinge::Track::new(&device, range, profile, rest));
+        // Where the device is for certain, going back there sends nothing; where it isn't, the
+        // first angle always goes.
+        if let Some(at) = seed {
+            s.hinge.throttle.seen(at);
+        }
+    }
+    if s.hinge.dest.is_none() {
+        s.hinge.dest = dest_for(s, profile);
+    }
+    let mut changed = false;
+    let (replied, reported, error) = {
+        let mut i = inbox(&s.hinge.inbox);
+        (std::mem::take(&mut i.replied), i.angle.take(), i.error.take())
+    };
+    if replied
+        && s.hinge.throttle.done(error.is_none())
+        && let Some(e) = &error
+    {
+        s.status = Some(format!("fold: {e}"));
+        changed = true;
+    }
+    if let Some(a) = reported {
+        s.hinge.poller.reported(a);
+    }
+    let dragging = s.hinge.track.as_ref().is_some_and(|k| k.dragging);
+    let quiet = s.hinge.throttle.busy(t) || dragging;
+    if !quiet && let Some(k) = s.hinge.track.as_mut() {
+        // A device that reports its angle moves the drawn hinge there; one that only shows which
+        // screen is in use (a live iPhone Duo), to that screen's side of its swap. From the angle
+        // drawn now, on the profile's curve.
+        let swap = profile.swap.filter(|_| s.live.is_some());
+        let to = reported
+            .and_then(|a| hinge::follow_angle(k.target(), a, range))
+            .or_else(|| swap.and_then(|w| hinge::follow_screen(k.target(), placement.display, w, range, profile)));
+        if let Some(to) = to.and_then(|to| k.sweep(to, t)) {
+            s.hinge.throttle.seen(to);
+        }
+    }
+    // Steps on a posture device have settled: the posture they stand for is what goes, and the
+    // drawn hinge sweeps to it.
+    if let hinge::Sync::Postures(_) = profile.sync
+        && let Some(angle) = s.hinge.throttle.settled(t)
+    {
+        let to = hinge::resting(profile, angle);
+        if (to - angle).abs() > 1e-3 {
+            s.hinge.throttle.want(to);
+        }
+        if let Some(k) = s.hinge.track.as_mut().filter(|k| !k.dragging) {
+            k.sweep(to, t);
+        }
+    }
+    if let Some(angle) = s.hinge.throttle.take(t) {
+        match s.hinge.dest.clone() {
+            Some(dest) if send_fold(s, &dest, angle) => {
+                s.hinge.poller.sent();
+                if let hinge::Sync::Postures(_) = dest.sync {
+                    s.hinge.known = Some((dest.device, angle));
+                }
+            }
+            // No device to send to (a headless scene): the view's angle stands.
+            _ => {
+                s.hinge.throttle.done(true);
+            }
+        }
+    }
+    if let Some(wait) = s.hinge.throttle.wake_in(t) {
+        tx.wake_after(std::time::Duration::from_secs_f64(wait));
+    }
+    // A device that reports its angle (simee's emulator) is asked while someone watches (the view
+    // shown, its window focused) or until an angle sent settles; never while its own is on the way.
+    if s.screen.is_some() {
+        let watched = s.visible && s.focused;
+        if s.hinge.poller.due(t, watched, quiet) {
+            poll_device(s);
+        }
+        let resume = if dragging { None } else { s.hinge.throttle.quiet_until() };
+        if let Some(wait) = s.hinge.poller.wake_in(t, watched, resume) {
+            tx.wake_after(std::time::Duration::from_secs_f64(wait));
+        }
+    }
+    let moving = s.hinge.track.as_ref().is_some_and(|k| k.moving(t));
+    if moving {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    changed |= moving || s.hinge.moving;
+    s.hinge.moving = moving;
+    changed |= poll_hold(s, t, placement.display, tx);
+    changed
+}
+
+/// The posture change and the kept frames at clock `t`, with `live` the display shown (#896). A
+/// change is under way while the drawn hinge sweeps, a `fold` call is out or the toolbar's fold
+/// job runs, and for [`screen_hold::HOLD_AFTER`] after; meanwhile the live frame's blank verdict
+/// is read (the capture thread's for an iOS device, the frame's pixels otherwise), and a blank one
+/// shows the display's kept frame. True when what the live face shows changed.
+fn poll_hold(s: &mut State, t: f64, live: Display, tx: &mut Tx) -> bool {
+    let folding_job = s.selected.as_deref().is_some_and(|d| s.jobs.label(d) == Some(crate::FOLDING));
+    let running =
+        s.hinge.track.as_ref().is_some_and(|k| k.moving(t)) || s.hinge.throttle.in_flight() || inbox(&s.hinge.inbox).sending || folding_job;
+    if running {
+        s.hinge.hold.changing(t);
+    }
+    let active = s.hinge.hold.active(t);
+    if let Some(l) = &s.live {
+        l.shared.watch_blank.store(active, Ordering::Relaxed);
+    }
+    let blank = active && live_blank(s);
+    let before = s.hinge.hold.show();
+    let show = s.hinge.hold.frame(live, blank, t);
+    // The change ends by the clock: a held face goes back to its live frame then.
+    if let Some(end) = s.hinge.hold.ends(t) {
+        tx.wake_after(std::time::Duration::from_secs_f64((end - t).max(0.0)));
+    }
+    show != before
+}
+
+/// Whether the live frame shows nothing ([`screen_hold::blank`]): an iOS device's as its capture
+/// thread read it, an Android device's or a headless scene's from its pixels.
+fn live_blank(s: &State) -> bool {
+    let pixels = |p: &rune::Pixels| {
+        p.with_rgba(|w, h, px| screen_hold::blank(px, w as usize, h as usize, w as usize * 4, screen_hold::BLANK_STEP)).unwrap_or(false)
+    };
+    match (&s.live, &s.screen) {
+        (Some(l), _) => l.shared.blank.load(Ordering::Relaxed),
+        (None, Some(sc)) => pixels(&sc.pixels),
+        (None, None) if s.offline_screen => pixels(&s.pixels),
+        (None, None) => false,
+    }
+}
+
+/// What the live display's face shows now, for tests: its live frame or its kept one.
+#[cfg(test)]
+pub fn held(s: &State) -> screen_hold::Show {
+    s.hinge.hold.show()
+}
+
+/// The API's `fold` parameters that send `angle` to `dest`: the angle itself, or the nearest
+/// posture's name for a device that only takes postures. `None` without a posture to name.
+pub fn fold_params(dest: &Dest, angle: f32) -> Option<serde_json::Value> {
+    let mut params = serde_json::json!({"device": dest.device});
+    if dest.android {
+        params["platform"] = "android".into();
+    }
+    match dest.sync {
+        hinge::Sync::Angles => params["angle"] = angle.into(),
+        hinge::Sync::Postures(postures) => params["posture"] = hinge::nearest(angle, postures)?.0.into(),
+    }
+    Some(params)
+}
+
+/// Sends `angle` to `dest` through the API's `fold`, off the UI thread; the reply lands in the
+/// mailbox and wakes the window. False when nothing went.
+fn send_fold(s: &State, dest: &Dest, angle: f32) -> bool {
+    let Some(params) = fold_params(dest, angle) else { return false };
+    let (call, mailbox, waker) = (s.api, s.hinge.inbox.clone(), s.waker.clone());
+    inbox(&mailbox).sending = true;
+    let thread = mailbox.clone();
+    let spawned = std::thread::Builder::new().name("simee-fold".into()).spawn(move || {
+        let reply = call(&mut sim_api::Session::default(), "fold", &params);
+        {
+            let mut i = inbox(&thread);
+            (i.replied, i.sending) = (true, false);
+            if let Err(e) = reply {
+                i.error = Some(e);
+            }
+        }
+        if let Some(w) = waker {
+            w();
+        }
+    });
+    if spawned.is_err() {
+        inbox(&mailbox).sending = false;
+    }
+    spawned.is_ok()
+}
+
+/// How long an angle flushed as the track goes waits for the call still out, at most.
+const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Sends the angle a dropped track still owed `dest`, once the call `mailbox` says is out has
+/// returned (so the older angle can't land last), tried twice; nobody is left to show an error.
+fn flush_fold(dest: &Dest, angle: f32, call: crate::admission::Call, mailbox: Arc<Mutex<Inbox>>) {
+    let Some(params) = fold_params(dest, angle) else { return };
+    let _ = std::thread::Builder::new().name("simee-fold-flush".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        while inbox(&mailbox).sending && start.elapsed() < FLUSH_WAIT {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut session = sim_api::Session::default();
+        if call(&mut session, "fold", &params).is_err()
+            && let Err(e) = call(&mut session, "fold", &params)
+        {
+            eprintln!("simee: fold {params}: {e}");
+        }
+    });
+}
+
+/// Asks a running Android foldable for its hinge (simee's `fold status`) on its console worker,
+/// as a query that typing doesn't wait behind; the angle lands in the mailbox. A device that
+/// doesn't say (the stock emulator) leaves nothing.
+fn poll_device(s: &State) {
+    let Some(sc) = &s.screen else { return };
+    let (mailbox, waker) = (s.hinge.inbox.clone(), s.waker.clone());
+    {
+        let mut i = inbox(&mailbox);
+        if i.polling {
+            return;
+        }
+        i.polling = true;
+    }
+    let out = mailbox.clone();
+    let queued = sc.query(move |d| {
+        let state = d.fold_state();
+        {
+            let mut i = inbox(&out);
+            i.polling = false;
+            if let Ok(Some(st)) = state {
+                i.angle = Some(st.angle);
+            }
+        }
+        if let Some(w) = waker {
+            w();
+        }
+        Ok(None)
+    });
+    if !queued {
+        inbox(&mailbox).polling = false;
+    }
+}
+
+/// The slider's track width, points.
+pub const SLIDER_W: f32 = 180.0;
+/// The hinge controls' inset from the stage's bottom-left corner, points.
+pub const HINGE_INSET: f32 = 8.0;
+
+/// The hinge controls over the stage's bottom-left corner while the 3D view shows a foldable: the
+/// open/closed toggle, the slider across the body's whole hinge range, and the angle with its
+/// posture. Both controls set the one target angle ([`set_hinge`]).
+pub fn hinge_controls(s: &State) -> Option<El> {
+    active(s)?;
+    let k = track(s)?;
+    let (range, target) = (k.range, k.target());
+    let shut = hinge::shut(target, range);
+    let at = hinge::fraction(target, range) * SLIDER_W;
+    let white = Color::WHITE;
+    let toggle = row()
+        .key("hinge-toggle")
+        .role("button")
+        .label(if shut { "Open the hinge" } else { "Close the hinge" })
+        .checked(!shut)
+        .focusable(true)
+        .h(22.0)
+        .px(8.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(white.alpha(0.16))
+        .hover(white.alpha(0.26))
+        .on_press(|s: &mut State| {
+            let now = s.view3d.view.clock;
+            toggle_hinge(s, now);
+        })
+        .child(text(if shut { "Open" } else { "Close" }).font(type_::LABEL).color(white));
+    let part = |key: &str| el().key(key.to_owned()).inert();
+    let slider = el()
+        .key("hinge-slider")
+        .role("slider")
+        .label("Hinge angle")
+        .range_value(f64::from(target), f64::from(range.0), f64::from(range.1))
+        .range_step(f64::from(hinge::STEP))
+        .focusable(true)
+        .size(SLIDER_W, 22.0)
+        .cursor(Cursor::Default)
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            let Some(range) = s.hinge.track.as_ref().map(|k| k.range) else { return };
+            if let Some(k) = s.hinge.track.as_mut() {
+                k.dragging = true;
+            }
+            set_hinge(s, hinge::angle_at(d.x, d.w, range), tx.clock());
+            if d.phase == Phase::Up {
+                release_hinge(s, tx.clock());
+            }
+        })
+        .on_step(|s: &mut State, steps: i32, tx: &mut Tx| {
+            if let Some(target) = s.hinge.track.as_ref().map(hinge::Track::target) {
+                step_hinge(s, target + steps as f32 * hinge::STEP, tx.clock());
+            }
+        })
+        .on_set_value(|s: &mut State, v: f64, tx: &mut Tx| step_hinge(s, v as f32, tx.clock()))
+        .child(part("hinge-groove").pin(Some(0.0), Some(9.0), Some(0.0), None).h(4.0).radius(2.0).fill(white.alpha(0.28)))
+        .child(part("hinge-fill").pin(Some(0.0), Some(9.0), None, None).size(at, 4.0).radius(2.0).fill(white.alpha(0.85)))
+        .child(part("hinge-thumb").pin(Some(at - 7.0), Some(4.0), None, None).size(14.0, 14.0).radius(7.0).fill(white));
+    let said = format!("{:.0}° {}", target, hinge::posture(target));
+    Some(
+        row()
+            .key("hinge-controls")
+            .pin(Some(HINGE_INSET), None, None, Some(HINGE_INSET))
+            .px(8.0)
+            .py(5.0)
+            .gap(10.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(Color::BLACK.alpha(0.55))
+            .child(toggle)
+            .child(slider)
+            .child(col().min_w(110.0).child(text(said).key("hinge-angle").font(type_::MONO_CAPTION).color(white))),
+    )
 }
 
 /// Where the body UV `uv` of the screen face falls in the upright frame, with the body rolled
@@ -1079,11 +1627,7 @@ mod tests {
     fn scroll_momentum_continues_a_pan_but_never_freezes_a_view_change() {
         let mut v = View::new(Preset::ThreeQuarter);
         v.slot = SLOT;
-        let coast = || {
-            let mut e = WheelEvent::new(20.0, 0.0).precise(true);
-            e.momentum = true;
-            e
-        };
+        let coast = || WheelEvent::new(20.0, 0.0).precise(true).momentum(true);
         // A flick: the fingers pan, then the pan coasts on.
         v.wheel(&WheelEvent::new(40.0, 0.0).precise(true), 0.0);
         v.wheel(&coast(), 0.02);
@@ -1098,5 +1642,328 @@ mod tests {
         let mut still = View::new(Preset::Front);
         still.wheel(&coast(), 0.0);
         assert_eq!(still.camera_now(), Camera::preset(Preset::Front));
+    }
+
+    /// The hinge's wiring (#154): what goes to the device through the API's `fold`, and what the
+    /// drawn hinge does meanwhile, on a recording API.
+    mod hinge_wiring {
+        use super::super::*;
+        use rune::{Env, Runtime};
+        use serde_json::{Value, json};
+        use std::time::{Duration, Instant};
+
+        static CALLS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+        /// Records each `fold`; a device whose name starts with `fail` refuses every one.
+        fn record(_: &mut sim_api::Session, method: &str, p: &Value) -> Result<Value, String> {
+            assert_eq!(method, "fold");
+            CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(p.clone());
+            if p["device"].as_str().is_some_and(|d| d.starts_with("fail")) {
+                Err("the display tool is busy".into())
+            } else {
+                Ok(Value::Null)
+            }
+        }
+
+        fn calls(device: &str) -> Vec<Value> {
+            CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|p| p["device"] == device).cloned().collect()
+        }
+
+        /// The calls to `device` once there are `n`.
+        fn wait_calls(device: &str, n: usize) -> Vec<Value> {
+            let start = Instant::now();
+            while calls(device).len() < n {
+                assert!(start.elapsed() < Duration::from_secs(5), "{n} calls to {device}: {:?}", calls(device));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            calls(device)
+        }
+
+        fn run(rt: &mut Runtime<State>, secs: f64) {
+            for _ in 0..(secs * 60.0).round() as usize {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+
+        /// A foldable scene in 3D on the recording API, its angles going to `device`.
+        fn foldable(scene: fn(&mut State), device: &str, android: bool) -> Runtime<State> {
+            let mut s = crate::init();
+            scene(&mut s);
+            s.view3d = Toggle { on: true, supported: true, ..Toggle::default() };
+            s.api = record;
+            let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let sync = rt.state.hinge.track.as_ref().expect("a track").profile.sync;
+            rt.state.hinge.dest = Some(Dest { device: device.into(), android, sync });
+            rt
+        }
+
+        fn duo(device: &str) -> Runtime<State> {
+            foldable(crate::duo_scene, device, false)
+        }
+
+        fn target(rt: &Runtime<State>) -> f32 {
+            rt.state.hinge.track.as_ref().expect("a track").target()
+        }
+
+        fn drawn(rt: &Runtime<State>) -> f32 {
+            hinge_angle(&rt.state).expect("drawn")
+        }
+
+        /// Drags the slider from `from` degrees to `to` and holds it there, not let go.
+        fn drag(rt: &mut Runtime<State>, from: f32, to: f32) -> (f32, f32) {
+            let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("hinge-slider")).expect("the slider").rect;
+            let (y, x) = (r[1] + r[3] / 2.0, |a: f32| r[0] + r[2] * a / 180.0);
+            rt.pointer_down(x(from), y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move(x(to), y);
+            rt.frame(1.0 / 60.0);
+            (x(to), y)
+        }
+
+        #[test]
+        fn the_api_gets_an_angle_or_a_posture_name_for_the_device_it_was_meant_for() {
+            let duo = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO.sync };
+            assert_eq!(fold_params(&duo, 60.0), Some(json!({"device": "D1", "posture": "half-opened"})));
+            assert_eq!(fold_params(&duo, 40.0), Some(json!({"device": "D1", "posture": "closed"})));
+            assert_eq!(fold_params(&duo, 177.0), Some(json!({"device": "D1", "posture": "opened"})));
+            let fold = Dest { device: "pixel_fold".into(), android: true, sync: hinge::Sync::Angles };
+            assert_eq!(fold_params(&fold, 72.5), Some(json!({"device": "pixel_fold", "platform": "android", "angle": 72.5})));
+            let none = Dest { sync: hinge::Sync::Postures(&[]), ..duo };
+            assert_eq!(fold_params(&none, 60.0), None, "no posture to name");
+        }
+
+        /// Owner's ask: the guest's posture matches the drawn angle. Let go at 60° the Duo is sent
+        /// the book and the drawn hinge sweeps to 100°; at 40°, closed and 0°; at 150°, opened and
+        /// 177°. Nothing goes while the hand holds it, and no later report moves it elsewhere.
+        #[test]
+        fn letting_go_on_a_duo_sweeps_the_drawn_hinge_to_the_posture_sent() {
+            // The scene rests open but the device's posture isn't known: even open goes.
+            for (from, at, posture, angle) in
+                [(170.0, 60.0, Some("half-opened"), 100.0), (170.0, 40.0, Some("closed"), 0.0), (90.0, 150.0, Some("opened"), 177.0)]
+            {
+                let device = format!("duo-release-{at}");
+                let mut rt = duo(&device);
+                let (x, y) = drag(&mut rt, from, at);
+                run(&mut rt, 0.5);
+                assert!((target(&rt) - at).abs() < 2.0, "{at}: the hand's angle while held: {}", target(&rt));
+                assert!(calls(&device).is_empty(), "{at}: a posture device gets nothing mid-drag");
+                rt.pointer_up(x, y);
+                rt.frame(1.0 / 60.0);
+                assert_eq!(target(&rt), angle, "{at}: the drawn hinge goes where the device goes");
+                let k = rt.state.hinge.track.as_ref().expect("a track");
+                let sweep = if angle > at { hinge::IPHONE_DUO.open } else { hinge::IPHONE_DUO.close };
+                let share = f64::from((angle - k.at(rt.state.view3d.view.clock)).abs() / 180.0).clamp(hinge::SHORTEST_SHARE, 1.0);
+                assert!((k.seconds() - sweep.seconds * share).abs() < 0.02, "{at}: on the profile's curve: {}", k.seconds());
+                let mid = drawn(&rt);
+                let sent = posture.map(|p| json!({"device": device, "posture": p}));
+                assert_eq!(wait_calls(&device, sent.iter().len()), sent.into_iter().collect::<Vec<_>>(), "{at}");
+                assert!((mid - at).abs() < 3.0, "{at}: it sets off from where it was drawn: {mid}");
+                run(&mut rt, 1.0);
+                assert_eq!(drawn(&rt), angle, "{at}: drawn and sent agree");
+                let n = calls(&device).len();
+                run(&mut rt, hinge::QUIET_AFTER_SEND + 0.5);
+                assert_eq!((drawn(&rt), calls(&device).len()), (angle, n), "{at}: and stay so");
+            }
+        }
+
+        /// A keyboard or VoiceOver step on a Duo moves one posture its way (closed, book, open):
+        /// the drawn hinge sweeps there with the step and, once steps settle, that posture goes.
+        #[test]
+        fn one_step_on_a_duo_moves_one_posture_each_way() {
+            // (the posture the device is at, the step, where it goes, the posture sent)
+            let cases = [
+                (177.0, -1.0, 100.0, Some("half-opened")),
+                (100.0, -1.0, 0.0, Some("closed")),
+                (0.0, -1.0, 0.0, None),
+                (0.0, 1.0, 100.0, Some("half-opened")),
+                (100.0, 1.0, 177.0, Some("opened")),
+                (177.0, 1.0, 177.0, None),
+            ];
+            for (n, (at, dir, to, sent)) in cases.into_iter().enumerate() {
+                let device = format!("duo-step-{n}");
+                let mut rt = duo(&device);
+                // The device is at `at` (a posture it was sent): the first one in a different place sends.
+                rt.state.hinge.track.as_mut().expect("a track").sweep(at, 0.0);
+                rt.state.hinge.throttle.seen(at);
+                run(&mut rt, 1.0);
+                assert_eq!(target(&rt), at, "{n}: starts at the posture");
+                let now = rt.state.view3d.view.clock;
+                step_hinge(&mut rt.state, at + dir * hinge::STEP, now);
+                assert_eq!(target(&rt), to, "{n}: one step is one posture");
+                run(&mut rt, hinge::STEP_SETTLE + 0.1);
+                assert_eq!(target(&rt), to, "{n}: and stays there");
+                let want: Vec<_> = sent.map(|p| json!({"device": device, "posture": p})).into_iter().collect();
+                assert_eq!(wait_calls(&device, want.len()), want, "{n}");
+                run(&mut rt, 1.0);
+                assert_eq!((drawn(&rt), calls(&device).len()), (to, want.len()), "{n}: one sweep, one call");
+            }
+        }
+
+        /// Presses in a run each move a posture; one sweep ends it and the last posture is sent once.
+        #[test]
+        fn a_run_of_steps_on_a_duo_sends_the_last_posture_once() {
+            let device = "duo-steps";
+            let mut rt = duo(device);
+            for _ in 0..2 {
+                let (now, at) = (rt.state.view3d.view.clock, target(&rt));
+                step_hinge(&mut rt.state, at - hinge::STEP, now);
+                rt.frame(0.1);
+            }
+            assert_eq!(target(&rt), 0.0, "open, book, closed");
+            assert!(calls(device).is_empty(), "nothing while stepping");
+            run(&mut rt, hinge::STEP_SETTLE + 0.1);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "closed"})]);
+            run(&mut rt, 1.0);
+            assert_eq!((drawn(&rt), calls(device).len()), (0.0, 1));
+        }
+
+        /// The Duo is at the book when 3D comes on (sent from the toolbar with 3D off): dragging
+        /// the slider to 160° and letting go sends opened, not nothing.
+        #[test]
+        fn a_duo_at_the_book_when_3d_comes_on_opens_from_the_slider() {
+            let device = "duo-book-on";
+            let mut s = crate::init();
+            crate::duo_scene(&mut s);
+            s.api = record;
+            s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
+            s.hinge.known = Some(("H8".into(), 100.0));
+            s.view3d.on = true;
+            let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let sync = rt.state.hinge.track.as_ref().expect("a track").profile.sync;
+            rt.state.hinge.dest = Some(Dest { device: device.into(), android: false, sync });
+            run(&mut rt, 0.5);
+            assert_eq!(target(&rt), 100.0, "drawn at the posture it was sent");
+            let (x, y) = drag(&mut rt, 100.0, 160.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
+            run(&mut rt, 1.0);
+            assert_eq!(drawn(&rt), 177.0);
+        }
+
+        /// A stale known posture (open, while the device was folded to the book from the CLI) is
+        /// drawn but never taken as sent: letting go at open still sends opened.
+        #[test]
+        fn a_stale_known_posture_never_swallows_a_release() {
+            let device = "duo-stale";
+            let mut s = crate::init();
+            crate::duo_scene(&mut s);
+            s.api = record;
+            s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
+            s.hinge.known = Some(("H8".into(), 177.0));
+            s.view3d.on = true;
+            let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let sync = rt.state.hinge.track.as_ref().expect("a track").profile.sync;
+            rt.state.hinge.dest = Some(Dest { device: device.into(), android: false, sync });
+            run(&mut rt, 0.5);
+            assert_eq!(target(&rt), 177.0, "drawn at the posture last sent");
+            let (x, y) = drag(&mut rt, 177.0, 170.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
+        }
+
+        /// A Duo whose posture isn't known when 3D comes on (inner screen: the book or open) gets
+        /// whatever the slider ends at, even the posture the view rests at.
+        #[test]
+        fn a_duo_of_unknown_posture_is_sent_the_first_release() {
+            let device = "duo-unknown";
+            let mut rt = duo(device);
+            let (x, y) = drag(&mut rt, 170.0, 160.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(wait_calls(device, 1), [json!({"device": device, "posture": "opened"})]);
+        }
+
+        /// A device that takes any angle gets them as a drag goes; the last angle still waiting
+        /// when 3D turns off goes anyway, to the device it was meant for.
+        #[test]
+        fn the_last_angle_lands_when_3d_turns_off() {
+            let device = "fold-flush";
+            let mut rt = foldable(crate::foldable_scene, device, true);
+            let owed = owe_an_angle(&mut rt);
+            rt.state.view3d.on = false;
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.hinge.track.is_none(), "the track goes with 3D");
+            wait_for_angle(device, owed);
+            assert!(calls(device).iter().all(|p| p["platform"] == "android"));
+        }
+
+        /// The same when another device is selected: the angle goes to the foldable, not the new one.
+        #[test]
+        fn the_last_angle_goes_to_its_own_device_after_a_switch() {
+            let device = "fold-switch";
+            let mut rt = foldable(crate::foldable_scene, device, true);
+            let owed = owe_an_angle(&mut rt);
+            rt.state.selected = Some("pixel_9".into());
+            rt.frame(1.0 / 60.0);
+            wait_for_angle(device, owed);
+            assert!(calls("pixel_9").is_empty(), "nothing to the phone");
+        }
+
+        /// Drags until an angle waits behind the last one sent (moves closer together than
+        /// [`hinge::SEND_EVERY`]), and returns it.
+        fn owe_an_angle(rt: &mut Runtime<State>) -> f32 {
+            let (mut x, y) = drag(rt, 170.0, 120.0);
+            for _ in 0..40 {
+                x -= 2.0;
+                rt.pointer_move(x, y);
+                rt.frame(1.0 / 240.0);
+                if let Some(a) = rt.state.hinge.throttle.pending() {
+                    return a;
+                }
+            }
+            panic!("no angle waited: {:?}", rt.state.hinge.throttle);
+        }
+
+        /// Waits for `angle` to reach `device` as the last call.
+        fn wait_for_angle(device: &str, angle: f32) {
+            let start = Instant::now();
+            let last = || calls(device).last().and_then(|p| p["angle"].as_f64());
+            while last().is_none_or(|a| (a - f64::from(angle)).abs() > 1e-3) {
+                assert!(start.elapsed() < Duration::from_secs(5), "{angle} never reached {device}: {:?}", calls(device));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        /// A refused call is tried once more, then its error shows.
+        #[test]
+        fn a_refused_fold_is_retried_once_then_shown() {
+            let device = "fail-duo";
+            let mut rt = duo(device);
+            let now = rt.state.view3d.view.clock;
+            toggle_hinge(&mut rt.state, now);
+            rt.frame(1.0 / 60.0);
+            wait_calls(device, 1);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(wait_calls(device, 2), vec![json!({"device": device, "posture": "closed"}); 2], "the same posture twice");
+            assert_eq!(rt.state.status.as_deref(), Some("fold: the display tool is busy"));
+            run(&mut rt, 0.5);
+            assert_eq!(calls(device).len(), 2, "and no more");
+        }
+
+        /// Neither 3D off nor a phone costs a poll anything: the mailbox isn't remade each frame.
+        #[test]
+        fn no_hinge_costs_nothing_per_poll() {
+            let mut rt = duo("duo-idle");
+            rt.state.view3d.on = false;
+            rt.frame(1.0 / 60.0);
+            let inbox = Arc::as_ptr(&rt.state.hinge.inbox);
+            run(&mut rt, 0.2);
+            assert_eq!(Arc::as_ptr(&rt.state.hinge.inbox), inbox, "the same mailbox: nothing allocated");
+            assert!(rt.state.hinge.track.is_none() && rt.state.hinge.dest.is_none());
+        }
     }
 }

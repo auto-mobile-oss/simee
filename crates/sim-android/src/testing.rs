@@ -167,6 +167,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
+                        ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
+                        ["memory", ..] => hardware.lock().expect("hardware").memory(&line),
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -215,7 +217,14 @@ struct Hardware {
     /// (inbound, number, state) per call.
     calls: Vec<(bool, String, &'static str)>,
     acceleration: String,
+    /// The balloon's target in MiB (`memory target`), which the fake's guest follows at once.
+    balloon_mib: u64,
 }
+
+/// The fake guest's memory, as its balloon statistics report it.
+pub const FAKE_GUEST_TOTAL: u64 = 2 << 30;
+/// The fake emu's resident memory, before the balloon gives any back.
+pub const FAKE_HOST_RSS: u64 = 1536 << 20;
 
 impl Default for Hardware {
     fn default() -> Hardware {
@@ -227,11 +236,45 @@ impl Default for Hardware {
             data: "home".into(),
             calls: Vec::new(),
             acceleration: "0:9.80665:0".into(),
+            balloon_mib: 0,
         }
     }
 }
 
 impl Hardware {
+    /// emu's `memory` and `memory target <MiB>`, on a 2 GiB guest with a running balloon and
+    /// free page reporting: what the balloon holds comes out of the guest's free memory and the
+    /// host's resident set.
+    fn memory(&mut self, line: &str) -> String {
+        use sim_core::memory::{Balloon, Report, target_refusal};
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["memory"] => {}
+            ["memory", "target", mib] => match mib.parse::<u64>() {
+                Ok(mib) => match target_refusal(mib, FAKE_GUEST_TOTAL, Some(FAKE_GUEST_TOTAL)) {
+                    Some(why) => return format!("KO: {why}"),
+                    None => self.balloon_mib = mib,
+                },
+                Err(_) => return "KO: usage: memory | memory target <MiB>".into(),
+            },
+            _ => return "KO: usage: memory | memory target <MiB>".into(),
+        }
+        let held = self.balloon_mib << 20;
+        let report = Report {
+            host_rss_bytes: Some(FAKE_HOST_RSS - held.min(FAKE_HOST_RSS)),
+            balloon: Balloon::Active,
+            reporting: true,
+            balloon_bytes: held,
+            target_bytes: held,
+            reported_bytes: 512 << 20,
+            released_bytes: (512 << 20) + held,
+            guest_total_bytes: Some(FAKE_GUEST_TOTAL),
+            guest_free_bytes: Some((1 << 30) - held.min(1 << 30)),
+            guest_available_bytes: Some((1280 << 20) - held.min(1280 << 20)),
+            guest_caches_bytes: Some(256 << 20),
+        };
+        format!("{}\r\nOK", report.to_line())
+    }
+
     fn answer(&mut self, line: &str) -> String {
         let ok = "OK".to_owned();
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -565,9 +608,47 @@ impl FakeAdb {
         self.image("noroot");
     }
 
-    /// Whether the simee CA is in the fake guest's system store now.
+    /// Whether a CA simee added is in the fake guest's system store now.
     pub fn ca_trusted(&self) -> bool {
-        self.log.with_file_name("ca.trusted").exists()
+        std::fs::read_to_string(self.log.with_file_name("ca.added")).is_ok_and(|t| !t.trim().is_empty())
+    }
+
+    /// What a guest reboot does to the CA stores: simee's tmpfs goes and the boot id changes;
+    /// the user store and simee's added list (in `/data`) stay.
+    pub fn drop_ca_tmpfs(&self) {
+        let _ = std::fs::remove_dir_all(self.log.with_file_name("ca.ovl"));
+        let n: u32 =
+            std::fs::read_to_string(self.log.with_file_name("boot_id.n")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(1) + 1;
+        std::fs::write(self.log.with_file_name("boot_id.n"), n.to_string()).expect("boot count");
+        std::fs::write(self.log.with_file_name("boot_id"), format!("5a1c0f3e-0000-4000-8000-{n:012}\n")).expect("boot id");
+    }
+
+    /// What a build from before the added list left: the tmpfs holds the CAs, nothing lists them.
+    pub fn forget_ca_added(&self) {
+        let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
+    }
+
+    /// Whether the simee CA was left in the fake guest's Download folder (the manual path).
+    pub fn ca_offered(&self) -> bool {
+        self.log.with_file_name("ca.offered").exists()
+    }
+
+    /// Puts the file `name` holding `bytes` in the fake guest's store: `ca.img` (the image's
+    /// system store), `ca.user` (the user store) or `ca.off` (system CAs turned off).
+    pub fn ca_file(&self, store: &str, name: &str, bytes: &[u8]) {
+        let dir = self.log.with_file_name(store);
+        std::fs::create_dir_all(&dir).expect("store");
+        std::fs::write(dir.join(name), bytes).expect("ca file");
+    }
+
+    /// The file names in the fake guest's store `store` (as [`FakeAdb::ca_file`] names them, or
+    /// `ca.ovl`: simee's tmpfs), sorted.
+    pub fn ca_names(&self, store: &str) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.log.with_file_name(store))
+            .map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
     }
 
     /// The fake guest's global HTTP proxy, if set.
@@ -577,6 +658,11 @@ impl FakeAdb {
 }
 
 const FAKE_ADB: &str = r#"echo "$*" >> "$(dirname "$0")/adb.log"
+# The PEM block in a CA install script (inside its `printf "%s" "..."`).
+ca_pem() {
+  sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' |
+    sed 's/^.*-----BEGIN CERTIFICATE-----/-----BEGIN CERTIFICATE-----/; s/-----END CERTIFICATE-----.*$/-----END CERTIFICATE-----/'
+}
 serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
@@ -1021,19 +1107,64 @@ shell)
       echo '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0'
       [ -e "$d/gearhead.server" ] && echo '   1: 00000000:149D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 2 1 0'
       true;;
-    # sim_android::inspect: the global HTTP proxy is `http_proxy` beside the script; the simee CA
-    # is `ca.trusted` (`noroot`: no su, as a google_play image).
+    # sim_android::inspect and certs: the global HTTP proxy is `http_proxy` beside the script.
+    # The CA stores are directories beside it: `ca.img` the image's system store, `ca.ovl` simee's
+    # tmpfs over it (with `ca.added` listing what simee added), `ca.user` the user store and
+    # `ca.off` the system CAs turned off in Settings (`noroot`: no su, as a google_play image).
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
-    "echo @simee-ca:install;"*)
-      echo @simee-ca:install
-      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else touch "$d/ca.trusted"; echo @simee-ca:ok; fi;;
-    "echo @simee-ca:remove;"*)
-      echo @simee-ca:remove
-      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else rm -f "$d/ca.trusted"; echo @simee-ca:ok; fi;;
+    "cat /proc/sys/kernel/random/boot_id") cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001;;
+    "echo @simee-ca:install "*|"echo @simee-ca:remove "*)
+      cmd="$2"; mark=${cmd%%;*}; mark=${mark#echo @simee-ca:}
+      echo "@simee-ca:$mark"
+      op=${mark%% *}; rest=${mark#* }; scope=${rest%% *}; name=${rest#* }
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
+        case "$op $scope" in
+          "install system")
+            bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+            [ "$(cat "$d/ca.added.boot" 2>/dev/null)" = "$bid" ] || rm -f "$d/ca.added"
+            if [ ! -d "$d/ca.ovl" ]; then mkdir -p "$d/ca.ovl"; cp "$d/ca.img/"* "$d/ca.ovl/" 2>/dev/null; rm -f "$d/ca.added"; fi
+            printf '%s\n' "$cmd" | ca_pem > "$d/ca.ovl/$name"
+            grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added"
+            echo "$bid" > "$d/ca.added.boot";;
+          "remove system")
+            bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+            if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
+              rm -f "$d/ca.added" "$d/ca.added.boot"
+            else
+              [ -d "$d/ca.ovl" ] && rm -f "$d/ca.ovl/$name"
+              if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi
+              [ -s "$d/ca.added" ] || rm -rf "$d/ca.ovl" "$d/ca.added" "$d/ca.added.boot"
+            fi;;
+          "install user") mkdir -p "$d/ca.user"; printf '%s\n' "$cmd" | ca_pem > "$d/ca.user/$name";;
+          "remove user") rm -f "$d/ca.user/$name";;
+        esac
+        echo @simee-ca:ok
+      fi;;
+    "echo @simee-ca:list;"*)
+      echo @simee-ca:list
+      bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+      echo "@simee-ca:boot $bid"
+      if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
+        echo @simee-ca:stale; rm -f "$d/ca.added" "$d/ca.added.boot"
+      fi
+      if [ -d "$d/ca.ovl" ]; then s="$d/ca.ovl"; echo "@simee-ca:store 1 /system/etc/security/cacerts"
+      else s="$d/ca.img"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts"; fi
+      for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 < "$f"; done
+      [ -d "$d/ca.ovl" ] && [ -f "$d/ca.added" ] && sed 's/^/@simee-ca:added /' "$d/ca.added"
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
+        for f in "$d/ca.user"/*; do [ -f "$f" ] && echo "@simee-ca:file user ${f##*/}" && base64 < "$f"; done
+        for f in "$d/ca.off"/*; do [ -f "$f" ] && echo "@simee-ca:disabled ${f##*/}"; done
+      fi
+      echo @simee-ca:ok;;
+    # The manual path (no root): the certificate left in Download is `ca.offered`.
+    "printf '%s' '-----BEGIN CERTIFICATE-----"*"> /sdcard/Download/simee-inspection-ca.crt && echo @simee-ca:ok")
+      touch "$d/ca.offered"; echo @simee-ca:ok;;
+    "rm -f /sdcard/Download/simee-inspection-ca.crt") rm -f "$d/ca.offered";;
     "ls /system/etc/security/cacerts/"*)
-      [ -e "$d/ca.trusted" ] && echo "${2#ls /system/etc/security/cacerts/}" | cut -d' ' -f1; true;;
+      n=${2#ls /system/etc/security/cacerts/}; n=${n%% *}
+      if [ -d "$d/ca.ovl" ]; then [ -e "$d/ca.ovl/$n" ] && echo "$n"; else [ -e "$d/ca.img/$n" ] && echo "$n"; fi; true;;
     "settings get global airplane_mode_on") cat "$(dirname "$0")/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.

@@ -13,6 +13,7 @@
 pub mod capture;
 pub mod h1;
 pub mod h2;
+pub mod har;
 pub mod hpack;
 #[cfg(feature = "inspect")]
 pub mod inspect;
@@ -305,7 +306,7 @@ fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Resul
     let src = dir.join(format!("{name}.{src_ext}"));
     std::fs::write(&src, source).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{name}.building"));
-    run(Command::new("/usr/bin/xcrun")
+    run(sim_core::xcode_host::xcrun()
         .args(["--sdk", sdk.sdk(), "clang", "-target", sdk.target(), "-O2"])
         .args(flags)
         .arg("-o")
@@ -347,6 +348,14 @@ pub fn scproxy_tool(sdk: Sdk) -> Result<PathBuf, String> {
 pub fn objc_tool(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
     let flags: Vec<&str> = std::iter::once("-fobjc-arc").chain(flags.iter().copied()).collect();
     build(sdk, name, "", source, &flags)
+}
+
+/// Builds (or reuses) a C library another part of simee inserts into a device's processes, for
+/// `sdk`'s simulator, cached beside the shaper (once per `source`), and returns its path. `flags`
+/// are clang's: frameworks and linker options.
+pub fn c_dylib(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
+    let flags: Vec<&str> = std::iter::once("-dynamiclib").chain(flags.iter().copied()).collect();
+    build(sdk, name, ".dylib", source, &flags)
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {

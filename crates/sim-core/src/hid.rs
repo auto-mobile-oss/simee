@@ -423,6 +423,42 @@ impl Orientation {
         }
     }
 
+    /// The orientation in `com.apple.backboardd.orientation`, the Darwin notification state
+    /// backboardd keeps in the device (what the orientation event set: the same numbers as
+    /// [`Orientation::purple_value`], checked on iOS 26.5). 0 (unknown, before any event: the
+    /// device is upright) is portrait; 5 and 6 (face up, face down) and anything else are None.
+    pub fn from_backboard(state: u64) -> Option<Self> {
+        match state {
+            0 => Some(Self::Portrait),
+            _ => Self::ALL.into_iter().find(|o| u64::from(o.purple_value()) == state),
+        }
+    }
+
+    /// The device orientation a simulator screen's `uiOrientation` puts its interface in, as
+    /// SpringBoard tells the screen and `simctl io enumerate` names it: 1 portrait, 2 upside down,
+    /// 3 the interface's landscape-left (the device's landscape-right: its top on the right) and 4
+    /// its landscape-right (the device's landscape-left), the reverse of
+    /// [`Orientation::purple_value`]'s landscapes (checked on iOS 27.2 against simctl's
+    /// screenshots). 0 (ambiguous) and anything else are None.
+    pub fn from_ui(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Portrait),
+            2 => Some(Self::PortraitUpsideDown),
+            3 => Some(Self::LandscapeRight),
+            4 => Some(Self::LandscapeLeft),
+            _ => None,
+        }
+    }
+
+    /// How far to turn the device's panel clockwise to show its picture upright: a device turned
+    /// with its top on the right (landscape-right) draws its interface a quarter turn
+    /// counter-clockwise on the panel, which a quarter turn clockwise undoes, as Simulator.app's
+    /// window turns.
+    pub fn rotation(self) -> crate::rotation::Rotation {
+        let quarters = Self::ALL.iter().position(|o| *o == self).unwrap_or(0);
+        crate::rotation::Rotation::from_quarters(quarters as u32)
+    }
+
     /// The whole orientation event Simulator.app sends to `port` (SpringBoard's
     /// PurpleWorkspacePort): a 108-byte mach message (msgh_bits COPY_SEND, msgh_id 0x7B) in a
     /// 112-byte buffer, whose GSEvent type is DeviceOrientationChanged (50) with the host flag,
@@ -444,6 +480,18 @@ impl Orientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screen's `uiOrientation` numbers landscape the other way from the orientation event:
+    /// 3 is the device's landscape-right (simctl names it the interface's "Landscape Left").
+    #[test]
+    fn a_screens_ui_orientation_names_the_device_orientation() {
+        let read: Vec<Option<Orientation>> = (0..6).map(Orientation::from_ui).collect();
+        use Orientation::*;
+        assert_eq!(read, [None, Some(Portrait), Some(PortraitUpsideDown), Some(LandscapeRight), Some(LandscapeLeft), None]);
+        for o in [LandscapeLeft, LandscapeRight] {
+            assert_ne!(Orientation::from_ui(o.purple_value()), Some(o), "{o:?}");
+        }
+    }
 
     #[test]
     fn letters_digits_and_symbols() {
@@ -564,6 +612,18 @@ mod tests {
         let word = |o: usize| u32::from_le_bytes([m[o], m[o + 1], m[o + 2], m[o + 3]]);
         assert_eq!([word(0), word(4), word(8), word(0x14), word(0x18), word(0x48), word(0x4c)], [0x13, 108, 0x1234, 0x7b, 0x2_0032, 4, 3]);
         assert!(m[0x50..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn backboard_states_read_back_as_the_orientation_sent() {
+        use crate::rotation::Rotation;
+        for o in Orientation::ALL {
+            assert_eq!(Orientation::from_backboard(u64::from(o.purple_value())), Some(o));
+        }
+        assert_eq!(Orientation::from_backboard(0), Some(Orientation::Portrait), "unknown before any event: upright");
+        assert_eq!([5, 6, 7].map(Orientation::from_backboard), [None; 3], "face up, face down and others");
+        let turns: Vec<Rotation> = Orientation::ALL.iter().map(|o| o.rotation()).collect();
+        assert_eq!(turns, [Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270]);
     }
 
     #[test]
