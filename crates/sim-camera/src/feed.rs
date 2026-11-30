@@ -112,6 +112,12 @@ pub fn socket_path(data_dir: &Path) -> Result<PathBuf> {
     socket_path_in(data_dir, "cam.sock")
 }
 
+/// Whether something accepts connections on the feed socket `path` now: a feed some process
+/// serves (a stale socket file nobody accepts on is not).
+pub fn is_served(path: &Path) -> bool {
+    path.exists() && UnixStream::connect(path).is_ok()
+}
+
 /// Where a feed named `name` of the device whose directory is `dir` listens: `dir/name`, or, when
 /// that path is too long for a Unix socket (a long home directory), a name derived from `dir` in
 /// `/tmp/simee-<uid>` (`<hash of dir>.sock` for `cam.sock`, `<hash of dir>-<name>` otherwise). That
@@ -1267,6 +1273,17 @@ mod tests {
         drop(feed);
         assert!(!path.exists());
         assert!(r.next(Duration::from_secs(2)).is_err(), "readers are cut off");
+    }
+
+    #[test]
+    fn a_socket_is_served_only_while_something_accepts_on_it() {
+        let path = sock("served");
+        assert!(!is_served(&path), "no file");
+        let listener = UnixListener::bind(&path).unwrap_or_else(|e| panic!("{e}"));
+        assert!(is_served(&path));
+        drop(listener);
+        assert!(!is_served(&path), "a stale file isn't a feed");
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

@@ -1138,7 +1138,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
-    let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(|| std::env::temp_dir().join("simee-desktop.sock"), std::path::PathBuf::from);
+    let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(sim_api::desktop_socket, std::path::PathBuf::from);
     serve_api(s, socket);
 }
 

@@ -958,6 +958,10 @@ impl LiveFeed for sim_camera::feed::Feed {
     }
 }
 
+/// What a call says when a feed it would serve (or stop) is another process's: the desktop owns a
+/// feed it serves (#690, #870).
+pub(crate) const DESKTOP_SERVES: &str = "the simee desktop serves this device's camera: change it there, or quit it";
+
 /// Starts a feed: the key it is kept under (a simulator's UDID, or an Android camera's
 /// `android:<avd>:<facing>`), its socket and its source.
 type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
@@ -1036,6 +1040,15 @@ impl Feeds {
         feed.is_some()
     }
 
+    /// Stops every feed this process serves, removing their sockets (the desktop's quit).
+    fn stop_all(&self) {
+        let feeds = std::mem::take(&mut *self.lock());
+        for feed in feeds.values() {
+            crate::shutdown::forget(&feed.path());
+        }
+        drop(feeds);
+    }
+
     /// The source `udid`'s feed serves now.
     fn source(&self, udid: &str) -> Option<String> {
         self.lock().get(udid).map(|f| f.source())
@@ -1051,7 +1064,13 @@ fn serve_host_feed(key: &str, socket: &Path, source: SourceSpec) -> Result<Box<d
     // A simulator's shim of protocol 2 takes its frames as surfaces handed into the device (#679);
     // an Android camera's reader (emu) reads bytes.
     let surfaces = if sim_core::device::is_udid(key) { crate::ios::camera_surfaces(key) } else { None };
-    let feed = sim_camera::feed::Feed::serve_with(hub, socket, source, spec, surfaces).map_err(|e| e.to_string())?;
+    let feed = sim_camera::feed::Feed::serve_with(hub, socket, source, spec, surfaces).map_err(|e| match e {
+        // This process holds no feed on the socket (`Feeds::link` relinks its own): another does.
+        sim_camera::Error::Busy(_) if sim_camera::feed::is_served(socket) => {
+            format!("{DESKTOP_SERVES} (a feed is already served on {} by another simee process)", socket.display())
+        }
+        e => e.to_string(),
+    })?;
     Ok(Box::new(feed))
 }
 
@@ -1088,6 +1107,9 @@ pub(crate) struct Env {
     serving: bool,
     /// Calls a running server of this build (`None`: none answers).
     server: Box<Server>,
+    /// Calls the simee desktop's API, whose feed this process can't stop itself (`None`: it
+    /// doesn't answer).
+    desktop: Box<Server>,
 }
 
 impl Env {
@@ -1097,10 +1119,12 @@ impl Env {
             feeds: Feeds::host(),
             shim: Box::new(|| find_shim(std::env::var_os(SHIM_ENV).map(PathBuf::from), std::env::current_exe().ok())),
             serving: crate::serving(),
+            // The desktop serves the API too, so a call outside a server is handed to it when
+            // no `simee serve` answers: it holds the feed it serves.
             server: Box::new(|method, params| {
-                let mut client = crate::Client::handshake(&crate::default_socket(), crate::HANDSHAKE_TIMEOUT).ok()?;
-                Some(client.call(method, params))
+                call_socket(&crate::default_socket(), method, params).or_else(|| call_socket(&crate::desktop_socket(), method, params))
             }),
+            desktop: Box::new(|method, params| call_socket(&crate::desktop_socket(), method, params)),
         }
     }
 
@@ -1111,13 +1135,26 @@ impl Env {
         serving: bool,
         server: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static,
     ) -> Env {
-        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server) }
+        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server), desktop: Box::new(|_, _| None) }
+    }
+
+    /// This environment with the desktop's API answered by `desktop`.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_desktop(mut self, desktop: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static) -> Env {
+        self.desktop = Box::new(desktop);
+        self
     }
 
     /// Whether a server answers that a call can be handed to.
     fn server_answers(&self) -> bool {
         (self.server)("identity", &Value::Null).is_some_and(|r| r.is_ok())
     }
+}
+
+/// Calls `method` on the server at `socket`; `None` when none answers.
+fn call_socket(socket: &Path, method: &str, params: &Value) -> Option<Result<Value, String>> {
+    let mut client = crate::Client::handshake(socket, crate::HANDSHAKE_TIMEOUT).ok()?;
+    Some(client.call(method, params))
 }
 
 /// Runs `f` with the camera host, the simulators (the iOS backend's, or the session's fake) and
@@ -1420,7 +1457,9 @@ fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p
     let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if t.booted {
         if env.serving {
-            env.feeds.stop(&t.udid);
+            if !env.feeds.stop(&t.udid) {
+                stop_foreign_feed(env, &t, p)?;
+            }
         } else {
             // The server holds the feed: it stops it. With none, there is no feed to stop.
             let mut p = p.clone();
@@ -1441,6 +1480,28 @@ fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p
         out["note"] = json!("an iOS device's back and front cameras read one feed, so both are unlinked");
     }
     Ok(out)
+}
+
+/// `t`'s feed isn't this process's: when another process serves it (the desktop), asks the desktop
+/// to unlink the device (stopping its feed), or refuses saying whose feed it is. A socket nobody
+/// serves is left alone.
+#[cfg(unix)]
+fn stop_foreign_feed(env: &Env, t: &IosTarget, p: &Value) -> Result<(), String> {
+    if !socket_path(&t.data_dir).is_ok_and(|s| sim_camera::feed::is_served(&s)) {
+        return Ok(());
+    }
+    let mut p = p.clone();
+    p["device"] = json!(t.udid);
+    match (env.desktop)("camera_unlink", &p) {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(format!("{DESKTOP_SERVES}; asking it to unlink failed: {e} (nothing was unlinked)")),
+        None => Err(format!("{DESKTOP_SERVES} (nothing was unlinked)")),
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_foreign_feed(_env: &Env, _t: &IosTarget, _p: &Value) -> Result<(), String> {
+    Ok(())
 }
 
 /// `boot`'s camera flags on a simulator: one source (its cameras share one feed), checked and
@@ -1490,6 +1551,14 @@ fn reapply(ios: &mut dyn IosHost, env: &Env, udid: &str) -> Result<Option<Value>
     match (env.server)("camera_link", &p) {
         Some(r) => r.map(Some),
         None => Err("no simee server (`simee serve`) of this build answers to serve its feed: start one, then link again".into()),
+    }
+}
+
+/// Stops every camera feed this process serves and removes their sockets, so a quitting desktop
+/// leaves no dead `cam.sock` for a device's shim to keep dialling (#870).
+pub fn stop_feeds() {
+    if let Some(feeds) = FEEDS.get() {
+        feeds.stop_all();
     }
 }
 
@@ -2438,6 +2507,68 @@ mod tests {
         drop(guard);
         unlink.join().expect("unlink thread");
         assert!(done.load(Ordering::SeqCst));
+    }
+
+    /// A listener on `ios`'s feed socket: a feed some other process (the desktop) serves.
+    fn desktop_feed(ios: &Ios) -> std::os::unix::net::UnixListener {
+        let socket = super::socket_path(&ios.sim.target.lock().expect("target").data_dir).expect("socket");
+        std::os::unix::net::UnixListener::bind(socket).expect("bind")
+    }
+
+    #[test]
+    fn an_unlink_asks_the_desktop_to_stop_its_feed() {
+        let ios = Ios::new("desk-unlink", true);
+        let _desktop = desktop_feed(&ios);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        let env = ios.env(true, false, true).with_desktop(move |method, p| {
+            log.lock().expect("asked").push(format!("{method} {}", p["device"]));
+            Some(Ok(json!({})))
+        });
+        super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &json!({"facing": "back"})).expect("unlink");
+        assert_eq!(*asked.lock().expect("asked"), [format!("camera_unlink {:?}", UDID)]);
+    }
+
+    #[test]
+    fn an_unlink_the_desktop_cant_answer_refuses_naming_it_and_changes_nothing() {
+        let ios = Ios::new("desk-refuse", true);
+        let _desktop = desktop_feed(&ios);
+        let env = ios.env(true, false, true);
+        let e = super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &Value::Null).expect_err("refused");
+        assert!(e.contains("the simee desktop serves this device's camera: change it there, or quit it"), "{e}");
+        assert!(ios.take_calls().is_empty(), "the shim stays injected: nothing was unlinked");
+    }
+
+    #[test]
+    fn an_unlink_with_no_feed_anywhere_asks_nobody() {
+        let ios = Ios::new("desk-none", true);
+        let env = ios.env(true, false, true).with_desktop(|_, _| panic!("no feed is served: nobody is asked"));
+        super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &Value::Null).expect("unlink");
+    }
+
+    #[test]
+    fn a_feed_another_process_serves_is_reported_as_the_desktops() {
+        let ios = Ios::new("desk-busy", true);
+        let _desktop = desktop_feed(&ios);
+        let socket = super::socket_path(&ios.sim.target.lock().expect("target").data_dir).expect("socket");
+        let spec = sim_camera::SourceSpec::parse("qr:hello").expect("spec");
+        let e = super::serve_host_feed(UDID, &socket, spec).err().expect("busy");
+        assert!(e.contains("the simee desktop serves this device's camera: change it there, or quit it"), "{e}");
+    }
+
+    #[test]
+    fn stopping_every_feed_removes_each_socket() {
+        let feeds = Feeds::new(|_: &str, path: &Path, source: sim_camera::SourceSpec| {
+            std::fs::write(path, b"").map_err(|e| e.to_string())?;
+            Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: Arc::default() })
+                as Box<dyn LiveFeed>)
+        });
+        let socket = std::env::temp_dir().join(format!("simee-feed-quit-{}.sock", std::process::id()));
+        feeds.link(UDID, &socket, sim_camera::SourceSpec::parse("qr:x").expect("spec")).expect("link");
+        feeds.stop_all();
+        assert_eq!(feeds.source(UDID), None);
+        assert!(!crate::shutdown::removes(&socket));
+        std::fs::remove_file(&socket).ok();
     }
 
     #[test]

@@ -82,7 +82,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::{Listener, Stream};
 
-pub use camera::source_device;
+pub use camera::{source_device, stop_feeds};
 pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
 #[cfg(target_os = "macos")]
 pub use ios::upright_turn;
@@ -142,6 +142,11 @@ pub fn default_socket() -> PathBuf {
     ));
     #[cfg(not(windows))]
     std::env::temp_dir().join("simee.sock")
+}
+
+/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`.
+pub fn desktop_socket() -> PathBuf {
+    std::env::temp_dir().join("simee-desktop.sock")
 }
 
 /// What [`no_server_error`] starts with.
