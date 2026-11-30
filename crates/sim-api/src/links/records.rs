@@ -403,7 +403,20 @@ fn establish(
                 }
                 match old {
                     Some(h) if live[i].as_ref().is_some_and(|l| l.contains(&(h, *port))) => Some(h),
-                    _ => {
+                    // Dropped (a reboot, an adb server restart): the peer dials the saved host port,
+                    // so it is forwarded again as it was, or the link is broken, never moved.
+                    Some(h) => {
+                        host.forward_at(dev, h, *port).map_err(|e| {
+                            format!(
+                                "link {} is broken: {}'s port {port} can't be forwarded on its saved host port {h} (the peer dials it): {e}; \
+                                 free the port, or `unlink` and `link` these devices again for a new one",
+                                r.id, dev.name
+                            )
+                        })?;
+                        added.push((i, h));
+                        Some(h)
+                    }
+                    None => {
                         let h = host.forward(dev, *port).map_err(|e| format!("forwarding {}'s port {port}: {e}", dev.name))?;
                         added.push((i, h));
                         Some(h)
@@ -505,7 +518,14 @@ fn reforward(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<String>, Strin
         let Some(i) = devs.iter().position(|d| d.id.eq_ignore_ascii_case(&f.device)).filter(|i| devs[*i].running) else { continue };
         let dev = &devs[i];
         if live[i].is_none() {
-            live[i] = Some(host.forwards(dev)?);
+            match host.forwards(dev) {
+                Ok(list) => live[i] = Some(list),
+                Err(e) => {
+                    // Forwards made above this one are taken back down below, not left behind.
+                    failed = Err(format!("adb forward --list for {} failed: {e}", dev.name));
+                    break;
+                }
+            }
         }
         match f.host_port {
             Some(h) if live[i].as_ref().is_some_and(|l| l.contains(&(h, f.port))) => {}
@@ -698,7 +718,9 @@ pub(crate) fn links(
 
 /// `link_status` of a record: each member exists and runs, and for `net-forward` each forward is
 /// still the adb server's and something listens on its port. A forward gone, or a port nothing
-/// listens on yet, leaves the link `pending` with that as its reason.
+/// listens on yet, leaves the link `pending` with that as its reason; a gone forward whose host
+/// port something else now holds (probed by binding it) leaves it `broken`: the peer dials that
+/// port, which `link` never replaces by another.
 pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, String> {
     if r.mechanism == link::ADB_FORWARD {
         return wear::status(host, r);
@@ -753,7 +775,7 @@ pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, Str
             (Some(h), Ok(_)) => (
                 false,
                 format!(
-                    "tcp:{h} to {name}'s port {port} is gone (a reboot or an adb server restart drops forwards): `link` the devices again"
+                    "tcp:{h} to {name}'s port {port} is gone (a reboot or an adb server restart drops forwards): the next boot of a member, or `link` on the devices, forwards it again on the same host port"
                 ),
             ),
         };
@@ -819,6 +841,8 @@ pub(crate) mod fake {
         pub refuse_hold: Vec<String>,
         /// Host ports some program other than adb listens on.
         pub taken: Vec<u16>,
+        /// The devices whose `adb forward --list` fails.
+        pub refuse_list: Vec<String>,
         /// What adding a forward fails with.
         pub refuse_forward: Option<String>,
         /// The devices whose copies can't be written.
@@ -943,6 +967,9 @@ pub(crate) mod fake {
             Ok(())
         }
         fn forwards(&mut self, dev: &Dev) -> Result<Vec<(u16, u16)>, String> {
+            if self.refuse_list.contains(&dev.id) {
+                return Err("adb: device offline".into());
+            }
             Ok(self.forwards.iter().filter(|(d, ..)| *d == dev.id).map(|(_, h, g)| (*h, *g)).collect())
         }
         fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String> {

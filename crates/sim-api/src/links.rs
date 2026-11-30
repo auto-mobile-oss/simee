@@ -1273,6 +1273,59 @@ mod tests {
     }
 
     #[test]
+    fn linking_again_after_an_adb_restart_forwards_the_saved_port_not_a_new_one() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        let saved = host_ports(&h, "xr");
+        h.rec.forwards.clear();
+        h.rec.calls.clear();
+        let again = on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("linked again");
+        assert_eq!(again["link"]["forwards"], json!([{"device": "xr", "port": 8080, "host_port": saved[0].2}]));
+        assert_eq!(h.rec.forwards, [("xr".to_owned(), saved[0].2.expect("saved"), 8080)]);
+        assert_eq!(h.rec.calls, [format!("forward xr 8080 -> {} (saved)", saved[0].2.expect("saved"))]);
+        for member in ["pixel", "xr"] {
+            assert_eq!(h.rec.copy(Platform::Android, member)[0].rev, 1, "the record didn't change");
+            assert_eq!(host_ports(&h, member), saved);
+        }
+    }
+
+    #[test]
+    fn linking_again_when_the_saved_port_is_taken_says_broken_and_moves_nothing() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        let saved = host_ports(&h, "xr");
+        let port = saved[0].2.expect("saved");
+        h.rec.forwards.clear();
+        h.rec.forwards.push(("other".into(), port, 5555));
+        let e = on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect_err("taken");
+        assert!(e.contains("is broken") && e.contains(&format!("saved host port {port}")) && e.contains("unlink"), "{e}");
+        assert_eq!(h.rec.forwards, [("other".to_owned(), port, 5555)], "no other port was taken");
+        for member in ["pixel", "xr"] {
+            assert_eq!(host_ports(&h, member), saved);
+            assert_eq!(h.rec.copy(Platform::Android, member)[0].rev, 1);
+        }
+    }
+
+    #[test]
+    fn a_failed_forward_list_takes_back_the_forwards_made_before_it() {
+        let mut h = both();
+        h.rec.dev_mut("xr").running = false;
+        h.rec.dev_mut("pixel").running = false;
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080], "pixel": [9000]}})).expect("linked shut down");
+        for d in ["xr", "pixel"] {
+            h.rec.dev_mut(d).running = true;
+        }
+        // The member whose forward is handled last can't list: whichever it is, nothing may leak.
+        let last = h.rec.copy(Platform::Android, "xr")[0].params.forwards.last().expect("forwards").device.clone();
+        h.rec.refuse_list = vec![last];
+        let said = reconcile(&mut h);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("failed") && said[0].contains("forward --list"), "{said:?}");
+        assert!(h.rec.forwards.is_empty(), "leaked: {:?}", h.rec.forwards);
+        assert_eq!(h.rec.copy(Platform::Android, "xr")[0].rev, 1);
+    }
+
+    #[test]
     fn a_forward_with_no_saved_port_gets_one_when_its_member_boots() {
         let mut h = both();
         h.rec.dev_mut("xr").running = false;
@@ -1357,13 +1410,13 @@ mod tests {
         assert_eq!(status["link"]["state"], "pending");
         assert!(status["link"]["reason"].as_str().expect("reason").contains("tcp:41001 to pixel's port 9000 is gone"), "{status}");
         assert_eq!(on(&mut h, "links", json!({})).expect("links")[0]["state"], "active", "`links` reads the files only");
-        // Linking again forwards them anew.
+        // Linking again forwards them again on the same host ports.
         let again = on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("again")["link"].clone();
         assert_eq!(
             again["forwards"],
-            json!([{"device": "pixel", "port": 9000, "host_port": 41003}, {"device": "xr", "port": 8080, "host_port": 41004}])
+            json!([{"device": "pixel", "port": 9000, "host_port": 41001}, {"device": "xr", "port": 8080, "host_port": 41002}])
         );
-        assert_eq!(h.rec.copy(Platform::Android, "xr")[0].rev, 2);
+        assert_eq!(h.rec.copy(Platform::Android, "xr")[0].rev, 1, "the saved ports are unchanged");
         assert_eq!(on(&mut h, "link_status", json!({"device": "xr"})).expect("status")["link"]["state"], "active");
     }
 
@@ -1611,6 +1664,7 @@ mod tests {
         let mut newer = h.rec.copy(Platform::Android, "xr");
         newer[0].rev = 7;
         newer[0].params.forwards[0].port = 9000;
+        newer[0].params.forwards[0].host_port = None;
         h.rec.files.insert(records::fake::key(Platform::Android, "xr"), records::file_text(&newer).expect("text"));
         let listed = on(&mut h, "links", json!({"device": "pixel"})).expect("of pixel");
         assert_eq!(listed[0]["forwards"][0]["port"], 9000, "pixel's own copy is older");

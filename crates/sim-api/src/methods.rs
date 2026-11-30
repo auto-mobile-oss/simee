@@ -297,8 +297,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          with a phone of the same platform): saved in each member's links.json; on iOS mechanism network (simulators share the \
          host's network: a port one listens on is 127.0.0.1:<port> in the other); on Android mechanism net-forward: ports \
          ({\"<device>\": [8080]}) names the ports members listen on, each forwarded to a host port (`adb forward`) that the other \
-         device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); linking again adds a forward a stopped member lacked or a \
-         reboot dropped. Android XR glasses are refused until the Bluetooth bridge (#435); Android Automotive links are not yet (#439). Linking devices that are \
+         device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); linking again adds a forward a stopped member lacked and forwards a dropped one (a reboot, an adb server \
+         restart) again on its saved host port, never another (the peer dials it): when something else holds the port the link is \
+         broken and `link` says so (`unlink` and `link` again for a new port). Android XR glasses are refused until the Bluetooth bridge (#435); Android Automotive links are not yet (#439). Linking devices that are \
          linked returns their link; link (an id) names an existing one. Returns `link`: id (a pair's UUID, or lnk-…), kind, \
          mechanism (coresim-pair, network, net-forward, adb-forward), state (active: both booted and, for a pair, connected; pending: a member \
          is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone; Wear OS: a member not running or the bridge down) with reason, needs (Wear OS: what a person must do), since, active \
@@ -325,7 +326,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "One link (by id, or the one device is in) as `links` shows it, probed now, with checks, each with ok and detail: whether \
          each member exists and runs; for a watch pair whether CoreSimulator has it connected and whether it is the phone's active \
          watch; for a headset-phone on iOS the host network; for net-forward whether each forward is still the adb server's and \
-         whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending); for a Wear OS pair the bridge (rebuilt first when both run and it is gone) and whether the phone lists the watch connected",
+         whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending; a gone forward whose host port something else now holds leaves it broken); for a Wear OS pair the bridge (rebuilt first when both run and it is gone) and whether the phone lists the watch connected",
     ),
     // The performance store (#664, perf.rs): history by device id, not resolved against running devices.
     (

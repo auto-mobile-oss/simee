@@ -272,7 +272,9 @@ and after every `boot` and `boot_many` with the Wear OS one) makes a dropped for
 member runs, on its **saved host port** (`adb forward --no-rebind tcp:<saved> …`): the peer dials
 `10.0.2.2:<saved>`, so the port never moves. A port something else holds is not replaced: the
 reconciler says the link is broken, and `link_status` reports `broken` while the host port is
-taken (the probe binds it); `unlink` and `link` again for a new port. A forward that never had a
+taken (the probe binds it); `unlink` and `link` again for a new port. `link` on the same devices
+obeys the same rule (after an adb server restart, which doesn't run the reconciler): it forwards
+the saved port again, and refuses with `broken` when it is taken. A forward that never had a
 port (its member was shut down when linked) gets a new one, saved with a higher `rev` in every
 member's copy, and a copy that can't be written takes it back down. A link with a deleted member
 is said once per server process, not on every boot.
