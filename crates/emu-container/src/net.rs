@@ -1182,7 +1182,9 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("emu-container-net-{tag}-{}", std::process::id()));
+        // Not under TMPDIR: a socket path has to fit in SUN_LEN (104 bytes on macOS).
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let d = PathBuf::from("/tmp").join(format!("ecn-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("mkdir");
         d
@@ -1241,5 +1243,6 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
             assert_eq!(server.join().expect("server").trim(), r#"{"execute":"add_hostfwd"}"#);
             assert_eq!(r.is_ok(), ok, "{answer}: {r:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
