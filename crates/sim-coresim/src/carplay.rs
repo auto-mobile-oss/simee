@@ -1,7 +1,8 @@
 //! CarPlay: an iPhone simulator's external (TVOut) screen as the car display, attached the way
 //! Simulator.app's I/O > External Displays > CarPlay does it, without its UI.
 //!
-//! 1. Write the StarkConfig (`extended_display.plist`) into the device's data directory.
+//! 1. Write the StarkConfig (`extended_display.plist`) into the device's data directory, and turn
+//!    CarPlay on with `-[SimDevice enableCarPlay:error:]` (it starts CarPlayApp).
 //! 2. Find the TVOut screen through the framebuffer server's screen adapter (the I/O port whose
 //!    descriptor enumerates screens) and, if it's already on as a plain display, turn it off first:
 //!    otherwise the guest keeps it as an AirPlay display.
@@ -27,6 +28,9 @@ use crate::rt::{self, CGSize, Obj};
 
 /// The screen type CarPlay uses: TVOut (not the wireless screen, 3).
 const SCREEN_TYPE_TVOUT: u64 = 1;
+/// How long CarPlayApp gets to start after `enableCarPlay:` before the screen's mode is set (#831;
+/// AutoMobile's carplay-power waits the same).
+const ENABLE_SETTLE: Duration = Duration::from_secs(3);
 /// How long a completion handler gets to answer.
 const WAIT: Duration = Duration::from_secs(20);
 /// How long the screen stays off before CarPlay reconnects (less and iOS 26.5 may keep the old
@@ -179,19 +183,61 @@ fn write_config(data_path: &str, on: bool) -> Result<()> {
     std::fs::write(&path, carplay::config_plist(on)).map_err(io)
 }
 
+/// `-[SimDevice enableCarPlay:error:]`: CoreSimulator's own CarPlay switch for a booted device. It
+/// starts CarPlayApp; without it the car display is tagged but stays black (#831). A shut-down
+/// device refuses it ("Unable to lookup in current state: Shutdown").
+fn enable_carplay(device: &AnyObject, on: bool) -> Result<()> {
+    let sel = sel!(enableCarPlay:error:);
+    rt::require(device, sel)?;
+    let mut error: *mut NSError = std::ptr::null_mut();
+    // SAFETY: the device responds to the selector (checked above), which takes (BOOL, NSError **)
+    // and returns BOOL; `error` outlives the call.
+    let ok: bool = unsafe { objc2::msg_send![device, enableCarPlay: on, error: &mut error] };
+    if !ok {
+        return Err(rt::raw_error("enable CarPlay", error));
+    }
+    Ok(())
+}
+
 /// Attaches (or detaches) the car display. The HID service for its touches is the caller's
 /// ([`crate::Hid::carplay_service`]), created after this and removed before detaching.
 pub(crate) fn set_display(device: &AnyObject, data_path: &str, on: bool) -> Result<()> {
     if !on {
-        let screen = tvout(device)?;
-        set_power(&screen.obj, false)?;
-        return write_config(data_path, false);
+        return detach(device, data_path);
     }
     write_config(data_path, true)?;
-    let screen = tvout(device)?;
-    if screen.powered && !screen.carplay {
-        set_power(&screen.obj, false)?;
-        std::thread::sleep(RECONNECT_DELAY);
+    let attached = (|| {
+        enable(device, true)?;
+        std::thread::sleep(ENABLE_SETTLE);
+        let screen = tvout(device)?;
+        if screen.powered && !screen.carplay {
+            set_power(&screen.obj, false)?;
+            std::thread::sleep(RECONNECT_DELAY);
+        }
+        set_carplay_mode(&screen.obj)
+    })();
+    if attached.is_err() {
+        // Undo what attach changed: the configuration survives a reboot, so a half attach
+        // would leave CarPlay set up.
+        let _ = detach(device, data_path);
     }
-    set_carplay_mode(&screen.obj)
+    attached
+}
+
+/// Every detach step runs, even after one fails (the configuration file outlives a reboot, so it
+/// must always be cleared); the first error is returned.
+fn detach(device: &AnyObject, data_path: &str) -> Result<()> {
+    let power = tvout(device).and_then(|screen| set_power(&screen.obj, false));
+    let enabled = enable(device, false);
+    let config = write_config(data_path, false);
+    power.and(enabled).and(config)
+}
+
+/// `enable_carplay`, except that a host whose CoreSimulator lacks the selector attaches as it did
+/// before #831 (tagged, but black) instead of failing.
+fn enable(device: &AnyObject, on: bool) -> Result<()> {
+    match enable_carplay(device, on) {
+        Err(Error::Unavailable(_)) => Ok(()),
+        other => other,
+    }
 }

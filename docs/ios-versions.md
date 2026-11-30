@@ -38,10 +38,9 @@ device type of the iOS 27.1 and `iOS-27-2-iPhone19-4` runtimes), `simee boot`, w
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
    has. Wait for the device to settle (`simee settle`).
-2. The guest connects the car display (SpringBoard logs `Car[2-3]` at 800×480) and taps and
-   screenshots reach it, but on this host it stays black on every runtime: the guest never starts
-   the CarPlay dashboard, and `simctl io screenshot --display external` is black too. Not compared
-   with Simulator.app, which Xcode 27 no longer ships ([form-factors.md](form-factors.md#known-gaps), #831).
+2. The CarPlay dashboard renders on iOS 26.5 once `carplay on` calls
+   `-[SimDevice enableCarPlay:error:]`, which starts CarPlayApp; before that call was added the
+   car display stayed black ([form-factors.md](form-factors.md#known-gaps), #831).
 3. `carplay` refuses iOS 27 runtimes: Apple renders CarPlay black there ([CarPlay, per Xcode
    release](#carplay-per-xcode-release)).
 
@@ -72,7 +71,8 @@ above. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
 
 | Date | Xcode | Runtime | `carplay on` | Renders |
 | --- | --- | --- | --- | --- |
-| 2026-11-28 | 26.6 (17F113) | iOS 26.5 (23F77), iPhone 17 | ok | no (screenshot all black) |
+| 2026-11-28 | 26.6 (17F113) | iOS 26.5 (23F77), iPhone 17 | ok | no (screenshot all black; before `enableCarPlay`) |
+| 2026-11-30 | 27.2 | iOS 26.5, iPhone 17 | ok | yes (with `enableCarPlay`, #831; touches unverified, #1024) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.0 (24A434), iPhone 17 | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.1 (24A94401), iPhone Duo | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.2 (24B8117), iPhone 17 | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
@@ -80,10 +80,8 @@ above. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
 | not run | 27 | | | Xcode 27 is not installed on this host (the iOS 27 runtimes above are installed under Xcode 26.6) |
 
 Reading it: on iOS 27 the guest itself rejects the CarPlay screen mode, so the gate isn't hiding a
-working path. On iOS 26.5 the attach works and touches reach the car display, but its framebuffer
-stays black on this host, as footnote 2 says; it has not been compared with Simulator.app's CarPlay
-window, so the message's "use an iOS 26 runtime" is the better of the two, not a promise of a
-picture. The screenshots and logs: `bench/results/carplay-<date>/`.
+working path. On iOS 26.5 the attach works and, since #831's `enableCarPlay:` call, the dashboard
+renders, so the message's "use an iOS 26 runtime" leads to a picture. The screenshots and logs: `bench/results/carplay-<date>/`.
 
 ## iPhone Duo
 
