@@ -89,7 +89,7 @@ pub fn now_ns() -> u64 {
 }
 
 /// Mach absolute time units to nanoseconds (1:1 on Intel, 125:3 on Apple silicon).
-fn timebase() -> (u64, u64) {
+pub(crate) fn timebase() -> (u64, u64) {
     static TB: OnceLock<(u64, u64)> = OnceLock::new();
     *TB.get_or_init(|| {
         let mut info = Timebase { numer: 0, denom: 0 };

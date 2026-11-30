@@ -508,7 +508,7 @@ field simee can't fill: "—", with a tooltip saying why. What fills each row:
 | Host | the request's host; a socket's address (#651) | the same |
 | Path | a decrypted request's path and query; — for a tunnel or socket | the same |
 | Size | a decrypted request's body sizes; a tunnel's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP (#649) | a decrypted request's body sizes; a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root, so an image without `su 0` shows —); — for UDP |
-| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a start, so no row has it yet, #649) | the same |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it: iOS TCP rows have it, from the kernel's flow statistics; Android reports no start, #649) | the same |
 | App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
 | Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | a decrypted or plain HTTP request, sent again from the host through the device's proxy (`network_replay`); dimmed for a tunnel or a socket | the same |

@@ -513,13 +513,35 @@ fn connections_in(tree: &[i32], bytes: bool) -> Vec<sim_debug::net::Connection> 
             opened: None,
         }));
     }
-    if bytes && sockets.iter().any(|s| !s.remote.ip().is_unspecified()) {
-        let pids: Vec<i32> = sockets.iter().map(|s| s.pid).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-        if let Ok(flows) = sim_debug::net::flows(&pids) {
-            sim_debug::net::attach_flows(&mut sockets, &flows);
-        }
+    let pids: Vec<i32> = sockets.iter().map(|s| s.pid).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if bytes
+        && sockets.iter().any(|s| !s.remote.ip().is_unspecified())
+        && let Ok(flows) = sim_debug::net::flows(&pids)
+    {
+        sim_debug::net::attach_flows(&mut sockets, &flows);
+    }
+    if bytes && sockets.iter().any(|s| s.protocol == IPPROTO_TCP) {
+        attach_opened(&mut sockets, &pids);
     }
     sim_debug::net::connections(&sockets)
+}
+
+const IPPROTO_TCP: i32 = 6;
+
+/// How long `connections {bytes}` waits for the kernel's flow statistics (they answer in a few
+/// milliseconds); past it the rows have no `opened`.
+const NSTAT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Gives each TCP socket of `pids` the time the kernel created its flow (#649), from the network
+/// statistics `nettop` reads; a host where they can't be read leaves the rows without it.
+fn attach_opened(sockets: &mut [sim_debug::net::Socket], pids: &[i32]) {
+    let Ok((sources, clock)) = sim_coresim::nstat::tcp_sources(pids, NSTAT_TIMEOUT) else { return };
+    let starts: Vec<sim_debug::net::FlowStart> = sources
+        .into_iter()
+        .map(|s| sim_debug::net::FlowStart { pid: s.pid, protocol: IPPROTO_TCP, local: s.local, remote: s.remote, start: s.start })
+        .collect();
+    let clock = sim_debug::net::HostClock { ticks: clock.ticks, unix_ms: clock.unix_ms, numer: clock.numer, denom: clock.denom };
+    sim_debug::net::attach_opened(sockets, &starts, &clock);
 }
 
 /// `kill`: sends `signal` to `pid` if it is one of `tree`'s processes.

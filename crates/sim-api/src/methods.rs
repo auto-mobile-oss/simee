@@ -569,7 +569,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for \
          one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the \
          counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and \
-         sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it",
+         sockets the platform doesn't list have none. With bytes, iOS TCP rows also get opened (unix ms): when the kernel created \
+         the flow, from the network statistics nettop reads (NetworkStatistics' startAbsoluteTime, in this process, no spawn). \
+         Android rows have no opened: neither ss's tcp_info, /proc/net/tcp nor the socket inode's times (sockfs leaves them 0) \
+         record when a socket was opened",
     ),
     (
         "traffic",
