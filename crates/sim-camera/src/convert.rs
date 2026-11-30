@@ -47,13 +47,14 @@ impl Pixel {
         }
     }
 
-    /// The preference among formats of equal size and rate: the uncompressed ones convert with
-    /// arithmetic (the packed one first), MJPEG needs a decode.
+    /// The preference among formats of equal size and rate: the planar ones first (they stay
+    /// planar all the way to a guest camera, and carry 12 bits a pixel against YUYV's 16), then
+    /// the packed one (arithmetic into BGRA), and MJPEG last (it needs a decode).
     pub(crate) fn rank(self) -> u32 {
         match self {
-            Pixel::Yuyv => 0,
-            Pixel::Nv12 => 1,
-            Pixel::Yu12 => 2,
+            Pixel::Nv12 => 0,
+            Pixel::Yu12 => 1,
+            Pixel::Yuyv => 2,
             Pixel::Mjpeg => 3,
         }
     }
@@ -293,7 +294,7 @@ pub(crate) mod tests {
         assert_eq!(Pixel::from_fourcc(YU12), Some(Pixel::Yu12));
         assert_eq!(Pixel::from_fourcc(u32::from_le_bytes(*b"NV21")), None, "V first isn't read");
         assert_eq!(Pixel::from_fourcc(u32::from_le_bytes(*b"YV12")), None);
-        let ranks = [Pixel::Yuyv, Pixel::Nv12, Pixel::Yu12, Pixel::Mjpeg].map(Pixel::rank);
+        let ranks = [Pixel::Nv12, Pixel::Yu12, Pixel::Yuyv, Pixel::Mjpeg].map(Pixel::rank);
         assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{ranks:?}");
     }
 

@@ -639,10 +639,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn packed_yuyv_is_preferred_over_planar_at_the_same_size_and_rate() {
+    fn planar_is_preferred_over_packed_yuyv_at_the_same_size_and_rate() {
         let (fake, script) = Fake::new(vec![offer(NV12, 640, 480, &[30]), offer(YU12, 640, 480, &[30]), offer(YUYV, 640, 480, &[30])]);
         drop(Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}")));
-        assert_eq!(calls(&script)[1], "S_FMT YUYV 640x480");
+        assert_eq!(calls(&script)[1], "S_FMT NV12 640x480");
+        let (fake, script) = Fake::new(vec![offer(YU12, 640, 480, &[30]), offer(YUYV, 640, 480, &[30])]);
+        drop(Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(calls(&script)[1], "S_FMT YU12 640x480");
+        let (fake, script) = Fake::new(vec![offer(YUYV, 640, 480, &[30]), offer(MJPG, 640, 480, &[30])]);
+        drop(Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(calls(&script)[1], "S_FMT YUYV 640x480", "packed before MJPEG");
         let (fake, script) = Fake::new(vec![offer(MJPG, 640, 480, &[30]), offer(YU12, 640, 480, &[30]), offer(NV12, 640, 480, &[30])]);
         drop(Stream::open(fake, "Cam", spec(640, 480, 30)).unwrap_or_else(|e| panic!("{e}")));
         assert_eq!(calls(&script)[1], "S_FMT NV12 640x480", "uncompressed before MJPEG");

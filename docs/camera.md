@@ -167,8 +167,8 @@ then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STR
   copied into tight planes and stay planar. YUV is taken as BT.601, limited range (the driver's
   colourspace field isn't read, so an HD camera that sends BT.709 shows slightly off colours).
   Planar rows are read with the stride the driver reports (the Y plane's; I420's chroma rows are
-  half of it). Of formats of equal size and rate, YUYV is preferred, then NV12, I420
-  and MJPEG. MJPEG frames that leave out the standard Huffman tables get them added.
+  half of it). Of formats of equal size and rate, NV12 is preferred (it stays
+  planar), then I420, YUYV and MJPEG. MJPEG frames that leave out the standard Huffman tables get them added.
 - Damaged frames are skipped.
 - A camera already in use (EBUSY) gives `Busy`. EACCES gives a permission error naming the `video`
   group. An unplug (ENODEV) gives `Missing`.
@@ -546,7 +546,7 @@ Left of #335, each in an issue of its own:
   that the device notifications arrive without a main run loop, are still to do (#681). Linux
   capture has only run against a fake V4L2 device (#683).
 - IOSurface-backed frames (macOS): every macOS frame is BGRA bytes (#679). Planar frames (#680)
-  come only from Linux NV12 and I420 webcams; YUYV webcams, Linux H.264 `video:` files (I420 from
+  come only from Linux NV12 and I420 webcams, which are preferred over YUYV at equal size and rate; YUYV webcams, Linux H.264 `video:` files (I420 from
   the decoder, turned upright as BGRA) and macOS cameras are still converted to BGRA at capture.
   The CPU an NV12 webcam linked to an Android camera saves has only a host measurement against a
   synthetic webcam (`scripts/bench/camera.sh`'s `hal` arms), not one on a real webcam and device.
