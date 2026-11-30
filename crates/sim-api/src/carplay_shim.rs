@@ -57,23 +57,10 @@ pub(crate) fn stage(data_dir: &Path, built: &Path) -> Result<PathBuf, String> {
 }
 
 /// Removes the staged builds of the shim other than `keep`'s and any the device's launchd still
-/// inserts. Call it holding the device's [`crate::launchd_env::lock`], once `keep` is inserted: it
-/// reads `DYLD_INSERT_LIBRARIES` right before it deletes, because another simee process (another
-/// build of the shim) may have put its own build in since, and deleting a build launchd inserts
-/// stops every process the device starts until a reboot. A launchd it can't read prunes nothing.
+/// inserts ([`crate::launchd_env::prune_staged`]). Call it holding the device's lock
+/// ([`crate::launchd_env::hold`]), once `keep` is inserted.
 pub(crate) fn prune(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path) {
-    let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
-    let Ok(inserted) = crate::launchd_env::getenv(launchctl, sim_core::dyld::VAR) else { return };
-    let simee = data_dir.join("simee");
-    let Ok(entries) = std::fs::read_dir(&simee) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let dir = entry.path();
-        let in_use = inserted.split(':').any(|lib| Path::new(lib).starts_with(&dir));
-        if name != keep && !in_use && name.to_string_lossy().starts_with(STAGED_PREFIX) {
-            std::fs::remove_dir_all(dir).ok();
-        }
-    }
+    crate::launchd_env::prune_staged(launchctl, data_dir, keep, STAGED_PREFIX);
 }
 
 /// Inserts `shim` into processes the device starts from now on (every other inserted library
@@ -81,7 +68,7 @@ pub(crate) fn prune(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path)
 /// display, so the CarPlayApp the attach launches loads the shim: attaching first let that launch
 /// crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already running
 /// without the shim is restarted (`-k`); one not running is left alone (the attach launches it,
-/// with the shim). The caller holds the device's [`crate::launchd_env::lock`].
+/// with the shim). The caller holds the device's [`crate::launchd_env::hold`].
 pub(crate) fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), String> {
     let changed = crate::launchd_env::insert(launchctl, LIBRARY, &shim.display().to_string(), &[])?;
     if changed && carplay_app_running(launchctl)? {
@@ -98,7 +85,7 @@ fn carplay_app_running(launchctl: &mut Launchctl<'_>) -> Result<bool, String> {
 }
 
 /// Takes the shim out of the device launchd's environment (every other inserted library stays).
-/// The caller holds the device's [`crate::launchd_env::lock`].
+/// The caller holds the device's [`crate::launchd_env::hold`].
 pub(crate) fn uninject(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
     crate::launchd_env::remove(launchctl, LIBRARY, &[]).map(|_| ())
 }
