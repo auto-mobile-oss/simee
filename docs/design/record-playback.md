@@ -292,7 +292,7 @@ with the size of the step. Wall-stamped sources after the step then map through 
 the first frame arrives after `origin_mono_ns`, so a take's first sample is at `video.offset_ns >
 0` (0 for a ring save, whose origin is the oldest segment's first sample). ffmpeg shifts a file's
 first timestamp to 0, so the WebM's presentation time is **`t - video.offset_ns`**, and the
-transcode must make that exact: the muxed segments carry `t` in `tfdt`, the command line does not
+transcode must make that exact: the muxed segments carry `t` in `tfdt` (as 90 kHz ticks, converted from ns), the command line does not
 use `-copyts`, and `webm::check` **asserts the first presentation time is 0 (within 1 ms) and the
 last is `span - offset_ns` within one frame interval**, failing the commit otherwise. Everything
 that reads video (`recording_frame`, the player, export) adds `offset_ns` once, in `sim_core::webm`'s
@@ -373,7 +373,9 @@ same frames. So the loop moves behind a per-device **encoder hub** (`sim_encode:
   segment readable ([ffmpeg-formats](https://ffmpeg.org/ffmpeg-formats.html)). It is a *transient*
   container: the transcode replaces it.
 - **Timestamps**: the sample's `pts` is its capture time on the recording clock at a 90 kHz
-  timescale; `tfdt` is the segment's first sample. Variable frame rate stays variable (heartbeats
+  timescale; `tfdt` is the segment's first sample, **in 90 kHz ticks** (the file's unit). Every other time in the
+  design and the manifest, `tfdt_base_ns` included, is nanoseconds; the one conversion is
+  `ns = ticks * 1_000_000_000 / 90_000`, in `fmp4.rs`'s `ticks_to_ns` / `ns_to_ticks`. Variable frame rate stays variable (heartbeats
   keep the gaps honest).
 - **No B-frames** (the encoder is real-time, `ProfileLevel` baseline/main as configured), so decode
   order is presentation order and a frame at time `t` is the last sample at or before `t`.
@@ -418,7 +420,7 @@ on while it writes. **Time base:** the retained segments' `tfdt` are on the hub'
 own origin, long before the saved clip), while the new recording's origin is the oldest retained
 segment's start. Patching `tfdt` would copy every segment, so the manifest records
 `video.tfdt_base_ns` (the epoch's offset from the new origin) and a reader of H.264 segments maps a
-sample's time as `tfdt - tfdt_base_ns`. `video/index.jsonl` is written at save in the new origin's time, and the
+sample's time as `ticks_to_ns(tfdt) - tfdt_base_ns` (nanoseconds). `video/index.jsonl` is written at save in the new origin's time, and the
 event, log, flow and sample rows are rebased as they are written. Takes have `tfdt_base_ns: 0`. The transcode applies the same offset (`-itsoffset`
 equivalent) so the WebM still starts at 0. It then writes the manifest (`origin.kind: "ring_save"`, `video.state:
 "segments"`) and queues the transcode ([section 5](#5-transcode)). A save is therefore cheap in
@@ -518,8 +520,8 @@ devices is not slowed by a transcode. The benchmark above measures the pacing of
 during a transcode.
 
 **Atomic and recoverable.** ffmpeg writes `video.webm.part`; on exit 0 the file is checked (a
-`ffprobe`-free check: EBML header and Cues parse in `sim_core::webm`, duration within a segment of
-the span), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
+`ffprobe`-free check: EBML header and Cues parse in `sim_core::webm`, first presentation time 0 within 1 ms and last `span - video.offset_ns` within one frame interval, the
+same check as section 2), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
 `video/` and `audio/` removed. On failure the segments stay and `warnings` gets
 `transcode_failed:<reason>`. The queue is the set of recordings whose `video.state` is `segments` or `transcoding`, and every
 long-lived front end scans for them at startup ([Ownership](#one-transcode-queue-per-host)). `record_stop` and `record_save` return as soon as the manifest is written with
