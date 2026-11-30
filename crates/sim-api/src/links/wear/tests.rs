@@ -308,3 +308,42 @@ fn two_records_naming_one_port_move_the_later_pair_on() {
     let ports: Vec<Option<u16>> = records::every(&mut h).expect("a value").iter().map(|r| r.params.phone_port).collect();
     assert_ne!(ports[0], ports[1], "{ports:?}");
 }
+
+#[test]
+fn unlinking_holds_every_members_lock_in_one_order() {
+    let mut h = avds();
+    pair(&mut h, "pixel", "wear").expect("pair");
+    h.held.clear();
+    let r = records::every(&mut h).expect("a value").remove(0);
+    records::unlink(&mut h, std::slice::from_ref(&r)).expect("unlink");
+    assert_eq!(h.held, ["pixel", "wear"]);
+}
+
+#[test]
+fn a_reconcile_that_lost_the_race_to_an_unlink_brings_nothing_back() {
+    let mut h = avds();
+    pair(&mut h, "pixel", "wear").expect("pair");
+    let stale = records::every(&mut h).expect("a value").remove(0);
+    // The adb server restarted, so the pair looks owed a rebuild; then an unlink took the pair away.
+    h.forwards.clear();
+    h.reverses.clear();
+    records::unlink(&mut h, std::slice::from_ref(&stale)).expect("unlink");
+    h.wear_calls.clear();
+    assert_eq!(reconcile(&mut h, &stale), Ok(None));
+    assert!(h.wear_calls.is_empty() && h.files.is_empty() && h.forwards.is_empty(), "{:?} {:?}", h.wear_calls, h.files);
+}
+
+#[test]
+fn an_unlink_with_a_stale_record_takes_down_the_port_the_pair_moved_to() {
+    let mut h = avds();
+    pair(&mut h, "pixel", "wear").expect("pair");
+    let stale = records::every(&mut h).expect("a value").remove(0);
+    h.forwards.clear();
+    h.reverses.clear();
+    h.forwards.push(("other".into(), 49152, 1234));
+    assert_eq!(reconcile_all(&mut h).len(), 1);
+    assert_eq!(h.copy(Platform::Android, "wear")[0].params.phone_port, Some(49153));
+    let (unlinked, _) = records::unlink(&mut h, std::slice::from_ref(&stale)).expect("unlink");
+    assert_eq!(unlinked, [json!(stale.id)]);
+    assert!(h.wear_calls.last().expect("a value").starts_with("unbridge pixel wear 49153"), "{:?}", h.wear_calls.last());
+}
