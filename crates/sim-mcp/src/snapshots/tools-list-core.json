@@ -778,12 +778,20 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, text; iOS: set?. Toolsets: core, input.",
+      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms; Android: other text is pasted, replacing the clipboard unless restore_clipboard). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, text; Android: restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "clipboard_settle_ms": {
+            "description": "Android only; milliseconds",
+            "type": "integer"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "restore_clipboard": {
+            "description": "Android only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",

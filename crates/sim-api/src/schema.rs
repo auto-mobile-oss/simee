@@ -71,6 +71,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" => Bool,
+        // type (#1120): put the guest clipboard back after a paste.
+        "restore_clipboard" => Bool,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -116,9 +118,27 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "scale" | "x" | "y" | "z" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y" | "latitude" | "longitude" | "delta" | "angle"
         | "passthrough" | "settle_cpu_pct" | "settle_window_s" | "cpu_pct" | "window_s" | "latency_ms" | "down_kbps" | "up_kbps"
         | "loss_pct" => Num,
-        "hold_ms" | "duration_ms" | "timeout_s" | "settle_timeout_s" | "concurrency" | "first_port" | "usage" | "pid" | "signal"
-        | "ticks" | "pressure" | "level" | "wifi_bars" | "cellular_bars" | "battery_level" | "state" | "port_base" | "port_count"
-        | "settle_ms" | "lines" => Int,
+        "hold_ms"
+        | "duration_ms"
+        | "timeout_s"
+        | "settle_timeout_s"
+        | "concurrency"
+        | "first_port"
+        | "usage"
+        | "pid"
+        | "signal"
+        | "ticks"
+        | "pressure"
+        | "level"
+        | "wifi_bars"
+        | "cellular_bars"
+        | "battery_level"
+        | "state"
+        | "port_base"
+        | "port_count"
+        | "settle_ms"
+        | "lines"
+        | "clipboard_settle_ms" => Int,
         // wait_idle (#114)
         "quiet_ms" | "timeout_ms" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
