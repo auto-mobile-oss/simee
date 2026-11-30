@@ -8,11 +8,18 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use sim_core::dyld::{self, Owned, VAR};
 
 /// Runs the device's own `launchctl` with `args` and `env` added: its stdout and stderr.
 pub(crate) type Launchctl<'a> = dyn FnMut(&[String], &[(String, String)]) -> Result<(String, String), String> + 'a;
+
+/// How long one device `launchctl` may run. A wedged device's `launchctl` can hang, and the
+/// device's [`lock`] is held across it: past this it is killed and the call is an error, so the
+/// lock comes back and the camera, CarPlay and the shaper keep working on that device.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One inserted library: what it is called in messages ("the CarPlay shim") and which entries
 /// are its.
@@ -262,6 +269,15 @@ pub(crate) mod tests {
         assert!(insert(&mut launchctl, CAMERA, CAM, &[]).expect_err("ignored").contains("didn't take"));
         let e = remove(&mut launchctl, CARPLAY, &[]).expect_err("ignored");
         assert!(e.contains("the CarPlay shim is still"), "{e}");
+    }
+
+    #[test]
+    fn a_launchctl_that_times_out_is_an_error_and_releases_the_lock() {
+        // What `Device::exec_within` gives a launchctl that hung past TIMEOUT.
+        let mut launchctl = |_: &[String], _: &[(String, String)]| Err("exec failed: launchctl didn't finish in 5s".to_owned());
+        let e = locked("T", || insert(&mut launchctl, CAMERA, CAM, &[])).expect_err("timed out");
+        assert!(e.contains("didn't finish"), "{e}");
+        assert!(lock("T").try_lock().is_ok(), "the lock came back");
     }
 
     #[test]

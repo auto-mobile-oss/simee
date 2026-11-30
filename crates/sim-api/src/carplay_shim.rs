@@ -56,16 +56,22 @@ pub(crate) fn stage(data_dir: &Path, built: &Path) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
-/// Removes the staged builds of the shim other than `keep`'s (call it once `keep` is the one
-/// launchd inserts: a build it still inserted must stay, or dyld would stop every process the
-/// device starts).
-pub(crate) fn prune(data_dir: &Path, keep: &Path) {
+/// Removes the staged builds of the shim other than `keep`'s and any the device's launchd still
+/// inserts. Call it holding the device's [`crate::launchd_env::lock`], once `keep` is inserted: it
+/// reads `DYLD_INSERT_LIBRARIES` right before it deletes, because another simee process (another
+/// build of the shim) may have put its own build in since, and deleting a build launchd inserts
+/// stops every process the device starts until a reboot. A launchd it can't read prunes nothing.
+pub(crate) fn prune(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path) {
     let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
-    let Ok(entries) = std::fs::read_dir(data_dir.join("simee")) else { return };
+    let Ok(inserted) = crate::launchd_env::getenv(launchctl, sim_core::dyld::VAR) else { return };
+    let simee = data_dir.join("simee");
+    let Ok(entries) = std::fs::read_dir(&simee) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name != keep && name.to_string_lossy().starts_with(STAGED_PREFIX) {
-            std::fs::remove_dir_all(entry.path()).ok();
+        let dir = entry.path();
+        let in_use = inserted.split(':').any(|lib| Path::new(lib).starts_with(&dir));
+        if name != keep && !in_use && name.to_string_lossy().starts_with(STAGED_PREFIX) {
+            std::fs::remove_dir_all(dir).ok();
         }
     }
 }
@@ -164,8 +170,33 @@ mod tests {
         assert_ne!(rebuilt, staged);
         // Pruning keeps the current build and what isn't the shim's (the camera's staged shim).
         std::fs::create_dir_all(dir.join("simee/camera-1")).expect("camera");
-        prune(&dir, &rebuilt);
+        let mut d = Launchd::with_dyld(&rebuilt.display().to_string());
+        prune(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), &dir, &rebuilt);
         assert!(rebuilt.is_file() && !staged.exists() && dir.join("simee/camera-1").is_dir());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_keeps_a_build_launchd_still_inserts() {
+        let dir = std::env::temp_dir().join(format!("simee-carplay-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let built = dir.join("carplay_shim-0123.dylib");
+        std::fs::write(&built, b"theirs").expect("write");
+        let theirs = stage(&dir, &built).expect("theirs");
+        std::fs::write(&built, b"ours").expect("rebuild");
+        let ours = stage(&dir, &built).expect("ours");
+        let gone = dir.join("simee/carplay-0000000000000000");
+        std::fs::create_dir_all(&gone).expect("old build");
+        // Another simee process inserted its build after this one's: launchd names `theirs`.
+        let mut d = Launchd::with_dyld(&format!("/cache/netshape-00ff.dylib:{}", theirs.display()));
+        prune(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), &dir, &ours);
+        assert!(theirs.is_file(), "a build launchd inserts stays though it isn't this one");
+        assert!(ours.is_file() && !gone.exists());
+        // A launchd that doesn't answer prunes nothing.
+        std::fs::create_dir_all(&gone).expect("old build");
+        prune(&mut |_: &[String], _: &[(String, String)]| Ok((String::new(), "boom".to_owned())), &dir, &ours);
+        assert!(gone.is_dir());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

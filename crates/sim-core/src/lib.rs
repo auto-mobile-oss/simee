@@ -5,6 +5,9 @@ pub mod adb_server;
 pub mod agtrace;
 pub mod androidmem;
 pub mod body;
+// Not on wasm (no threads there).
+#[cfg(not(target_family = "wasm"))]
+pub mod bounded;
 pub mod ca_trust;
 pub mod carplay;
 pub mod cert;

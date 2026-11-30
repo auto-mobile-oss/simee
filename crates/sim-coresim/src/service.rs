@@ -1037,11 +1037,20 @@ impl Device {
     /// Runs `path` inside the device and collects its output. Resolves bare names against the
     /// runtime's `/usr/bin`, `/bin` and `/usr/sbin`.
     pub fn exec(&self, path: &str, args: &[String], env: &[(String, String)]) -> Result<ExecOutput> {
-        use std::io::Read;
+        self.exec_with(path, args, env, None)
+    }
+
+    /// [`Device::exec`], bounded: a program still running after `timeout` is killed and the call
+    /// is an error (a wedged device's program can hang forever).
+    pub fn exec_within(&self, path: &str, args: &[String], env: &[(String, String)], timeout: std::time::Duration) -> Result<ExecOutput> {
+        self.exec_with(path, args, env, Some(timeout))
+    }
+
+    fn exec_with(&self, path: &str, args: &[String], env: &[(String, String)], timeout: Option<std::time::Duration>) -> Result<ExecOutput> {
         use std::os::fd::AsRawFd;
         let candidates = self.program(path)?;
-        let (mut out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
-        let (mut err_r, err_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let (out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let (err_r, err_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
         let mut result = Err(Error::NotFound(path.to_owned()));
         for candidate in &candidates {
             result = self.spawn(candidate, args, env, Some(out_w.as_raw_fd()), Some(err_w.as_raw_fd()));
@@ -1051,14 +1060,12 @@ impl Device {
         }
         drop((out_w, err_w));
         let pid = result?;
-        let err_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            err_r.read_to_end(&mut buf).ok();
-            buf
-        });
-        let mut stdout = Vec::new();
-        out_r.read_to_end(&mut stdout).map_err(|e| Error::Invalid(format!("read: {e}")))?;
-        let stderr = err_thread.join().unwrap_or_default();
+        let Some(read) = sim_core::bounded::read_both(out_r, err_r, timeout) else {
+            crate::procs::signal(pid, libc::SIGKILL).ok();
+            let secs = timeout.unwrap_or_default().as_secs_f64();
+            return Err(Error::Service { op: "exec", message: format!("{path} didn't finish in {secs}s, so it was killed") });
+        };
+        let (stdout, stderr) = read.map_err(|e| Error::Invalid(format!("read: {e}")))?;
         Ok(ExecOutput { pid, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned() })
     }
 

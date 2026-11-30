@@ -671,7 +671,9 @@ fn boot_inject(device: &Device) -> Result<(), String> {
 /// runtime can't load (a library the runtime lacks) would stop every process the device starts
 /// afterwards, `launchctl` too, so injection couldn't be undone without a reboot.
 fn shaper_loads(device: &Device, env: &[(String, String)]) -> Result<(), String> {
-    let out = device.exec("launchctl", &["getenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], env).map_err(err)?;
+    let out = device
+        .exec_within("launchctl", &["getenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], env, crate::launchd_env::TIMEOUT)
+        .map_err(err)?;
     match crate::launchd_env::dyld_failure(&out.stderr) {
         Some(line) => Err(format!("the network shaper doesn't load on this device's runtime: {}", line.trim())),
         None => Ok(()),
@@ -718,8 +720,9 @@ const SHAPER: crate::launchd_env::Library = crate::launchd_env::Library { what: 
 /// inserted library (the camera's and CarPlay's shims), under the device's
 /// [`crate::launchd_env::lock`].
 fn device_inject(device: &Device, on: bool) -> Result<(), String> {
-    let mut launchctl =
-        |args: &[String], env: &[(String, String)]| device.exec("launchctl", args, env).map(|o| (o.stdout, o.stderr)).map_err(err);
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
     let udid = device.info().udid;
     if on {
         let dylib = sim_netshape::dylib(shaper_sdk(device)?)?;
@@ -1566,7 +1569,7 @@ pub(crate) fn camera_devices(s: &mut Session) -> Result<Vec<crate::camera::IosTa
 
 /// Runs the device's own `launchctl` (the runtime's, see AGENTS.md): its stdout and stderr.
 pub(crate) fn camera_launchctl(s: &mut Session, udid: &str, args: &[String], env: &[(String, String)]) -> Result<(String, String), String> {
-    let out = s.ctx()?.device(udid).map_err(err)?.exec("launchctl", args, env).map_err(err)?;
+    let out = s.ctx()?.device(udid).map_err(err)?.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map_err(err)?;
     Ok((out.stdout, out.stderr))
 }
 
@@ -1701,8 +1704,9 @@ fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
 /// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::lock`]).
 fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     use crate::carplay_shim as shim;
-    let mut launchctl =
-        |args: &[String], env: &[(String, String)]| device.exec("launchctl", args, env).map(|o| (o.stdout, o.stderr)).map_err(err);
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
     let staged = if on {
         let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
         Some(shim::stage(Path::new(&device.data_path()), &built)?)
@@ -1712,7 +1716,7 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     crate::launchd_env::locked(&device.info().udid, || match &staged {
         Some(staged) => {
             shim::inject(&mut launchctl, staged)?;
-            shim::prune(Path::new(&device.data_path()), staged);
+            shim::prune(&mut launchctl, Path::new(&device.data_path()), staged);
             Ok(())
         }
         None => shim::uninject(&mut launchctl),
