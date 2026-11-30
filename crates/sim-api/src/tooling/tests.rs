@@ -634,4 +634,15 @@ mod check_tests {
         assert!(super::apple::inventory(None, false).expect_err("not macOS").contains("macOS"));
         assert!(super::apple::check(true).expect_err("not macOS").contains("macOS"));
     }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_apple_kind_with_no_platform_says_it_is_only_on_macos_elsewhere() {
+        let mut s = crate::methods::Session::default();
+        let out = super::call(&mut s, "tooling_inventory", &json!({"kind": "sim_runtime", "sizes": false})).expect("inventory");
+        assert!(out["apple"]["error"].as_str().is_some_and(|e| e.contains("only on macOS")), "{out}");
+        // No kind: the Android half stands alone, with no Apple error beside it.
+        let all = super::call(&mut s, "tooling_inventory", &json!({"sizes": false})).expect("inventory");
+        assert!(all.get("apple").is_none(), "{all}");
+    }
 }

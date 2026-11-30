@@ -89,6 +89,15 @@ pub struct Runtime {
     pub last_used_unix: Option<u64>,
 }
 
+impl Runtime {
+    /// Whether the runtime is built for one device model: its identifier carries the model after
+    /// the version (`...SimRuntime.iOS-27-2-iPhone19-4`), where a general one ends at the version.
+    pub fn device_specific(&self) -> bool {
+        let name = self.runtime_id.rsplit('.').next().unwrap_or_default();
+        name.split('-').skip(1).any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    }
+}
+
 /// `simctl runtime list -j`, ordered by OS, then version and build.
 pub fn parse_runtimes(json: &str) -> Result<Vec<Runtime>, String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("simctl runtime list -j: {e}"))?;
@@ -203,7 +212,8 @@ pub fn check_matches(matches: &[SdkMatch], runtimes: &[Runtime]) -> Vec<MatchChe
                         installed.iter().map(|(v, b)| format!("{v} ({b})")).collect::<Vec<_>>().join(", ")
                     };
                     let wants = wanted.map_or_else(|| "no runtime".to_owned(), |b| format!("runtime {b}"));
-                    let same_version = same_os.iter().find(|r| r.version == m.sdk_version);
+                    // A device-specific runtime (`iOS-27-2-iPhone19-4`) only serves that device: never the fix.
+                    let same_version = same_os.iter().find(|r| r.version == m.sdk_version && !r.device_specific());
                     let fix = match (same_version, m.os) {
                         (Some(r), _) => Some(format!("xcrun simctl runtime match set {} {}", m.sdk, r.build)),
                         (None, Some(os)) => {
@@ -602,6 +612,30 @@ pub enum Available {
     Unavailable(String),
 }
 
+/// Where a build stands among one version's builds: betas by number, then release candidates (and
+/// GM seeds), then the release. `None` is the release.
+fn prerelease_rank(label: Option<&str>) -> (u8, u32) {
+    let Some(label) = label else { return (3, 0) };
+    let lower = label.to_ascii_lowercase();
+    let n = lower.split_whitespace().find_map(|w| w.parse::<u32>().ok());
+    if lower.starts_with("release candidate") || lower.starts_with("rc") {
+        (1, n.unwrap_or(1))
+    } else if lower.starts_with("gm") {
+        (2, n.unwrap_or(1))
+    } else {
+        // `Beta` is the first beta, `Beta 2` the second.
+        (0, n.unwrap_or(1))
+    }
+}
+
+/// The beta an Xcode app's name says (`Xcode-27.3-Beta-2.app`), the first when it has no number.
+fn beta_rank_of_app(app: &str) -> (u8, u32) {
+    let lower = app.to_ascii_lowercase();
+    let after = lower.split_once("beta").map_or("", |(_, rest)| rest);
+    let digits: String = after.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).chars().take_while(char::is_ascii_digit).collect();
+    (0, digits.parse().unwrap_or(1))
+}
+
 fn dotted(v: Version) -> String {
     format!("{}.{}.{}", v.major, v.minor, v.patch)
 }
@@ -624,12 +658,20 @@ pub fn check(xcodes: &[Xcode], runtimes: &[Runtime], available: &Available) -> V
         let Some(v) = x.version else { continue };
         let listed = rel_x.and_then(|l| l.iter().find(|r| r.build.is_some() && r.build == x.build));
         let prerelease = listed.map_or_else(|| x.app.to_ascii_lowercase().contains("beta"), |r| r.prerelease.is_some());
-        let newest = rel_x.and_then(|l| l.iter().filter(|r| prerelease || r.prerelease.is_none()).max_by(|a, b| a.version.cmp(&b.version)));
+        let have_rank = match listed {
+            Some(r) => prerelease_rank(r.prerelease.as_deref()),
+            None if prerelease => beta_rank_of_app(&x.app),
+            None => prerelease_rank(None),
+        };
+        // A prerelease follows every later build, betas and the release; a release, releases.
+        let newest = rel_x.and_then(|l| {
+            l.iter().filter(|r| prerelease || r.prerelease.is_none()).max_by_key(|r| (r.version, prerelease_rank(r.prerelease.as_deref())))
+        });
         let mut item = json!({
             "kind": "xcode", "id": x.id(), "installed": dotted(v), "build": x.build,
             "channel": if prerelease { "prerelease" } else { "release" },
         });
-        let status = status(Some(v), newest.map(|n| n.version));
+        let status = status(Some((v, have_rank)), newest.map(|n| (n.version, prerelease_rank(n.prerelease.as_deref()))));
         item["status"] = json!(status);
         if let Some(n) = newest {
             item["newest"] = json!({"version": dotted(n.version), "build": n.build, "prerelease": n.prerelease});
@@ -680,7 +722,7 @@ pub fn check(xcodes: &[Xcode], runtimes: &[Runtime], available: &Available) -> V
 }
 
 /// An installed version against the newest offered; `unknown` without both.
-fn status(installed: Option<Version>, newest: Option<Version>) -> &'static str {
+fn status<T: Ord>(installed: Option<T>, newest: Option<T>) -> &'static str {
     match (installed, newest) {
         (Some(i), Some(n)) if n > i => "update",
         (Some(i), Some(n)) if n < i => "ahead",
@@ -949,5 +991,109 @@ mod tests {
         );
         assert_eq!(v["mismatches"], 1);
         assert_eq!(v["matches"].as_array().map(Vec::len), Some(4));
+    }
+
+    fn release(version: (u32, u32, u32), pre: Option<&str>, build: &str) -> XcodeRelease {
+        XcodeRelease {
+            version: Version::new(version.0, version.1, version.2),
+            prerelease: pre.map(str::to_owned),
+            build: Some(build.into()),
+            installed: false,
+        }
+    }
+
+    fn beta_status(app: &str, build: &str, listed: Vec<XcodeRelease>) -> (String, Option<String>) {
+        let mut x = xcode(Ok(vec![]));
+        x.app = app.into();
+        x.version = Some(Version::new(27, 3, 0));
+        x.build = Some(build.into());
+        let v = check(&[x], &[], &Available::Lists { xcodes: Ok(listed), runtimes: Ok(vec![]) });
+        let i = &v["items"][0];
+        (i["status"].as_str().unwrap_or_default().to_owned(), i["newest"]["prerelease"].as_str().map(str::to_owned))
+    }
+
+    #[test]
+    fn a_beta_is_older_than_the_next_beta_the_candidate_and_the_release() {
+        let b1 = release((27, 3, 0), Some("Beta"), "27C5020n");
+        let b2 = release((27, 3, 0), Some("Beta 2"), "27C5035i");
+        let rc = release((27, 3, 0), Some("Release Candidate"), "27C48");
+        let gm = release((27, 3, 0), Some("GM Seed"), "27C49");
+        let rel = release((27, 3, 0), None, "27C52");
+        let run = |have: &str, listed: &[&XcodeRelease]| {
+            beta_status("/Applications/Xcode-beta.app", have, listed.iter().map(|r| (*r).clone()).collect())
+        };
+        // 27.3 Beta installed, Beta 2 listed: an update to the newer beta (the report).
+        assert_eq!(run("27C5020n", &[&b1, &b2]), ("update".into(), Some("Beta 2".into())));
+        assert_eq!(run("27C5035i", &[&b1, &b2]), ("up_to_date".into(), Some("Beta 2".into())));
+        assert_eq!(run("27C5035i", &[&b1, &b2, &rc]), ("update".into(), Some("Release Candidate".into())));
+        assert_eq!(run("27C48", &[&b2, &rc, &gm]), ("update".into(), Some("GM Seed".into())));
+        // The release, once it exists, is offered to a beta.
+        assert_eq!(run("27C5035i", &[&b1, &b2, &rc, &rel]), ("update".into(), None));
+        // Never a downgrade: a newer beta than any listed is ahead.
+        assert_eq!(beta_status("/Applications/Xcode-beta-2.app", "27C5035i", vec![b1.clone()]), ("ahead".into(), Some("Beta".into())));
+        assert_eq!(run("27C52", &[&b2, &rc, &rel]), ("up_to_date".into(), None));
+    }
+
+    #[test]
+    fn a_beta_not_in_the_list_is_ranked_by_its_app_name() {
+        let b1 = release((27, 3, 0), Some("Beta"), "27C5020n");
+        let b2 = release((27, 3, 0), Some("Beta 2"), "27C5035i");
+        let b3 = release((27, 3, 0), Some("Beta 3"), "27C5040a");
+        let by = |app: &str| beta_status(app, "unlisted", vec![b1.clone(), b2.clone(), b3.clone()]).0;
+        assert_eq!(by("/Applications/Xcode-27.3.0-Beta.app"), "update");
+        assert_eq!(by("/Applications/Xcode-27.3.0-Beta.2.app"), "update");
+        assert_eq!(by("/Applications/Xcode-27.3.0-Beta.3.app"), "up_to_date");
+        assert_eq!(by("/Applications/Xcode-27.3.0-Beta.4.app"), "ahead");
+    }
+
+    #[test]
+    fn a_release_xcode_still_follows_releases_only() {
+        let rc = release((27, 3, 0), Some("Release Candidate"), "27C48");
+        let mut x = xcode(Ok(vec![]));
+        x.version = Some(Version::new(27, 2, 0));
+        let v = check(&[x], &[], &Available::Lists { xcodes: Ok(vec![release((27, 2, 0), None, "27B52"), rc]), runtimes: Ok(vec![]) });
+        assert_eq!((v["items"][0]["status"].as_str(), v["items"][0]["channel"].as_str()), (Some("up_to_date"), Some("release")));
+    }
+
+    fn runtime(id: &str, version: &str, build: &str) -> Runtime {
+        Runtime {
+            image_id: build.into(),
+            runtime_id: format!("com.apple.CoreSimulator.SimRuntime.{id}"),
+            os: Some(AppleOs::Ios),
+            version: version.into(),
+            build: build.into(),
+            state: "Ready".into(),
+            deletable: true,
+            bytes: None,
+            last_used_unix: None,
+        }
+    }
+
+    #[test]
+    fn device_specific_runtimes_are_told_from_general_ones() {
+        assert!(!runtime("iOS-27-2", "27.2", "24B8117").device_specific());
+        assert!(!runtime("watchOS-27-2", "27.2", "24S118").device_specific());
+        assert!(!runtime("iOS-27-2-1", "27.2.1", "24B9").device_specific());
+        assert!(runtime("iOS-27-2-iPhone19-4", "27.2", "24B91016s").device_specific());
+        let from_fixture = parse_runtimes(RUNTIMES).expect("fixture");
+        let specific: Vec<&str> = from_fixture.iter().filter(|r| r.device_specific()).map(|r| r.build.as_str()).collect();
+        assert_eq!(specific, ["24B91016s"]);
+    }
+
+    #[test]
+    fn the_fix_never_names_a_device_specific_runtime() {
+        // The fixture's own runtimes, with the SDK paired to a build that isn't installed: the
+        // iPhone19-4-only runtime sorts first (its build is the largest), the general one is the fix.
+        let runtimes = parse_runtimes(RUNTIMES).expect("fixture");
+        let mut m = parse_matches(MATCHES).expect("fixture").into_iter().find(|m| m.sdk == "iphoneos27.2").expect("ios");
+        m.chosen_build = Some("24B0000".into());
+        let c = &check_matches(&[m.clone()], &runtimes)[0];
+        assert_eq!(c.status, MatchStatus::Missing);
+        assert_eq!(c.installed[0].1, "24B91016s");
+        assert_eq!(c.fix.as_deref(), Some("xcrun simctl runtime match set iphoneos27.2 24B8117"));
+        // Only a device-specific runtime of the SDK's version: download the general one.
+        let only: Vec<Runtime> = runtimes.into_iter().filter(|r| r.build == "24B91016s").collect();
+        let c = &check_matches(&[m], &only)[0];
+        assert_eq!(c.fix.as_deref(), Some("xcodebuild -downloadPlatform iOS -buildVersion 24B8118"));
     }
 }

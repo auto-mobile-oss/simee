@@ -65,7 +65,8 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
             }
-            if platform.is_none() && cfg!(target_os = "macos") && (kind.is_none() || apple_kind) {
+            // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
+            if platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos")) {
                 out["apple"] = apple::inventory(kind, sizes).unwrap_or_else(|e| json!({"error": e}));
             }
             Ok(out)
