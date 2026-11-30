@@ -89,6 +89,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_check" | "perf_baselines" => Read,
         // The host's SDK, AVD homes and goldens, listed (#859).
         "tooling_inventory" => Read,
+        // Reads the manifest cache and fetches manifests older than a day: no archive, no change to the SDK (#860).
+        "tooling_check" => Read,
         // The approval policy and pins (#863): each reads with no parameters and sets with them.
         "tooling_policy" | "tooling_pin" => Set,
         "perf_baseline" => Destroy,
@@ -166,10 +168,11 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 }
 
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
-/// which may fetch it from anywhere, and `stream_start` sends the screen to a media server that
-/// relays it to any viewer. Everything else stays on this machine.
+/// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
+/// relays it to any viewer, and `tooling_check` fetches Google's SDK manifests. Everything else
+/// stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start")
+    matches!(method, "open_url" | "stream_start" | "tooling_check")
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -252,8 +255,8 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_policy"
-        | "tooling_pin" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_check"
+        | "tooling_policy" | "tooling_pin" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -384,5 +387,6 @@ mod tests {
         }
         assert!(!effect("tap").expect("tap").idempotent() && effect("appearance").expect("appearance").idempotent());
         assert!(open_world("open_url") && open_world("stream_start") && !open_world("tap") && !open_world("stream_status"));
+        assert!(open_world("tooling_check") && !open_world("tooling_inventory"));
     }
 }

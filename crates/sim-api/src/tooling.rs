@@ -25,6 +25,7 @@
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
 
+pub mod check;
 pub mod policy;
 pub mod registry;
 
@@ -38,7 +39,7 @@ use serde_json::{Value, json};
 
 use crate::params::{opt_bool, str_param};
 
-pub const METHODS: &[&str] = &["tooling_inventory", "tooling_policy", "tooling_pin"];
+pub const METHODS: &[&str] = &["tooling_inventory", "tooling_check", "tooling_policy", "tooling_pin"];
 
 /// The item kinds `tooling_inventory` reports, in its order; `kind` takes one.
 pub const KINDS: &[&str] = &["system_image", "renderer", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
@@ -58,6 +59,12 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             }
             Ok(out)
         }
+        "tooling_check" => {
+            let opts = check::options(p)?;
+            let (scan, _) = scan_now(s, false);
+            let items = inventory(&scan, None)?;
+            check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())
+        }
         "tooling_policy" => {
             let args = policy::parse_set(p)?;
             let dir = state_dir()?;
@@ -70,6 +77,12 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
+}
+
+/// How many updates the last `tooling_check` found, as one line for a CLI hint; `None` when none,
+/// or no check ran.
+pub fn update_hint() -> Option<String> {
+    check::hint(&crate::state_dir()?)
 }
 
 /// The state directory the policy and pins live in.
@@ -278,6 +291,9 @@ struct Item {
     /// `simee` or `sdkmanager` (a package), as far as its directory tells (`emu_sdk::local`).
     #[serde(skip_serializing_if = "Option::is_none")]
     installed_by: Option<&'static str>,
+    /// The channel simee installed a package from, when it recorded one (`tooling_check` follows it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
     /// Whether later `tooling_*` methods may update or remove it (the SDK's `emulator` is listed
     /// only).
     managed: bool,
@@ -523,7 +539,8 @@ fn system_images(
                 kind: "system_image",
                 id: image_id(Some(sdk), &dir),
                 revision: local.as_ref().and_then(|l| l.revision).map(|r| r.to_string()),
-                installed_by: local.map(|l| l.installed_by.as_str()),
+                installed_by: local.as_ref().map(|l| l.installed_by.as_str()),
+                channel: local.and_then(|l| l.channel),
                 bytes: size(&dir),
                 in_use: Some(false),
                 managed: true,
@@ -631,6 +648,7 @@ fn platform_tools(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Ite
         id: "platform-tools".into(),
         revision: local.revision.map(|r| r.to_string()),
         installed_by: Some(local.installed_by.as_str()),
+        channel: local.channel,
         bytes: size(&dir),
         in_use: None,
         managed: true,

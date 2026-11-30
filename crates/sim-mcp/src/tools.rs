@@ -45,6 +45,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "stream_start",
     // An iPhone Duo's turn may read SpringBoard's whole log once: about 6 s per day of uptime.
     "rotate",
+    // It may fetch the SDK's repository manifests.
+    "tooling_check",
 ];
 
 /// The environment variable that picks the toolsets: names separated by commas (`core,debug`), or

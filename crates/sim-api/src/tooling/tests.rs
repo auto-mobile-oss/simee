@@ -437,3 +437,147 @@ fn only_pure_tightening_of_the_policy_skips_a_person() {
     assert!(pin_loosens(&json!({"item": "x", "unpin": true})));
     assert!(!pin_loosens(&json!({"item": "x"})) && !pin_loosens(&json!({"unpin": false})));
 }
+
+/// `tooling_check` over recorded manifests (emu-sdk's testdata), cached so nothing is fetched:
+/// platform-tools stable 37.0.3 (dev 38), google-xr stable 7 (dev 8).
+mod check_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const XR: &str = "system-images;android-34;google-xr;arm64-v8a";
+
+    struct World {
+        root: PathBuf,
+        sdk: PathBuf,
+        state: PathBuf,
+    }
+
+    impl World {
+        /// An SDK with platform-tools 37.0.1, the XR image at `xr` (marked from `xr_channel`) and
+        /// an image no manifest lists. With `cached`, the manifests are in the download cache.
+        fn new(name: &str, xr: &str, xr_channel: Option<&str>, cached: bool) -> World {
+            let root = tmp(name);
+            let (sdk, state) = (root.join("sdk"), root.join("state"));
+            write(&sdk.join("platform-tools/source.properties"), "Pkg.Revision=37.0.1\n");
+            let image = sdk.join("system-images/android-34/google-xr/arm64-v8a");
+            write(&image.join("system.img"), "x");
+            write(&image.join("source.properties"), &format!("Pkg.Revision={xr}\n"));
+            if let Some(c) = xr_channel {
+                emu_sdk::local::write_marker(&image, c, xr).expect("marker");
+            }
+            let other = sdk.join("system-images/android-99/default/arm64-v8a");
+            write(&other.join("system.img"), "x");
+            write(&other.join("source.properties"), "Pkg.Revision=3\n");
+            fs::create_dir_all(&state).expect("state");
+            if cached {
+                let sdk_handle = emu_sdk::Sdk::new(&sdk).expect("sdk");
+                let put = |url: &str, body: &str| write(&sdk_handle.cache_path(url), body);
+                put(&emu_sdk::repository_url(), include_str!("../../../emu-sdk/testdata/repository2-3.xml"));
+                put(
+                    &emu_sdk::sites_url(),
+                    r#"<common:site-list xmlns:sdk="http://schemas.android.com/sdk/android/addons-list/5" xmlns:common="http://schemas.android.com/repository/android/sites-common/1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><site xsi:type="sdk:sysImgSiteType"><displayName>XR</displayName><url>sys-img/google_xr/sys-img2-3.xml</url></site></common:site-list>"#,
+                );
+                put(
+                    &format!("{}sys-img/google_xr/sys-img2-3.xml", emu_sdk::repository_base()),
+                    include_str!("../../../emu-sdk/testdata/sys-img-google_xr.xml"),
+                );
+            }
+            World { root, sdk, state }
+        }
+
+        fn check(&self, opts: &check::Options) -> Value {
+            let scan = Scan {
+                sdk_root: Some(self.sdk.clone()),
+                homes: vec![],
+                running_dir: None,
+                sizes: false,
+                processes: None,
+                args: emu_avd::process_args,
+            };
+            let inv = inventory(&scan, None).expect("inventory");
+            check::run(Some(&self.sdk), &inv, opts, Some(&self.state)).expect("check")
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn offline(channel: &'static str) -> check::Options {
+        check::Options { channel, refresh: false, offline: true }
+    }
+
+    fn status(r: &Value, id: &str) -> String {
+        let i = r["items"].as_array().expect("items").iter().find(|i| i["id"] == id).unwrap_or_else(|| panic!("no {id} in {r}"));
+        i["status"].as_str().expect("status").to_owned()
+    }
+
+    #[test]
+    fn an_older_package_has_an_update_and_what_no_manifest_lists_is_unknown() {
+        let w = World::new("check-basic", "7", None, true);
+        let r = w.check(&offline("stable"));
+        assert_eq!(status(&r, "platform-tools"), "update");
+        assert_eq!(
+            r["items"].as_array().expect("items").iter().find(|i| i["id"] == "platform-tools").expect("pt")["newest"]["revision"],
+            "37.0.3"
+        );
+        assert_eq!(status(&r, XR), "up_to_date");
+        assert_eq!(status(&r, "system-images;android-99;default;arm64-v8a"), "unknown");
+        assert_eq!((r["updates"].clone(), r["stale"].clone()), (json!(1), json!(false)));
+        // The SDK's own emulator package isn't listed.
+        assert!(r["items"].as_array().expect("items").iter().all(|i| i["kind"] != "sdk_emulator"));
+    }
+
+    #[test]
+    fn a_package_follows_its_install_channel_and_is_never_downgraded() {
+        // Installed from dev (marker): current at 8, and an update when at 7.
+        assert_eq!(status(&World::new("check-dev8", "8", Some("dev"), true).check(&offline("stable")), XR), "up_to_date");
+        let r = World::new("check-dev7", "7", Some("dev"), true).check(&offline("stable"));
+        assert_eq!(status(&r, XR), "update");
+        // sdkmanager's dev r8, no marker, following stable: ahead of stable's 7.
+        let r = World::new("check-ahead", "8", None, true).check(&offline("stable"));
+        assert_eq!(status(&r, XR), "ahead");
+        assert_eq!(r["updates"], 1, "only platform-tools");
+    }
+
+    #[test]
+    fn with_no_manifests_nothing_reads_as_up_to_date() {
+        let w = World::new("check-empty", "7", None, false);
+        let r = w.check(&offline("stable"));
+        assert!(r["items"].as_array().expect("items").iter().all(|i| i["status"] == "unknown"), "{r}");
+        assert_eq!((r["stale"].clone(), r["updates"].clone()), (json!(true), json!(0)));
+        assert!(r["stale_reason"].as_str().expect("reason").contains("no manifest could be read"));
+        assert!(r["errors"].as_array().is_some_and(|e| !e.is_empty()));
+    }
+
+    #[test]
+    fn the_result_is_kept_for_the_hint_and_a_pinned_update_isnt_hinted() {
+        let w = World::new("check-hint", "7", None, true);
+        assert!(check::due(&w.state) && check::hint(&w.state).is_none());
+        w.check(&offline("stable"));
+        assert!(!check::due(&w.state), "a check just ran: the daily one waits");
+        assert_eq!(check::hint(&w.state).as_deref(), Some("1 tooling update available: `simee tooling check` lists them"));
+        policy::pin(&w.state, &vec![("platform-tools".to_owned(), None)], Some("platform-tools"), false).expect("pin");
+        let r = w.check(&offline("stable"));
+        let pt = r["items"].as_array().expect("items").iter().find(|i| i["id"] == "platform-tools").expect("pt").clone();
+        assert_eq!((pt["status"].clone(), pt["pinned"].clone()), (json!("update"), json!(true)));
+        assert_eq!(check::hint(&w.state), None);
+    }
+
+    #[test]
+    fn parameters_are_checked() {
+        use check::{Options, options};
+        assert_eq!(options(&json!({})).expect("defaults"), Options { channel: "stable", refresh: false, offline: false });
+        assert_eq!(
+            options(&json!({"channel": "beta", "refresh": true})).expect("beta"),
+            Options { channel: "beta", refresh: true, offline: false }
+        );
+        assert!(options(&json!({"channel": "nightly"})).is_err());
+        assert!(options(&json!({"refresh": true, "offline": true})).is_err());
+        assert!(options(&json!({"platform": "ios"})).expect_err("ios").contains("#865"));
+        assert!(options(&json!({"platform": "android"})).is_ok());
+    }
+}

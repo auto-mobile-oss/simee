@@ -51,6 +51,16 @@ impl fmt::Display for Host {
     }
 }
 
+/// The repository's channels, most to least conservative: a package from one is offered to users
+/// who follow it or any later one.
+pub const CHANNELS: [&str; 4] = ["stable", "beta", "dev", "canary"];
+
+/// The channels a user on `channel` follows: it and every one before it (`beta` is stable and
+/// beta). `None` for a name the repository doesn't use.
+pub fn channels_up_to(channel: &str) -> Option<&'static [&'static str]> {
+    CHANNELS.iter().position(|c| *c == channel).map(|i| &CHANNELS[..=i])
+}
+
 /// `major.minor.micro`, optionally a preview (`-rcN`), which sorts before its release.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
@@ -159,6 +169,8 @@ pub struct Download {
     pub api_level: Option<String>,
     /// System image tags (see [`RemotePackage::tags`]).
     pub tags: Vec<String>,
+    /// The channel the revision was published in (`stable`, `beta`, `dev`, `canary`).
+    pub channel: String,
     /// Absolute URL.
     pub url: String,
     pub size: u64,
@@ -280,6 +292,7 @@ impl Manifest {
                 revision: p.revision,
                 api_level: p.api_level.clone(),
                 tags: p.tags.clone(),
+                channel: p.channel.clone(),
                 url: self.absolute(&a.url),
                 size: a.size,
                 sha1: a.sha1.clone(),

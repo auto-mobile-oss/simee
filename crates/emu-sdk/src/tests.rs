@@ -182,6 +182,7 @@ fn installs_from_a_local_archive() {
         revision: Revision { major: 37, minor: 0, micro: 3, preview: None },
         api_level: None,
         tags: Vec::new(),
+        channel: "stable".into(),
         url: format!("file://{}", zip.display()),
         size: bytes.len() as u64,
         sha1: sha1_hex(&bytes),
@@ -198,6 +199,8 @@ fn installs_from_a_local_archive() {
     assert_eq!(dest, sdk.root().join("platform-tools"));
     assert!(sdk.is_installed(Path::new("platform-tools")));
     assert!(dest.join("adb").is_file());
+    let local = crate::local::package(&dest).expect("installed");
+    assert_eq!(local.channel.as_deref(), Some("stable"), "the install records the channel it came from");
     assert!(!sdk.downloads().join("platform-tools_r37.0.3-darwin.zip.part").exists(), "archive removed after install");
     let leftovers: Vec<_> = std::fs::read_dir(sdk.downloads()).expect("ls").flatten().collect();
     assert!(leftovers.is_empty(), "no temp dirs left: {leftovers:?}");
@@ -363,6 +366,7 @@ fn zip_emulator(work: &Path, src: &str, rev: &str) -> Download {
         revision: rev.parse().expect("rev"),
         api_level: None,
         tags: Vec::new(),
+        channel: "stable".into(),
         url: format!("file://{}", zip.display()),
         size: bytes.len() as u64,
         sha1: sha1_hex(&bytes),
@@ -623,6 +627,7 @@ fn installs_system_images_with_sparse_disks() {
         revision: Revision { major: 3, minor: 0, micro: 0, preview: None },
         api_level: Some("34".into()),
         tags: Vec::new(),
+        channel: "stable".into(),
         url: format!("file://{}", path.display()),
         size: zip.len() as u64,
         sha1: sha1_hex(&zip),
@@ -739,6 +744,7 @@ mod dhu_tests {
             revision: Revision { major: 2, ..Revision::default() },
             api_level: None,
             tags: Vec::new(),
+            channel: "stable".into(),
             url: format!("file://{}", file.display()),
             size: zip.len() as u64,
             sha1: sha1_hex(zip),
@@ -1019,6 +1025,7 @@ fn platform_tools(work: &Path, revision: &str) -> Download {
         revision: revision.parse().expect("revision"),
         api_level: None,
         tags: Vec::new(),
+        channel: "stable".into(),
         url: format!("file://{}", zip.display()),
         size: archive.len() as u64,
         sha1: sha1_hex(&archive),
@@ -1201,6 +1208,7 @@ fn platform_tools_xml_only(work: &Path, name: &str, adb: &str) -> Download {
         revision: "37".parse().expect("revision"),
         api_level: None,
         tags: Vec::new(),
+        channel: "stable".into(),
         url: format!("file://{}", zip.display()),
         size: archive.len() as u64,
         sha1: sha1_hex(&archive),

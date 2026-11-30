@@ -493,7 +493,7 @@ and no downloads. "needs-local" needs this Mac (Xcode, simctl, real SDK).
    covers images, renderer and SDK emulator (which one emu loads), platform-tools, AVD homes,
    orphan `.avd` directories, goldens, `.downloads`, allocated sizes, references and in-use state.
    **cloud-ready.**
-2. **tooling: update check against the SDK manifests (`tooling_check`, Android)** compares
+2. **tooling: update check against the SDK manifests (`tooling_check`, Android)** (implemented, #860: `crates/emu-sdk/src/update.rs`, `crates/sim-api/src/tooling/check.rs`, docs/api.md) compares
    installed against newest per channel, records the install channel in a simee marker, never
    offers a downgrade, reports offline/stale state, and counts the method as open-world.
    **cloud-ready.**

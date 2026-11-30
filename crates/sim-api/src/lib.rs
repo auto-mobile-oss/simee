@@ -126,7 +126,7 @@ pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
-pub use tooling::{pin_loosens, policy_loosens};
+pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
@@ -421,6 +421,8 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 /// caller's cancel is for its own call.
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
+    tooling::check::start_daily();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -430,6 +432,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 /// call in flight is cut off.
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    tooling::check::start_daily();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;

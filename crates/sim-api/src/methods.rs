@@ -61,6 +61,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device uses it (null when not detected), and who installed it; sizes false skips the size walk",
     ),
     (
+        "tooling_check",
+        "platform?(android), channel?(stable|beta|dev|canary), refresh?, offline?",
+        "Which installed Android packages have a newer revision in Google's SDK manifests, changing nothing but the manifest cache \
+         (#860): system images, platform-tools and simee's renderer; the SDK's own `emulator` package is sdkmanager's and isn't \
+         checked. Each package is compared with the newest revision in the channel it was installed from (recorded when simee \
+         installed it; `channel`, default stable, for one sdkmanager installed) and the more conservative ones, and a newer \
+         install is `ahead`, never a downgrade. Reads the day's manifest cache and fetches a manifest older than that (never an \
+         archive); `refresh` fetches them all again, `offline` reads the cache only and says how old it is. A package no \
+         manifest lists is `unknown`, never up to date; `stale` says the manifests are old or some couldn't be read. The result is \
+         kept for the daily check's hint (`simee serve` runs one a day, reports only)",
+    ),
+    (
         "tooling_policy",
         "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
         "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \
@@ -1128,6 +1140,8 @@ const ANDROID_ONLY: &[&str] = &[
     "mem_meminfo",
     // The host's Android SDK, AVD homes and goldens (#859); Apple's tools come with #865.
     "tooling_inventory",
+    // Newer revisions of what is installed, against the SDK manifests (#860).
+    "tooling_check",
     // Which updates need a person, and what is held back (#863).
     "tooling_policy",
     "tooling_pin",

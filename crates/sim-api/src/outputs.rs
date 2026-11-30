@@ -151,6 +151,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string}"#,
     ),
     (
+        "tooling_check",
+        r#"{platform: "android", checked_at: number, host?: string, channel?: string, offline?: boolean, stale: boolean, stale_reason?: string,
+            updates: number, manifests?: [{url: string, age_secs: number|null}], errors?: [string],
+            items: [{kind: "system_image"|"platform_tools"|"renderer", id: string, installed: string|null, installed_by?: "simee"|"sdkmanager",
+                status: "up_to_date"|"update"|"ahead"|"unknown", channel: string, channel_from: "install"|"setting", pinned: boolean,
+                newest?: {revision: string, channel: string, archive_bytes: number}, license?: string, reason?: string, note?: string}],
+            note?: string}"#,
+    ),
+    (
         "tooling_policy",
         r#"{policy: {download: "ask"|"auto"|"never", apply: "ask"|"auto"|"never", delete: "ask"|"auto"|"never", window: string|null},
             effective: {download: string, apply: string, delete: string},
