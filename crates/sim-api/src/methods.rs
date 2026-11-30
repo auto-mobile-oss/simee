@@ -4083,6 +4083,8 @@ pub(crate) mod tests {
         match method {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
+            // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
+            "tooling_inventory" | "tooling_check" => vec![("platform", json!("android"))],
             _ => Vec::new(),
         }
     }
