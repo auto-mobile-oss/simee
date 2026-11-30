@@ -83,6 +83,26 @@ fn write_atomic(path: &Path, body: &[u8]) -> Result<(), String> {
     })
 }
 
+/// Writes `path` only if nothing is there, at the moment it is created: the content goes to a
+/// temporary file, which is hard-linked to `path` (that fails if `path` exists, as a rename
+/// wouldn't), so a lock written by someone else in between is never replaced.
+fn write_new(path: &Path, body: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp =
+        dir.join(format!(".{}.new.{}", path.file_name().map_or_else(|| "tooling".into(), |n| n.to_string_lossy()), std::process::id()));
+    std::fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    linked.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!(
+            "{} exists: a lock is a record of what the hosts agreed on, so it is never overwritten; move it away to write a new one",
+            path.display()
+        ),
+        _ => format!("{}: {e}", path.display()),
+    })
+}
+
 /// Runs `f` on the state read under the write lock; what it returns is saved when `Some`.
 fn update<T>(state_dir: &Path, f: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {
     let dir = state_dir.join(super::registry::DIR);
@@ -163,7 +183,11 @@ pub fn parse_set(p: &Value) -> Result<SetArgs, String> {
         Some(_) => return Err("`window` is HH:MM-HH:MM, or `none` to clear it".into()),
     }
     if let Some(path) = str_param(p, "lock") {
-        out.lock = Some(std::path::absolute(path).map_err(|e| format!("lock path '{path}': {e}"))?);
+        // A relative path would mean the server's working directory, not the caller's.
+        if !Path::new(path).is_absolute() {
+            return Err(format!("lock path '{path}' must be absolute: a relative one would resolve against the server's directory"));
+        }
+        out.lock = Some(PathBuf::from(path));
     }
     out.snapshot_lock = opt_bool(p, "snapshot_lock")?.unwrap_or(false);
     Ok(out)
@@ -189,14 +213,8 @@ pub fn policy(state_dir: &Path, installed: &Installed, args: &SetArgs) -> Result
             }
             if args.snapshot_lock {
                 let path = state.lock_path(state_dir);
-                if path.exists() {
-                    return Err(format!(
-                        "{} exists: a lock is a record of what the hosts agreed on, so it is never overwritten; move it away to write a new one",
-                        path.display()
-                    ));
-                }
                 let lock = Lock::from_installed(installed)?;
-                write_atomic(&path, &serde_json::to_vec_pretty(&lock).map_err(|e| e.to_string())?)?;
+                write_new(&path, &serde_json::to_vec_pretty(&lock).map_err(|e| e.to_string())?)?;
                 notes.push(format!("wrote {} ({} packages, as installed now)", path.display(), lock.packages.len()));
             }
             for (class, mode) in &args.modes {
@@ -368,6 +386,19 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_that_appears_during_the_write_is_not_replaced() {
+        let d = tmp("race");
+        let path = d.join("tooling").join(LOCK_FILE);
+        write_new(&path, b"first").expect("new");
+        let e = write_new(&path, b"second").expect_err("exists");
+        assert!(e.contains("never overwritten"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), "first");
+        let left: Vec<_> = std::fs::read_dir(d.join("tooling")).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_broken_lock_is_reported_and_auto_asks() {
         let d = tmp("badlock");
         policy(&d, &installed(), &set(json!({"apply": "auto"}))).expect("set");
@@ -399,6 +430,7 @@ mod tests {
             (json!({"apply": 3}), "`apply` is one of"),
             (json!({"window": "9-5"}), "isn't HH:MM"),
             (json!({"window": 5}), "HH:MM-HH:MM"),
+            (json!({"lock": "farm.lock"}), "must be absolute"),
         ] {
             let e = parse_set(&p).expect_err(&p.to_string());
             assert!(e.contains(want), "{p}: {e}");

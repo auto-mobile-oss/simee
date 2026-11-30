@@ -1771,7 +1771,6 @@ fn not_settled_line(d: &Value) -> String {
     format!("simee: {}: booted, not settled{after} ({})", text(&d["device"]), text(&d["settle_error"]))
 }
 
-/// Prints each element of a JSON array on its own line.
 /// Asks on the terminal and reads one line; `None` when stdin isn't a terminal, so nothing can
 /// be agreed to by a script that didn't pass `--yes`.
 fn ask_a_person(question: &str) -> Result<Option<bool>> {
@@ -1785,6 +1784,7 @@ fn ask_a_person(question: &str) -> Result<Option<bool>> {
     Ok(Some(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")))
 }
 
+/// Prints each element of a JSON array on its own line.
 fn lines(out: &mut dyn Write, v: &Value) -> Result<()> {
     for line in items(v) {
         writeln!(out, "{}", text(line))?;

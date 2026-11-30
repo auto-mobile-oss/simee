@@ -4,7 +4,7 @@
 
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use serde_json::{Value, json};
 
@@ -57,6 +57,9 @@ pub struct PinArgs {
     pub item: Option<String>,
     #[arg(long)]
     pub unpin: bool,
+    /// Don't ask before unpinning.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -84,7 +87,11 @@ pub struct ListArgs {
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
-        ToolingCmd::Pin(PinArgs { item, unpin, json }) => {
+        ToolingCmd::Pin(PinArgs { item, unpin, yes, json }) => {
+            if unpin && !yes {
+                let what = item.as_deref().unwrap_or("it");
+                agree(ask, &format!("Unpin {what}? Updates and cleanup can then reach it."), "unpinning")?;
+            }
             let r = call("tooling_pin", json!({"item": item, "unpin": unpin}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -109,28 +116,31 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
     Ok(())
 }
 
+/// A person's yes to `question`, or an error saying why not.
+fn agree(ask: Ask, question: &str, what: &str) -> Result<()> {
+    match ask(question)? {
+        Some(true) => Ok(()),
+        Some(false) => anyhow::bail!("not changed"),
+        None => anyhow::bail!("{what} needs a person's yes: run it in a terminal, or pass --yes"),
+    }
+}
+
 fn policy(a: PolicyArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     let PolicyArgs { download, apply, delete, window, lock, snapshot_lock, yes, json } = a;
-    let loosening: Vec<&str> = [("download", &download), ("apply", &apply), ("delete", &delete)]
-        .iter()
-        .filter(|(_, v)| v.as_deref() == Some("auto"))
-        .map(|(k, _)| *k)
-        .collect();
-    if !loosening.is_empty() && !yes {
-        let q = format!(
-            "Set {} to `auto`? With a lock file naming exact revisions, those actions then run without asking anyone.",
-            loosening.join(", ")
-        );
-        match ask(&q)? {
-            Some(true) => {}
-            Some(false) => anyhow::bail!("not changed"),
-            None => anyhow::bail!("setting a class to `auto` needs a person's yes: run it in a terminal, or pass --yes"),
-        }
+    // The server resolves nothing against its own directory: a relative path is this shell's.
+    let lock =
+        lock.map(|l| std::path::absolute(&l).map(|p| p.display().to_string()).with_context(|| format!("lock path '{l}'"))).transpose()?;
+    let params =
+        json!({"download": download, "apply": apply, "delete": delete, "window": window, "lock": lock, "snapshot_lock": snapshot_lock});
+    if sim_api::policy_loosens(&params) && !yes {
+        agree(
+            ask,
+            "Loosen the approval policy? Anything but `never` per class, a window, a lock file or a snapshot of one lets updates or \
+             cleanup run with less asking: with a lock file naming exact revisions, `auto` runs them without asking anyone.",
+            "loosening the policy",
+        )?;
     }
-    let r = call(
-        "tooling_policy",
-        json!({"download": download, "apply": apply, "delete": delete, "window": window, "lock": lock, "snapshot_lock": snapshot_lock}),
-    )?;
+    let r = call("tooling_policy", params)?;
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         return Ok(());
@@ -330,7 +340,7 @@ mod tests {
         let (r, asked, calls) = try_policy(a, Some(true));
         r.expect("agreed");
         assert_eq!(asked.len(), 1);
-        assert!(asked[0].contains("download") && !asked[0].contains("delete"), "{asked:?}");
+        assert!(asked[0].contains("Loosen"), "{asked:?}");
         assert_eq!(calls.len(), 1);
         assert!(calls[0].starts_with("tooling_policy ") && calls[0].contains(r#""download":"auto""#), "{calls:?}");
 
@@ -346,12 +356,54 @@ mod tests {
         r.expect("--yes");
         assert_eq!((asked.len(), calls.len()), (0, 1));
 
-        let (r, asked, calls) = try_policy(PolicyArgs { apply: Some("never".into()), delete: Some("ask".into()), ..policy_args() }, None);
+        // Everything else that may loosen asks too: `ask` over a `never`, a window, a lock, a snapshot.
+        for a in [
+            PolicyArgs { delete: Some("ask".into()), ..policy_args() },
+            PolicyArgs { window: Some("00:00-23:59".into()), ..policy_args() },
+            PolicyArgs { lock: Some("/farm.lock".into()), ..policy_args() },
+            PolicyArgs { snapshot_lock: true, ..policy_args() },
+        ] {
+            let (r, asked, calls) = try_policy(a, None);
+            assert!(r.is_err() && asked.len() == 1 && calls.is_empty(), "loosens without a person's yes");
+        }
+        let (r, asked, calls) = try_policy(PolicyArgs { apply: Some("never".into()), window: Some("none".into()), ..policy_args() }, None);
         r.expect("tightening");
         assert_eq!((asked.len(), calls.len()), (0, 1));
         let (r, asked, calls) = try_policy(policy_args(), None);
         r.expect("read");
         assert_eq!((asked.len(), calls.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_relative_lock_path_is_made_absolute_here() {
+        let (r, _, calls) = try_policy(PolicyArgs { lock: Some("farm.lock".into()), yes: true, ..policy_args() }, None);
+        r.expect("run");
+        let sent: Value = serde_json::from_str(calls[0].trim_start_matches("tooling_policy ")).expect("params");
+        let lock = sent["lock"].as_str().expect("lock");
+        assert!(std::path::Path::new(lock).is_absolute() && lock.ends_with("farm.lock"), "{lock}");
+    }
+
+    #[test]
+    fn unpinning_asks_and_pinning_does_not() {
+        let reply = json!({"item": "platform-tools", "pinned": false, "changed": true, "pins": []});
+        let pin = |unpin, yes, answer| {
+            let (mut out, mut asked) = (Vec::new(), 0);
+            let r = run(
+                ToolingCmd::Pin(PinArgs { item: Some("platform-tools".into()), unpin, yes, json: false }),
+                &mut |_, _| Ok(reply.clone()),
+                &mut out,
+                &mut |_| {
+                    asked += 1;
+                    Ok(answer)
+                },
+            );
+            (r.is_ok(), asked)
+        };
+        assert_eq!(pin(true, false, None), (false, 1), "no terminal, no --yes");
+        assert_eq!(pin(true, false, Some(false)), (false, 1));
+        assert_eq!(pin(true, false, Some(true)), (true, 1));
+        assert_eq!(pin(true, true, None), (true, 0));
+        assert_eq!(pin(false, false, None), (true, 0), "a pin only tightens");
     }
 
     #[test]
@@ -381,10 +433,11 @@ mod tests {
     #[test]
     fn pin_names_what_changed() {
         let reply = json!({"item": "platform-tools", "pinned": true, "changed": true, "pins": ["platform-tools"]});
-        let (out, calls) = printed(ToolingCmd::Pin(PinArgs { item: Some("platform-tools".into()), unpin: false, json: false }), reply);
+        let (out, calls) =
+            printed(ToolingCmd::Pin(PinArgs { item: Some("platform-tools".into()), unpin: false, yes: false, json: false }), reply);
         assert_eq!(out, "pinned platform-tools\npinned   platform-tools\n");
         assert_eq!(calls, [("tooling_pin".to_owned(), json!({"item": "platform-tools", "unpin": false}))]);
-        let (out, _) = printed(ToolingCmd::Pin(PinArgs { item: None, unpin: false, json: false }), json!({"pins": []}));
+        let (out, _) = printed(ToolingCmd::Pin(PinArgs { item: None, unpin: false, yes: false, json: false }), json!({"pins": []}));
         assert_eq!(out, "no pins\n");
     }
 

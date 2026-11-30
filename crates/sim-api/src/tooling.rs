@@ -107,6 +107,22 @@ pub fn policy_sets(p: &Value) -> bool {
     policy::parse_set(p).map_or(true, |a| !a.is_empty())
 }
 
+/// Whether a `tooling_policy` call may loosen the policy, so a person must agree to it: anything
+/// but pure tightening. Only a class set to `never` and a cleared window tighten for certain;
+/// `ask` may lift a `never`, `auto` skips the prompt, and a window, a lock file or a snapshot of
+/// one is what lets `auto` run. A value that doesn't parse counts (the call fails anyway).
+pub fn policy_loosens(p: &Value) -> bool {
+    let set = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let classes = ["download", "apply", "delete"].iter().any(|k| set(k) && str_param(p, k) != Some("never"));
+    let window = set("window") && !matches!(str_param(p, "window"), Some("" | "none"));
+    classes || window || set("lock") || p.get("snapshot_lock").is_some_and(|v| v != &Value::Bool(false) && !v.is_null())
+}
+
+/// Whether a `tooling_pin` call loosens: an unpin lets updates and cleanup reach the package.
+pub fn pin_loosens(p: &Value) -> bool {
+    p.get("unpin").is_some_and(|v| v != &Value::Bool(false) && !v.is_null())
+}
+
 /// Whether a `tooling_pin` call changes anything: it names an `item`.
 pub fn pin_sets(p: &Value) -> bool {
     str_param(p, "item").is_some()
