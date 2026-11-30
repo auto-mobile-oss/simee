@@ -890,10 +890,20 @@ mod tests {
         // And nothing after them, where the stream can say where it ends.
         #[cfg(unix)]
         {
-            ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
+            half_close(&ours);
             let mut rest = Vec::new();
             std::io::Read::read_to_end(&mut ours, &mut rest).expect("read");
             assert!(rest.is_empty(), "stray bytes after the last reply: {rest:?}");
+        }
+    }
+
+    /// Half-close our write side. macOS answers `ENOTCONN` when the serve loop has already finished
+    /// and dropped its end; the peer being gone is what the caller wants, so only that is fine.
+    #[cfg(unix)]
+    fn half_close(stream: &transport::Stream) {
+        match stream.shutdown(std::net::Shutdown::Write) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {}
+            r => r.expect("shutdown"),
         }
     }
 
@@ -904,7 +914,7 @@ mod tests {
         let (mut ours, theirs) = transport::pair();
         std::thread::spawn(move || serve_stream(theirs, |m, _| if m == "fail" { Err("it failed".into()) } else { Ok(json!(m)) }));
         ours.write_all(input).expect("write");
-        ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
+        half_close(&ours);
         let mut wire = Vec::new();
         std::io::Read::read_to_end(&mut ours, &mut wire).expect("read");
         wire
