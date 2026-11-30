@@ -137,8 +137,29 @@ struct World {
     contrast: Map<String, Value>,
     /// Per device, what `processes` lists.
     processes: Map<String, Value>,
+    /// The recordings `record_start` made, oldest first.
+    takes: Vec<Take>,
     /// Every method called, in order.
     calls: Vec<String>,
+}
+
+/// A recording the fake made.
+#[derive(Clone, Debug)]
+struct Take {
+    id: String,
+    device: String,
+    running: bool,
+    /// Each marker's label and time.
+    markers: Vec<(String, u64)>,
+}
+
+impl Take {
+    fn manifest(&self) -> Value {
+        json!({"id": self.id, "device": {"id": self.device, "name": self.device}, "state": if self.running { "recording" } else { "complete" },
+            "keep": true, "span": {"t0_ns": 0, "t1_ns": 12_000_000_000_u64},
+            "video": {"state": "segments", "codec": "h264", "width": 590, "height": 1280, "bytes": 3_100_000},
+            "markers": self.markers.len(), "warnings": []})
+    }
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -575,6 +596,45 @@ impl World {
                 let class = format!("{}ImageCache", p["name"].as_str().unwrap_or("App"));
                 Ok(json!({"pid": p["pid"], "process": p["name"], "total_leaked_bytes": 640_000_000, "leaks": [
                     {"type": class, "count": 600, "bytes": 640_000_000, "stack": ["-[HeavyImageCache store:]", "-[FeedView reload]"]}]}))
+            }
+            "record_start" => {
+                let device = self.running(params)?.udid.clone();
+                let id = format!("rec-20261130T12000{}-a3f9", self.takes.len());
+                let dir = format!("/var/simee/recordings/{device}/{id}");
+                self.takes.push(Take { id: id.clone(), device: device.clone(), running: true, markers: Vec::new() });
+                Ok(json!({"id": id, "lease_token": "0123456789abcdef0123456789abcdef", "state": "recording", "shared_encoder": false,
+                    "device": device, "lease_s": 120, "fps": 30, "max_size": 1280, "dir": dir}))
+            }
+            "record_mark" | "record_status" | "record_stop" | "recording" => {
+                let id = text(params, "id").ok_or("missing `id`")?;
+                let take = self.takes.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no recording `{id}`"))?;
+                match method {
+                    "record_mark" => {
+                        if !take.running {
+                            return Err(format!("recording `{id}` isn't running in this process"));
+                        }
+                        let t = 1_000_000_000 * (take.markers.len() as u64 + 1);
+                        take.markers.push((text(params, "label").ok_or("missing string parameter `label`")?, t));
+                        Ok(json!({"t_ns": t}))
+                    }
+                    "record_status" => {
+                        let mut status = take.manifest();
+                        status["name"] = take.device.clone().into();
+                        status["device"] = take.device.clone().into();
+                        status["t_ns"] = 3_000_000_000_u64.into();
+                        status["shared_encoder"] = false.into();
+                        Ok(status)
+                    }
+                    "record_stop" => {
+                        take.running = false;
+                        Ok(take.manifest())
+                    }
+                    _ => {
+                        let mut manifest = take.manifest();
+                        manifest["markers_at"] = take.markers.iter().map(|(l, t)| json!({"label": l, "t_ns": t})).collect();
+                        Ok(manifest)
+                    }
+                }
             }
             _ => Err(format!("the eval fake doesn't model `{method}`")),
         }

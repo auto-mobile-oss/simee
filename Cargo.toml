@@ -46,6 +46,8 @@ emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.2.
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.2.0" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.2.0" }
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.2.0" }
+# Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
+sim-whep-tests = { package = "simee-whep-tests", path = "crates/sim-whep-tests" }
 
 anyhow = "1"
 base64 = "0.23"

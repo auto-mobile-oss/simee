@@ -74,6 +74,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_start" => Danger,
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
+        // A recording writes files under the state directory and encodes the screen (#1040); stopping
+        // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
+        "record_start" | "record_mark" => Act,
+        "record_stop" => Set,
+        "record_status" | "recordings" | "recording" => Read,
+        "recording_delete" => Destroy,
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
@@ -175,6 +181,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
+    // `recording` reads a manifest; with `keep` it pins or unpins the recording.
+    if method == "recording" && params.get("keep").is_some_and(|v| !v.is_null()) {
+        return Some(Effect::Set);
+    }
     effect(method)
 }
 
@@ -217,10 +227,12 @@ pub enum Group {
     Host,
     /// Performance history: series, records and their retention.
     Perf,
+    /// Recording a device: takes, markers and the recordings on disk.
+    Record,
 }
 
 impl Group {
-    pub const ALL: [Group; 14] = [
+    pub const ALL: [Group; 15] = [
         Group::Lifecycle,
         Group::Apps,
         Group::Input,
@@ -235,6 +247,7 @@ impl Group {
         Group::Camera,
         Group::Host,
         Group::Perf,
+        Group::Record,
     ];
 
     /// The name a client picks it by.
@@ -254,6 +267,7 @@ impl Group {
             Group::Camera => "camera",
             Group::Host => "host",
             Group::Perf => "perf",
+            Group::Record => "record",
         }
     }
 
@@ -291,6 +305,7 @@ pub fn group(method: &str) -> Option<Group> {
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,
+        m if crate::record::is_method(m) => Record,
         _ => return None,
     })
 }

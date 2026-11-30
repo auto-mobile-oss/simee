@@ -419,6 +419,49 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("stream_stop", "stream_id", "Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted"),
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
+        "record_start",
+        "device, video?, lease_s?(120), keep?; iOS: set?",
+        "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
+         `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
+         other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
+         uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
+         and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
+         renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
+         ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
+         OpenH264 in a build with `--features openh264` (Android devices only)",
+    ),
+    (
+        "record_stop",
+        "id",
+        "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
+         recording returns it again)",
+    ),
+    (
+        "record_status",
+        "id | device, lease_token?; iOS: set?",
+        "A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the \
+         lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
+         reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest",
+    ),
+    (
+        "record_mark",
+        "id | device, label; iOS: set?",
+        "Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with \
+         `device`); returns its t_ns",
+    ),
+    (
+        "recordings",
+        "device?, limit?, cursor?",
+        "The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, span, video and markers each. \
+         device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page",
+    ),
+    (
+        "recording",
+        "id, keep?",
+        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false)",
+    ),
+    ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
+    (
         "contrast_check",
         "device, region?, scale?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
@@ -1120,6 +1163,13 @@ const ALL_PLATFORMS: &[&str] = &[
     "stream_status",
     "stream_stop",
     "streams",
+    "record_start",
+    "record_stop",
+    "record_status",
+    "record_mark",
+    "recordings",
+    "recording",
+    "recording_delete",
     "contrast_check",
     "tap",
     "swipe",
@@ -2220,6 +2270,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        // Recordings outlive the call: the process's own registry, which resolves `device` itself.
+        m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         "help" => Ok(METHODS
@@ -4198,6 +4250,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "record_start",
+            "starts an encoder on the device's frames and writes a recording: record.rs runs it on fakes and on the synthetic display",
+        ),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),

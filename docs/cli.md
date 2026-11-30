@@ -166,6 +166,32 @@ when its lease lapses. Give the bearer token with `--token-file` (the file's tri
 `SIMEE_STREAM_TOKEN`: `--token` puts it in the process list. The token is never printed. Every
 command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 
+## Recordings
+
+```bash
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--no-keep]   # records here until Ctrl-C, then stops and prints the id
+simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
+simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
+simee record status --device booted            # every recording running on the device (in the process asked)
+simee record mark <label> --id <id>            # a marker at the recording clock's now (or --device to mark every one on it)
+simee record stop <id>                         # seals the last segment, completes the manifest
+simee recordings [device] [--limit N] [--cursor C]   # newest first
+simee recording show <id>                      # the manifest, as JSON
+simee recording keep <id> [--unpin]            # pin against pruning, or not
+simee recording rm <id>                        # delete (a running one is refused)
+```
+
+A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`):
+H.264 segments in `video/`, markers in `events.jsonl`, a `manifest.json` ([api.md](api.md#recordings-record_-recordings-recording-recording_delete)).
+The foreground `start` is the recording's owner: it ends with the command, so Ctrl-C (or the
+process dying) is what stops it, and its lease is none. `--detach` hands it to a `simee serve` of
+this build and refuses when none answers; the server holds it until `record stop`, its lease
+(`--lease`, 120 s by default, renewed only by `record status <id> --lease-token`) or its exit.
+`record stop`, `mark` and `status` reach a take through a running server and otherwise this process
+only (which holds none): a recording another process is writing is read, never controlled. On
+Linux the recorder needs a build with `--features openh264`. The token is printed once by
+`--detach`, so a script keeps it; `--lease-token` is also read from `SIMEE_LEASE_TOKEN`.
+
 ## Socket API
 
 Everything above is a method in `sim-api`'s table, served as JSON lines on a unix socket (a named pipe on Windows: [docs/api.md](api.md#transport)); the CLI

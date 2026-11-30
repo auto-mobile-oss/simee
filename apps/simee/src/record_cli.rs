@@ -1,0 +1,461 @@
+//! `simee record ...`, `simee recordings` and `simee recording ...`: a thin front over the
+//! recording methods (`record_*`, `recordings`, `recording`, `recording_delete`; docs/api.md
+//! "Recordings", #1040).
+//!
+//! `record start` is the owner of its take: it runs the method in this process, waits for Ctrl-C
+//! (or Enter, where there are no signals) and stops the take, so the files are finished and the
+//! id printed. `--detach` asks a running `simee serve` instead, which holds the take (and its
+//! lease) after this command exits.
+
+use std::io::Write;
+use std::time::Duration;
+
+use anyhow::Result;
+use clap::Subcommand;
+use serde_json::{Value, json};
+
+use super::{items, number, text};
+
+/// What the record commands call: the method table, here (`call_here`: a take that lives and dies
+/// with this process) or on a running server (`call`: wherever the transport sends it).
+pub trait Api {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value>;
+    fn call_here(&mut self, method: &str, params: Value) -> Result<Value>;
+    /// Whether a server answers `call`, and why not otherwise.
+    fn server(&mut self) -> Result<()>;
+}
+
+/// `simee record`'s commands.
+#[derive(Subcommand, Debug)]
+pub enum RecordCmd {
+    /// Record a device's screen. In the foreground until Ctrl-C, then stops and prints the
+    /// recording's id and directory; with `--detach` a running `simee serve` holds it.
+    Start {
+        device: String,
+        /// Frames per second (default: the device's running encoder's, else 30).
+        #[arg(long)]
+        fps: Option<u32>,
+        /// The longest side of the encoded picture in pixels (default: the running encoder's, else 1280; 0 is full size).
+        #[arg(long)]
+        max_size: Option<u32>,
+        /// Target bitrate in bits per second (default 2500000).
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// Hand the recording to a running `simee serve` and return: it ends at `record stop`,
+        /// when its lease (`--lease`, renewed by `record status --lease-token`) lapses, or when
+        /// the server exits.
+        #[arg(long)]
+        detach: bool,
+        /// With `--detach`: the lease in seconds (default 120; 0 is none).
+        #[arg(long, requires = "detach")]
+        lease: Option<u64>,
+        /// Don't pin the recording against pruning (it is pinned by default).
+        #[arg(long)]
+        no_keep: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a recording this process or the server holds: seals its last segment and prints it.
+    Stop {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put a labelled marker on a running recording (by id, or every one on a device).
+    Mark {
+        label: String,
+        #[arg(long, conflicts_with = "device", required_unless_present = "device")]
+        id: Option<String>,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A recording's state, or every recording running on a device. With `--lease-token` it
+    /// renews that recording's lease.
+    Status {
+        #[arg(conflicts_with = "device", required_unless_present = "device")]
+        id: Option<String>,
+        #[arg(long)]
+        device: Option<String>,
+        /// The token `record start --detach` printed (also `SIMEE_LEASE_TOKEN`): the only thing that renews a lease.
+        #[arg(long, env = "SIMEE_LEASE_TOKEN", hide_env_values = true, requires = "id")]
+        lease_token: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `simee recording`'s commands.
+#[derive(Subcommand, Debug)]
+pub enum RecordingCmd {
+    /// One recording's manifest, as JSON.
+    Show { id: String },
+    /// Delete a recording and its files (a running one is refused).
+    Rm { id: String },
+    /// Pin a recording against pruning, or with `--unpin` let it be pruned.
+    Keep {
+        id: String,
+        #[arg(long)]
+        unpin: bool,
+    },
+}
+
+/// Runs a `record` command. `wait` sleeps up to a duration and says whether the foreground
+/// `start` should stop (Ctrl-C).
+pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
+    let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
+    match command {
+        RecordCmd::Start { device, fps, max_size, bitrate, detach, lease, no_keep, json } => {
+            let mut params = json!({"device": device});
+            let video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
+                .into_iter()
+                .filter_map(|(k, v)| Some((k.to_owned(), json!(v?))))
+                .collect();
+            if !video.is_empty() {
+                params["video"] = Value::Object(video);
+            }
+            if no_keep {
+                params["keep"] = json!(false);
+            }
+            if detach {
+                api.server().map_err(|e| {
+                    e.context("`record start --detach` needs a running server of this build (`simee serve`) to hold the recording")
+                })?;
+                if let Some(lease) = lease {
+                    params["lease_s"] = json!(lease);
+                }
+                let r = api.call("record_start", params)?;
+                if json {
+                    return print_json(out, &r);
+                }
+                writeln!(out, "id: {}", text(&r["id"]))?;
+                writeln!(out, "lease_token: {}", text(&r["lease_token"]))?;
+                writeln!(
+                    out,
+                    "renew it with `simee record status {} --lease-token <token>`; stop it with `simee record stop {}`",
+                    text(&r["id"]),
+                    text(&r["id"])
+                )?;
+                return Ok(());
+            }
+            // A take of this process: no lease, it ends with the command.
+            params["lease_s"] = json!(0);
+            let started = api.call_here("record_start", params)?;
+            let id = text(&started["id"]);
+            if !json {
+                writeln!(out, "recording {id} to {} (Ctrl-C stops it)", text(&started["dir"]))?;
+                out.flush()?;
+            }
+            while !wait(Duration::from_millis(250)) {}
+            let stopped = api.call_here("record_stop", json!({"id": id}))?;
+            if json {
+                return print_json(out, &stopped);
+            }
+            write!(out, "{}", stopped_text(&stopped))?;
+        }
+        RecordCmd::Stop { id, json } => {
+            let r = api.call("record_stop", json!({"id": id}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            write!(out, "{}", stopped_text(&r))?;
+        }
+        RecordCmd::Mark { label, id, device, json } => {
+            let mut params = json!({"label": label});
+            match (id, device) {
+                (Some(id), _) => params["id"] = json!(id),
+                (None, Some(device)) => params["device"] = json!(device),
+                (None, None) => anyhow::bail!("give --id or --device"),
+            }
+            let r = api.call("record_mark", params)?;
+            if json {
+                return print_json(out, &r);
+            }
+            writeln!(out, "marked at {:.3} s", number(&r["t_ns"]) / 1e9)?;
+        }
+        RecordCmd::Status { id, device, lease_token, json } => {
+            let mut params = json!({});
+            match (id, device) {
+                (Some(id), _) => params["id"] = json!(id),
+                (None, device) => params["device"] = json!(device),
+            }
+            if let Some(token) = lease_token {
+                params["lease_token"] = json!(token);
+            }
+            let r = api.call("record_status", params)?;
+            if json {
+                return print_json(out, &r);
+            }
+            match r["takes"].as_array() {
+                Some(takes) if takes.is_empty() => writeln!(out, "nothing is recording on that device here (ring: {})", text(&r["ring"]))?,
+                Some(takes) => takes.iter().try_for_each(|t| writeln!(out, "{}", status_line(t)))?,
+                None => writeln!(out, "{}", status_line(&r))?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `simee recordings`.
+pub fn list(
+    api: &mut dyn Api,
+    device: Option<String>,
+    limit: Option<u64>,
+    cursor: Option<String>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut params = json!({"device": device});
+    if let Some(limit) = limit {
+        params["limit"] = json!(limit);
+    }
+    if let Some(cursor) = cursor {
+        params["cursor"] = json!(cursor);
+    }
+    let r = api.call("recordings", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    let rows = items(&r["recordings"]);
+    if rows.is_empty() {
+        writeln!(out, "no recordings")?;
+    }
+    for m in rows {
+        let video = &m["video"];
+        writeln!(
+            out,
+            "{}  {}  {}  {:.1} s  {} KiB  {} marker(s){}",
+            text(&m["id"]),
+            text(&m["device"]),
+            text(&m["state"]),
+            number(&m["span"]["t1_ns"]) / 1e9,
+            number(&video["bytes"]) as u64 / 1024,
+            number(&m["markers"]),
+            if m["keep"] == json!(false) { "  (unpinned)" } else { "" },
+        )?;
+    }
+    if let Some(next) = r["next_cursor"].as_str() {
+        writeln!(out, "more: --cursor {next}")?;
+    }
+    Ok(())
+}
+
+/// `simee recording ...`.
+pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    match command {
+        RecordingCmd::Show { id } => writeln!(out, "{}", serde_json::to_string_pretty(&api.call("recording", json!({"id": id}))?)?)?,
+        RecordingCmd::Rm { id } => {
+            let r = api.call("recording_delete", json!({"id": id}))?;
+            writeln!(out, "deleted {}", text(&r["deleted"]))?;
+        }
+        RecordingCmd::Keep { id, unpin } => {
+            let r = api.call("recording", json!({"id": id, "keep": !unpin}))?;
+            writeln!(out, "{} is {}", text(&r["id"]), if unpin { "unpinned" } else { "pinned" })?;
+        }
+    }
+    Ok(())
+}
+
+/// A stopped recording: where it is and what it holds.
+fn stopped_text(m: &Value) -> String {
+    let video = &m["video"];
+    let mut out = format!(
+        "{} {}: {:.1} s, {} KiB of video, {} marker(s)\n",
+        text(&m["id"]),
+        text(&m["state"]),
+        number(&m["span"]["t1_ns"]) / 1e9,
+        number(&video["bytes"]) as u64 / 1024,
+        number(&m["markers"]),
+    );
+    for w in items(&m["warnings"]) {
+        out.push_str(&format!("warning: {}\n", text(w)));
+    }
+    out
+}
+
+/// One line of a take's status.
+fn status_line(t: &Value) -> String {
+    let video = &t["video"];
+    let mut line = format!("{} {} {} t={:.1}s", text(&t["id"]), text(&t["device"]), text(&t["state"]), number(&t["t_ns"]) / 1e9);
+    if let Some(n) = video["segments"].as_u64() {
+        line.push_str(&format!(" {n} segment(s)"));
+    }
+    if let Some(n) = video["dropped"].as_u64().filter(|n| *n > 0) {
+        line.push_str(&format!(" {n} unit(s) dropped"));
+    }
+    if let Some(s) = t["lease_expires_in_s"].as_f64() {
+        line.push_str(&format!(" lease {s:.0}s"));
+    }
+    if t["elsewhere"] == json!(true) {
+        line.push_str(" (held by another process)");
+    }
+    line
+}
+
+/// The `wait` of a foreground `start`: Ctrl-C or SIGTERM (a Unix process's own signals), or Enter
+/// where there are none.
+pub fn ctrl_c_to_stop() -> Result<impl FnMut(Duration) -> bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    #[cfg(unix)]
+    {
+        let tx = tx.clone();
+        sim_api::shutdown::watch(move |_| {
+            let _ = tx.send(());
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::thread::Builder::new().name("simee-record-stdin".into()).spawn(move || {
+            let mut line = String::new();
+            if std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+                let _ = tx.send(());
+            }
+        });
+    }
+    Ok(move |d: Duration| match rx.recv_timeout(d) {
+        Ok(()) => true,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            std::thread::sleep(d);
+            false
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Records calls; `here` ones are told apart. `server_down` says no server answers.
+    #[derive(Default)]
+    struct Fake {
+        calls: Vec<(bool, String, Value)>,
+        server_down: bool,
+    }
+
+    impl Fake {
+        fn answer(method: &str) -> Value {
+            match method {
+                "record_start" => json!({"id": "rec-1", "lease_token": "tok", "dir": "/r/pixel/rec-1", "state": "recording"}),
+                "record_stop" => {
+                    json!({"id": "rec-1", "state": "complete", "span": {"t1_ns": 2_500_000_000u64}, "video": {"bytes": 20480}, "markers": 1, "warnings": ["w"]})
+                }
+                "record_mark" => json!({"t_ns": 1_500_000_000u64}),
+                "record_status" => {
+                    json!({"id": "rec-1", "device": "pixel", "state": "recording", "t_ns": 3_000_000_000u64, "video": {"segments": 1, "dropped": 2}, "lease_expires_in_s": 90.2})
+                }
+                "recordings" => {
+                    json!({"recordings": [{"id": "rec-1", "device": "pixel", "state": "complete", "keep": false, "span": {"t1_ns": 2_000_000_000u64}, "video": {"bytes": 4096}, "markers": 0}], "next_cursor": "rec-1"})
+                }
+                "recording" => json!({"id": "rec-1"}),
+                "recording_delete" => json!({"deleted": "rec-1"}),
+                _ => Value::Null,
+            }
+        }
+    }
+
+    impl Api for Fake {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+            self.calls.push((false, method.to_owned(), params));
+            Ok(Fake::answer(method))
+        }
+
+        fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
+            self.calls.push((true, method.to_owned(), params));
+            Ok(Fake::answer(method))
+        }
+
+        fn server(&mut self) -> Result<()> {
+            if self.server_down { anyhow::bail!("no server answered") } else { Ok(()) }
+        }
+    }
+
+    fn start(device: &str, fps: Option<u32>, max_size: Option<u32>, no_keep: bool, detach: bool, lease: Option<u64>) -> RecordCmd {
+        RecordCmd::Start { device: device.into(), fps, max_size, bitrate: None, detach, lease, no_keep, json: false }
+    }
+
+    fn run_cmd(command: RecordCmd, api: &mut Fake, stops_after: usize) -> String {
+        let mut out = Vec::new();
+        let mut waits = 0;
+        run(
+            command,
+            api,
+            &mut |_| {
+                waits += 1;
+                waits > stops_after
+            },
+            &mut out,
+        )
+        .expect("runs");
+        String::from_utf8(out).expect("text")
+    }
+
+    #[test]
+    fn the_foreground_start_records_in_this_process_with_no_lease_and_stops_when_told() {
+        let mut api = Fake::default();
+        let out = run_cmd(start("pixel", Some(24), Some(640), true, false, None), &mut api, 3);
+        assert_eq!(
+            api.calls[0],
+            (true, "record_start".into(), json!({"device": "pixel", "video": {"fps": 24, "max_size": 640}, "keep": false, "lease_s": 0}))
+        );
+        assert_eq!(api.calls[1], (true, "record_stop".into(), json!({"id": "rec-1"})));
+        assert_eq!(api.calls.len(), 2);
+        assert!(out.starts_with("recording rec-1 to /r/pixel/rec-1 (Ctrl-C stops it)\n"), "{out}");
+        assert!(out.contains("rec-1 complete: 2.5 s, 20 KiB of video, 1 marker(s)\nwarning: w\n"), "{out}");
+    }
+
+    #[test]
+    fn a_detached_start_goes_to_the_server_with_its_lease_and_prints_the_token_to_renew_with() {
+        let mut api = Fake::default();
+        let out = run_cmd(start("pixel", None, None, false, true, Some(60)), &mut api, 0);
+        assert_eq!(api.calls, [(false, "record_start".into(), json!({"device": "pixel", "lease_s": 60}))]);
+        assert!(out.contains("id: rec-1\nlease_token: tok\n"), "{out}");
+        let mut down = Fake { server_down: true, ..Fake::default() };
+        let err =
+            run(start("pixel", None, None, false, true, None), &mut down, &mut |_| true, &mut Vec::new()).expect_err("needs a server");
+        assert!(err.to_string().contains("needs a running server"), "{err:#}");
+        assert!(down.calls.is_empty());
+    }
+
+    #[test]
+    fn stop_mark_and_status_name_their_recording_or_device() {
+        let mut api = Fake::default();
+        let out = run_cmd(RecordCmd::Mark { label: "tap".into(), id: Some("rec-1".into()), device: None, json: false }, &mut api, 0);
+        assert_eq!(out, "marked at 1.500 s\n");
+        run_cmd(RecordCmd::Mark { label: "tap".into(), id: None, device: Some("pixel".into()), json: false }, &mut api, 0);
+        let out = run_cmd(
+            RecordCmd::Status { id: Some("rec-1".into()), device: None, lease_token: Some("tok".into()), json: false },
+            &mut api,
+            0,
+        );
+        assert_eq!(out, "rec-1 pixel recording t=3.0s 1 segment(s) 2 unit(s) dropped lease 90s\n");
+        run_cmd(RecordCmd::Status { id: None, device: Some("pixel".into()), lease_token: None, json: false }, &mut api, 0);
+        run_cmd(RecordCmd::Stop { id: "rec-1".into(), json: true }, &mut api, 0);
+        let sent: Vec<(&str, &Value)> = api.calls.iter().map(|(_, m, p)| (m.as_str(), p)).collect();
+        assert_eq!(sent[0], ("record_mark", &json!({"label": "tap", "id": "rec-1"})));
+        assert_eq!(sent[1], ("record_mark", &json!({"label": "tap", "device": "pixel"})));
+        assert_eq!(sent[2], ("record_status", &json!({"id": "rec-1", "lease_token": "tok"})));
+        assert_eq!(sent[3], ("record_status", &json!({"device": "pixel"})));
+        assert_eq!(sent[4], ("record_stop", &json!({"id": "rec-1"})));
+        assert!(api.calls.iter().all(|(here, ..)| !here), "only the foreground start runs here");
+    }
+
+    #[test]
+    fn recordings_print_a_line_each_and_the_next_cursor() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        list(&mut api, Some("pixel".into()), Some(1), None, false, &mut out).unwrap();
+        assert_eq!(api.calls[0].2, json!({"device": "pixel", "limit": 1}));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "rec-1  pixel  complete  2.0 s  4 KiB  0 marker(s)  (unpinned)\nmore: --cursor rec-1\n"
+        );
+        let mut out = Vec::new();
+        recording(RecordingCmd::Keep { id: "rec-1".into(), unpin: true }, &mut api, &mut out).unwrap();
+        recording(RecordingCmd::Rm { id: "rec-1".into() }, &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "keep": false}));
+        assert_eq!(String::from_utf8(out).unwrap(), "rec-1 is unpinned\ndeleted rec-1\n");
+    }
+}

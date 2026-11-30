@@ -121,6 +121,17 @@ const DEFS: &[(&str, &str)] = &[
             input_events: number, input_errors: number, last_input_error?: string}"#,
     ),
     (
+        "take",
+        r#"id: string, device: string, name: string, dir?: string, elsewhere?: boolean, state: "recording"|"finalizing"|"complete"|"partial", t_ns: number, keep: boolean,
+            shared_encoder: boolean, video: object|null, span: {t0_ns: number, t1_ns: number}, markers: number, lease_s?: number|null,
+            lease_expires_in_s?: number, warnings: [string], error?: string"#,
+    ),
+    (
+        "recording_summary",
+        r#"{id: string, device: string, name: string, platform: "ios"|"android"|null, state: string, origin: object, keep: boolean,
+            started_unix_ms: number, span: {t0_ns: number, t1_ns: number}, video: object|null, markers: number, warnings: [string]}"#,
+    ),
+    (
         "finding",
         r#"{x: number, y: number, width: number, height: number, kind: "text"|"large_text"|"component", foreground: string,
             background: string, ratio: number, required: number}"#,
@@ -323,6 +334,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("stream_status", "{...@stream}"),
     ("stream_stop", "{...@stream, deleted: boolean, delete_error?: string}"),
     ("streams", "[{...@stream}]"),
+    (
+        "record_start",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
+    ),
+    ("record_stop", "object"),
+    ("record_status", "{...@take} | {ring: string, takes: [{...@take}]}"),
+    ("record_mark", "{t_ns: number, marked?: [{id: string, t_ns: number}]}"),
+    ("recordings", "{recordings: [@recording_summary], next_cursor: string|null}"),
+    ("recording", "object"),
+    ("recording_delete", "{deleted: string}"),
     (
         "contrast_check",
         r#"{failing: number, scale: number, scale_source: "param"|"device"|"assumed", width?: number, height?: number, png?: string,

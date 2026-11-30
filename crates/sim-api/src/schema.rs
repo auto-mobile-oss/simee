@@ -98,6 +98,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // Android's kill and exec (#414)
         "force" => Bool,
         "max_bytes" => Int,
+        // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
+        "video" => Obj,
+        "lease_s" => Int,
+        "lease_token" | "label" => Str,
+        "keep" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
@@ -667,6 +672,7 @@ mod tests {
             })),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
+            (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),

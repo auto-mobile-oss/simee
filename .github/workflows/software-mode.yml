@@ -43,6 +43,7 @@ on:
       - "crates/sim-debug/**"
       - "crates/sim-encode/**"
       - "crates/sim-host/**"
+      - "crates/sim-hostclock/**"
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
       - "crates/sim-rtc/**"

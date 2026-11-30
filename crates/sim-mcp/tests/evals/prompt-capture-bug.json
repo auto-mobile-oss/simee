@@ -1,0 +1,172 @@
+{
+  "name": "prompt-capture-bug",
+  "goal": "Follow the capture-bug prompt for the Notes crash on pixel-9: record the steps with a marker on each, then report the recording.",
+  "toolsets": "core,record",
+  "prompt": {
+    "name": "capture-bug",
+    "arguments": {
+      "device": "pixel-9",
+      "steps": "1. Tap the compose button. 2. Type hello and press Return. 3. Swipe the note up and press back. 4. Tap Save: the app quits."
+    }
+  },
+  "world": {
+    "devices": [
+      {
+        "udid": "pixel-9",
+        "name": "Pixel 9",
+        "platform": "android",
+        "form_factor": "phone",
+        "state": "Booted",
+        "apps": [
+          "com.example.notes"
+        ],
+        "foreground": "com.example.notes"
+      }
+    ]
+  },
+  "plan": [
+    {
+      "tool": "record_start",
+      "args": {
+        "device": "pixel-9"
+      },
+      "expect": {
+        "contains": [
+          "rec-20261130T120000-a3f9",
+          "lease_token"
+        ]
+      }
+    },
+    {
+      "tool": "screenshot",
+      "args": {
+        "device": "pixel-9"
+      }
+    },
+    {
+      "tool": "record_mark",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "label": "tap compose"
+      }
+    },
+    {
+      "tool": "tap",
+      "args": {
+        "device": "pixel-9",
+        "x": 1000,
+        "y": 2200
+      }
+    },
+    {
+      "tool": "record_status",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "lease_token": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "tool": "record_mark",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "label": "type hello"
+      }
+    },
+    {
+      "tool": "type",
+      "args": {
+        "device": "pixel-9",
+        "text": "hello"
+      }
+    },
+    {
+      "tool": "key",
+      "args": {
+        "device": "pixel-9",
+        "usage": 40
+      }
+    },
+    {
+      "tool": "record_mark",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "label": "scroll the note"
+      }
+    },
+    {
+      "tool": "swipe",
+      "args": {
+        "device": "pixel-9",
+        "x1": 600,
+        "y1": 1800,
+        "x2": 600,
+        "y2": 900
+      }
+    },
+    {
+      "tool": "record_mark",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "label": "back"
+      }
+    },
+    {
+      "tool": "button",
+      "args": {
+        "device": "pixel-9",
+        "button": "back"
+      }
+    },
+    {
+      "tool": "record_mark",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "label": "tap save"
+      }
+    },
+    {
+      "tool": "tap",
+      "args": {
+        "device": "pixel-9",
+        "x": 1000,
+        "y": 200
+      }
+    },
+    {
+      "tool": "record_mark",
+      "args": {
+        "id": "rec-20261130T120000-a3f9",
+        "label": "bug"
+      }
+    },
+    {
+      "tool": "record_stop",
+      "args": {
+        "id": "rec-20261130T120000-a3f9"
+      },
+      "expect": {
+        "contains": [
+          "complete"
+        ]
+      }
+    },
+    {
+      "tool": "recording",
+      "args": {
+        "id": "rec-20261130T120000-a3f9"
+      },
+      "expect": {
+        "contains": [
+          "tap save",
+          "bug"
+        ]
+      }
+    }
+  ],
+  "end": {
+    "seen": [
+      "rec-20261130T120000-a3f9",
+      "complete"
+    ]
+  }
+}

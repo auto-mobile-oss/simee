@@ -11,6 +11,7 @@ mod doctor;
 mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
+mod record_cli;
 mod stream_cli;
 mod tooling_cli;
 
@@ -625,6 +626,30 @@ enum Cmd {
         #[command(subcommand)]
         command: stream_cli::StreamCmd,
     },
+    /// Record a device's screen (H.264 segments, markers and a manifest in a directory per recording):
+    /// `start` records in the foreground until Ctrl-C, `start --detach` hands the recording to a
+    /// running `simee serve`.
+    Record {
+        #[command(subcommand)]
+        command: record_cli::RecordCmd,
+    },
+    /// The recordings on this host, newest first.
+    Recordings {
+        /// Only this device's (its id as the performance store names it).
+        device: Option<String>,
+        /// At most this many; the output names the cursor for the next page.
+        #[arg(long)]
+        limit: Option<u64>,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One recording: show its manifest, delete it, pin or unpin it.
+    Recording {
+        #[command(subcommand)]
+        command: record_cli::RecordingCmd,
+    },
     /// Send commands to an Android device's emulator console (`adb emu`'s protocol).
     Console {
         device: String,
@@ -1045,6 +1070,18 @@ impl Transport {
 
     /// [`Transport::call`] taking a result's bytes raw (a PNG), on the server (a binary reply)
     /// or here: the result and those bytes.
+    /// [`Transport::call`] that never goes to a server: for what lives and dies with this process.
+    fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
+        let params = with_set(params, self.set.as_deref());
+        if self.verbose {
+            eprintln!("simee: `{method}` runs in this process (a take of this command)");
+        }
+        let session = self.local.get_or_insert_with(Box::default);
+        let result = sim_api::call_method(session, method, &params);
+        warn_deprecated(method);
+        result.map_err(anyhow::Error::msg)
+    }
+
     fn call_binary(&mut self, method: &str, params: Value) -> Result<(Value, Option<Vec<u8>>)> {
         self.route(method, params, true)
     }
@@ -1112,6 +1149,27 @@ impl stream_cli::Api for ServerOnly<'_> {
             );
         }
         self.0.call(method, params)
+    }
+}
+
+/// The record commands' view of the transport: a take of the foreground `record start` runs in this
+/// process; everything else goes where any method goes (a matching server, else here).
+struct RecordApi<'a>(&'a mut Transport);
+
+impl record_cli::Api for RecordApi<'_> {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.0.call(method, params)
+    }
+
+    fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.0.call_here(method, params)
+    }
+
+    fn server(&mut self) -> Result<()> {
+        if self.0.connected() {
+            return Ok(());
+        }
+        anyhow::bail!("{}", self.0.unused.as_deref().unwrap_or("no server answered"))
     }
 }
 
@@ -1607,6 +1665,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut stop = stream_cli::enter_to_stop();
             stream_cli::run(command, &mut api, &mut stop, out)?;
         }
+        Cmd::Record { command } => {
+            let mut wait = match &command {
+                record_cli::RecordCmd::Start { detach: false, .. } => Some(record_cli::ctrl_c_to_stop()?),
+                _ => None,
+            };
+            let mut api = RecordApi(transport);
+            let mut never = |_: Duration| true;
+            match wait.as_mut() {
+                Some(wait) => record_cli::run(command, &mut api, wait, out)?,
+                None => record_cli::run(command, &mut api, &mut never, out)?,
+            }
+        }
+        Cmd::Recordings { device, limit, cursor, json } => record_cli::list(&mut RecordApi(transport), device, limit, cursor, json, out)?,
+        Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
         Cmd::Serve { .. } | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
             anyhow::bail!("`serve`, `call`, `mcp` and `mcp-audit` don't run through a transport")

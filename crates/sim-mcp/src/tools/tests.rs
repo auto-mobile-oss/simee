@@ -509,6 +509,35 @@ fn toolsets_pick_the_tools_and_a_hidden_one_says_where_it_is() {
     assert_eq!(parse_call(&json!({"name": "teleport"}), &Toolsets::default()).expect_err("unknown").message, "Unknown tool: teleport");
 }
 
+#[test]
+fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
+    let core = list(&Toolsets::default(), &modern());
+    let record = ["record_start", "record_stop", "record_status", "record_mark", "recordings", "recording", "recording_delete"];
+    for method in record {
+        assert_eq!(catalog::group(method), Some(Group::Record), "{method}");
+        assert!(!catalog::CORE.contains(&method), "{method} stays out of core");
+        assert!(core.iter().all(|t| t["name"] != method), "{method} isn't in the default list");
+    }
+    let both = list(&Toolsets::parse("core,record").expect("core,record"), &modern());
+    assert_eq!(both.len(), core.len() + record.len());
+    let names: Vec<&str> = both.iter().filter_map(|t| t["name"].as_str()).collect();
+    for method in record {
+        assert!(names.contains(&method), "{method}");
+    }
+    let err = parse_call(&json!({"name": "record_start", "arguments": {}}), &Toolsets::default()).expect_err("hidden");
+    assert_eq!(err.code, crate::rpc::INVALID_PARAMS);
+    assert!(err.message.contains("`record_start` isn't enabled") && err.message.contains("`record` toolset"), "{}", err.message);
+    assert!(err.message.contains("SIMEE_MCP_TOOLSETS=core,record"), "{}", err.message);
+    assert_eq!(err.data, Some(json!({"tool": "record_start", "toolset": "record", "enabled": "core"})));
+    assert!(parse_call(&json!({"name": "record_start"}), &Toolsets::parse("core,record").expect("both")).is_ok());
+    // The tools' annotations follow the catalog: a recording is deleted for good, a status only reads.
+    let by = |n: &str| both.iter().find(|t| t["name"] == n).expect(n)["annotations"].clone();
+    assert_eq!(by("recording_delete")["destructiveHint"], true);
+    assert_eq!(by("record_status")["readOnlyHint"], true);
+    assert_eq!(by("record_start")["readOnlyHint"], false);
+    assert_eq!(by("record_start")["destructiveHint"], false);
+}
+
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of
 /// the tools most agents see shows up here. `SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites it.
 #[test]

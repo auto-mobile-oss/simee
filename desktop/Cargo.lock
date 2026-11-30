@@ -4001,6 +4001,7 @@ dependencies = [
  "simee-emu-sdk",
  "simee-encode",
  "simee-host",
+ "simee-hostclock",
  "simee-netshape",
  "simee-rtc",
  "simee-winpipe",
@@ -4158,6 +4159,14 @@ dependencies = [
  "serde",
  "simee-core",
  "simee-coresim",
+]
+
+[[package]]
+name = "simee-hostclock"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "rustix 1.1.6",
 ]
 
 [[package]]

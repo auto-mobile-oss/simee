@@ -69,6 +69,27 @@ pub const PROMPTS: &[Prompt] = &[
         render: reproduce_bug,
     },
     Prompt {
+        name: "capture-bug",
+        title: "Capture a bug as a recording",
+        description: "Record a device's screen while reproducing a bug, with a marker at each step, and report what was captured",
+        arguments: &[DEVICE, arg("steps", "Steps", "The bug report's steps to reproduce", true)],
+        tools: &[
+            "devices",
+            "screenshot",
+            "tap",
+            "swipe",
+            "type",
+            "key",
+            "button",
+            "record_start",
+            "record_status",
+            "record_mark",
+            "record_stop",
+            "recording",
+        ],
+        render: capture_bug,
+    },
+    Prompt {
         name: "audit-contrast",
         title: "Audit a screen's contrast",
         description: "Check a screen for text and controls below WCAG contrast, in light and dark",
@@ -168,6 +189,22 @@ fn reproduce_bug(a: &Args) -> String {
     }
     text.push_str(", and anything that differed from the report.");
     text
+}
+
+fn capture_bug(a: &Args) -> String {
+    let d = device(a);
+    format!(
+        "Capture this bug on {d} as a recording.\nSteps from the report:\n{}\n\n\
+         1. `record_start` {{device}}: keep its id and lease_token. The recording ends by itself after its lease (120 s) unless \
+         `record_status` {{id, lease_token}} renews it, which only that call does: renew it at least every minute until you stop it.\n\
+         2. Do each step with `tap`, `swipe`, `type`, `key` and `button`, in device pixels from a `screenshot`, and put \
+         `record_mark` {{id, label: \"<the step>\"}} on the recording as you start it.\n\
+         3. When the bug shows, or the steps run out: `record_mark` {{id, label: \"bug\"}} if it showed, then `record_stop` {{id}}.\n\
+         4. `recording` {{id}} for the manifest: its state, span, video size and warnings.\n\
+         Done when: you report the recording's id and its directory (the dir in the start's answer), whether the bug reproduced, the markers' labels in order with their \
+         times (t_ns), and any warning in the manifest. The recording is a directory on the server's host: say where it is.",
+        a.req("steps")
+    )
 }
 
 fn audit_contrast(a: &Args) -> String {

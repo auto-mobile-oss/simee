@@ -43,6 +43,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A window of up to 300 s (120 s for Android's trace), plus attaching, capturing or saving.
     "ui_updates",
     "stream_start",
+    // It returns once the encoder's first IDR is written: up to 40 s, as `stream_start` waits for its first frame.
+    "record_start",
     // An iPhone Duo's turn may read SpringBoard's whole log once: about 6 s per day of uptime.
     "rotate",
     // It may fetch the SDK's repository manifests.
@@ -204,7 +206,7 @@ fn withheld(method: &str) -> Option<&'static str> {
 /// Tools whose results can be long lists, and where the list is (`None`: the result is the list).
 /// They take `limit` and `cursor`; without either the result is the whole list, as the API's.
 pub const PAGED: &[(&str, Option<&str>)] =
-    &[("processes", None), ("logs", None), ("connections", None), ("devices_usage", Some("devices"))];
+    &[("processes", None), ("logs", None), ("connections", None), ("devices_usage", Some("devices")), ("recordings", Some("recordings"))];
 
 /// The most a page holds.
 pub const MAX_LIMIT: u64 = 1000;

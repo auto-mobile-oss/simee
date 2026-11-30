@@ -51,7 +51,7 @@ pub(crate) const LEASE_TTL: Duration = Duration::from_secs(30);
 /// (15 s at most), ICE and DTLS (10 s), and the device's first frame.
 const START_TIMEOUT: Duration = Duration::from_secs(40);
 /// The idle heartbeat: a still screen is re-encoded this often, so a late viewer gets a picture.
-const HEARTBEAT: Duration = Duration::from_millis(500);
+pub(crate) const HEARTBEAT: Duration = Duration::from_millis(500);
 /// A wheel event becomes a swipe this long.
 const WHEEL_SWIPE_MS: u64 = 100;
 /// A button held down and up through the channel is pressed for at least, and at most, this long.
@@ -170,7 +170,7 @@ pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> Instant;
 }
 
-struct SystemClock;
+pub(crate) struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Instant {
@@ -222,7 +222,7 @@ impl Publication for sim_rtc::Publisher {
 /// The host's encoder on the device's own frames: VideoToolbox on macOS (the iOS framebuffer's
 /// IOSurface, or emu's frame ring), OpenH264 on Linux built with the `openh264` feature (emu's
 /// frame ring).
-struct HostMedia;
+pub(crate) struct HostMedia;
 
 impl Media for HostMedia {
     fn available(&self) -> Result<(), String> {
@@ -305,7 +305,7 @@ const UNAVAILABLE: &str = if cfg!(target_os = "linux") {
 };
 
 /// The device behind the `device` parameter, through `info` (and `screen`, with `screen`).
-fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target, String> {
+pub(crate) fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target, String> {
     // The device set this call named, said again to the calls below (`""` is the default set). One
     // it can't use fails an iOS device only (the calls below say why); an Android device needs none.
     let set = s.ios.set();
@@ -397,7 +397,7 @@ pub(crate) struct Settings {
 }
 
 /// An optional whole-number parameter, refused when it is something else.
-fn opt_int(p: &Value, key: &str) -> Result<Option<u64>, String> {
+pub(crate) fn opt_int(p: &Value, key: &str) -> Result<Option<u64>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("`{key}` must be a whole number, not {v}")),
@@ -625,6 +625,13 @@ impl Streams {
         }
     }
 
+    /// These streams on `hubs` instead of their own: the registry recorders share.
+    #[cfg(test)]
+    pub(crate) fn with_hubs(mut self, hubs: Arc<Hubs>) -> Streams {
+        self.hubs = hubs;
+        self
+    }
+
     fn entries(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
         self.entries.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -802,12 +809,7 @@ impl Streams {
         if settings.own_encoder {
             return private("`own_encoder` asked for an encoder of its own".into());
         }
-        let (media, device, config) = (self.media.clone(), target.clone(), own.clone());
-        let open = move || {
-            let runner: Runner =
-                Box::new(move |c, controls, sink| media.run(&device, c, Pacing::new(c.fps, Some(HEARTBEAT)), controls, sink));
-            (config, runner)
-        };
+        let open = hub_opener(self.media.clone(), target.clone(), own.clone());
         let subscriber = SubscriberConfig { keyframe_interval: own.keyframe_interval, bitrate_floor: 0, queue: STREAM_QUEUE };
         match self.hubs.subscribe(&target.udid, &options.want, subscriber, open).map_err(|e| e.to_string())? {
             Ok(sub) => {
@@ -966,6 +968,15 @@ fn no_stream(id: &str) -> String {
 
 // ---------------------------------------------------------------------------------------------
 // The worker: the encode loop, the publisher, and the input thread.
+
+/// What opens a device's shared encoder: `config`, and the loop that runs `media` on `target`.
+/// Streams and recorders open the hub the same way, so whichever comes first sets it up.
+pub(crate) fn hub_opener(media: Arc<dyn Media>, target: Target, config: EncoderConfig) -> impl FnOnce() -> (EncoderConfig, Runner) {
+    move || {
+        let runner: Runner = Box::new(move |c, controls, sink| media.run(&target, c, Pacing::new(c.fps, Some(HEARTBEAT)), controls, sink));
+        (config, runner)
+    }
+}
 
 /// What `stream_start` says of the encoder it got.
 struct Joined {

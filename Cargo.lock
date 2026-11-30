@@ -2121,8 +2121,10 @@ dependencies = [
  "simee-emu-sdk",
  "simee-encode",
  "simee-host",
+ "simee-hostclock",
  "simee-netshape",
  "simee-rtc",
+ "simee-whep-tests",
  "simee-winpipe",
  "widestring",
 ]
